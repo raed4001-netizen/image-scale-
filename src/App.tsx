@@ -18,6 +18,7 @@ import {
   savePreferences,
 } from './utils/storage';
 import { generateThumbnailFromBlob } from './utils/pdfEngine';
+import { detectBlueprintSourceType } from './utils/fileDetection';
 import { createSampleBlueprintProject } from './utils/sampleBlueprint';
 import { ProjectsHub } from './components/ProjectsHub';
 import { MeasurementCanvasWorkspace } from './components/MeasurementCanvasWorkspace';
@@ -93,30 +94,40 @@ export default function App() {
       setImportError(null);
 
       try {
-        const isPdf =
-          forcedType === 'PDF' ||
-          file.type === 'application/pdf' ||
-          file.name.toLowerCase().endsWith('.pdf');
-        const isImage =
-          forcedType === 'IMAGE' || file.type.startsWith('image/');
+        const headBuf = await file.slice(0, 512).arrayBuffer();
+        const detectedType = detectBlueprintSourceType(
+          file,
+          new Uint8Array(headBuf),
+          forcedType
+        );
 
-        if (!isPdf && !isImage) {
+        if (!detectedType) {
           throw new Error(TRANSLATIONS[language].importErrorBody);
         }
 
-        const sourceType: ProjectSourceType = isPdf ? 'PDF' : 'IMAGE';
+        const sourceType: ProjectSourceType = detectedType;
         const { pageCount, thumbnailDataUrl } = await generateThumbnailFromBlob(
           file,
-          sourceType
+          sourceType,
+          file.name
         );
 
         const cleanName = file.name.replace(/\.[^/.]+$/, '') || 'Blueprint';
+        const lowerName = file.name.toLowerCase();
         const now = Date.now();
         const project: Project = {
           id: `proj-${now}-${Math.random().toString(36).slice(2, 6)}`,
           title: cleanName,
           sourceType,
-          mimeType: file.type || (isPdf ? 'application/pdf' : 'image/png'),
+          mimeType:
+            file.type ||
+            (sourceType === 'DWG'
+              ? lowerName.endsWith('.dxf')
+                ? 'application/dxf'
+                : 'application/acad'
+              : sourceType === 'PDF'
+                ? 'application/pdf'
+                : 'image/png'),
           pageCount,
           thumbnailDataUrl,
           createdAt: now,

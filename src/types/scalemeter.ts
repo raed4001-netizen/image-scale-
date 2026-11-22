@@ -2,7 +2,7 @@ export type AppLanguage = 'ar' | 'en';
 
 export type MeasurementUnit = 'mm' | 'cm' | 'm' | 'in' | 'ft';
 
-export type ProjectSourceType = 'PDF' | 'IMAGE';
+export type ProjectSourceType = 'PDF' | 'IMAGE' | 'DWG';
 
 export type MeasurementType = 'DISTANCE' | 'ANGLE' | 'AREA' | 'NOTE';
 
@@ -85,18 +85,62 @@ export interface DetectedPdfScale {
   sourceText: string;
 }
 
+export interface CadAutoScaleInfo {
+  unit: MeasurementUnit;
+  realLength: number; // Full horizontal span of normalized width [0..1] in `unit`
+  label: string; // e.g., "CAD 1:1 (m)"
+  insUnitsCode: number;
+}
+
+export interface PdfOutlineItem {
+  title: string;
+  pageIndex: number;
+}
+
+export interface SpatialIndexLike {
+  querySegmentsNear: (
+    pt: NormalizedPoint,
+    radiusNormX: number,
+    radiusNormY: number
+  ) => PdfVectorSegment[];
+  queryIntersectionsNear: (
+    pt: NormalizedPoint,
+    radiusNormX: number,
+    radiusNormY: number
+  ) => NormalizedPoint[];
+}
+
+export interface HdViewportTile {
+  pageIndex: number;
+  baseX: number;
+  baseY: number;
+  baseW: number;
+  baseH: number;
+  normX: number;
+  normY: number;
+  normW: number;
+  normH: number;
+  canvas: HTMLCanvasElement;
+  pdfScale: number;
+}
+
 export interface RenderedPage {
   pageIndex: number;
   width: number;
   height: number;
+  baseScale?: number;
   pdfPointsWidth?: number;
   pdfPointsHeight?: number;
   detectedPdfScale?: DetectedPdfScale | null;
+  cadAutoScale?: CadAutoScaleInfo | null;
+  pageTitle?: string;
   canvas: HTMLCanvasElement;
-  dataUrl: string;
+  dataUrl?: string;
+  cadReady?: boolean;
   textHints: PdfDimensionTextHint[];
   vectorSegments: PdfVectorSegment[];
   intersections: NormalizedPoint[];
+  spatialIndex?: SpatialIndexLike;
 }
 
 export interface WorkspaceSnapshot {

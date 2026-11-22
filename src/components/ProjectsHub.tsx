@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Compass,
+  DraftingCompass,
   FileText,
   FolderOpen,
   Globe,
@@ -13,7 +14,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { AppLanguage, MeasurementUnit, Project } from '../types/scalemeter';
+import { AppLanguage, MeasurementUnit, Project, ProjectSourceType } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { ProjectSummary } from '../utils/storage';
 
@@ -27,7 +28,7 @@ interface ProjectsHubProps {
   onDismissImportError: () => void;
   onToggleLanguage: () => void;
   onChangeDefaultUnit: (unit: MeasurementUnit) => void;
-  onImportFiles: (files: FileList, forcedType?: 'PDF' | 'IMAGE') => void;
+  onImportFiles: (files: FileList, forcedType?: ProjectSourceType) => void;
   onLoadSample: () => void;
   onOpenProject: (project: Project) => void;
   onRenameProject: (projectId: string, newTitle: string) => void;
@@ -53,11 +54,15 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   onDeleteProject,
 }) => {
   const t = TRANSLATIONS[language];
+  const unifiedInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const dwgInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const dragDepthRef = useRef(0);
 
+  const [isDragActive, setIsDragActive] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [filterType, setFilterType] = useState<'ALL' | 'PDF' | 'IMAGE'>('ALL');
+  const [filterType, setFilterType] = useState<'ALL' | 'PDF' | 'DWG' | 'IMAGE'>('ALL');
   const [renameTarget, setRenameTarget] = useState<Project | null>(null);
   const [renameValue, setRenameValue] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
@@ -90,9 +95,79 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     }
   };
 
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsDragActive(true);
+  };
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDragActive(false);
+    }
+  };
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsDragActive(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0 && !isImporting) {
+      onImportFiles(e.dataTransfer.files);
+    }
+  };
+
   return (
-    <div className="min-h-[100dvh] bg-[#0B0F14] text-[#F1F5F9]">
+    <div
+      className="relative min-h-[100dvh] bg-[#0B0F14] text-[#F1F5F9]"
+      onDragEnter={handleDragEnter}
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Drag & Drop Overlay */}
+      {isDragActive && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#0B0F14]/85 p-6 backdrop-blur-sm"
+        >
+          <div className="flex max-w-md flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[#00E5FF] bg-[#131A22] px-8 py-10 text-center shadow-2xl">
+            <div className="flex h-14 w-14 items-center justify-center rounded-xl bg-[#00E5FF]/15 text-[#00E5FF]">
+              <Upload className="h-7 w-7" />
+            </div>
+            <p className="text-lg font-bold text-[#F1F5F9]">{t.dropOverlayTitle}</p>
+            <p className="text-sm text-[#94A3B8]">{t.dropOverlaySubtitle}</p>
+          </div>
+        </div>
+      )}
+
       {/* Hidden native file inputs */}
+      {/* Unfiltered unified blueprint input so .dwg / .dxf are never hidden by OS MIME filters */}
+      <input
+        ref={unifiedInputRef}
+        data-testid="unified-file-input"
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onImportFiles(e.target.files);
+            e.target.value = '';
+          }
+        }}
+      />
       <input
         ref={pdfInputRef}
         type="file"
@@ -101,6 +176,19 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             onImportFiles(e.target.files, 'PDF');
+            e.target.value = '';
+          }
+        }}
+      />
+      {/* Intentionally omit `accept` on DWG input: Android/iOS/macOS pickers hide or gray out .dwg when non-standard CAD MIMEs/extensions are listed */}
+      <input
+        ref={dwgInputRef}
+        data-testid="dwg-file-input"
+        type="file"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onImportFiles(e.target.files, 'DWG');
             e.target.value = '';
           }
         }}
@@ -160,23 +248,23 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             </button>
           </div>
 
-          {/* Zone 3: 1 Primary CTA */}
+          {/* Zone 3: 1 Primary CTA (unfiltered picker supporting PDF + DWG + DXF + Images) */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
               disabled={isImporting}
-              onClick={() => pdfInputRef.current?.click()}
+              onClick={() => unifiedInputRef.current?.click()}
               className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#00E5FF] px-3 py-2 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>{t.importPdf}</span>
+              <span>{t.importPlan}</span>
             </button>
           </div>
         </div>
       </header>
 
       <main className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6 sm:py-8">
-        {/* Hero / Workspace Intro + Secondary Import Actions */}
+        {/* Hero / Workspace Intro + Explicit Format Import Actions */}
         <section className="mb-8 flex flex-col justify-between gap-6 border-b border-[#243040] pb-8 lg:flex-row lg:items-end">
           <div className="max-w-2xl space-y-2">
             <h1 className="text-2xl font-bold tracking-tight text-[#F1F5F9] sm:text-3xl [text-wrap:balance]">
@@ -188,6 +276,26 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={() => dwgInputRef.current?.click()}
+              className="flex items-center gap-2 rounded-lg border border-[#34D399]/50 bg-[#34D399]/10 px-4 py-2.5 text-sm font-medium text-[#34D399] transition-colors hover:bg-[#34D399]/20 disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <DraftingCompass className="h-4 w-4" aria-hidden="true" />
+              <span>{t.importDwg}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={() => pdfInputRef.current?.click()}
+              className="flex items-center gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-4 py-2.5 text-sm font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 hover:bg-[#1B2430] disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <FileText className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
+              <span>{t.importPdf}</span>
+            </button>
+
             <button
               type="button"
               disabled={isImporting}
@@ -246,17 +354,23 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1 self-start rounded-lg border border-[#243040] bg-[#131A22] p-1">
-            {(['ALL', 'PDF', 'IMAGE'] as const).map((tab) => {
+          <div className="flex flex-wrap items-center gap-1 self-start rounded-lg border border-[#243040] bg-[#131A22] p-1">
+            {(['ALL', 'PDF', 'DWG', 'IMAGE'] as const).map((tab) => {
               const active = filterType === tab;
               const label =
-                tab === 'ALL' ? t.filterAll : tab === 'PDF' ? t.filterPdf : t.filterImages;
+                tab === 'ALL'
+                  ? t.filterAll
+                  : tab === 'PDF'
+                    ? t.filterPdf
+                    : tab === 'DWG'
+                      ? t.filterDwg
+                      : t.filterImages;
               return (
                 <button
                   key={tab}
                   type="button"
                   onClick={() => setFilterType(tab)}
-                  className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     active
                       ? 'bg-[#1B2430] text-[#00E5FF]'
                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -305,6 +419,14 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 >
                   <FileText className="h-4 w-4" />
                   <span>{t.importPdf}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => dwgInputRef.current?.click()}
+                  className="flex items-center gap-2 rounded-lg border border-[#34D399]/50 bg-[#34D399]/10 px-4 py-2.5 text-sm font-medium text-[#34D399] transition-colors hover:bg-[#34D399]/20 whitespace-nowrap"
+                >
+                  <DraftingCompass className="h-4 w-4" />
+                  <span>{t.importDwg}</span>
                 </button>
                 <button
                   type="button"

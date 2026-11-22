@@ -7,9 +7,14 @@ export interface TranslationDict {
   searchPlaceholder: string;
   filterAll: string;
   filterPdf: string;
+  filterDwg: string;
   filterImages: string;
+  importPlan: string;
   importPdf: string;
+  importDwg: string;
   importImage: string;
+  dropOverlayTitle: string;
+  dropOverlaySubtitle: string;
   trySample: string;
   sampleProjectTitle: string;
   defaultUnitLabel: string;
@@ -115,6 +120,7 @@ export interface TranslationDict {
   shareExport: string;
   exportingProgress: string;
   loadingFile: string;
+  loadingCadFile: string;
   importErrorTitle: string;
   importErrorBody: string;
   languageToggleLabel: string;
@@ -167,9 +173,11 @@ export interface TranslationDict {
   widthStandard: string;
   widthBold: string;
   autoScaleDetected: (ratioLabel: string) => string;
+  cadScaleDetected: (label: string) => string;
   applyAutoScaleBtn: string;
   pdfRatioPlaceholder: string;
   appliedRatioNotice: (ratioLabel: string) => string;
+  cadScaleAppliedNotice: (label: string) => string;
   hoverTapToMeasure: string;
   hoverTapToSetScale: string;
   inlineScaleApply: string;
@@ -191,6 +199,13 @@ export interface TranslationDict {
   hintMobilePan: string;
   hintMobileCrosshair: string;
   hintMobileScale: string;
+  pagesNavigatorTitle: string;
+  jumpToPagePlaceholder: string;
+  goToPage: string;
+  searchFloorsPlaceholder: string;
+  pageOutlineLabel: string;
+  minimapLabel: string;
+  zoomPresetsTitle: string;
   colorNames: Record<string, string>;
   units: Record<MeasurementUnit, { short: string; name: string }>;
   areaUnits: Record<MeasurementUnit, string>;
@@ -211,13 +226,18 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
   en: {
     appName: 'ScaleMeter',
     projectsTitle: 'Projects Library',
-    projectsSubtitle: 'Import PDF blueprints or field photos, calibrate real-world scale, and extract exact dimensions locally.',
+    projectsSubtitle: 'Import PDF blueprints, AutoCAD DWG/DXF plans, or field photos, calibrate real-world scale, and extract exact dimensions locally.',
     searchPlaceholder: 'Search projects...',
     filterAll: 'All',
     filterPdf: 'PDF',
+    filterDwg: 'DWG / CAD',
     filterImages: 'Images',
+    importPlan: 'Import PDF / DWG',
     importPdf: 'Import PDF',
+    importDwg: 'Import DWG / DXF',
     importImage: 'Import Image',
+    dropOverlayTitle: 'Drop Blueprint to Import',
+    dropOverlaySubtitle: 'Supports PDF, AutoCAD (.dwg, .dxf), and Images',
     trySample: 'Load Sample Blueprint',
     sampleProjectTitle: 'Studio Floorplan & Mechanical Bracket',
     defaultUnitLabel: 'Default Unit',
@@ -229,7 +249,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     deleteAction: 'Delete',
     openAction: 'Open Workspace',
     emptyTitle: 'Start Measuring with Engineering Precision',
-    emptyStep1: '1. Import a multi-page PDF blueprint, image, or load the sample plan.',
+    emptyStep1: '1. Import or drag & drop a PDF blueprint, AutoCAD (.dwg / .dxf) file, image, or load the sample plan.',
     emptyStep2: '2. Draw the gold Scale Reference line over any known edge, drag its two endpoints freely, and apply across the entire PDF.',
     noSearchResults: 'No projects match your current filter.',
     confirmDeleteTitle: 'Delete Project',
@@ -331,8 +351,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     shareExport: 'Share',
     exportingProgress: 'Rendering high-resolution export...',
     loadingFile: 'Rendering document...',
+    loadingCadFile: 'Parsing AutoCAD DWG/DXF vectors...',
     importErrorTitle: 'Could Not Import File',
-    importErrorBody: 'Please select a valid PDF document or image file (PNG, JPG, WEBP).',
+    importErrorBody: 'Please select a valid PDF, AutoCAD DWG/DXF (.dwg, .dxf), or image file (PNG, JPG, WEBP).',
     languageToggleLabel: 'عربي',
     snapLabel: 'Snap',
     orthoLabel: 'Ortho',
@@ -383,9 +404,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     widthStandard: 'Normal',
     widthBold: 'Bold',
     autoScaleDetected: (ratioLabel) => `Scale ${ratioLabel}`,
+    cadScaleDetected: (label) => `CAD ${label}`,
     applyAutoScaleBtn: 'Apply',
     pdfRatioPlaceholder: '1:N Ratio',
     appliedRatioNotice: (ratioLabel) => `PDF Scale ${ratioLabel} applied`,
+    cadScaleAppliedNotice: (label) => `AutoCAD 1:1 scale applied (${label})`,
     hoverTapToMeasure: 'Tap line to measure',
     hoverTapToSetScale: 'Tap line for Scale',
     inlineScaleApply: 'Apply',
@@ -407,6 +430,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     hintMobilePan: 'Drag to pan · Tap line to edit',
     hintMobileCrosshair: 'Pan to aim · Press + to set point',
     hintMobileScale: 'Drag gold dots, then enter length',
+    pagesNavigatorTitle: 'Floors & Sheets',
+    jumpToPagePlaceholder: 'Page #',
+    goToPage: 'Go',
+    searchFloorsPlaceholder: 'Filter sheets or bookmarks...',
+    pageOutlineLabel: 'Bookmarks',
+    minimapLabel: 'Blueprint Minimap',
+    zoomPresetsTitle: 'Zoom Presets',
     colorNames: {
       '#00E5FF': 'Cyan',
       '#34D399': 'Emerald',
@@ -444,13 +474,18 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
   ar: {
     appName: 'ScaleMeter',
     projectsTitle: 'مكتبة المشاريع',
-    projectsSubtitle: 'استورد مخططات PDF أو الصور الميدانية، واضبط مقياس الرسم، واستخرج الأبعاد الدقيقة محلياً.',
+    projectsSubtitle: 'استورد مخططات PDF أو رسومات أوتوكاد DWG/DXF أو الصور الميدانية، واضبط مقياس الرسم، واستخرج الأبعاد الدقيقة محلياً.',
     searchPlaceholder: 'ابحث في المشاريع...',
     filterAll: 'الكل',
     filterPdf: 'PDF',
+    filterDwg: 'DWG / CAD',
     filterImages: 'الصور',
+    importPlan: 'استيراد PDF / DWG',
     importPdf: 'استيراد PDF',
+    importDwg: 'استيراد أوتوكاد DWG',
     importImage: 'استيراد صورة',
+    dropOverlayTitle: 'أفلت المخطط للاستيراد',
+    dropOverlaySubtitle: 'يدعم PDF وملفات أوتوكاد (DWG / DXF) والصور',
     trySample: 'تجربة المخطط الجاهز',
     sampleProjectTitle: 'مخطط معماري وتفصيل ميكانيكي',
     defaultUnitLabel: 'الوحدة الافتراضية',
@@ -462,7 +497,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     deleteAction: 'حذف',
     openAction: 'فتح مساحة العمل',
     emptyTitle: 'ابدأ القياس بدقة هندسية',
-    emptyStep1: '1. استورد ملف PDF متعدد الصفحات أو صورة، أو افتح المخطط التجريبي.',
+    emptyStep1: '1. استورد أو اسحب وأفلت ملف PDF أو رسم أوتوكاد (DWG / DXF) أو صورة، أو افتح المخطط التجريبي.',
     emptyStep2: '2. ارسم خط المرجع الذهبي، وحرّك نقطتيه بحرية لتثبيتهما على الحواف، ثم طبّق السكال على كامل الـ PDF.',
     noSearchResults: 'لا توجد مشاريع مطابقة لخيارات البحث الحالية.',
     confirmDeleteTitle: 'حذف المشروع',
@@ -564,8 +599,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     shareExport: 'مشاركة',
     exportingProgress: 'جاري تصيير الملف بدقة عالية...',
     loadingFile: 'جاري تحميل المخطط...',
+    loadingCadFile: 'جاري قراءة متجهات أوتوكاد DWG/DXF...',
     importErrorTitle: 'تعذر استيراد الملف',
-    importErrorBody: 'يرجى اختيار ملف PDF صالح أو صورة بصيغة PNG أو JPG أو WEBP.',
+    importErrorBody: 'يرجى اختيار ملف PDF أو رسم أوتوكاد DWG/DXF أو صورة صالحة (PNG, JPG, WEBP).',
     languageToggleLabel: 'EN',
     snapLabel: 'التقاط',
     orthoLabel: 'تعامد 90°',
@@ -616,9 +652,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     widthStandard: 'وسط',
     widthBold: 'عريض',
     autoScaleDetected: (ratioLabel) => `مقياس مكتشف ${ratioLabel}`,
+    cadScaleDetected: (label) => `أوتوكاد ${label}`,
     applyAutoScaleBtn: 'اعتماد',
     pdfRatioPlaceholder: 'مقياس 1:N',
     appliedRatioNotice: (ratioLabel) => `تم اعتماد مقياس الرسم ${ratioLabel}`,
+    cadScaleAppliedNotice: (label) => `تم تطبيق مقياس أوتوكاد 1:1 (${label})`,
     hoverTapToMeasure: 'انقر لقياس الخط',
     hoverTapToSetScale: 'انقر لاعتماده كسكال',
     inlineScaleApply: 'تثبيت',
@@ -640,6 +678,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     hintMobilePan: 'اسحب للتحريك · انقر على خط للتعديل',
     hintMobileCrosshair: 'حرّك للتصويب · اضغط + للتثبيت',
     hintMobileScale: 'اسحب النقطتين ثم أدخل الطول',
+    pagesNavigatorTitle: 'الطوابق والصفحات',
+    jumpToPagePlaceholder: 'رقم الصفحة',
+    goToPage: 'انتقال',
+    searchFloorsPlaceholder: 'ابحث في الطوابق أو العناوين...',
+    pageOutlineLabel: 'فهرس المخطط',
+    minimapLabel: 'خريطة المخطط المصغرة',
+    zoomPresetsTitle: 'مستويات التكبير',
     colorNames: {
       '#00E5FF': 'سماوي',
       '#34D399': 'أخضر زمردي',

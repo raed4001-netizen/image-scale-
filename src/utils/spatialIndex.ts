@@ -1,0 +1,287 @@
+import { NormalizedPoint, PdfVectorSegment } from '../types/scalemeter';
+
+export interface SpatialIndexConfig {
+  gridSize?: number;
+}
+
+/**
+ * Uniform 2D Spatial Hash Grid over normalized page space [0, 1] x [0, 1].
+ * Enables O(1) magnetic snap & hover segment queries even on dense CAD drawings
+ * with 20,000+ vector segments and 10,000+ intersections.
+ */
+export class SpatialGridIndex {
+  readonly gridSize: number;
+  readonly segments: PdfVectorSegment[];
+  readonly intersections: NormalizedPoint[];
+
+  private readonly segmentCells: Map<number, number[]>;
+  private readonly intersectionCells: Map<number, number[]>;
+
+  constructor(
+    segments: PdfVectorSegment[],
+    intersections: NormalizedPoint[],
+    config: SpatialIndexConfig = {}
+  ) {
+    this.gridSize = Math.max(8, Math.min(128, config.gridSize ?? 64));
+    this.segments = segments;
+    this.intersections = intersections;
+    this.segmentCells = new Map();
+    this.intersectionCells = new Map();
+
+    this.buildSegmentGrid();
+    this.buildIntersectionGrid();
+  }
+
+  private clampCell(v: number): number {
+    if (!Number.isFinite(v)) return 0;
+    return Math.max(0, Math.min(this.gridSize - 1, Math.floor(v * this.gridSize)));
+  }
+
+  private cellKey(cx: number, cy: number): number {
+    return cy * this.gridSize + cx;
+  }
+
+  private buildSegmentGrid(): void {
+    const gs = this.gridSize;
+    for (let i = 0; i < this.segments.length; i++) {
+      const seg = this.segments[i];
+      const minX = this.clampCell(Math.min(seg.p1.x, seg.p2.x));
+      const maxX = this.clampCell(Math.max(seg.p1.x, seg.p2.x));
+      const minY = this.clampCell(Math.min(seg.p1.y, seg.p2.y));
+      const maxY = this.clampCell(Math.max(seg.p1.y, seg.p2.y));
+
+      // Walk cells touched by the segment's AABB, or step along long diagonal lines
+      // so huge diagonal lines don't pollute unrelated interior cells.
+      const spanCells = (maxX - minX + 1) * (maxY - minY + 1);
+      if (spanCells <= 16) {
+        for (let cy = minY; cy <= maxY; cy++) {
+          for (let cx = minX; cx <= maxX; cx++) {
+            const k = cy * gs + cx;
+            const bucket = this.segmentCells.get(k);
+            if (bucket) bucket.push(i);
+            else this.segmentCells.set(k, [i]);
+          }
+        }
+      } else {
+        // Supercover-like dense stepping along segment for long lines
+        const steps = Math.max(
+          2,
+          Math.ceil(Math.hypot((seg.p2.x - seg.p1.x) * gs, (seg.p2.y - seg.p1.y) * gs) * 2)
+        );
+        let lastKey = -1;
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const x = seg.p1.x + (seg.p2.x - seg.p1.x) * t;
+          const y = seg.p1.y + (seg.p2.y - seg.p1.y) * t;
+          const cx = this.clampCell(x);
+          const cy = this.clampCell(y);
+          const k = cy * gs + cx;
+          if (k !== lastKey) {
+            const bucket = this.segmentCells.get(k);
+            if (!bucket) {
+              this.segmentCells.set(k, [i]);
+            } else if (bucket[bucket.length - 1] !== i) {
+              bucket.push(i);
+            }
+            lastKey = k;
+          }
+        }
+      }
+    }
+  }
+
+  private buildIntersectionGrid(): void {
+    for (let i = 0; i < this.intersections.length; i++) {
+      const pt = this.intersections[i];
+      const cx = this.clampCell(pt.x);
+      const cy = this.clampCell(pt.y);
+      const k = this.cellKey(cx, cy);
+      const bucket = this.intersectionCells.get(k);
+      if (bucket) bucket.push(i);
+      else this.intersectionCells.set(k, [i]);
+    }
+  }
+
+  querySegmentsNear(
+    pt: NormalizedPoint,
+    radiusNormX: number,
+    radiusNormY: number
+  ): PdfVectorSegment[] {
+    if (this.segments.length === 0) return [];
+    const minX = this.clampCell(pt.x - radiusNormX);
+    const maxX = this.clampCell(pt.x + radiusNormX);
+    const minY = this.clampCell(pt.y - radiusNormY);
+    const maxY = this.clampCell(pt.y + radiusNormY);
+
+    const seen = new Set<number>();
+    const out: PdfVectorSegment[] = [];
+
+    for (let cy = minY; cy <= maxY; cy++) {
+      for (let cx = minX; cx <= maxX; cx++) {
+        const bucket = this.segmentCells.get(this.cellKey(cx, cy));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b++) {
+          const idx = bucket[b];
+          if (!seen.has(idx)) {
+            seen.add(idx);
+            out.push(this.segments[idx]);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  querySegmentsInSegmentAnchorNeighborhood(
+    pt: NormalizedPoint,
+    anchor: NormalizedPoint | null,
+    radiusNormX: number,
+    radiusNormY: number
+  ): PdfVectorSegment[] {
+    // Same localized query around cursor; perpendicular snap tests segments touching the cursor tolerance box.
+    void anchor;
+    return this.querySegmentsNear(pt, radiusNormX, radiusNormY);
+  }
+
+  queryIntersectionsNear(
+    pt: NormalizedPoint,
+    radiusNormX: number,
+    radiusNormY: number
+  ): NormalizedPoint[] {
+    if (this.intersections.length === 0) return [];
+    const minX = this.clampCell(pt.x - radiusNormX);
+    const maxX = this.clampCell(pt.x + radiusNormX);
+    const minY = this.clampCell(pt.y - radiusNormY);
+    const maxY = this.clampCell(pt.y + radiusNormY);
+
+    const out: NormalizedPoint[] = [];
+    for (let cy = minY; cy <= maxY; cy++) {
+      for (let cx = minX; cx <= maxX; cx++) {
+        const bucket = this.intersectionCells.get(this.cellKey(cx, cy));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b++) {
+          out.push(this.intersections[bucket[b]]);
+        }
+      }
+    }
+    return out;
+  }
+}
+
+export interface ViewportRoiPlan {
+  /** Base-page pixel coordinates [0..baseWidth, 0..baseHeight] */
+  baseX: number;
+  baseY: number;
+  baseW: number;
+  baseH: number;
+  /** Normalized coordinates [0..1] */
+  normX: number;
+  normY: number;
+  normW: number;
+  normH: number;
+  /** Target PDF point scale for crisp rendering */
+  targetPdfScale: number;
+  /** Target backing canvas pixel dimensions */
+  canvasWidth: number;
+  canvasHeight: number;
+}
+
+/**
+ * Computes an optimal clipped Region-Of-Interest (ROI) tile plan for crisp Hi-DPI
+ * PDF vector rendering at deep zoom levels without exceeding browser canvas memory limits.
+ */
+export function computeViewportRoiPlan(params: {
+  viewportWidth: number;
+  viewportHeight: number;
+  panX: number;
+  panY: number;
+  zoom: number;
+  dpr: number;
+  baseWidth: number;
+  baseHeight: number;
+  basePdfScale: number;
+  maxCanvasDim?: number;
+  marginRatio?: number;
+  minZoomTrigger?: number;
+}): ViewportRoiPlan | null {
+  const {
+    viewportWidth,
+    viewportHeight,
+    panX,
+    panY,
+    zoom,
+    dpr,
+    baseWidth,
+    baseHeight,
+    basePdfScale,
+    maxCanvasDim = 2200,
+    marginRatio = 0.32,
+    minZoomTrigger = 1.12,
+  } = params;
+
+  if (
+    viewportWidth <= 0 ||
+    viewportHeight <= 0 ||
+    baseWidth <= 0 ||
+    baseHeight <= 0 ||
+    zoom <= 0 ||
+    basePdfScale <= 0
+  ) {
+    return null;
+  }
+
+  const effectivePixelRatio = zoom * Math.max(1, Math.min(2, dpr));
+  if (effectivePixelRatio <= minZoomTrigger) {
+    return null;
+  }
+
+  // Visible region in base-page pixel coordinates
+  const visLeft = Math.max(0, -panX / zoom);
+  const visTop = Math.max(0, -panY / zoom);
+  const visRight = Math.min(baseWidth, (viewportWidth - panX) / zoom);
+  const visBottom = Math.min(baseHeight, (viewportHeight - panY) / zoom);
+
+  const visW = visRight - visLeft;
+  const visH = visBottom - visTop;
+  if (visW < 4 || visH < 4) return null;
+
+  const padX = visW * marginRatio;
+  const padY = visH * marginRatio;
+
+  const baseX = Math.max(0, Math.floor(visLeft - padX));
+  const baseY = Math.max(0, Math.floor(visTop - padY));
+  const baseRight = Math.min(baseWidth, Math.ceil(visRight + padX));
+  const baseBottom = Math.min(baseHeight, Math.ceil(visBottom + padY));
+
+  const baseW = Math.max(1, baseRight - baseX);
+  const baseH = Math.max(1, baseBottom - baseY);
+
+  // Clamp backing canvas size so we never blow up memory on huge screens or extreme zoom
+  const maxSafeMultiplier = Math.min(
+    effectivePixelRatio,
+    maxCanvasDim / baseW,
+    maxCanvasDim / baseH
+  );
+
+  if (maxSafeMultiplier <= 1.08) {
+    return null;
+  }
+
+  const canvasWidth = Math.max(1, Math.round(baseW * maxSafeMultiplier));
+  const canvasHeight = Math.max(1, Math.round(baseH * maxSafeMultiplier));
+  const targetPdfScale = basePdfScale * (canvasWidth / baseW);
+
+  return {
+    baseX,
+    baseY,
+    baseW,
+    baseH,
+    normX: baseX / baseWidth,
+    normY: baseY / baseHeight,
+    normW: baseW / baseWidth,
+    normH: baseH / baseHeight,
+    targetPdfScale,
+    canvasWidth,
+    canvasHeight,
+  };
+}

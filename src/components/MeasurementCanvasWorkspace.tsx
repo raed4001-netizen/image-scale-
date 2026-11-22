@@ -12,6 +12,7 @@ import {
   Globe,
   Hand,
   HelpCircle,
+  Layers,
   Link2,
   Magnet,
   Maximize2,
@@ -37,6 +38,7 @@ import {
   AiDetectedDimension,
   AiSuggestedScale,
   AppLanguage,
+  HdViewportTile,
   MeasurementItem,
   MeasurementUnit,
   NormalizedPoint,
@@ -68,10 +70,14 @@ import {
 import {
   createCalibrationFromPdfRatio,
   extractLocalPdfDimensionMatches,
+  extractPageCadIntelligence,
   LoadedDocument,
   loadDocumentFromBlob,
-  renderDocumentPage,
+  renderDocumentPageFast,
+  renderPdfRegionRoi,
 } from '../utils/pdfEngine';
+import { LruPageCache } from '../utils/pdfCache';
+import { computeViewportRoiPlan } from '../utils/spatialIndex';
 import { getProjectData, getProjectFileBlob, saveWorkspaceState } from '../utils/storage';
 import { buildExportFile, ExportOptions, triggerBlobDownload } from '../utils/exportEngine';
 import { CalibrationModal } from './CalibrationModal';
@@ -80,6 +86,9 @@ import { MagnifierLoupe } from './MagnifierLoupe';
 import { QuickScaleBar } from './QuickScaleBar';
 import { QuantitiesDrawer } from './QuantitiesDrawer';
 import { AiScanPanel } from './AiScanPanel';
+import { PageNavigatorModal } from './PageNavigatorModal';
+import { BlueprintMinimap } from './BlueprintMinimap';
+import { DynamicScaleBar } from './DynamicScaleBar';
 
 interface MeasurementCanvasWorkspaceProps {
   project: Project;
@@ -169,8 +178,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [renderedPage, setRenderedPage] = useState<RenderedPage | null>(null);
+  const [hdTile, setHdTile] = useState<HdViewportTile | null>(null);
+  const [pageTitles, setPageTitles] = useState<Record<number, string>>({});
+  const [isPageNavOpen, setIsPageNavOpen] = useState(false);
+  const [isZoomPresetsOpen, setIsZoomPresetsOpen] = useState(false);
   const [isLoadingDoc, setIsLoadingDoc] = useState(true);
   const [docError, setDocError] = useState<string | null>(null);
+
+  const pageCacheRef = useRef<LruPageCache<RenderedPage>>(
+    new LruPageCache<RenderedPage>(8, (_idx, evicted) => {
+      evicted.canvas.width = 0;
+      evicted.canvas.height = 0;
+    })
+  );
+  const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hdCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Measurements & Calibrations + Undo/Redo
   const [calibrations, setCalibrations] = useState<Record<number, PageCalibration | undefined>>({});
@@ -232,10 +254,53 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
   // Viewport Transform (pan & zoom)
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const stageTransformRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 1000, height: 680 });
   const [zoom, setZoom] = useState(1);
   const [fitScale, setFitScale] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const liveTransformRef = useRef({ zoom: 1, panX: 0, panY: 0 });
+  const rafTransformRef = useRef<number | null>(null);
+  const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [isGesturingFast, setIsGesturingFast] = useState(false);
+
+  const commitViewportTransform = useCallback(
+    (nextZoom: number, nextPanX: number, nextPanY: number, rafCoalesce = true) => {
+      liveTransformRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
+      if (stageTransformRef.current) {
+        stageTransformRef.current.style.transform = `translate3d(${nextPanX}px, ${nextPanY}px, 0) scale(${nextZoom})`;
+      }
+      if (!rafCoalesce) {
+        if (rafTransformRef.current !== null) {
+          cancelAnimationFrame(rafTransformRef.current);
+          rafTransformRef.current = null;
+        }
+        setZoom(nextZoom);
+        setPan({ x: nextPanX, y: nextPanY });
+        return;
+      }
+      if (rafTransformRef.current === null) {
+        rafTransformRef.current = requestAnimationFrame(() => {
+          rafTransformRef.current = null;
+          const cur = liveTransformRef.current;
+          setZoom(cur.zoom);
+          setPan({ x: cur.panX, y: cur.panY });
+        });
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (rafTransformRef.current !== null) {
+        cancelAnimationFrame(rafTransformRef.current);
+      }
+      if (wheelIdleTimerRef.current !== null) {
+        clearTimeout(wheelIdleTimerRef.current);
+      }
+    };
+  }, []);
 
   // Pointer tracking refs
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -308,36 +373,217 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     return () => {
       cancelled = true;
+      pageCacheRef.current.clear();
       if (loadedDoc) loadedDoc.cleanup();
     };
   }, [project.id, project.sourceType]);
 
-  // Render active page
+  // Two-phase progressive page rendering + LRU page cache + background next-page prefetch
   useEffect(() => {
     if (!doc) return;
-    let cancelled = false;
-    renderDocumentPage(doc, currentPageIndex, 2.2)
-      .then((page) => {
-        if (!cancelled) {
-          setRenderedPage(page);
-          setDraftPoints([]);
-          setSelectedId(null);
-          setIsScaleSelected(false);
-          setContextMenu(null);
-          setPendingQuickScale(null);
-          setAiAnalysis(null);
-          setAiError(null);
+    const abortCtrl = new AbortController();
+    const { signal } = abortCtrl;
+    let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetSelectionForPage = () => {
+      setDraftPoints([]);
+      setSelectedId(null);
+      setIsScaleSelected(false);
+      setContextMenu(null);
+      setPendingQuickScale(null);
+      setAiAnalysis(null);
+      setAiError(null);
+      setHdTile(null);
+    };
+
+    const scheduleNextPagePrefetch = () => {
+      if (doc.sourceType !== 'PDF' || doc.pageCount <= 1) return;
+      const nextIdx = currentPageIndex + 1;
+      if (nextIdx >= doc.pageCount || pageCacheRef.current.has(nextIdx)) return;
+      prefetchTimer = setTimeout(() => {
+        if (signal.aborted || pageCacheRef.current.has(nextIdx)) return;
+        renderDocumentPageFast(doc, nextIdx, {
+          targetScale: 1.65,
+          maxDim: 1850,
+          signal,
+        })
+          .then((prefetched) => {
+            if (!signal.aborted && !pageCacheRef.current.has(nextIdx)) {
+              pageCacheRef.current.set(nextIdx, prefetched);
+            }
+          })
+          .catch(() => {});
+      }, 420);
+    };
+
+    const run = async () => {
+      const cached = pageCacheRef.current.get(currentPageIndex);
+      if (cached) {
+        setRenderedPage(cached);
+        resetSelectionForPage();
+        if (!cached.cadReady && doc.sourceType === 'PDF') {
+          const intel = await extractPageCadIntelligence(doc, cached, signal);
+          if (signal.aborted) return;
+          const updated: RenderedPage = { ...cached, ...intel };
+          pageCacheRef.current.set(currentPageIndex, updated);
+          setRenderedPage((curr) =>
+            curr && curr.pageIndex === currentPageIndex ? { ...curr, ...intel } : curr
+          );
+          if (intel.pageTitle) {
+            setPageTitles((prev) => ({ ...prev, [currentPageIndex]: intel.pageTitle! }));
+          }
         }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          setDocError(err instanceof Error ? err.message : 'Page render failed');
-        }
+        scheduleNextPagePrefetch();
+        return;
+      }
+
+      const fastPage = await renderDocumentPageFast(doc, currentPageIndex, {
+        targetScale: 1.65,
+        maxDim: 1850,
+        signal,
       });
+      if (signal.aborted) return;
+
+      pageCacheRef.current.set(currentPageIndex, fastPage);
+      setRenderedPage(fastPage);
+      resetSelectionForPage();
+
+      if (doc.sourceType === 'PDF') {
+        const intel = await extractPageCadIntelligence(doc, fastPage, signal);
+        if (signal.aborted) return;
+        const enriched: RenderedPage = { ...fastPage, ...intel };
+        pageCacheRef.current.set(currentPageIndex, enriched);
+        setRenderedPage((curr) =>
+          curr && curr.pageIndex === currentPageIndex ? { ...curr, ...intel } : curr
+        );
+        if (intel.pageTitle) {
+          setPageTitles((prev) => ({ ...prev, [currentPageIndex]: intel.pageTitle! }));
+        }
+      }
+
+      scheduleNextPagePrefetch();
+    };
+
+    run().catch((err) => {
+      if (signal.aborted) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      const msg = err instanceof Error ? err.message : 'Page render failed';
+      if (msg.toLowerCase().includes('cancel')) return;
+      setDocError(msg);
+    });
+
     return () => {
-      cancelled = true;
+      abortCtrl.abort();
+      if (prefetchTimer) clearTimeout(prefetchTimer);
     };
   }, [doc, currentPageIndex]);
+
+  // Blit base renderedPage canvas onto display <canvas> directly (zero base64 PNG overhead)
+  useEffect(() => {
+    const target = baseCanvasRef.current;
+    if (!target || !renderedPage) return;
+    if (target.width !== renderedPage.width || target.height !== renderedPage.height) {
+      target.width = renderedPage.width;
+      target.height = renderedPage.height;
+    }
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, target.width, target.height);
+    ctx.drawImage(renderedPage.canvas, 0, 0);
+  }, [renderedPage?.pageIndex, renderedPage?.width, renderedPage?.height, renderedPage?.canvas]);
+
+  // Debounced Hi-DPI Clipped ROI Vector PDF / CAD DWG Renderer for razor-sharp deep zooming
+  useEffect(() => {
+    if (
+      !doc ||
+      (doc.sourceType !== 'PDF' && doc.sourceType !== 'DWG') ||
+      !renderedPage ||
+      renderedPage.pageIndex !== currentPageIndex
+    ) {
+      setHdTile(null);
+      return;
+    }
+
+    // Pause ROI re-tiling mid-gesture for silky 60fps+ pan & wheel zoom; settle renders cleanly once idle
+    if (isGesturingFast || isPanningGesture) {
+      return;
+    }
+
+    const plan = computeViewportRoiPlan({
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      panX: pan.x,
+      panY: pan.y,
+      zoom,
+      dpr: window.devicePixelRatio || 1,
+      baseWidth: renderedPage.width,
+      baseHeight: renderedPage.height,
+      basePdfScale: renderedPage.baseScale ?? 1.5,
+    });
+
+    if (!plan) {
+      setHdTile(null);
+      return;
+    }
+
+    // Reuse existing HD tile if it still covers the visible viewport at similar scale
+    const visLeft = Math.max(0, -pan.x / zoom);
+    const visTop = Math.max(0, -pan.y / zoom);
+    const visRight = Math.min(renderedPage.width, (viewportSize.width - pan.x) / zoom);
+    const visBottom = Math.min(renderedPage.height, (viewportSize.height - pan.y) / zoom);
+    if (
+      hdTile &&
+      hdTile.pageIndex === currentPageIndex &&
+      visLeft >= hdTile.baseX - 1 &&
+      visTop >= hdTile.baseY - 1 &&
+      visRight <= hdTile.baseX + hdTile.baseW + 1 &&
+      visBottom <= hdTile.baseY + hdTile.baseH + 1 &&
+      Math.abs(hdTile.pdfScale - plan.targetPdfScale) / plan.targetPdfScale < 0.25
+    ) {
+      return;
+    }
+
+    const abortCtrl = new AbortController();
+    const timer = setTimeout(() => {
+      renderPdfRegionRoi(doc, currentPageIndex, plan, abortCtrl.signal)
+        .then((tile) => {
+          if (!abortCtrl.signal.aborted && tile) {
+            setHdTile(tile);
+          }
+        })
+        .catch(() => {});
+    }, 95);
+
+    return () => {
+      clearTimeout(timer);
+      abortCtrl.abort();
+    };
+  }, [
+    doc,
+    renderedPage,
+    currentPageIndex,
+    viewportSize.width,
+    viewportSize.height,
+    pan.x,
+    pan.y,
+    zoom,
+    isGesturingFast,
+    isPanningGesture,
+  ]);
+
+  // Blit HD ROI canvas into display overlay canvas
+  useEffect(() => {
+    const target = hdCanvasRef.current;
+    if (!target || !hdTile) return;
+    if (target.width !== hdTile.canvas.width || target.height !== hdTile.canvas.height) {
+      target.width = hdTile.canvas.width;
+      target.height = hdTile.canvas.height;
+    }
+    const ctx = target.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, target.width, target.height);
+    ctx.drawImage(hdTile.canvas, 0, 0);
+  }, [hdTile]);
 
   // Persist workspace changes to IndexedDB
   const isFirstLoadRef = useRef(true);
@@ -378,13 +624,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const scaleX = Math.max(40, vw - padX) / renderedPage.width;
     const scaleY = Math.max(40, vh - padY) / renderedPage.height;
     const nextFit = Math.max(0.08, Math.min(scaleX, scaleY));
+    const nextPanX = (vw - renderedPage.width * nextFit) / 2;
+    const nextPanY = (vh - renderedPage.height * nextFit) / 2 - (vw < 640 ? 6 : 12);
     setFitScale(nextFit);
-    setZoom(nextFit);
-    setPan({
-      x: (vw - renderedPage.width * nextFit) / 2,
-      y: (vh - renderedPage.height * nextFit) / 2 - (vw < 640 ? 6 : 12),
-    });
-  }, [renderedPage]);
+    commitViewportTransform(nextFit, nextPanX, nextPanY, false);
+  }, [renderedPage, commitViewportTransform]);
 
   useEffect(() => {
     fitView();
@@ -448,14 +692,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const rect = viewportRef.current.getBoundingClientRect();
       const vx = clientX - rect.left;
       const vy = clientY - rect.top;
-      const px = (vx - pan.x) / zoom;
-      const py = (vy - pan.y) / zoom;
+      const cur = liveTransformRef.current;
+      const px = (vx - cur.panX) / cur.zoom;
+      const py = (vy - cur.panY) / cur.zoom;
       return {
         x: Math.max(0, Math.min(1, px / renderedPage.width)),
         y: Math.max(0, Math.min(1, py / renderedPage.height)),
       };
     },
-    [pan, zoom, renderedPage]
+    [renderedPage]
   );
 
   const resolveSmartPoint = useCallback(
@@ -482,7 +727,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           anchor,
           renderedPage.width * zoom,
           renderedPage.height * zoom,
-          15
+          15,
+          renderedPage.spatialIndex
         );
         if (snap) {
           working = snap.point;
@@ -706,7 +952,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             renderedPage.vectorSegments,
             renderedPage.width * zoom,
             renderedPage.height * zoom,
-            14
+            14,
+            renderedPage.spatialIndex
           )
         : null;
     return { point, snap, segmentHit };
@@ -879,6 +1126,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setIsStyleMenuOpen(false);
         setIsQuantitiesOpen(false);
         setIsAiPanelOpen(false);
+        setIsPageNavOpen(false);
+        setIsZoomPresetsOpen(false);
+      } else if (e.key === 'PageDown' && project.pageCount > 1) {
+        e.preventDefault();
+        setCurrentPageIndex((p) => Math.min(project.pageCount - 1, p + 1));
+      } else if (e.key === 'PageUp' && project.pageCount > 1) {
+        e.preventDefault();
+        setCurrentPageIndex((p) => Math.max(0, p - 1));
       } else if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
         if (isCrosshairActive) {
           e.preventDefault();
@@ -959,46 +1214,106 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     handleDeleteById,
     handleClearCalibration,
     onUpdatePreferences,
+    project.pageCount,
   ]);
 
-  // Wheel Zoom & Accessible Button Zoom
+  // Wheel Zoom, Presets & Accessible Button Zoom (up to 48x sharp PDF/DWG ROI)
   const zoomBy = useCallback(
     (factor: number) => {
       if (!viewportRef.current) return;
       const cx = viewportRef.current.clientWidth / 2;
       const cy = viewportRef.current.clientHeight / 2;
+      const cur = liveTransformRef.current;
       const minZoom = fitScale * 0.4;
-      const maxZoom = fitScale * 8.0;
-      const nextZoom = Math.max(minZoom, Math.min(maxZoom, zoom * factor));
-      const ratio = nextZoom / zoom;
-      setPan((prev) => ({
-        x: cx - (cx - prev.x) * ratio,
-        y: cy - (cy - prev.y) * ratio,
-      }));
-      setZoom(nextZoom);
+      const maxZoom = fitScale * 48.0;
+      const nextZoom = Math.max(minZoom, Math.min(maxZoom, cur.zoom * factor));
+      const ratio = nextZoom / cur.zoom;
+      commitViewportTransform(
+        nextZoom,
+        cx - (cx - cur.panX) * ratio,
+        cy - (cy - cur.panY) * ratio,
+        false
+      );
     },
-    [fitScale, zoom]
+    [fitScale, commitViewportTransform]
   );
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!viewportRef.current) return;
-    e.preventDefault();
-    const rect = viewportRef.current.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
-    const cy = e.clientY - rect.top;
+  const setZoomPreset = useCallback(
+    (fitMultiplier: number) => {
+      if (!viewportRef.current) return;
+      const cx = viewportRef.current.clientWidth / 2;
+      const cy = viewportRef.current.clientHeight / 2;
+      const cur = liveTransformRef.current;
+      const minZoom = fitScale * 0.4;
+      const maxZoom = fitScale * 48.0;
+      const nextZoom = Math.max(minZoom, Math.min(maxZoom, fitScale * fitMultiplier));
+      const ratio = nextZoom / cur.zoom;
+      commitViewportTransform(
+        nextZoom,
+        cx - (cx - cur.panX) * ratio,
+        cy - (cy - cur.panY) * ratio,
+        false
+      );
+      setIsZoomPresetsOpen(false);
+    },
+    [fitScale, commitViewportTransform]
+  );
 
-    const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const minZoom = fitScale * 0.4;
-    const maxZoom = fitScale * 8.0;
-    const nextZoom = Math.max(minZoom, Math.min(maxZoom, zoom * factor));
-    const scaleRatio = nextZoom / zoom;
+  const handlePanToNormalized = useCallback(
+    (nx: number, ny: number) => {
+      if (!renderedPage || !viewportRef.current) return;
+      const vw = viewportRef.current.clientWidth;
+      const vh = viewportRef.current.clientHeight;
+      const curZoom = liveTransformRef.current.zoom;
+      commitViewportTransform(
+        curZoom,
+        vw / 2 - nx * renderedPage.width * curZoom,
+        vh / 2 - ny * renderedPage.height * curZoom,
+        false
+      );
+    },
+    [renderedPage, commitViewportTransform]
+  );
 
-    setPan({
-      x: cx - (cx - pan.x) * scaleRatio,
-      y: cy - (cy - pan.y) * scaleRatio,
-    });
-    setZoom(nextZoom);
-  };
+  const fitScaleRef = useRef(fitScale);
+  fitScaleRef.current = fitScale;
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
+
+      const cur = liveTransformRef.current;
+      const factor = Math.max(0.75, Math.min(1.35, Math.exp(-e.deltaY * 0.0018)));
+      const fs = fitScaleRef.current;
+      const minZoom = fs * 0.4;
+      const maxZoom = fs * 48.0;
+      const nextZoom = Math.max(minZoom, Math.min(maxZoom, cur.zoom * factor));
+      const scaleRatio = nextZoom / cur.zoom;
+
+      setIsGesturingFast(true);
+      if (wheelIdleTimerRef.current !== null) {
+        clearTimeout(wheelIdleTimerRef.current);
+      }
+      wheelIdleTimerRef.current = setTimeout(() => {
+        wheelIdleTimerRef.current = null;
+        setIsGesturingFast(false);
+      }, 140);
+
+      commitViewportTransform(
+        nextZoom,
+        cx - (cx - cur.panX) * scaleRatio,
+        cy - (cy - cur.panY) * scaleRatio,
+        true
+      );
+    };
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, [commitViewportTransform]);
 
   // Touch-safe Pointer interactions: dragging >7px pans in ANY tool mode; clean taps select points; touch gets expanded grab radius
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1007,6 +1322,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setIsStyleMenuOpen(false);
     setIsMobileMoreOpen(false);
     setIsMobileAssistsOpen(false);
+    setIsZoomPresetsOpen(false);
     if (e.button === 2) return;
     if (!renderedPage || pendingCalModal || isExportOpen) return;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -1024,19 +1340,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const rect = viewportRef.current?.getBoundingClientRect();
       const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
       const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
-      pinchStartRef.current = { dist, zoom, pan: { ...pan }, midX, midY };
+      const cur = liveTransformRef.current;
+      pinchStartRef.current = {
+        dist,
+        zoom: cur.zoom,
+        pan: { x: cur.panX, y: cur.panY },
+        midX,
+        midY,
+      };
       wasPinchingRef.current = true;
       pendingGestureRef.current = null;
       dragHandleRef.current = null;
       dragPendingScaleRef.current = null;
       setIsDraggingAnyHandle(false);
       setIsPanningGesture(false);
+      setIsGesturingFast(true);
       return;
     }
 
     const rawNorm = clientToNorm(e.clientX, e.clientY);
-    const pageScreenW = renderedPage.width * zoom;
-    const pageScreenH = renderedPage.height * zoom;
+    const pageScreenW = renderedPage.width * liveTransformRef.current.zoom;
+    const pageScreenH = renderedPage.height * liveTransformRef.current.zoom;
 
     if (rawNorm) {
       setHoverScreen({ x: e.clientX, y: e.clientY });
@@ -1044,11 +1368,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setIsPointerDownOnCanvas(true);
 
     if (e.button === 1 || spacePressedRef.current) {
+      const cur = liveTransformRef.current;
       pendingGestureRef.current = {
         startClientX: e.clientX,
         startClientY: e.clientY,
-        startPanX: pan.x,
-        startPanY: pan.y,
+        startPanX: cur.panX,
+        startPanY: cur.panY,
         moved: false,
       };
       return;
@@ -1131,11 +1456,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
 
     // Defer tap vs pan until pointerup (>7px drag pans safely in ALL tools without placing accidental points)
+    const cur = liveTransformRef.current;
     pendingGestureRef.current = {
       startClientX: e.clientX,
       startClientY: e.clientY,
-      startPanX: pan.x,
-      startPanY: pan.y,
+      startPanX: cur.panX,
+      startPanY: cur.panY,
       moved: false,
     };
   };
@@ -1155,26 +1481,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
       const start = pinchStartRef.current;
       const minZoom = fitScale * 0.4;
-      const maxZoom = fitScale * 8.0;
+      const maxZoom = fitScale * 48.0;
       const nextZoom = Math.max(
         minZoom,
         Math.min(maxZoom, start.zoom * (dist / Math.max(10, start.dist)))
       );
       const ratio = nextZoom / start.zoom;
-      setZoom(nextZoom);
-      setPan({
-        x: midX - (start.midX - start.pan.x) * ratio,
-        y: midY - (start.midY - start.pan.y) * ratio,
-      });
+      commitViewportTransform(
+        nextZoom,
+        midX - (start.midX - start.pan.x) * ratio,
+        midY - (start.midY - start.pan.y) * ratio,
+        true
+      );
       return;
     }
 
-    const rawNorm = clientToNorm(e.clientX, e.clientY);
-    if (rawNorm) {
-      setHoverScreen({ x: e.clientX, y: e.clientY });
-    }
-
-    // Unified Pan Gesture: dragging > 7px anywhere smoothly pans canvas without creating points
+    // Fast path for unified panning gesture: mutate GPU transform immediately via RAF without waiting for snap/hover math
     if (pendingGestureRef.current) {
       const dx = e.clientX - pendingGestureRef.current.startClientX;
       const dy = e.clientY - pendingGestureRef.current.startClientY;
@@ -1184,12 +1506,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setHoveredSegment(null);
       }
       if (pendingGestureRef.current.moved) {
-        setPan({
-          x: pendingGestureRef.current.startPanX + dx,
-          y: pendingGestureRef.current.startPanY + dy,
-        });
+        commitViewportTransform(
+          liveTransformRef.current.zoom,
+          pendingGestureRef.current.startPanX + dx,
+          pendingGestureRef.current.startPanY + dy,
+          true
+        );
       }
       return;
+    }
+
+    const rawNorm = clientToNorm(e.clientX, e.clientY);
+    if (rawNorm) {
+      setHoverScreen({ x: e.clientX, y: e.clientY });
     }
 
     const useOrtho = orthoEnabled || shiftHeld || e.shiftKey;
@@ -1292,7 +1621,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           renderedPage.vectorSegments,
           renderedPage.width * zoom,
           renderedPage.height * zoom,
-          12
+          12,
+          renderedPage.spatialIndex
         );
         setHoveredSegment(segHit);
       } else {
@@ -1314,11 +1644,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setIsPointerDownOnCanvas(false);
       setIsDraggingAnyHandle(false);
       setIsPanningGesture(false);
+      setIsGesturingFast(false);
       return;
     }
     setIsPointerDownOnCanvas(false);
     setIsDraggingAnyHandle(false);
     setIsPanningGesture(false);
+    setIsGesturingFast(false);
 
     if (dragPendingScaleRef.current) {
       dragPendingScaleRef.current = null;
@@ -1494,6 +1826,47 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       t,
     ]
   );
+
+  const handleApplyCadAutoScale = useCallback(() => {
+    const cad = renderedPage?.cadAutoScale;
+    if (!renderedPage || !cad) return;
+    pushUndoSnapshot();
+    const p1: NormalizedPoint = { x: 0.1, y: 0.9 };
+    const p2: NormalizedPoint = { x: 0.9, y: 0.9 };
+    const spanReal = Number((cad.realLength * 0.8).toFixed(4));
+    setCalibrations((prev) => ({
+      ...prev,
+      [currentPageIndex]: {
+        id: `${project.id}:${currentPageIndex}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        p1,
+        p2,
+        realLength: spanReal,
+        unit: cad.unit,
+        pageWidthPx: renderedPage.width,
+        pageHeightPx: renderedPage.height,
+        updatedAt: Date.now(),
+      },
+    }));
+    onUpdatePreferences({
+      lastReferenceLength: spanReal,
+      lastReferenceUnit: cad.unit,
+    });
+    setPendingQuickScale(null);
+    setDraftPoints([]);
+    setIsScaleSelected(false);
+    setActiveTool('DISTANCE');
+    showToast(t.cadScaleAppliedNotice(cad.label));
+  }, [
+    renderedPage,
+    pushUndoSnapshot,
+    currentPageIndex,
+    project.id,
+    onUpdatePreferences,
+    showToast,
+    t,
+  ]);
 
   const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!renderedPage || !viewportRef.current) return;
@@ -1862,9 +2235,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   <ChevronLeft className="h-3.5 w-3.5" />
                 )}
               </button>
-              <span className="font-mono-tabular px-1.5 text-[11px] font-medium text-[#F1F5F9] whitespace-nowrap">
-                {t.pageCounter(currentPageIndex + 1, project.pageCount)}
-              </span>
+              <button
+                type="button"
+                onClick={() => setIsPageNavOpen(true)}
+                aria-label={t.pagesNavigatorTitle}
+                title={t.pagesNavigatorTitle}
+                className="font-mono-tabular flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] hover:text-[#00E5FF] whitespace-nowrap"
+              >
+                <Layers className="h-3 w-3 text-[#00E5FF]" aria-hidden="true" />
+                <span>{t.pageCounter(currentPageIndex + 1, project.pageCount)}</span>
+              </button>
               <button
                 type="button"
                 disabled={currentPageIndex >= project.pageCount - 1}
@@ -1902,6 +2282,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               <span className="font-mono-tabular truncate" dir="ltr">
                 1 {t.units[displayUnit].short} = {formatNumeric(pxPerDisplayUnit)}px
               </span>
+            </button>
+          ) : renderedPage?.cadAutoScale ? (
+            <button
+              type="button"
+              onClick={handleApplyCadAutoScale}
+              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2.5 text-[11px] font-semibold text-[#34D399]"
+            >
+              <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t.cadScaleDetected(renderedPage.cadAutoScale.label)}</span>
             </button>
           ) : renderedPage?.detectedPdfScale ? (
             <button
@@ -1972,6 +2361,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1.5">
+              {renderedPage?.cadAutoScale && (
+                <button
+                  type="button"
+                  data-testid="cad-autoscale-btn"
+                  onClick={handleApplyCadAutoScale}
+                  className="flex items-center gap-1.5 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2.5 py-1.5 text-xs font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.cadScaleDetected(renderedPage.cadAutoScale.label)}</span>
+                  <span className="rounded bg-[#34D399] px-1.5 py-0.5 text-[10px] font-bold text-[#0B0F14]">
+                    {t.applyAutoScaleBtn}
+                  </span>
+                </button>
+              )}
+
               {renderedPage?.detectedPdfScale && (
                 <button
                   type="button"
@@ -2178,9 +2582,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 >
                   {isRtl ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
                 </button>
-                <span className="font-mono-tabular text-xs font-medium text-[#F1F5F9]">
-                  {t.pageCounter(currentPageIndex + 1, project.pageCount)}
-                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsMobileMoreOpen(false);
+                    setIsPageNavOpen(true);
+                  }}
+                  aria-label={t.pagesNavigatorTitle}
+                  className="font-mono-tabular flex min-h-[38px] items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#F1F5F9] hover:bg-[#1B2430] hover:text-[#00E5FF]"
+                >
+                  <Layers className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
+                  <span>{t.pageCounter(currentPageIndex + 1, project.pageCount)}</span>
+                </button>
                 <button
                   type="button"
                   disabled={currentPageIndex >= project.pageCount - 1}
@@ -2331,7 +2744,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div
           ref={viewportRef}
-          onWheel={handleWheel}
+          data-testid="blueprint-viewport"
+          data-source-type={project.sourceType}
+          data-page-index={currentPageIndex}
+          data-zoom-percent={zoomPercent}
+          data-cad-ready={renderedPage?.cadReady ? 'true' : 'false'}
+          data-vector-count={renderedPage?.vectorSegments.length ?? 0}
+          data-hd-tile={hdTile && hdTile.pageIndex === currentPageIndex ? 'active' : 'idle'}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -2343,12 +2762,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             setHoveredSegment(null);
             setIsPointerDownOnCanvas(false);
             setIsPanningGesture(false);
+            setIsGesturingFast(false);
           }}
           className="cad-grid-bg no-select relative flex-1 touch-none overflow-hidden cursor-grab active:cursor-grabbing"
         >
           {isLoadingDoc ? (
             <div className="flex h-full items-center justify-center text-sm text-[#94A3B8]">
-              {t.loadingFile}
+              {project.sourceType === 'DWG' ? t.loadingCadFile : t.loadingFile}
             </div>
           ) : docError ? (
             <div className="flex h-full items-center justify-center p-6 text-center text-sm text-[#FB7185]">
@@ -2356,6 +2776,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           ) : renderedPage ? (
             <div
+              ref={stageTransformRef}
               className="absolute left-0 top-0 origin-top-left will-change-transform"
               style={{
                 width: renderedPage.width,
@@ -2363,13 +2784,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
               }}
             >
-              <img
-                src={renderedPage.dataUrl}
-                alt={project.title}
-                draggable={false}
-                referrerPolicy="no-referrer"
+              <canvas
+                ref={baseCanvasRef}
+                aria-label={project.title}
                 className="pointer-events-none block h-full w-full shadow-2xl"
               />
+
+              {hdTile && hdTile.pageIndex === currentPageIndex && (
+                <canvas
+                  ref={hdCanvasRef}
+                  className="pointer-events-none absolute"
+                  style={{
+                    left: hdTile.baseX,
+                    top: hdTile.baseY,
+                    width: hdTile.baseW,
+                    height: hdTile.baseH,
+                  }}
+                />
+              )}
 
               <svg
                 width={renderedPage.width}
@@ -3134,42 +3566,115 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           )}
 
-          {/* Top-End Accessible Zoom (- / % / + / Fit View) */}
+          {/* Top-End Accessible Zoom (- / % Presets / + / Fit View) */}
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute top-2.5 end-2.5 z-20 flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#131A22]/92 p-0.5 backdrop-blur-sm sm:top-3 sm:end-3 sm:gap-1 sm:p-1"
+            className="absolute top-2.5 end-2.5 z-20 flex flex-col items-end gap-1.5 sm:top-3 sm:end-3"
           >
-            <button
-              type="button"
-              onClick={() => zoomBy(0.82)}
-              aria-label={t.zoomOutLabel}
-              title={t.zoomOutLabel}
-              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
-            >
-              <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-            </button>
-            <span className="font-mono-tabular px-1.5 text-[11px] font-medium text-[#94A3B8] sm:px-2 sm:text-xs" dir="ltr">
-              {zoomPercent}%
-            </span>
-            <button
-              type="button"
-              onClick={() => zoomBy(1.22)}
-              aria-label={t.zoomInLabel}
-              title={t.zoomInLabel}
-              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
-            >
-              <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-            </button>
-            <button
-              type="button"
-              onClick={fitView}
-              aria-label={t.fitView}
-              className="flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] whitespace-nowrap sm:min-h-0"
-            >
-              <Maximize2 className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
-              <span className="hidden sm:inline">{t.fitView}</span>
-            </button>
+            <div className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#131A22]/92 p-0.5 backdrop-blur-sm sm:gap-1 sm:p-1">
+              <button
+                type="button"
+                onClick={() => zoomBy(0.82)}
+                aria-label={t.zoomOutLabel}
+                title={t.zoomOutLabel}
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
+              >
+                <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsZoomPresetsOpen((o) => !o)}
+                aria-expanded={isZoomPresetsOpen}
+                aria-label={`${t.zoomPresetsTitle}: ${zoomPercent}%`}
+                title={t.zoomPresetsTitle}
+                className="font-mono-tabular min-h-[38px] rounded-md px-1.5 text-[11px] font-semibold text-[#CBD5E1] transition-colors hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:text-xs"
+                dir="ltr"
+              >
+                {zoomPercent}%
+              </button>
+              <button
+                type="button"
+                onClick={() => zoomBy(1.22)}
+                aria-label={t.zoomInLabel}
+                title={t.zoomInLabel}
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
+              >
+                <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  fitView();
+                  setIsZoomPresetsOpen(false);
+                }}
+                aria-label={t.fitView}
+                className="flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] whitespace-nowrap sm:min-h-0"
+              >
+                <Maximize2 className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
+                <span className="hidden sm:inline">{t.fitView}</span>
+              </button>
+            </div>
+
+            {isZoomPresetsOpen && (
+              <div
+                role="menu"
+                aria-label={t.zoomPresetsTitle}
+                className="grid grid-cols-3 gap-1 rounded-xl border border-[#243040] bg-[#131A22]/96 p-1.5 shadow-2xl backdrop-blur-sm"
+                dir="ltr"
+              >
+                {[1, 2, 4, 8, 16, 32].map((mul) => {
+                  const pct = mul * 100;
+                  const active = Math.abs(zoomPercent - pct) < 8;
+                  return (
+                    <button
+                      key={mul}
+                      type="button"
+                      onClick={() => setZoomPreset(mul)}
+                      className={`font-mono-tabular min-h-[32px] rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#00E5FF] text-[#0B0F14]'
+                          : 'bg-[#0B0F14] text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF]'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
+
+          {/* Bottom-Start Blueprint Minimap & Dynamic Calibrated Scale Bar */}
+          {renderedPage && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`pointer-events-none absolute bottom-3 start-3 z-20 flex flex-col items-start gap-2 sm:bottom-4 sm:start-4 ${
+                isCrosshairActive ? 'hidden sm:flex' : 'flex'
+              }`}
+            >
+              <div className="pointer-events-auto">
+                <BlueprintMinimap
+                  visible={zoom > fitScale * 1.35}
+                  sourceCanvas={renderedPage.canvas}
+                  pageWidth={renderedPage.width}
+                  pageHeight={renderedPage.height}
+                  viewportWidth={viewportSize.width}
+                  viewportHeight={viewportSize.height}
+                  panX={pan.x}
+                  panY={pan.y}
+                  zoom={zoom}
+                  language={language}
+                  onPanToNormalized={handlePanToNormalized}
+                />
+              </div>
+              <DynamicScaleBar
+                pxPerDisplayUnit={pxPerDisplayUnit}
+                zoom={zoom}
+                displayUnit={displayUnit}
+                language={language}
+              />
+            </div>
+          )}
 
           {/* Hybrid AI + Local PDF Recognition Panel */}
           <AiScanPanel
@@ -3702,6 +4207,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           <MagnifierLoupe
             visible={isActivelyPlacingOrDragging}
             sourceCanvas={renderedPage?.canvas ?? null}
+            hdTile={hdTile}
             normPoint={loupeNormPoint}
             snapInfo={loupeSnapInfo}
             language={language}
@@ -4170,6 +4676,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         isExporting={isExporting}
         onExport={handleExport}
         onClose={() => setIsExportOpen(false)}
+      />
+
+      {/* Multi-Floor / Multi-Page Blueprint Navigator Modal */}
+      <PageNavigatorModal
+        isOpen={isPageNavOpen}
+        doc={doc}
+        pageCount={project.pageCount}
+        currentPageIndex={currentPageIndex}
+        language={language}
+        calibrations={calibrations}
+        measurements={measurements}
+        pageTitles={pageTitles}
+        onSelectPage={(idx) => setCurrentPageIndex(idx)}
+        onClose={() => setIsPageNavOpen(false)}
       />
     </div>
   );

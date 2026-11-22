@@ -3,14 +3,26 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   AiSuggestedScale,
   DetectedPdfScale,
+  HdViewportTile,
   MeasurementUnit,
   NormalizedPoint,
   PageCalibration,
   PdfDimensionTextHint,
+  PdfOutlineItem,
   PdfVectorSegment,
   ProjectSourceType,
   RenderedPage,
 } from '../types/scalemeter';
+import { SpatialGridIndex, ViewportRoiPlan } from './spatialIndex';
+import { computeSegmentIntersectionsFast } from './cadGeometry';
+import {
+  buildRenderedDwgPage,
+  computeDwgCanvasSize,
+  DwgScene,
+  parseDwgBufferToScene,
+  renderDwgRegionRoi,
+  renderDwgSceneToCanvas,
+} from './dwgEngine';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -19,6 +31,9 @@ export interface LoadedDocument {
   pageCount: number;
   pdfDoc?: pdfjsLib.PDFDocumentProxy;
   imageBitmap?: HTMLImageElement;
+  dwgScene?: DwgScene;
+  outline?: PdfOutlineItem[];
+  pageLabels?: string[] | null;
   cleanup: () => void;
 }
 
@@ -26,7 +41,11 @@ const DIM_REGEX =
   /(\d+(?:[.,]\d+)?)\s*(mm|cm|m|in|ft|مم|سم|م|بوصة|قدم)\b/gi;
 
 const SCALE_RATIO_REGEX =
-  /\b1\s*[:/]\s*(1|2|5|10|20|25|50|75|100|125|150|200|250|300|400|500|1000|1250|2000)\b/i;
+  /\b1\s*[:/]\s*(1|2|5|10|15|20|25|30|40|50|75|100|125|150|200|250|300|400|500|750|1000|1250|1500|2000|2500|5000)\b/i;
+
+const MAX_EXTRACTED_SEGMENTS = 24000;
+const MAX_INTERSECTION_SOURCE_SEGMENTS = 10000;
+const MAX_INTERSECTIONS = 6000;
 
 export function createCalibrationFromPdfRatio(
   ratio: number,
@@ -79,90 +98,26 @@ function applyMatrix(m: number[], x: number, y: number): [number, number] {
   return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
-function segmentIntersection(
-  a1: NormalizedPoint,
-  a2: NormalizedPoint,
-  b1: NormalizedPoint,
-  b2: NormalizedPoint
-): NormalizedPoint | null {
-  const dax = a2.x - a1.x;
-  const day = a2.y - a1.y;
-  const dbx = b2.x - b1.x;
-  const dby = b2.y - b1.y;
-  const denom = dax * dby - day * dbx;
-  if (Math.abs(denom) < 1e-8) return null; // parallel
-
-  const t = ((b1.x - a1.x) * dby - (b1.y - a1.y) * dbx) / denom;
-  const u = ((b1.x - a1.x) * day - (b1.y - a1.y) * dax) / denom;
-  if (t >= 0.01 && t <= 0.99 && u >= 0.01 && u <= 0.99) {
-    return {
-      x: a1.x + t * dax,
-      y: a1.y + t * day,
-    };
-  }
-  return null;
-}
-
 function computeSegmentIntersections(segments: PdfVectorSegment[]): NormalizedPoint[] {
-  const results: NormalizedPoint[] = [];
-  const cap = Math.min(segments.length, 900);
-  const gridSize = 16;
-  const buckets = new Map<number, number[]>();
-
-  for (let i = 0; i < cap; i++) {
-    const s = segments[i];
-    const minBx = Math.max(0, Math.floor(Math.min(s.p1.x, s.p2.x) * gridSize));
-    const maxBx = Math.min(gridSize - 1, Math.floor(Math.max(s.p1.x, s.p2.x) * gridSize));
-    const minBy = Math.max(0, Math.floor(Math.min(s.p1.y, s.p2.y) * gridSize));
-    const maxBy = Math.min(gridSize - 1, Math.floor(Math.max(s.p1.y, s.p2.y) * gridSize));
-    for (let bx = minBx; bx <= maxBx; bx++) {
-      for (let by = minBy; by <= maxBy; by++) {
-        const key = by * gridSize + bx;
-        const arr = buckets.get(key);
-        if (arr) arr.push(i);
-        else buckets.set(key, [i]);
-      }
-    }
-  }
-
-  const seenPairs = new Set<number>();
-  for (const list of buckets.values()) {
-    if (list.length < 2) continue;
-    for (let a = 0; a < list.length; a++) {
-      for (let b = a + 1; b < list.length; b++) {
-        const i1 = list[a];
-        const i2 = list[b];
-        const lo = i1 < i2 ? i1 : i2;
-        const hi = i1 < i2 ? i2 : i1;
-        const pairKey = lo * 10000 + hi;
-        if (seenPairs.has(pairKey)) continue;
-        seenPairs.add(pairKey);
-
-        const inter = segmentIntersection(
-          segments[lo].p1,
-          segments[lo].p2,
-          segments[hi].p1,
-          segments[hi].p2
-        );
-        if (inter) {
-          results.push(inter);
-          if (results.length >= 1200) return results;
-        }
-      }
-    }
-  }
-
-  return results;
+  return computeSegmentIntersectionsFast(
+    segments,
+    MAX_INTERSECTION_SOURCE_SEGMENTS,
+    MAX_INTERSECTIONS
+  );
 }
+
+const yieldFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 async function extractPdfVectorSegments(
   page: pdfjsLib.PDFPageProxy,
   viewport: pdfjsLib.PageViewport,
   canvasWidth: number,
-  canvasHeight: number
+  canvasHeight: number,
+  signal?: AbortSignal
 ): Promise<{ vectorSegments: PdfVectorSegment[]; intersections: NormalizedPoint[] }> {
   const segments: PdfVectorSegment[] = [];
   const OPS = pdfjsLib.OPS;
+  const nonVisiblePathOps = new Set<number>([OPS.clip, OPS.eoClip, OPS.endPath]);
 
   const pushSegment = (ctm: number[], x1: number, y1: number, x2: number, y2: number) => {
     const full = multiplyMatrices(viewport.transform, ctm);
@@ -183,7 +138,8 @@ async function extractPdfVectorSegments(
       return;
     }
     const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    if (len < 0.004) return;
+    // Allow fine CAD linework down to 0.15% of page span
+    if (len < 0.0015) return;
     segments.push({
       p1: { x: Math.max(0, Math.min(1, p1.x)), y: Math.max(0, Math.min(1, p1.y)) },
       p2: { x: Math.max(0, Math.min(1, p2.x)), y: Math.max(0, Math.min(1, p2.y)) },
@@ -193,6 +149,10 @@ async function extractPdfVectorSegments(
 
   try {
     const opList = await page.getOperatorList();
+    if (signal?.aborted) {
+      return { vectorSegments: [], intersections: [] };
+    }
+
     const stack: number[][] = [];
     let ctm = [1, 0, 0, 1, 0, 0];
     let curX = 0;
@@ -200,13 +160,27 @@ async function extractPdfVectorSegments(
     let startX = 0;
     let startY = 0;
 
-    for (let i = 0; i < opList.fnArray.length; i++) {
+    const totalOps = opList.fnArray.length;
+    for (let i = 0; i < totalOps; i++) {
+      if (i > 0 && i % 6000 === 0) {
+        if (signal?.aborted) return { vectorSegments: [], intersections: [] };
+        await yieldFrame();
+      }
+
       const fn = opList.fnArray[i];
       const args = opList.argsArray[i];
 
       if (fn === OPS.save) {
         stack.push([...ctm]);
       } else if (fn === OPS.restore) {
+        ctm = stack.pop() ?? [1, 0, 0, 1, 0, 0];
+      } else if (fn === OPS.paintFormXObjectBegin) {
+        // AutoCAD / Revit PDFs nest blocks & floor xrefs in Form XObjects with local transform matrices
+        stack.push([...ctm]);
+        if (Array.isArray(args) && Array.isArray(args[0]) && args[0].length >= 6) {
+          ctm = multiplyMatrices(ctm, args[0] as number[]);
+        }
+      } else if (fn === OPS.paintFormXObjectEnd) {
         ctm = stack.pop() ?? [1, 0, 0, 1, 0, 0];
       } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
         ctm = multiplyMatrices(ctm, args as number[]);
@@ -230,10 +204,13 @@ async function extractPdfVectorSegments(
         pushSegment(ctm, rx + rw, ry + rh, rx, ry + rh);
         pushSegment(ctm, rx, ry + rh, rx, ry);
       } else if (fn === OPS.constructPath && Array.isArray(args) && args.length >= 2) {
-        // pdfjs-dist v6 constructPath: args[0] = op code OR array of DrawOPS, args[1] = coords array
         const subOps = args[0];
         const coords = args[1];
-        // Handle both old (ops array) and new (single op or coords buffer) formats safely
+        // Skip invisible clipping rectangles/paths so they never pollute wall snapping
+        if (typeof subOps === 'number' && nonVisiblePathOps.has(subOps)) {
+          continue;
+        }
+
         if (Array.isArray(subOps) && Array.isArray(coords)) {
           let cIdx = 0;
           for (const sop of subOps) {
@@ -271,41 +248,34 @@ async function extractPdfVectorSegments(
               pushSegment(ctm, rx, ry + rh, rx, ry);
             }
           }
-        } else if (
-          coords &&
-          Array.isArray(coords) &&
-          coords[0] instanceof Float32Array
-        ) {
+        } else if (coords && Array.isArray(coords) && coords[0] instanceof Float32Array) {
           // pdfjs-dist v5/v6 DrawOPS packed Float32Array format: coords[0] = [DrawOPS, x, y, ...]
           const buf = coords[0] as Float32Array;
           let k = 0;
           while (k < buf.length) {
             const drawOp = buf[k++];
             if (drawOp === 0) {
-              // DrawOPS.moveTo
               curX = buf[k++];
               curY = buf[k++];
               startX = curX;
               startY = curY;
             } else if (drawOp === 1) {
-              // DrawOPS.lineTo
               const nx = buf[k++];
               const ny = buf[k++];
               pushSegment(ctm, curX, curY, nx, ny);
               curX = nx;
               curY = ny;
             } else if (drawOp === 2) {
-              // DrawOPS.curveTo (6 floats)
+              // curveTo: skip control points, track endpoint
               k += 4;
               curX = buf[k++];
               curY = buf[k++];
             } else if (drawOp === 3) {
-              // DrawOPS.quadraticCurveTo (4 floats)
+              // quadraticCurveTo
               k += 2;
               curX = buf[k++];
               curY = buf[k++];
             } else if (drawOp === 4) {
-              // DrawOPS.closePath
               pushSegment(ctm, curX, curY, startX, startY);
               curX = startX;
               curY = startY;
@@ -316,17 +286,22 @@ async function extractPdfVectorSegments(
         }
       }
 
-      if (segments.length >= 2500) break;
+      if (segments.length >= MAX_EXTRACTED_SEGMENTS) break;
     }
   } catch {
     // Non-fatal fallback to raster snapping
   }
 
-  // Deduplicate identical segments & sort longest-first
+  if (signal?.aborted) {
+    return { vectorSegments: [], intersections: [] };
+  }
+
+  // Deduplicate at 1/10000 sub-millimeter precision so double-wall CAD faces are preserved!
   const uniqueMap = new Map<string, PdfVectorSegment>();
   for (const s of segments) {
-    const k1 = `${Math.round(s.p1.x * 500)},${Math.round(s.p1.y * 500)}`;
-    const k2 = `${Math.round(s.p2.x * 500)},${Math.round(s.p2.y * 500)}`;
+    const k1 = `${Math.round(s.p1.x * 10000)},${Math.round(s.p1.y * 10000)}`;
+    const k2 = `${Math.round(s.p2.x * 10000)},${Math.round(s.p2.y * 10000)}`;
+    if (k1 === k2) continue;
     const key = k1 < k2 ? `${k1}-${k2}` : `${k2}-${k1}`;
     if (!uniqueMap.has(key)) uniqueMap.set(key, s);
   }
@@ -381,20 +356,109 @@ export function extractLocalPdfDimensionMatches(
   return matches.slice(0, 6);
 }
 
+async function resolvePdfOutline(
+  pdfDoc: pdfjsLib.PDFDocumentProxy
+): Promise<PdfOutlineItem[]> {
+  const results: PdfOutlineItem[] = [];
+  try {
+    const rawOutline = await pdfDoc.getOutline();
+    if (!rawOutline || rawOutline.length === 0) return results;
+
+    const walk = async (items: typeof rawOutline, depth = 0) => {
+      for (const item of items) {
+        if (results.length >= 120) return;
+        let pageIndex: number | null = null;
+        try {
+          if (typeof item.dest === 'string') {
+            const dest = await pdfDoc.getDestination(item.dest);
+            if (Array.isArray(dest) && dest[0]) {
+              pageIndex = await pdfDoc.getPageIndex(dest[0]);
+            }
+          } else if (Array.isArray(item.dest) && item.dest[0]) {
+            pageIndex = await pdfDoc.getPageIndex(item.dest[0]);
+          }
+        } catch {
+          // ignore unresolved bookmark
+        }
+        if (pageIndex !== null && item.title) {
+          const prefix = depth > 0 ? `${'· '.repeat(Math.min(depth, 2))}` : '';
+          results.push({ title: `${prefix}${item.title.trim()}`, pageIndex });
+        }
+        if (item.items && item.items.length > 0) {
+          await walk(item.items, depth + 1);
+        }
+      }
+    };
+
+    await walk(rawOutline);
+  } catch {
+    // Outline optional
+  }
+  return results;
+}
+
 export async function loadDocumentFromBlob(
   blob: Blob,
-  sourceType: ProjectSourceType
+  sourceType: ProjectSourceType,
+  filename?: string
 ): Promise<LoadedDocument> {
-  if (sourceType === 'PDF') {
+  if (sourceType === 'DWG') {
     const buffer = await blob.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
-    const pdfDoc = await loadingTask.promise;
+    const dwgScene = await parseDwgBufferToScene(buffer, filename);
+    return {
+      sourceType: 'DWG',
+      pageCount: 1,
+      dwgScene,
+      cleanup: () => {},
+    };
+  }
+
+  if (sourceType === 'PDF') {
+    let blobUrl: string | null = null;
+    let loadingTask: pdfjsLib.PDFDocumentLoadingTask;
+    let pdfDoc: pdfjsLib.PDFDocumentProxy;
+
+    try {
+      // Streaming via Blob URL avoids copying massive 100MB+ buffers across worker boundary
+      // and enables page-on-demand byte fetching for huge multi-floor architectural PDFs.
+      blobUrl = URL.createObjectURL(blob);
+      loadingTask = pdfjsLib.getDocument({
+        url: blobUrl,
+        disableAutoFetch: true,
+        disableStream: false,
+        rangeChunkSize: 65536,
+        enableXfa: false,
+        verbosity: pdfjsLib.VerbosityLevel.ERRORS,
+      });
+      pdfDoc = await loadingTask.promise;
+    } catch {
+      if (blobUrl) {
+        URL.revokeObjectURL(blobUrl);
+        blobUrl = null;
+      }
+      const buffer = await blob.arrayBuffer();
+      loadingTask = pdfjsLib.getDocument({
+        data: new Uint8Array(buffer),
+        enableXfa: false,
+        verbosity: pdfjsLib.VerbosityLevel.ERRORS,
+      });
+      pdfDoc = await loadingTask.promise;
+    }
+
+    const [outline, pageLabels] = await Promise.all([
+      resolvePdfOutline(pdfDoc),
+      pdfDoc.getPageLabels().catch(() => null),
+    ]);
+
     return {
       sourceType: 'PDF',
       pageCount: pdfDoc.numPages,
       pdfDoc,
+      outline,
+      pageLabels,
       cleanup: () => {
         loadingTask.destroy().catch(() => {});
+        if (blobUrl) URL.revokeObjectURL(blobUrl);
       },
     };
   }
@@ -417,119 +481,105 @@ export async function loadDocumentFromBlob(
   };
 }
 
-export async function renderDocumentPage(
+function computeBasePdfScale(
+  baseViewportWidth: number,
+  baseViewportHeight: number,
+  targetScale: number,
+  maxDim: number,
+  minScale = 0.4
+): number {
+  const longestSide = Math.max(baseViewportWidth, baseViewportHeight, 1);
+  const clamped = Math.min(targetScale, maxDim / longestSide);
+  return Math.max(minScale, Math.min(clamped, maxDim / longestSide));
+}
+
+/**
+ * Phase 1: Ultra-fast base page render (cancels cleanly, avoids expensive PNG base64 serialization)
+ * so huge multi-floor architectural sheets appear immediately on screen.
+ */
+export async function renderDocumentPageFast(
   doc: LoadedDocument,
   pageIndex: number,
-  targetScale = 2.0
+  options?: {
+    targetScale?: number;
+    maxDim?: number;
+    signal?: AbortSignal;
+    includeDataUrl?: boolean;
+  }
 ): Promise<RenderedPage> {
+  const targetScale = options?.targetScale ?? 1.65;
+  const maxDim = options?.maxDim ?? 1850;
+  const signal = options?.signal;
+
+  if (doc.sourceType === 'DWG' && doc.dwgScene) {
+    const rendered = buildRenderedDwgPage(doc.dwgScene, Math.max(1800, maxDim));
+    if (options?.includeDataUrl) {
+      rendered.dataUrl = rendered.canvas.toDataURL('image/png');
+    }
+    return rendered;
+  }
+
   if (doc.sourceType === 'PDF' && doc.pdfDoc) {
     const page = await doc.pdfDoc.getPage(pageIndex + 1);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
     const baseViewport = page.getViewport({ scale: 1 });
-    const maxDim = 2800;
-    const clampedScale = Math.min(
+    const effectiveScale = computeBasePdfScale(
+      baseViewport.width,
+      baseViewport.height,
       targetScale,
-      maxDim / Math.max(baseViewport.width, baseViewport.height, 1)
+      maxDim,
+      0.38
     );
-    const effectiveScale = Math.max(1.2, clampedScale);
     const viewport = page.getViewport({ scale: effectiveScale });
 
     const canvas = document.createElement('canvas');
-    canvas.width = Math.round(viewport.width);
-    canvas.height = Math.round(viewport.height);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Could not create 2D canvas context');
 
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-    await page.render({
+    const renderTask = page.render({
       canvasContext: ctx,
       viewport,
       canvas,
-    }).promise;
+      intent: 'display',
+    });
 
-    const textHints: PdfDimensionTextHint[] = [];
-    let detectedPdfScale: DetectedPdfScale | null = null;
+    const onAbort = () => {
+      try {
+        renderTask.cancel();
+      } catch {
+        // ignore
+      }
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
     try {
-      const textContent = await page.getTextContent();
-      const joinedTokens: string[] = [];
-      for (const item of textContent.items) {
-        if (!('str' in item) || !item.str) continue;
-        const str = item.str.trim();
-        if (!str) continue;
-        joinedTokens.push(str);
-
-        if (!detectedPdfScale) {
-          const rm = SCALE_RATIO_REGEX.exec(str);
-          if (rm) {
-            const ratioVal = Number.parseInt(rm[1], 10);
-            if (Number.isFinite(ratioVal) && ratioVal > 0) {
-              detectedPdfScale = {
-                ratio: ratioVal,
-                label: `1:${ratioVal}`,
-                sourceText: str,
-              };
-            }
-          }
-        }
-
-        DIM_REGEX.lastIndex = 0;
-        let match: RegExpExecArray | null;
-        while ((match = DIM_REGEX.exec(str)) !== null) {
-          const val = Number.parseFloat(match[1].replace(',', '.'));
-          if (!Number.isFinite(val) || val <= 0) continue;
-          const tx = item.transform;
-          const [vx, vy] = viewport.convertToViewportPoint(tx[4], tx[5]);
-          const nx = Math.max(0, Math.min(1, vx / Math.max(1, canvas.width)));
-          const ny = Math.max(0, Math.min(1, vy / Math.max(1, canvas.height)));
-          textHints.push({
-            text: `${match[1]} ${match[2]}`,
-            numericValue: val,
-            unit: mapTokenToUnit(match[2]),
-            x: nx,
-            y: ny,
-          });
-        }
-      }
-
-      // Also check adjacent joined text (e.g. "Scale" "1" ":" "100")
-      if (!detectedPdfScale && joinedTokens.length > 0) {
-        const joined = joinedTokens.join(' ');
-        const rm = SCALE_RATIO_REGEX.exec(joined);
-        if (rm) {
-          const ratioVal = Number.parseInt(rm[1], 10);
-          if (Number.isFinite(ratioVal) && ratioVal > 0) {
-            detectedPdfScale = {
-              ratio: ratioVal,
-              label: `1:${ratioVal}`,
-              sourceText: rm[0],
-            };
-          }
-        }
-      }
-    } catch {
-      // Non-fatal
+      await renderTask.promise;
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
     }
 
-    const { vectorSegments, intersections } = await extractPdfVectorSegments(
-      page,
-      viewport,
-      canvas.width,
-      canvas.height
-    );
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
 
     return {
       pageIndex,
       width: canvas.width,
       height: canvas.height,
+      baseScale: effectiveScale,
       pdfPointsWidth: baseViewport.width,
       pdfPointsHeight: baseViewport.height,
-      detectedPdfScale,
+      detectedPdfScale: null,
       canvas,
-      dataUrl: canvas.toDataURL('image/png'),
-      textHints,
-      vectorSegments,
-      intersections,
+      dataUrl: options?.includeDataUrl ? canvas.toDataURL('image/png') : undefined,
+      cadReady: false,
+      textHints: [],
+      vectorSegments: [],
+      intersections: [],
     };
   }
 
@@ -538,15 +588,17 @@ export async function renderDocumentPage(
     const canvas = document.createElement('canvas');
     canvas.width = img.naturalWidth || img.width;
     canvas.height = img.naturalHeight || img.height;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Could not create 2D canvas context');
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
     return {
       pageIndex: 0,
       width: canvas.width,
       height: canvas.height,
+      baseScale: 1,
       canvas,
-      dataUrl: canvas.toDataURL('image/png'),
+      dataUrl: options?.includeDataUrl ? canvas.toDataURL('image/png') : undefined,
+      cadReady: true,
       textHints: [],
       vectorSegments: [],
       intersections: [],
@@ -556,25 +608,277 @@ export async function renderDocumentPage(
   throw new Error('Invalid document state');
 }
 
+/**
+ * Phase 2: Asynchronous non-blocking CAD intelligence extraction (text hints, scale ratios,
+ * vector segments, intersections, and O(1) spatial hash index).
+ */
+export async function extractPageCadIntelligence(
+  doc: LoadedDocument,
+  rendered: RenderedPage,
+  signal?: AbortSignal
+): Promise<Partial<RenderedPage>> {
+  if (doc.sourceType !== 'PDF' || !doc.pdfDoc) {
+    return { cadReady: true };
+  }
+
+  const page = await doc.pdfDoc.getPage(rendered.pageIndex + 1);
+  if (signal?.aborted) return {};
+
+  const scale = rendered.baseScale ?? 1.5;
+  const viewport = page.getViewport({ scale });
+
+  const textHints: PdfDimensionTextHint[] = [];
+  let detectedPdfScale: DetectedPdfScale | null = null;
+  let pageTitle: string | undefined;
+
+  try {
+    const textContent = await page.getTextContent();
+    if (signal?.aborted) return {};
+
+    const joinedTokens: string[] = [];
+    for (const item of textContent.items) {
+      if (!('str' in item) || !item.str) continue;
+      const str = item.str.trim();
+      if (!str) continue;
+      joinedTokens.push(str);
+
+      if (!pageTitle && str.length >= 4 && str.length <= 64 && /[a-zA-Z\u0600-\u06FF]/.test(str)) {
+        if (/sheet|floor|plan|level|section|detail|elevation|طابق|مخطط|مسقط|قطاع/i.test(str)) {
+          pageTitle = str;
+        }
+      }
+
+      if (!detectedPdfScale) {
+        const rm = SCALE_RATIO_REGEX.exec(str);
+        if (rm) {
+          const ratioVal = Number.parseInt(rm[1], 10);
+          if (Number.isFinite(ratioVal) && ratioVal > 0) {
+            detectedPdfScale = {
+              ratio: ratioVal,
+              label: `1:${ratioVal}`,
+              sourceText: str,
+            };
+          }
+        }
+      }
+
+      DIM_REGEX.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = DIM_REGEX.exec(str)) !== null) {
+        const val = Number.parseFloat(match[1].replace(',', '.'));
+        if (!Number.isFinite(val) || val <= 0) continue;
+        const tx = item.transform;
+        const [vx, vy] = viewport.convertToViewportPoint(tx[4], tx[5]);
+        const nx = Math.max(0, Math.min(1, vx / Math.max(1, rendered.width)));
+        const ny = Math.max(0, Math.min(1, vy / Math.max(1, rendered.height)));
+        textHints.push({
+          text: `${match[1]} ${match[2]}`,
+          numericValue: val,
+          unit: mapTokenToUnit(match[2]),
+          x: nx,
+          y: ny,
+        });
+      }
+    }
+
+    if (!detectedPdfScale && joinedTokens.length > 0) {
+      const joined = joinedTokens.join(' ');
+      const rm = SCALE_RATIO_REGEX.exec(joined);
+      if (rm) {
+        const ratioVal = Number.parseInt(rm[1], 10);
+        if (Number.isFinite(ratioVal) && ratioVal > 0) {
+          detectedPdfScale = {
+            ratio: ratioVal,
+            label: `1:${ratioVal}`,
+            sourceText: rm[0],
+          };
+        }
+      }
+    }
+  } catch {
+    // Non-fatal
+  }
+
+  if (signal?.aborted) return {};
+
+  const { vectorSegments, intersections } = await extractPdfVectorSegments(
+    page,
+    viewport,
+    rendered.width,
+    rendered.height,
+    signal
+  );
+
+  if (signal?.aborted) return {};
+
+  const spatialIndex = new SpatialGridIndex(vectorSegments, intersections, { gridSize: 64 });
+
+  return {
+    detectedPdfScale,
+    pageTitle,
+    textHints,
+    vectorSegments,
+    intersections,
+    spatialIndex,
+    cadReady: true,
+  };
+}
+
+/**
+ * Full synchronous-style renderDocumentPage kept for high-res exports and callers that need
+ * everything at once.
+ */
+export async function renderDocumentPage(
+  doc: LoadedDocument,
+  pageIndex: number,
+  targetScale = 2.0
+): Promise<RenderedPage> {
+  const rendered = await renderDocumentPageFast(doc, pageIndex, {
+    targetScale,
+    maxDim: 3400,
+    includeDataUrl: false,
+  });
+  const intel = await extractPageCadIntelligence(doc, rendered);
+  return { ...rendered, ...intel };
+}
+
+/**
+ * Renders ONLY the visible zoomed ROI of a PDF page at crisp Hi-DPI resolution
+ * so deep zooming (up to 3200%) keeps every dimension number and hairline vector razor sharp
+ * without allocating multi-hundred-megabyte full-page canvases.
+ */
+export async function renderPdfRegionRoi(
+  doc: LoadedDocument,
+  pageIndex: number,
+  plan: ViewportRoiPlan,
+  signal?: AbortSignal
+): Promise<HdViewportTile | null> {
+  if (doc.sourceType === 'DWG' && doc.dwgScene) {
+    if (signal?.aborted) return null;
+    return renderDwgRegionRoi(doc.dwgScene, pageIndex, plan);
+  }
+
+  if (doc.sourceType !== 'PDF' || !doc.pdfDoc) return null;
+
+  const page = await doc.pdfDoc.getPage(pageIndex + 1);
+  if (signal?.aborted) return null;
+
+  const viewport = page.getViewport({ scale: plan.targetPdfScale });
+  const offsetX = plan.normX * viewport.width;
+  const offsetY = plan.normY * viewport.height;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = plan.canvasWidth;
+  canvas.height = plan.canvasHeight;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const renderTask = page.render({
+    canvasContext: ctx,
+    viewport,
+    transform: [1, 0, 0, 1, -offsetX, -offsetY],
+    canvas,
+    intent: 'display',
+  });
+
+  const onAbort = () => {
+    try {
+      renderTask.cancel();
+    } catch {
+      // ignore
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    await renderTask.promise;
+  } catch (err) {
+    if (signal?.aborted) return null;
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.toLowerCase().includes('cancel')) return null;
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+
+  if (signal?.aborted) return null;
+
+  return {
+    pageIndex,
+    baseX: plan.baseX,
+    baseY: plan.baseY,
+    baseW: plan.baseW,
+    baseH: plan.baseH,
+    normX: plan.normX,
+    normY: plan.normY,
+    normW: plan.normW,
+    normH: plan.normH,
+    canvas,
+    pdfScale: plan.targetPdfScale,
+  };
+}
+
+/**
+ * Lightweight page thumbnail renderer for the Multi-Floor Page Navigator drawer & Projects Hub.
+ */
+export async function renderPageThumbnail(
+  doc: LoadedDocument,
+  pageIndex: number,
+  maxWidth = 180
+): Promise<string> {
+  if (doc.sourceType === 'DWG' && doc.dwgScene) {
+    const { width, height } = computeDwgCanvasSize(doc.dwgScene.aspectRatio, maxWidth);
+    const canvas = renderDwgSceneToCanvas(doc.dwgScene, width, height, undefined, 1.3);
+    return canvas.toDataURL('image/jpeg', 0.84);
+  }
+
+  if (doc.sourceType === 'PDF' && doc.pdfDoc) {
+    const page = await doc.pdfDoc.getPage(pageIndex + 1);
+    const base = page.getViewport({ scale: 1 });
+    const scale = Math.min(1.0, maxWidth / Math.max(1, base.width));
+    const vp = page.getViewport({ scale });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(vp.width));
+    canvas.height = Math.max(1, Math.round(vp.height));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    await page.render({ canvasContext: ctx, viewport: vp, canvas, intent: 'display' }).promise;
+    return canvas.toDataURL('image/jpeg', 0.76);
+  }
+
+  if (doc.sourceType === 'IMAGE' && doc.imageBitmap) {
+    const img = doc.imageBitmap;
+    const ratio = Math.min(1, maxWidth / Math.max(1, img.naturalWidth || img.width));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || img.width) * ratio));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || img.height) * ratio));
+    const ctx = canvas.getContext('2d');
+    if (ctx) ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.78);
+  }
+
+  return '';
+}
+
 export async function generateThumbnailFromBlob(
   blob: Blob,
-  sourceType: ProjectSourceType
+  sourceType: ProjectSourceType,
+  filename?: string
 ): Promise<{ pageCount: number; thumbnailDataUrl: string }> {
-  const doc = await loadDocumentFromBlob(blob, sourceType);
+  const doc = await loadDocumentFromBlob(blob, sourceType, filename);
   try {
-    const firstPage = await renderDocumentPage(doc, 0, 1.0);
-    const maxThumbW = 480;
-    const ratio = Math.min(1, maxThumbW / firstPage.width);
-    const thumbCanvas = document.createElement('canvas');
-    thumbCanvas.width = Math.round(firstPage.width * ratio);
-    thumbCanvas.height = Math.round(firstPage.height * ratio);
-    const ctx = thumbCanvas.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(firstPage.canvas, 0, 0, thumbCanvas.width, thumbCanvas.height);
-    }
+    // Fast direct thumbnail render: skips full-res PNG serialization, text extraction, and vector parsing
+    const thumbnailDataUrl = await renderPageThumbnail(doc, 0, 480);
     return {
       pageCount: doc.pageCount,
-      thumbnailDataUrl: thumbCanvas.toDataURL('image/jpeg', 0.84),
+      thumbnailDataUrl,
     };
   } finally {
     doc.cleanup();

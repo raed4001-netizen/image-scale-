@@ -1,10 +1,16 @@
 import React, { useEffect, useRef } from 'react';
-import { AppLanguage, NormalizedPoint, SnapResult } from '../types/scalemeter';
+import {
+  AppLanguage,
+  HdViewportTile,
+  NormalizedPoint,
+  SnapResult,
+} from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 
 interface MagnifierLoupeProps {
   visible: boolean;
   sourceCanvas: HTMLCanvasElement | null;
+  hdTile?: HdViewportTile | null;
   normPoint: NormalizedPoint | null;
   snapInfo: SnapResult | null;
   language: AppLanguage;
@@ -22,6 +28,7 @@ const MAGNIFICATION = 3.5;
 export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
   visible,
   sourceCanvas,
+  hdTile,
   normPoint,
   snapInfo,
   language,
@@ -53,24 +60,60 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
     ctx.fillStyle = '#0B0F14';
     ctx.fillRect(0, 0, size, size);
 
-    const srcX = normPoint.x * sourceCanvas.width;
-    const srcY = normPoint.y * sourceCanvas.height;
-    const cropRadius = Math.max(
-      20,
+    // Base crop window in normalized coordinates
+    const baseCropRadiusPx = Math.max(
+      18,
       (loupeSize / MAGNIFICATION) * (sourceCanvas.width / 1000 + 0.48)
     );
-    const sx = srcX - cropRadius;
-    const sy = srcY - cropRadius;
-    const sw = cropRadius * 2;
-    const sh = cropRadius * 2;
+    const normRadX = baseCropRadiusPx / Math.max(1, sourceCanvas.width);
+    const normRadY = baseCropRadiusPx / Math.max(1, sourceCanvas.height);
+
+    const useHdTile =
+      hdTile &&
+      hdTile.canvas.width > 0 &&
+      normPoint.x - normRadX >= hdTile.normX &&
+      normPoint.x + normRadX <= hdTile.normX + hdTile.normW &&
+      normPoint.y - normRadY >= hdTile.normY &&
+      normPoint.y + normRadY <= hdTile.normY + hdTile.normH;
+
+    let sx: number;
+    let sy: number;
+    let sw: number;
+    let sh: number;
+    let drawSource: HTMLCanvasElement;
+
+    if (useHdTile && hdTile) {
+      drawSource = hdTile.canvas;
+      const relX = (normPoint.x - hdTile.normX) / Math.max(1e-6, hdTile.normW);
+      const relY = (normPoint.y - hdTile.normY) / Math.max(1e-6, hdTile.normH);
+      const relRadX = normRadX / Math.max(1e-6, hdTile.normW);
+      const relRadY = normRadY / Math.max(1e-6, hdTile.normH);
+      sx = (relX - relRadX) * hdTile.canvas.width;
+      sy = (relY - relRadY) * hdTile.canvas.height;
+      sw = relRadX * 2 * hdTile.canvas.width;
+      sh = relRadY * 2 * hdTile.canvas.height;
+    } else {
+      drawSource = sourceCanvas;
+      const srcX = normPoint.x * sourceCanvas.width;
+      const srcY = normPoint.y * sourceCanvas.height;
+      sx = srcX - baseCropRadiusPx;
+      sy = srcY - baseCropRadiusPx;
+      sw = baseCropRadiusPx * 2;
+      sh = baseCropRadiusPx * 2;
+    }
 
     ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, size, size);
+    ctx.drawImage(drawSource, sx, sy, sw, sh, 0, 0, size, size);
 
     // Highlight snapped PDF vector line directly inside the loupe
     if (snapInfo?.snappedSegment) {
       const seg = snapInfo.snappedSegment;
       const toLoupe = (p: NormalizedPoint) => {
+        if (useHdTile && hdTile) {
+          const px = ((p.x - hdTile.normX) / Math.max(1e-6, hdTile.normW)) * hdTile.canvas.width;
+          const py = ((p.y - hdTile.normY) / Math.max(1e-6, hdTile.normH)) * hdTile.canvas.height;
+          return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
+        }
         const px = p.x * sourceCanvas.width;
         const py = p.y * sourceCanvas.height;
         return [((px - sx) / sw) * size, ((py - sy) / sh) * size];

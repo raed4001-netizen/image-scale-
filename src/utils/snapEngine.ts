@@ -5,6 +5,7 @@ import {
   PdfDimensionTextHint,
   PdfVectorSegment,
   SnapResult,
+  SpatialIndexLike,
 } from '../types/scalemeter';
 
 /**
@@ -75,7 +76,8 @@ export function findMagneticSnap(
   anchor: NormalizedPoint | null,
   pageWidthScreenPx: number,
   pageHeightScreenPx: number,
-  screenTolerancePx = 15
+  screenTolerancePx = 15,
+  spatialIndex?: SpatialIndexLike
 ): SnapResult | null {
   const rawScreenX = rawNorm.x * pageWidthScreenPx;
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
@@ -114,11 +116,18 @@ export function findMagneticSnap(
     return { point: bestVertex, kind: 'VERTEX' };
   }
 
+  const radNormX = (screenTolerancePx * 1.35) / Math.max(1, pageWidthScreenPx);
+  const radNormY = (screenTolerancePx * 1.35) / Math.max(1, pageHeightScreenPx);
+
+  const candidateIntersections = spatialIndex
+    ? spatialIndex.queryIntersectionsNear(rawNorm, radNormX, radNormY)
+    : intersections;
+
   // 2. PDF Vector Intersections
-  if (intersections.length > 0) {
+  if (candidateIntersections.length > 0) {
     let bestInter: NormalizedPoint | null = null;
     let bestInterDist = screenTolerancePx;
-    for (const pt of intersections) {
+    for (const pt of candidateIntersections) {
       const d = Math.hypot(
         rawScreenX - pt.x * pageWidthScreenPx,
         rawScreenY - pt.y * pageHeightScreenPx
@@ -133,8 +142,12 @@ export function findMagneticSnap(
     }
   }
 
+  const candidateSegments = spatialIndex
+    ? spatialIndex.querySegmentsNear(rawNorm, radNormX, radNormY)
+    : vectorSegments;
+
   // 3. PDF Vector Endpoints (Corners) & Midpoints
-  if (vectorSegments.length > 0) {
+  if (candidateSegments.length > 0) {
     let bestCorner: NormalizedPoint | null = null;
     let bestCornerSeg: PdfVectorSegment | undefined;
     let bestCornerDist = screenTolerancePx;
@@ -143,7 +156,7 @@ export function findMagneticSnap(
     let bestMidSeg: PdfVectorSegment | undefined;
     let bestMidDist = screenTolerancePx * 0.85;
 
-    for (const seg of vectorSegments) {
+    for (const seg of candidateSegments) {
       const d1 = Math.hypot(
         rawScreenX - seg.p1.x * pageWidthScreenPx,
         rawScreenY - seg.p1.y * pageHeightScreenPx
@@ -193,7 +206,7 @@ export function findMagneticSnap(
       let bestPerpSeg: PdfVectorSegment | undefined;
       let bestPerpDist = screenTolerancePx;
 
-      for (const seg of vectorSegments) {
+      for (const seg of candidateSegments) {
         const s1x = seg.p1.x * pageWidthScreenPx;
         const s1y = seg.p1.y * pageHeightScreenPx;
         const s2x = seg.p2.x * pageWidthScreenPx;
@@ -221,7 +234,7 @@ export function findMagneticSnap(
     let bestEdgeSeg: PdfVectorSegment | undefined;
     let bestEdgeDist = screenTolerancePx * 0.85;
 
-    for (const seg of vectorSegments) {
+    for (const seg of candidateSegments) {
       const closest = closestPointOnSegment(
         rawScreenX,
         rawScreenY,
@@ -244,8 +257,8 @@ export function findMagneticSnap(
     }
   }
 
-  // 6. Raster pixel corner/edge fallback for images and scanned PDFs
-  if (!sourceCanvas) return null;
+  // 6. Raster pixel corner/edge fallback ONLY for scanned PDFs and photos (no vector CAD geometry)
+  if (vectorSegments.length > 0 || !sourceCanvas) return null;
   const ctx = sourceCanvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
 
@@ -365,17 +378,24 @@ export function findHoveredVectorSegment(
   vectorSegments: PdfVectorSegment[],
   pageWidthScreenPx: number,
   pageHeightScreenPx: number,
-  tolerancePx = 12
+  tolerancePx = 12,
+  spatialIndex?: SpatialIndexLike
 ): { segment: PdfVectorSegment; distPx: number; t: number } | null {
   if (!vectorSegments || vectorSegments.length === 0) return null;
   const sx = rawNorm.x * pageWidthScreenPx;
   const sy = rawNorm.y * pageHeightScreenPx;
 
+  const radNormX = (tolerancePx * 1.35) / Math.max(1, pageWidthScreenPx);
+  const radNormY = (tolerancePx * 1.35) / Math.max(1, pageHeightScreenPx);
+  const candidates = spatialIndex
+    ? spatialIndex.querySegmentsNear(rawNorm, radNormX, radNormY)
+    : vectorSegments;
+
   let bestSeg: PdfVectorSegment | null = null;
   let bestDist = tolerancePx;
   let bestT = 0.5;
 
-  for (const seg of vectorSegments) {
+  for (const seg of candidates) {
     const ax = seg.p1.x * pageWidthScreenPx;
     const ay = seg.p1.y * pageHeightScreenPx;
     const bx = seg.p2.x * pageWidthScreenPx;

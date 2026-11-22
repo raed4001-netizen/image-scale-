@@ -25,6 +25,34 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          const srcWasm = path.resolve(
+            __dirname,
+            'node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.wasm'
+          );
+          if (fs.existsSync(distDir) && fs.existsSync(srcWasm)) {
+            const distWasmDir = path.resolve(distDir, 'wasm');
+            fs.mkdirSync(distWasmDir, {recursive: true});
+            fs.copyFileSync(srcWasm, path.resolve(distWasmDir, 'libredwg-web.wasm'));
+          }
+        },
+      },
+      {
+        name: 'serve-libredwg-wasm-dev',
+        apply: 'serve',
+        configureServer(server) {
+          const wasmPath = path.resolve(
+            __dirname,
+            'node_modules/@mlightcad/libredwg-web/wasm/libredwg-web.wasm'
+          );
+          server.middlewares.use('/wasm/libredwg-web.wasm', (_req, res, next) => {
+            if (!fs.existsSync(wasmPath)) {
+              next();
+              return;
+            }
+            res.setHeader('Content-Type', 'application/wasm');
+            res.setHeader('Cache-Control', 'public, max-age=3600');
+            fs.createReadStream(wasmPath).pipe(res);
+          });
         },
       },
     ],
