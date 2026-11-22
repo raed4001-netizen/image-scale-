@@ -1,0 +1,155 @@
+import {
+  AppLanguage,
+  MeasurementItem,
+  MeasurementUnit,
+  PageCalibration,
+  Project,
+} from '../types/scalemeter';
+import { TRANSLATIONS } from '../i18n/translations';
+import {
+  computeAngleDegrees,
+  computePolygonMetrics,
+  formatDistanceLabel,
+  formatNumeric,
+} from './geometry';
+
+function csvEscape(val: string | number): string {
+  const s = String(val ?? '');
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function buildMeasurementsCsv(
+  project: Project,
+  measurements: MeasurementItem[],
+  calibrations: Record<number, PageCalibration | undefined>,
+  pageDimensions: Record<number, { width: number; height: number }>,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage,
+  scopePageIndex?: number
+): { csvContent: string; filename: string } {
+  const t = TRANSLATIONS[language];
+  const filtered =
+    scopePageIndex !== undefined
+      ? measurements.filter((m) => m.pageIndex === scopePageIndex)
+      : measurements;
+
+  const headers = [
+    '#',
+    language === 'ar' ? 'الصفحة' : 'Page',
+    t.quantitiesColType,
+    t.quantitiesColLabel,
+    t.quantitiesColPrimary,
+    t.quantitiesColSecondary,
+    language === 'ar' ? 'الحالة' : 'Calibration',
+  ];
+
+  const rows: string[][] = [headers];
+
+  let totalLength = 0;
+  let totalArea = 0;
+  let calibratedDistCount = 0;
+  let calibratedAreaCount = 0;
+
+  filtered.forEach((item, idx) => {
+    const cal = calibrations[item.pageIndex];
+    const dims = pageDimensions[item.pageIndex] ?? {
+      width: cal?.pageWidthPx ?? 1000,
+      height: cal?.pageHeightPx ?? 1000,
+    };
+    const aspect = dims.width / Math.max(1, dims.height);
+
+    let primary = '—';
+    let secondary = '—';
+    const calState = cal ? t.calibratedStatus : t.uncalibratedStatus;
+
+    if (item.type === 'DISTANCE' && item.points.length >= 2) {
+      const dist = formatDistanceLabel(
+        item.points[0],
+        item.points[1],
+        dims.width,
+        dims.height,
+        cal,
+        displayUnit,
+        language
+      );
+      primary = dist.text;
+      if (dist.calibrated) {
+        totalLength += dist.value;
+        calibratedDistCount++;
+      }
+    } else if (item.type === 'AREA' && item.points.length >= 3) {
+      const m = computePolygonMetrics(
+        item.points,
+        dims.width,
+        dims.height,
+        cal,
+        displayUnit,
+        language
+      );
+      primary = m.areaText;
+      secondary = m.perimeterText;
+      if (m.calibrated) {
+        totalArea += m.areaValue;
+        calibratedAreaCount++;
+      }
+    } else if (item.type === 'ANGLE' && item.points.length >= 3) {
+      const deg = computeAngleDegrees(
+        item.points[0],
+        item.points[1],
+        item.points[2],
+        aspect
+      );
+      primary = `${deg.toFixed(1)}°`;
+    } else if (item.type === 'NOTE') {
+      primary = item.label || t.typeNames.NOTE;
+    }
+
+    rows.push([
+      String(idx + 1),
+      String(item.pageIndex + 1),
+      t.typeNames[item.type],
+      item.label || '—',
+      primary,
+      secondary,
+      calState,
+    ]);
+  });
+
+  // Summary Totals rows
+  const lenUnit = t.units[displayUnit].short;
+  const areaUnit = t.areaUnits[displayUnit];
+  rows.push([]);
+  rows.push([
+    '',
+    '',
+    t.quantitiesTotalLength,
+    String(calibratedDistCount),
+    `${formatNumeric(totalLength)} ${lenUnit}`,
+    '',
+    '',
+  ]);
+  rows.push([
+    '',
+    '',
+    t.quantitiesTotalArea,
+    String(calibratedAreaCount),
+    `${formatNumeric(totalArea)} ${areaUnit}`,
+    '',
+    '',
+  ]);
+
+  const csvBody = rows.map((r) => r.map(csvEscape).join(',')).join('\r\n');
+  // UTF-8 BOM for clean Arabic support in Microsoft Excel
+  const csvContent = '\uFEFF' + csvBody;
+  const safeTitle =
+    project.title.replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '') ||
+    'ScaleMeter';
+
+  return {
+    csvContent,
+    filename: `${safeTitle}_quantities.csv`,
+  };
+}

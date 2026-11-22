@@ -1,0 +1,393 @@
+import {
+  AppLanguage,
+  MeasurementItem,
+  MeasurementUnit,
+  NormalizedPoint,
+  PageCalibration,
+} from '../types/scalemeter';
+import { TRANSLATIONS } from '../i18n/translations';
+
+export const UNIT_TO_METERS: Record<MeasurementUnit, number> = {
+  mm: 0.001,
+  cm: 0.01,
+  m: 1,
+  in: 0.0254,
+  ft: 0.3048,
+};
+
+export function convertLength(
+  value: number,
+  fromUnit: MeasurementUnit,
+  toUnit: MeasurementUnit
+): number {
+  if (fromUnit === toUnit) return value;
+  const meters = value * UNIT_TO_METERS[fromUnit];
+  return meters / UNIT_TO_METERS[toUnit];
+}
+
+export function convertArea(
+  valueSq: number,
+  fromUnit: MeasurementUnit,
+  toUnit: MeasurementUnit
+): number {
+  if (fromUnit === toUnit) return valueSq;
+  const factor = UNIT_TO_METERS[fromUnit] / UNIT_TO_METERS[toUnit];
+  return valueSq * factor * factor;
+}
+
+/**
+ * Computes isotropic normalized distance (scaled by aspectRatio = width / height)
+ * so distances are invariant under page re-rendering at different DPIs.
+ * Specifically: isotropic unit 1.0 == full page height.
+ */
+export function isotropicDistance(
+  p1: NormalizedPoint,
+  p2: NormalizedPoint,
+  aspectRatio: number
+): number {
+  const dx = (p2.x - p1.x) * aspectRatio;
+  const dy = p2.y - p1.y;
+  return Math.hypot(dx, dy);
+}
+
+export function pixelDistance(
+  p1: NormalizedPoint,
+  p2: NormalizedPoint,
+  pageWidthPx: number,
+  pageHeightPx: number
+): number {
+  const dx = (p2.x - p1.x) * pageWidthPx;
+  const dy = (p2.y - p1.y) * pageHeightPx;
+  return Math.hypot(dx, dy);
+}
+
+/**
+ * Returns real units per 1.0 isotropic height unit, in `displayUnit`.
+ */
+export function getScaleFactorPerHeight(
+  calibration: PageCalibration,
+  displayUnit: MeasurementUnit
+): number | null {
+  const aspect = calibration.pageWidthPx / Math.max(1, calibration.pageHeightPx);
+  const refIso = isotropicDistance(calibration.p1, calibration.p2, aspect);
+  if (refIso <= 1e-7 || calibration.realLength <= 0) return null;
+  const realInDisplay = convertLength(calibration.realLength, calibration.unit, displayUnit);
+  return realInDisplay / refIso;
+}
+
+/**
+ * Returns pixels (on current rendered page height) per 1 displayUnit.
+ */
+export function getPixelsPerDisplayUnit(
+  calibration: PageCalibration,
+  displayUnit: MeasurementUnit,
+  currentPageHeightPx?: number
+): number | null {
+  const realPerHeight = getScaleFactorPerHeight(calibration, displayUnit);
+  if (!realPerHeight || realPerHeight <= 0) return null;
+  const heightPx = currentPageHeightPx ?? calibration.pageHeightPx;
+  return heightPx / realPerHeight;
+}
+
+export function formatNumeric(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const abs = Math.abs(value);
+  if (abs >= 1000) return value.toFixed(1);
+  if (abs >= 100) return value.toFixed(1);
+  if (abs >= 10) return value.toFixed(2);
+  if (abs >= 1) return value.toFixed(2);
+  return value.toFixed(3);
+}
+
+export function formatDistanceLabel(
+  p1: NormalizedPoint,
+  p2: NormalizedPoint,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage
+): { value: number; text: string; calibrated: boolean } {
+  const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+  if (calibration) {
+    const scalePerHeight = getScaleFactorPerHeight(calibration, displayUnit);
+    if (scalePerHeight !== null) {
+      const iso = isotropicDistance(p1, p2, aspect);
+      const val = iso * scalePerHeight;
+      const unitShort = TRANSLATIONS[language].units[displayUnit].short;
+      return {
+        value: val,
+        text: `${formatNumeric(val)} ${unitShort}`,
+        calibrated: true,
+      };
+    }
+  }
+  const px = pixelDistance(p1, p2, pageWidthPx, pageHeightPx);
+  return {
+    value: px,
+    text: `${Math.round(px)} px`,
+    calibrated: false,
+  };
+}
+
+/**
+ * Angle at vertex (points[1]) between rays vertex->p1 and vertex->p2 in degrees [0..180].
+ */
+export function computeAngleDegrees(
+  p1: NormalizedPoint,
+  vertex: NormalizedPoint,
+  p2: NormalizedPoint,
+  aspectRatio: number
+): number {
+  const v1x = (p1.x - vertex.x) * aspectRatio;
+  const v1y = p1.y - vertex.y;
+  const v2x = (p2.x - vertex.x) * aspectRatio;
+  const v2y = p2.y - vertex.y;
+  const a1 = Math.atan2(v1y, v1x);
+  const a2 = Math.atan2(v2y, v2x);
+  let diff = Math.abs(a2 - a1);
+  if (diff > Math.PI) diff = 2 * Math.PI - diff;
+  return (diff * 180) / Math.PI;
+}
+
+/**
+ * Shoelace area and perimeter of a closed polygon in normalized coordinates.
+ */
+export function computePolygonMetrics(
+  points: NormalizedPoint[],
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage
+): {
+  areaValue: number;
+  perimeterValue: number;
+  areaText: string;
+  perimeterText: string;
+  centroid: NormalizedPoint;
+  calibrated: boolean;
+} {
+  if (points.length < 3) {
+    return {
+      areaValue: 0,
+      perimeterValue: 0,
+      areaText: '0',
+      perimeterText: '0',
+      centroid: points[0] ?? { x: 0.5, y: 0.5 },
+      calibrated: Boolean(calibration),
+    };
+  }
+
+  const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+
+  // Shoelace in isotropic space
+  let doubleAreaIso = 0;
+  let perimeterIso = 0;
+  let cx = 0;
+  let cy = 0;
+
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    const ax = a.x * aspect;
+    const ay = a.y;
+    const bx = b.x * aspect;
+    const by = b.y;
+    doubleAreaIso += ax * by - bx * ay;
+    perimeterIso += Math.hypot(bx - ax, by - ay);
+    cx += a.x;
+    cy += a.y;
+  }
+
+  const areaIso = Math.abs(doubleAreaIso) / 2;
+  const centroid = { x: cx / points.length, y: cy / points.length };
+
+  if (calibration) {
+    const scalePerHeight = getScaleFactorPerHeight(calibration, displayUnit);
+    if (scalePerHeight !== null) {
+      const areaReal = areaIso * scalePerHeight * scalePerHeight;
+      const perimeterReal = perimeterIso * scalePerHeight;
+      const areaUnit = TRANSLATIONS[language].areaUnits[displayUnit];
+      const lenUnit = TRANSLATIONS[language].units[displayUnit].short;
+      return {
+        areaValue: areaReal,
+        perimeterValue: perimeterReal,
+        areaText: `${formatNumeric(areaReal)} ${areaUnit}`,
+        perimeterText: `${formatNumeric(perimeterReal)} ${lenUnit}`,
+        centroid,
+        calibrated: true,
+      };
+    }
+  }
+
+  const areaPx = areaIso * pageHeightPx * pageHeightPx;
+  const perimeterPx = perimeterIso * pageHeightPx;
+  return {
+    areaValue: areaPx,
+    perimeterValue: perimeterPx,
+    areaText: `${Math.round(areaPx).toLocaleString()} px²`,
+    perimeterText: `${Math.round(perimeterPx)} px`,
+    centroid,
+    calibrated: false,
+  };
+}
+
+export function pointToSegmentDistancePx(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+export function isPointInPolygonNorm(pt: NormalizedPoint, polygon: NormalizedPoint[]): boolean {
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const xi = polygon[i].x;
+    const yi = polygon[i].y;
+    const xj = polygon[j].x;
+    const yj = polygon[j].y;
+    const intersect =
+      yi > pt.y !== yj > pt.y &&
+      pt.x < ((xj - xi) * (pt.y - yi)) / (yj - yi + 1e-12) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+export interface HitTarget {
+  kind: 'CALIBRATION_HANDLE' | 'CALIBRATION_BODY' | 'MEASUREMENT_HANDLE' | 'MEASUREMENT_BODY';
+  itemId: string;
+  pointIndex?: number;
+}
+
+export function findHitTarget(
+  normPt: NormalizedPoint,
+  pageWidthScreenPx: number,
+  pageHeightScreenPx: number,
+  calibration: PageCalibration | undefined,
+  measurements: MeasurementItem[],
+  tolerancePx = 14
+): HitTarget | null {
+  const sx = normPt.x * pageWidthScreenPx;
+  const sy = normPt.y * pageHeightScreenPx;
+
+  // 1. Check measurement handles first (top-most first)
+  for (let mIdx = measurements.length - 1; mIdx >= 0; mIdx--) {
+    const item = measurements[mIdx];
+    for (let pIdx = 0; pIdx < item.points.length; pIdx++) {
+      const p = item.points[pIdx];
+      const dist = Math.hypot(sx - p.x * pageWidthScreenPx, sy - p.y * pageHeightScreenPx);
+      if (dist <= tolerancePx) {
+        return { kind: 'MEASUREMENT_HANDLE', itemId: item.id, pointIndex: pIdx };
+      }
+    }
+  }
+
+  // 2. Check calibration handles
+  if (calibration) {
+    const d1 = Math.hypot(
+      sx - calibration.p1.x * pageWidthScreenPx,
+      sy - calibration.p1.y * pageHeightScreenPx
+    );
+    if (d1 <= tolerancePx) {
+      return { kind: 'CALIBRATION_HANDLE', itemId: calibration.id, pointIndex: 0 };
+    }
+    const d2 = Math.hypot(
+      sx - calibration.p2.x * pageWidthScreenPx,
+      sy - calibration.p2.y * pageHeightScreenPx
+    );
+    if (d2 <= tolerancePx) {
+      return { kind: 'CALIBRATION_HANDLE', itemId: calibration.id, pointIndex: 1 };
+    }
+  }
+
+  // 3. Check measurement bodies
+  for (let mIdx = measurements.length - 1; mIdx >= 0; mIdx--) {
+    const item = measurements[mIdx];
+    if (item.type === 'DISTANCE' && item.points.length >= 2) {
+      const d = pointToSegmentDistancePx(
+        sx,
+        sy,
+        item.points[0].x * pageWidthScreenPx,
+        item.points[0].y * pageHeightScreenPx,
+        item.points[1].x * pageWidthScreenPx,
+        item.points[1].y * pageHeightScreenPx
+      );
+      if (d <= tolerancePx) {
+        return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+      }
+    } else if (item.type === 'ANGLE' && item.points.length >= 3) {
+      const d1 = pointToSegmentDistancePx(
+        sx,
+        sy,
+        item.points[0].x * pageWidthScreenPx,
+        item.points[0].y * pageHeightScreenPx,
+        item.points[1].x * pageWidthScreenPx,
+        item.points[1].y * pageHeightScreenPx
+      );
+      const d2 = pointToSegmentDistancePx(
+        sx,
+        sy,
+        item.points[1].x * pageWidthScreenPx,
+        item.points[1].y * pageHeightScreenPx,
+        item.points[2].x * pageWidthScreenPx,
+        item.points[2].y * pageHeightScreenPx
+      );
+      if (Math.min(d1, d2) <= tolerancePx) {
+        return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+      }
+    } else if (item.type === 'AREA' && item.points.length >= 3) {
+      if (isPointInPolygonNorm(normPt, item.points)) {
+        return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+      }
+      for (let i = 0; i < item.points.length; i++) {
+        const a = item.points[i];
+        const b = item.points[(i + 1) % item.points.length];
+        const d = pointToSegmentDistancePx(
+          sx,
+          sy,
+          a.x * pageWidthScreenPx,
+          a.y * pageHeightScreenPx,
+          b.x * pageWidthScreenPx,
+          b.y * pageHeightScreenPx
+        );
+        if (d <= tolerancePx) {
+          return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+        }
+      }
+    } else if (item.type === 'NOTE' && item.points.length >= 1) {
+      const p = item.points[0];
+      const d = Math.hypot(sx - p.x * pageWidthScreenPx, sy - p.y * pageHeightScreenPx);
+      if (d <= 28) {
+        return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+      }
+    }
+  }
+
+  // 4. Check calibration reference line body
+  if (calibration) {
+    const dCal = pointToSegmentDistancePx(
+      sx,
+      sy,
+      calibration.p1.x * pageWidthScreenPx,
+      calibration.p1.y * pageHeightScreenPx,
+      calibration.p2.x * pageWidthScreenPx,
+      calibration.p2.y * pageHeightScreenPx
+    );
+    if (dCal <= tolerancePx) {
+      return { kind: 'CALIBRATION_BODY', itemId: calibration.id };
+    }
+  }
+
+  return null;
+}

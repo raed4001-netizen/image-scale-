@@ -1,0 +1,75 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans-en: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-sans-ar: "Cairo", system-ui, -apple-system, sans-serif;
+    --font-mono-tech: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    background-color: #0B0F14;
+    color: #F1F5F9;
+    font-family: var(--font-sans-en);
+  }
+
+  html[dir="rtl"] {
+    font-family: var(--font-sans-ar);
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono-tech);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Subtle dark drafting scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: #0B0F14;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #243040;
+    border-radius: 3px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: #334155;
+  }
+}
+
+.cad-grid-bg {
+  background-color: #0B0F14;
+  background-image:
+    radial-gradient(circle, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+.no-select {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid #00E5FF;
+  outline-offset: 2px;
+}
+

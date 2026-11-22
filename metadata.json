@@ -1,0 +1,6 @@
+{
+  "name": "ScaleMeter",
+  "description": "Precision PDF and image blueprint measurement studio with scale calibration, distance, angle, area, and annotation tools.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

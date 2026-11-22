@@ -1,0 +1,4176 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Compass,
+  Copy,
+  Download,
+  Eye,
+  Globe,
+  Hand,
+  HelpCircle,
+  Link2,
+  Magnet,
+  Maximize2,
+  MessageSquare,
+  MoreHorizontal,
+  Palette,
+  Pentagon,
+  Plus,
+  Redo2,
+  Ruler,
+  SlidersHorizontal,
+  Sparkles,
+  TableProperties,
+  Trash2,
+  Triangle,
+  Undo2,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import {
+  AiBlueprintAnalysis,
+  AiDetectedDimension,
+  AiSuggestedScale,
+  AppLanguage,
+  MeasurementItem,
+  MeasurementUnit,
+  NormalizedPoint,
+  PageCalibration,
+  PdfVectorSegment,
+  Project,
+  RenderedPage,
+  SnapResult,
+  ToolMode,
+  UserPreferences,
+  WorkspaceSnapshot,
+} from '../types/scalemeter';
+import { TRANSLATIONS } from '../i18n/translations';
+import {
+  computeAngleDegrees,
+  computePolygonMetrics,
+  findHitTarget,
+  formatDistanceLabel,
+  formatNumeric,
+  getPixelsPerDisplayUnit,
+  HitTarget,
+} from '../utils/geometry';
+import {
+  applyOrthoLock,
+  findClosestPdfHint,
+  findHoveredVectorSegment,
+  findMagneticSnap,
+} from '../utils/snapEngine';
+import {
+  createCalibrationFromPdfRatio,
+  extractLocalPdfDimensionMatches,
+  LoadedDocument,
+  loadDocumentFromBlob,
+  renderDocumentPage,
+} from '../utils/pdfEngine';
+import { getProjectData, getProjectFileBlob, saveWorkspaceState } from '../utils/storage';
+import { buildExportFile, ExportOptions, triggerBlobDownload } from '../utils/exportEngine';
+import { CalibrationModal } from './CalibrationModal';
+import { ExportModal } from './ExportModal';
+import { MagnifierLoupe } from './MagnifierLoupe';
+import { QuickScaleBar } from './QuickScaleBar';
+import { QuantitiesDrawer } from './QuantitiesDrawer';
+import { AiScanPanel } from './AiScanPanel';
+
+interface MeasurementCanvasWorkspaceProps {
+  project: Project;
+  language: AppLanguage;
+  displayUnit: MeasurementUnit;
+  preferences: UserPreferences;
+  onUpdatePreferences: (patch: Partial<UserPreferences>) => void;
+  onChangeUnit: (unit: MeasurementUnit) => void;
+  onToggleLanguage: () => void;
+  onBack: () => void;
+}
+
+const UNITS: MeasurementUnit[] = ['mm', 'cm', 'm', 'in', 'ft'];
+
+const TOOL_COLORS: Record<ToolMode, string> = {
+  PAN: '#00E5FF',
+  SCALE: '#FFB300',
+  DISTANCE: '#00E5FF',
+  ANGLE: '#FB7185',
+  AREA: '#34D399',
+  NOTE: '#A78BFA',
+};
+
+const LINE_COLOR_PALETTE = [
+  '#00E5FF',
+  '#34D399',
+  '#FFB300',
+  '#FB7185',
+  '#A78BFA',
+  '#F8FAFC',
+];
+
+const STROKE_WIDTH_OPTIONS = [1.5, 2.2, 3.5] as const;
+
+const PDF_SCALE_RATIOS = [10, 20, 25, 50, 75, 100, 150, 200, 250, 500];
+
+function cloneSnapshot(
+  calibrations: Record<number, PageCalibration | undefined>,
+  measurements: MeasurementItem[]
+): WorkspaceSnapshot {
+  const calsCopy: Record<number, PageCalibration | undefined> = {};
+  for (const [k, v] of Object.entries(calibrations)) {
+    if (v) {
+      calsCopy[Number(k)] = { ...v, p1: { ...v.p1 }, p2: { ...v.p2 } };
+    }
+  }
+  return {
+    calibrations: calsCopy,
+    measurements: measurements.map((m) => ({
+      ...m,
+      points: m.points.map((p) => ({ ...p })),
+    })),
+  };
+}
+
+function normalizeUnit(u: string): MeasurementUnit {
+  const lower = String(u || '').toLowerCase();
+  if (lower === 'mm' || lower === 'cm' || lower === 'm' || lower === 'in' || lower === 'ft') {
+    return lower;
+  }
+  return 'm';
+}
+
+export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProps> = ({
+  project,
+  language,
+  displayUnit,
+  preferences,
+  onUpdatePreferences,
+  onChangeUnit,
+  onToggleLanguage,
+  onBack,
+}) => {
+  const t = TRANSLATIONS[language];
+  const isRtl = language === 'ar';
+
+  const snapEnabled = preferences.snapEnabled ?? true;
+  const orthoEnabled = preferences.orthoEnabled ?? false;
+  const chainMode = preferences.chainMode ?? false;
+  const showSegmentLengths = preferences.showSegmentLengths ?? true;
+  const applyScaleToAllPages = preferences.applyScaleToAllPages ?? true;
+  const hoverMeasureEnabled = preferences.hoverMeasureEnabled ?? true;
+  const preferredStrokeColor = preferences.preferredStrokeColor ?? '#00E5FF';
+  const preferredStrokeWidth = preferences.preferredStrokeWidth ?? 2.2;
+
+  // Document & Page state
+  const [doc, setDoc] = useState<LoadedDocument | null>(null);
+  const [currentPageIndex, setCurrentPageIndex] = useState(0);
+  const [renderedPage, setRenderedPage] = useState<RenderedPage | null>(null);
+  const [isLoadingDoc, setIsLoadingDoc] = useState(true);
+  const [docError, setDocError] = useState<string | null>(null);
+
+  // Measurements & Calibrations + Undo/Redo
+  const [calibrations, setCalibrations] = useState<Record<number, PageCalibration | undefined>>({});
+  const [measurements, setMeasurements] = useState<MeasurementItem[]>([]);
+  const [undoStack, setUndoStack] = useState<WorkspaceSnapshot[]>([]);
+  const [redoStack, setRedoStack] = useState<WorkspaceSnapshot[]>([]);
+
+  // Tool & Selection
+  const [activeTool, setActiveTool] = useState<ToolMode>('PAN');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [isScaleSelected, setIsScaleSelected] = useState(false);
+  const [draftPoints, setDraftPoints] = useState<NormalizedPoint[]>([]);
+  const [hoverNorm, setHoverNorm] = useState<NormalizedPoint | null>(null);
+  const [snapInfo, setSnapInfo] = useState<SnapResult | null>(null);
+  const [hoveredSegment, setHoveredSegment] = useState<{
+    segment: PdfVectorSegment;
+    distPx: number;
+    t: number;
+  } | null>(null);
+  const [hoverScreen, setHoverScreen] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPointerDownOnCanvas, setIsPointerDownOnCanvas] = useState(false);
+  const [isDraggingAnyHandle, setIsDraggingAnyHandle] = useState(false);
+  const [isPanningGesture, setIsPanningGesture] = useState(false);
+  const [isStyleMenuOpen, setIsStyleMenuOpen] = useState(false);
+  const [isMobileMoreOpen, setIsMobileMoreOpen] = useState(false);
+  const [isMobileAssistsOpen, setIsMobileAssistsOpen] = useState(false);
+  const [isHintDismissed, setIsHintDismissed] = useState(false);
+  const [shiftHeld, setShiftHeld] = useState(false);
+  const [isCommandsOpen, setIsCommandsOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    target: HitTarget | null;
+    mode: 'DRAWING' | 'PENDING_SCALE' | 'SCALE' | 'MEASUREMENT';
+  } | null>(null);
+
+  // Quick Scale Bar vs Custom Calibration Modal
+  const [pendingQuickScale, setPendingQuickScale] = useState<{
+    p1: NormalizedPoint;
+    p2: NormalizedPoint;
+  } | null>(null);
+  const [pendingCalModal, setPendingCalModal] = useState<{
+    p1: NormalizedPoint;
+    p2: NormalizedPoint;
+    isEditExisting: boolean;
+  } | null>(null);
+
+  // Quantities Drawer & Hybrid AI Recognition
+  const [isQuantitiesOpen, setIsQuantitiesOpen] = useState(false);
+  const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
+  const [isAiScanning, setIsAiScanning] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiAnalysis, setAiAnalysis] = useState<AiBlueprintAnalysis | null>(null);
+
+  // Export modal & toast
+  const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isExporting, setIsExporting] = useState(false);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Viewport Transform (pan & zoom)
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState({ width: 1000, height: 680 });
+  const [zoom, setZoom] = useState(1);
+  const [fitScale, setFitScale] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+
+  // Pointer tracking refs
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{
+    dist: number;
+    zoom: number;
+    pan: { x: number; y: number };
+    midX: number;
+    midY: number;
+  } | null>(null);
+  const pendingGestureRef = useRef<{
+    startClientX: number;
+    startClientY: number;
+    startPanX: number;
+    startPanY: number;
+    moved: boolean;
+  } | null>(null);
+  const dragHandleRef = useRef<{
+    target: HitTarget;
+    beforeSnapshot: WorkspaceSnapshot;
+    moved: boolean;
+  } | null>(null);
+  const dragPendingScaleRef = useRef<{
+    endpointIndex: 0 | 1;
+  } | null>(null);
+  const spacePressedRef = useRef(false);
+  const wasPinchingRef = useRef(false);
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => {
+      setToastMessage((curr) => (curr === msg ? null : curr));
+    }, 2400);
+  }, []);
+
+  // Load binary file & saved calibrations/measurements from IndexedDB
+  useEffect(() => {
+    let cancelled = false;
+    let loadedDoc: LoadedDocument | null = null;
+
+    async function init() {
+      setIsLoadingDoc(true);
+      setDocError(null);
+      try {
+        const [blob, data] = await Promise.all([
+          getProjectFileBlob(project.id),
+          getProjectData(project.id),
+        ]);
+        if (!blob) throw new Error('File blob missing from local storage');
+        loadedDoc = await loadDocumentFromBlob(blob, project.sourceType);
+        if (cancelled) {
+          loadedDoc.cleanup();
+          return;
+        }
+        setDoc(loadedDoc);
+        setCalibrations(data.calibrations);
+        setMeasurements(data.measurements);
+        setUndoStack([]);
+        setRedoStack([]);
+      } catch (err) {
+        if (!cancelled) {
+          setDocError(err instanceof Error ? err.message : 'Failed to load document');
+        }
+      } finally {
+        if (!cancelled) setIsLoadingDoc(false);
+      }
+    }
+
+    init();
+
+    return () => {
+      cancelled = true;
+      if (loadedDoc) loadedDoc.cleanup();
+    };
+  }, [project.id, project.sourceType]);
+
+  // Render active page
+  useEffect(() => {
+    if (!doc) return;
+    let cancelled = false;
+    renderDocumentPage(doc, currentPageIndex, 2.2)
+      .then((page) => {
+        if (!cancelled) {
+          setRenderedPage(page);
+          setDraftPoints([]);
+          setSelectedId(null);
+          setIsScaleSelected(false);
+          setContextMenu(null);
+          setPendingQuickScale(null);
+          setAiAnalysis(null);
+          setAiError(null);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setDocError(err instanceof Error ? err.message : 'Page render failed');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [doc, currentPageIndex]);
+
+  // Persist workspace changes to IndexedDB
+  const isFirstLoadRef = useRef(true);
+  useEffect(() => {
+    if (isLoadingDoc) return;
+    if (isFirstLoadRef.current) {
+      isFirstLoadRef.current = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      saveWorkspaceState(project.id, calibrations, measurements).catch(() => {});
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [project.id, calibrations, measurements, isLoadingDoc]);
+
+  // Observe viewport size
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setViewportSize({
+          width: entry.contentRect.width,
+          height: entry.contentRect.height,
+        });
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const fitView = useCallback(() => {
+    if (!renderedPage || !viewportRef.current) return;
+    const vw = viewportRef.current.clientWidth;
+    const vh = viewportRef.current.clientHeight;
+    const padX = vw < 640 ? 24 : 56;
+    const padY = vw < 640 ? 72 : 88;
+    const scaleX = Math.max(40, vw - padX) / renderedPage.width;
+    const scaleY = Math.max(40, vh - padY) / renderedPage.height;
+    const nextFit = Math.max(0.08, Math.min(scaleX, scaleY));
+    setFitScale(nextFit);
+    setZoom(nextFit);
+    setPan({
+      x: (vw - renderedPage.width * nextFit) / 2,
+      y: (vh - renderedPage.height * nextFit) / 2 - (vw < 640 ? 6 : 12),
+    });
+  }, [renderedPage]);
+
+  useEffect(() => {
+    fitView();
+  }, [fitView]);
+
+  // Undo / Redo
+  const pushUndoSnapshot = useCallback(
+    (snap?: WorkspaceSnapshot) => {
+      const s = snap ?? cloneSnapshot(calibrations, measurements);
+      setUndoStack((prev) => [...prev.slice(-39), s]);
+      setRedoStack([]);
+    },
+    [calibrations, measurements]
+  );
+
+  const handleUndo = useCallback(() => {
+    if (undoStack.length === 0) return;
+    const prev = undoStack[undoStack.length - 1];
+    const current = cloneSnapshot(calibrations, measurements);
+    setRedoStack((r) => [...r, current]);
+    setUndoStack((u) => u.slice(0, -1));
+    setCalibrations(prev.calibrations);
+    setMeasurements(prev.measurements);
+    setSelectedId(null);
+  }, [undoStack, calibrations, measurements]);
+
+  const handleRedo = useCallback(() => {
+    if (redoStack.length === 0) return;
+    const next = redoStack[redoStack.length - 1];
+    const current = cloneSnapshot(calibrations, measurements);
+    setUndoStack((u) => [...u, current]);
+    setRedoStack((r) => r.slice(0, -1));
+    setCalibrations(next.calibrations);
+    setMeasurements(next.measurements);
+    setSelectedId(null);
+  }, [redoStack, calibrations, measurements]);
+
+  const currentCalibration = calibrations[currentPageIndex];
+  const currentPageMeasurements = useMemo(
+    () => measurements.filter((m) => m.pageIndex === currentPageIndex),
+    [measurements, currentPageIndex]
+  );
+  const selectedMeasurement = useMemo(
+    () => currentPageMeasurements.find((m) => m.id === selectedId) ?? null,
+    [currentPageMeasurements, selectedId]
+  );
+
+  // Instant local deterministic PDF dimension matches
+  const localPdfMatches = useMemo(() => {
+    if (!renderedPage) return [];
+    return extractLocalPdfDimensionMatches(
+      renderedPage.vectorSegments,
+      renderedPage.textHints
+    );
+  }, [renderedPage]);
+
+  // Coordinate conversions + Magnetic Snap + Ortho Lock pipeline
+  const clientToNorm = useCallback(
+    (clientX: number, clientY: number): NormalizedPoint | null => {
+      if (!viewportRef.current || !renderedPage) return null;
+      const rect = viewportRef.current.getBoundingClientRect();
+      const vx = clientX - rect.left;
+      const vy = clientY - rect.top;
+      const px = (vx - pan.x) / zoom;
+      const py = (vy - pan.y) / zoom;
+      return {
+        x: Math.max(0, Math.min(1, px / renderedPage.width)),
+        y: Math.max(0, Math.min(1, py / renderedPage.height)),
+      };
+    },
+    [pan, zoom, renderedPage]
+  );
+
+  const resolveSmartPoint = useCallback(
+    (
+      rawNorm: NormalizedPoint,
+      anchor: NormalizedPoint | null,
+      allowSnap: boolean,
+      allowOrtho: boolean
+    ): { point: NormalizedPoint; snap: SnapResult | null } => {
+      if (!renderedPage) return { point: rawNorm, snap: null };
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+
+      let working = rawNorm;
+      let snap: SnapResult | null = null;
+
+      if (allowSnap) {
+        snap = findMagneticSnap(
+          working,
+          renderedPage.canvas,
+          currentPageMeasurements,
+          currentCalibration,
+          renderedPage.vectorSegments,
+          renderedPage.intersections,
+          anchor,
+          renderedPage.width * zoom,
+          renderedPage.height * zoom,
+          15
+        );
+        if (snap) {
+          working = snap.point;
+        }
+      }
+
+      if (allowOrtho && anchor) {
+        if (
+          !snap ||
+          (snap.kind !== 'VERTEX' &&
+            snap.kind !== 'INTERSECTION' &&
+            snap.kind !== 'CORNER')
+        ) {
+          working = applyOrthoLock(anchor, working, aspect);
+        }
+      }
+
+      return { point: working, snap };
+    },
+    [renderedPage, currentPageMeasurements, currentCalibration, zoom]
+  );
+
+  const commitDistance = useCallback(
+    (p1: NormalizedPoint, p2: NormalizedPoint, label = '') => {
+      pushUndoSnapshot();
+      const newItem: MeasurementItem = {
+        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: 'DISTANCE',
+        points: [p1, p2],
+        label,
+        color: preferredStrokeColor,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: Date.now(),
+      };
+      setMeasurements((prev) => [...prev, newItem]);
+      setSelectedId(newItem.id);
+      if (chainMode && activeTool === 'DISTANCE') {
+        setDraftPoints([p2]);
+      } else {
+        setDraftPoints([]);
+      }
+    },
+    [
+      pushUndoSnapshot,
+      project.id,
+      currentPageIndex,
+      preferredStrokeColor,
+      preferredStrokeWidth,
+      chainMode,
+      activeTool,
+    ]
+  );
+
+  const commitAngle = useCallback(
+    (p1: NormalizedPoint, vertex: NormalizedPoint, p2: NormalizedPoint) => {
+      pushUndoSnapshot();
+      const newItem: MeasurementItem = {
+        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: 'ANGLE',
+        points: [p1, vertex, p2],
+        label: '',
+        color: TOOL_COLORS.ANGLE,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: Date.now(),
+      };
+      setMeasurements((prev) => [...prev, newItem]);
+      setSelectedId(newItem.id);
+      setDraftPoints([]);
+    },
+    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+  );
+
+  const commitArea = useCallback(
+    (pts: NormalizedPoint[]) => {
+      if (pts.length < 3) return;
+      pushUndoSnapshot();
+      const newItem: MeasurementItem = {
+        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: 'AREA',
+        points: pts,
+        label: '',
+        color: TOOL_COLORS.AREA,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: Date.now(),
+      };
+      setMeasurements((prev) => [...prev, newItem]);
+      setSelectedId(newItem.id);
+      setDraftPoints([]);
+    },
+    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+  );
+
+  const commitNote = useCallback(
+    (pt: NormalizedPoint) => {
+      pushUndoSnapshot();
+      const newItem: MeasurementItem = {
+        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: 'NOTE',
+        points: [pt],
+        label: '',
+        color: TOOL_COLORS.NOTE,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: Date.now(),
+      };
+      setMeasurements((prev) => [...prev, newItem]);
+      setSelectedId(newItem.id);
+      setActiveTool('PAN');
+    },
+    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+  );
+
+  const handleDeleteById = useCallback(
+    (id: string) => {
+      pushUndoSnapshot();
+      setMeasurements((prev) => prev.filter((m) => m.id !== id));
+      if (selectedId === id) setSelectedId(null);
+    },
+    [pushUndoSnapshot, selectedId]
+  );
+
+  const handleUpdateLabel = useCallback((id: string, label: string) => {
+    setMeasurements((prev) =>
+      prev.map((m) => (m.id === id ? { ...m, label } : m))
+    );
+  }, []);
+
+  const handleUpdateStyle = useCallback(
+    (id: string, patch: { color?: string; strokeWidth?: number }) => {
+      pushUndoSnapshot();
+      setMeasurements((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, ...patch } : m))
+      );
+    },
+    [pushUndoSnapshot]
+  );
+
+  const handleClearCalibration = useCallback(
+    (clearAllPages = false) => {
+      if (!currentCalibration && Object.keys(calibrations).length === 0) return;
+      pushUndoSnapshot();
+      setCalibrations((prev) => {
+        if (clearAllPages && project.pageCount > 1) {
+          return {};
+        }
+        const next = { ...prev };
+        delete next[currentPageIndex];
+        return next;
+      });
+      setIsScaleSelected(false);
+      setPendingCalModal(null);
+      setPendingQuickScale(null);
+      showToast(t.clearedScaleNotice);
+    },
+    [
+      currentCalibration,
+      calibrations,
+      pushUndoSnapshot,
+      project.pageCount,
+      currentPageIndex,
+      showToast,
+      t.clearedScaleNotice,
+    ]
+  );
+
+  const handleClearScopeMeasurements = useCallback(
+    (scope: 'PAGE' | 'ALL') => {
+      pushUndoSnapshot();
+      if (scope === 'ALL' || project.pageCount <= 1) {
+        setMeasurements([]);
+      } else {
+        setMeasurements((prev) => prev.filter((m) => m.pageIndex !== currentPageIndex));
+      }
+      setSelectedId(null);
+      showToast(t.clearedMeasurementsNotice);
+    },
+    [pushUndoSnapshot, project.pageCount, currentPageIndex, showToast, t.clearedMeasurementsNotice]
+  );
+
+  const isCrosshairActive =
+    renderedPage !== null &&
+    activeTool !== 'PAN' &&
+    !pendingQuickScale &&
+    !pendingCalModal &&
+    !isExportOpen;
+
+  const crosshairNorm = useMemo<NormalizedPoint | null>(() => {
+    if (!renderedPage || !isCrosshairActive) return null;
+    const cx = viewportSize.width / 2;
+    const cy = viewportSize.height / 2;
+    const px = (cx - pan.x) / zoom;
+    const py = (cy - pan.y) / zoom;
+    return {
+      x: Math.max(0, Math.min(1, px / renderedPage.width)),
+      y: Math.max(0, Math.min(1, py / renderedPage.height)),
+    };
+  }, [renderedPage, isCrosshairActive, viewportSize.width, viewportSize.height, pan.x, pan.y, zoom]);
+
+  const crosshairResolved = useMemo(() => {
+    if (!crosshairNorm || !renderedPage) {
+      return {
+        point: null as NormalizedPoint | null,
+        snap: null as SnapResult | null,
+        segmentHit: null as { segment: PdfVectorSegment; distPx: number; t: number } | null,
+      };
+    }
+    const anchor = draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
+    const useOrtho = orthoEnabled || shiftHeld;
+    const { point, snap } = resolveSmartPoint(crosshairNorm, anchor, snapEnabled, useOrtho);
+    const segmentHit =
+      renderedPage.vectorSegments.length > 0
+        ? findHoveredVectorSegment(
+            crosshairNorm,
+            renderedPage.vectorSegments,
+            renderedPage.width * zoom,
+            renderedPage.height * zoom,
+            14
+          )
+        : null;
+    return { point, snap, segmentHit };
+  }, [
+    crosshairNorm,
+    renderedPage,
+    draftPoints,
+    orthoEnabled,
+    shiftHeld,
+    snapEnabled,
+    zoom,
+    resolveSmartPoint,
+  ]);
+
+  const handleCommitCrosshairPoint = useCallback(() => {
+    if (!renderedPage || !isCrosshairActive) return;
+    const pt = crosshairResolved.point ?? crosshairNorm;
+    if (!pt) return;
+
+    const pageScreenW = renderedPage.width * zoom;
+    const pageScreenH = renderedPage.height * zoom;
+
+    if (activeTool === 'SCALE') {
+      setPendingQuickScale(null);
+      if (draftPoints.length === 0) {
+        setDraftPoints([pt]);
+      } else {
+        const p1 = draftPoints[0];
+        setDraftPoints([]);
+        setPendingQuickScale({ p1, p2: pt });
+      }
+      return;
+    }
+
+    if (activeTool === 'DISTANCE') {
+      if (draftPoints.length === 0) {
+        setDraftPoints([pt]);
+      } else {
+        commitDistance(draftPoints[0], pt);
+      }
+      return;
+    }
+
+    if (activeTool === 'ANGLE') {
+      if (draftPoints.length < 2) {
+        setDraftPoints((prev) => [...prev, pt]);
+      } else {
+        commitAngle(draftPoints[0], draftPoints[1], pt);
+      }
+      return;
+    }
+
+    if (activeTool === 'AREA') {
+      if (draftPoints.length >= 3) {
+        const first = draftPoints[0];
+        const distPx = Math.hypot(
+          (pt.x - first.x) * pageScreenW,
+          (pt.y - first.y) * pageScreenH
+        );
+        if (distPx <= 16) {
+          commitArea(draftPoints);
+          return;
+        }
+      }
+      setDraftPoints((prev) => [...prev, pt]);
+      return;
+    }
+
+    if (activeTool === 'NOTE') {
+      commitNote(pt);
+    }
+  }, [
+    renderedPage,
+    isCrosshairActive,
+    crosshairResolved.point,
+    crosshairNorm,
+    zoom,
+    activeTool,
+    draftPoints,
+    commitDistance,
+    commitAngle,
+    commitArea,
+    commitNote,
+  ]);
+
+  const handleQuickCaptureCrosshairLine = useCallback(() => {
+    const segHit = crosshairResolved.segmentHit;
+    if (!segHit || draftPoints.length > 0) return;
+    if (activeTool === 'SCALE') {
+      setDraftPoints([]);
+      setPendingQuickScale({ p1: segHit.segment.p1, p2: segHit.segment.p2 });
+    } else if (activeTool === 'DISTANCE') {
+      commitDistance(segHit.segment.p1, segHit.segment.p2);
+    }
+  }, [crosshairResolved.segmentHit, draftPoints.length, activeTool, commitDistance]);
+
+  const handleQuickDockUndo = useCallback(() => {
+    if (draftPoints.length > 0) {
+      setDraftPoints((prev) => prev.slice(0, -1));
+      return;
+    }
+    if (pendingQuickScale) {
+      setPendingQuickScale(null);
+      return;
+    }
+    handleUndo();
+  }, [draftPoints.length, pendingQuickScale, handleUndo]);
+
+  const handleQuickDockDeleteOrCancel = useCallback(() => {
+    if (draftPoints.length > 0) {
+      setDraftPoints([]);
+      return;
+    }
+    if (pendingQuickScale) {
+      setPendingQuickScale(null);
+      return;
+    }
+    if (selectedId) {
+      handleDeleteById(selectedId);
+      return;
+    }
+    if ((isScaleSelected || activeTool === 'SCALE') && currentCalibration) {
+      handleClearCalibration(applyScaleToAllPages);
+      return;
+    }
+    if (currentPageMeasurements.length > 0) {
+      const lastItem = currentPageMeasurements[currentPageMeasurements.length - 1];
+      handleDeleteById(lastItem.id);
+    }
+  }, [
+    draftPoints.length,
+    pendingQuickScale,
+    selectedId,
+    isScaleSelected,
+    activeTool,
+    currentCalibration,
+    applyScaleToAllPages,
+    currentPageMeasurements,
+    handleDeleteById,
+    handleClearCalibration,
+  ]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftHeld(true);
+      const target = e.target as HTMLElement | null;
+      const inInput =
+        target?.tagName === 'INPUT' ||
+        target?.tagName === 'TEXTAREA' ||
+        target?.tagName === 'SELECT';
+      if (inInput) return;
+
+      const k = e.key.toLowerCase();
+      if (e.code === 'Space') {
+        spacePressedRef.current = true;
+      } else if ((e.metaKey || e.ctrlKey) && k === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if (e.key === 'Escape') {
+        setDraftPoints([]);
+        setPendingQuickScale(null);
+        setSelectedId(null);
+        setIsScaleSelected(false);
+        setContextMenu(null);
+        setIsCommandsOpen(false);
+        setIsMobileMoreOpen(false);
+        setIsMobileAssistsOpen(false);
+        setIsStyleMenuOpen(false);
+        setIsQuantitiesOpen(false);
+        setIsAiPanelOpen(false);
+      } else if (e.key === '+' || e.key === '=' || e.code === 'NumpadAdd') {
+        if (isCrosshairActive) {
+          e.preventDefault();
+          handleCommitCrosshairPoint();
+        }
+      } else if (e.key === 'Enter') {
+        if (activeTool === 'AREA' && draftPoints.length >= 3) {
+          e.preventDefault();
+          commitArea(draftPoints);
+        } else if (isCrosshairActive) {
+          e.preventDefault();
+          handleCommitCrosshairPoint();
+        } else if (activeTool === 'DISTANCE' && draftPoints.length > 0) {
+          e.preventDefault();
+          setDraftPoints([]);
+        }
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (selectedId) {
+          e.preventDefault();
+          handleDeleteById(selectedId);
+        } else if (isScaleSelected && currentCalibration) {
+          e.preventDefault();
+          handleClearCalibration(applyScaleToAllPages);
+        }
+      } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (k === 'v') {
+          setActiveTool('PAN');
+          setDraftPoints([]);
+        } else if (k === 's') {
+          setActiveTool('SCALE');
+          setDraftPoints([]);
+        } else if (k === 'd') {
+          setActiveTool('DISTANCE');
+          setDraftPoints([]);
+        } else if (k === 'a') {
+          setActiveTool('ANGLE');
+          setDraftPoints([]);
+        } else if (k === 'r') {
+          setActiveTool('AREA');
+          setDraftPoints([]);
+        } else if (k === 'n') {
+          setActiveTool('NOTE');
+          setDraftPoints([]);
+        } else if (k === 'm') {
+          onUpdatePreferences({ snapEnabled: !snapEnabled });
+        } else if (k === 'o') {
+          onUpdatePreferences({ orthoEnabled: !orthoEnabled });
+        } else if (k === 'c') {
+          onUpdatePreferences({ chainMode: !chainMode });
+        }
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftHeld(false);
+      if (e.code === 'Space') spacePressedRef.current = false;
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [
+    activeTool,
+    draftPoints,
+    selectedId,
+    isScaleSelected,
+    currentCalibration,
+    applyScaleToAllPages,
+    snapEnabled,
+    orthoEnabled,
+    chainMode,
+    isCrosshairActive,
+    handleCommitCrosshairPoint,
+    handleUndo,
+    handleRedo,
+    commitArea,
+    handleDeleteById,
+    handleClearCalibration,
+    onUpdatePreferences,
+  ]);
+
+  // Wheel Zoom & Accessible Button Zoom
+  const zoomBy = useCallback(
+    (factor: number) => {
+      if (!viewportRef.current) return;
+      const cx = viewportRef.current.clientWidth / 2;
+      const cy = viewportRef.current.clientHeight / 2;
+      const minZoom = fitScale * 0.4;
+      const maxZoom = fitScale * 8.0;
+      const nextZoom = Math.max(minZoom, Math.min(maxZoom, zoom * factor));
+      const ratio = nextZoom / zoom;
+      setPan((prev) => ({
+        x: cx - (cx - prev.x) * ratio,
+        y: cy - (cy - prev.y) * ratio,
+      }));
+      setZoom(nextZoom);
+    },
+    [fitScale, zoom]
+  );
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!viewportRef.current) return;
+    e.preventDefault();
+    const rect = viewportRef.current.getBoundingClientRect();
+    const cx = e.clientX - rect.left;
+    const cy = e.clientY - rect.top;
+
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const minZoom = fitScale * 0.4;
+    const maxZoom = fitScale * 8.0;
+    const nextZoom = Math.max(minZoom, Math.min(maxZoom, zoom * factor));
+    const scaleRatio = nextZoom / zoom;
+
+    setPan({
+      x: cx - (cx - pan.x) * scaleRatio,
+      y: cy - (cy - pan.y) * scaleRatio,
+    });
+    setZoom(nextZoom);
+  };
+
+  // Touch-safe Pointer interactions: dragging >7px pans in ANY tool mode; clean taps select points; touch gets expanded grab radius
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    setContextMenu(null);
+    setIsCommandsOpen(false);
+    setIsStyleMenuOpen(false);
+    setIsMobileMoreOpen(false);
+    setIsMobileAssistsOpen(false);
+    if (e.button === 2) return;
+    if (!renderedPage || pendingCalModal || isExportOpen) return;
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
+    const pendingTol = isTouchOrPen ? 34 : 24;
+    const calTol = isTouchOrPen ? 32 : 22;
+    const hitTol = isTouchOrPen ? 28 : 18;
+
+    // Multi-touch Pinch-to-Zoom
+    if (activePointersRef.current.size === 2) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
+      const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
+      pinchStartRef.current = { dist, zoom, pan: { ...pan }, midX, midY };
+      wasPinchingRef.current = true;
+      pendingGestureRef.current = null;
+      dragHandleRef.current = null;
+      dragPendingScaleRef.current = null;
+      setIsDraggingAnyHandle(false);
+      setIsPanningGesture(false);
+      return;
+    }
+
+    const rawNorm = clientToNorm(e.clientX, e.clientY);
+    const pageScreenW = renderedPage.width * zoom;
+    const pageScreenH = renderedPage.height * zoom;
+
+    if (rawNorm) {
+      setHoverScreen({ x: e.clientX, y: e.clientY });
+    }
+    setIsPointerDownOnCanvas(true);
+
+    if (e.button === 1 || spacePressedRef.current) {
+      pendingGestureRef.current = {
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startPanX: pan.x,
+        startPanY: pan.y,
+        moved: false,
+      };
+      return;
+    }
+
+    // PRIORITY 1: Grabbing either gold endpoint while QuickScaleBar is open
+    if (pendingQuickScale && rawNorm) {
+      const sx = rawNorm.x * pageScreenW;
+      const sy = rawNorm.y * pageScreenH;
+      const d1 = Math.hypot(
+        sx - pendingQuickScale.p1.x * pageScreenW,
+        sy - pendingQuickScale.p1.y * pageScreenH
+      );
+      const d2 = Math.hypot(
+        sx - pendingQuickScale.p2.x * pageScreenW,
+        sy - pendingQuickScale.p2.y * pageScreenH
+      );
+      if (Math.min(d1, d2) <= pendingTol) {
+        dragPendingScaleRef.current = { endpointIndex: d1 <= d2 ? 0 : 1 };
+        setIsDraggingAnyHandle(true);
+        return;
+      }
+    }
+
+    // PRIORITY 2: Grabbing confirmed calibration endpoints in PAN or SCALE modes
+    if ((activeTool === 'PAN' || activeTool === 'SCALE') && rawNorm && currentCalibration) {
+      const sx = rawNorm.x * pageScreenW;
+      const sy = rawNorm.y * pageScreenH;
+      const d1 = Math.hypot(
+        sx - currentCalibration.p1.x * pageScreenW,
+        sy - currentCalibration.p1.y * pageScreenH
+      );
+      const d2 = Math.hypot(
+        sx - currentCalibration.p2.x * pageScreenW,
+        sy - currentCalibration.p2.y * pageScreenH
+      );
+      if (Math.min(d1, d2) <= calTol) {
+        setIsScaleSelected(true);
+        setSelectedId(null);
+        dragHandleRef.current = {
+          target: {
+            kind: 'CALIBRATION_HANDLE',
+            itemId: currentCalibration.id,
+            pointIndex: d1 <= d2 ? 0 : 1,
+          },
+          beforeSnapshot: cloneSnapshot(calibrations, measurements),
+          moved: false,
+        };
+        setIsDraggingAnyHandle(true);
+        return;
+      }
+    }
+
+    // PRIORITY 3: Grabbing measurement or calibration handles in PAN mode
+    if (activeTool === 'PAN' && rawNorm) {
+      const hit = findHitTarget(
+        rawNorm,
+        pageScreenW,
+        pageScreenH,
+        currentCalibration,
+        currentPageMeasurements,
+        hitTol
+      );
+      if (hit && (hit.kind === 'MEASUREMENT_HANDLE' || hit.kind === 'CALIBRATION_HANDLE')) {
+        if (hit.kind === 'MEASUREMENT_HANDLE') {
+          setSelectedId(hit.itemId);
+          setIsScaleSelected(false);
+        } else {
+          setIsScaleSelected(true);
+          setSelectedId(null);
+        }
+        dragHandleRef.current = {
+          target: hit,
+          beforeSnapshot: cloneSnapshot(calibrations, measurements),
+          moved: false,
+        };
+        setIsDraggingAnyHandle(true);
+        return;
+      }
+    }
+
+    // Defer tap vs pan until pointerup (>7px drag pans safely in ALL tools without placing accidental points)
+    pendingGestureRef.current = {
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPanX: pan.x,
+      startPanY: pan.y,
+      moved: false,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!renderedPage) return;
+
+    if (activePointersRef.current.has(e.pointerId)) {
+      activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (activePointersRef.current.size === 2 && pinchStartRef.current) {
+      const pts = Array.from(activePointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const rect = viewportRef.current?.getBoundingClientRect();
+      const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
+      const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
+      const start = pinchStartRef.current;
+      const minZoom = fitScale * 0.4;
+      const maxZoom = fitScale * 8.0;
+      const nextZoom = Math.max(
+        minZoom,
+        Math.min(maxZoom, start.zoom * (dist / Math.max(10, start.dist)))
+      );
+      const ratio = nextZoom / start.zoom;
+      setZoom(nextZoom);
+      setPan({
+        x: midX - (start.midX - start.pan.x) * ratio,
+        y: midY - (start.midY - start.pan.y) * ratio,
+      });
+      return;
+    }
+
+    const rawNorm = clientToNorm(e.clientX, e.clientY);
+    if (rawNorm) {
+      setHoverScreen({ x: e.clientX, y: e.clientY });
+    }
+
+    // Unified Pan Gesture: dragging > 7px anywhere smoothly pans canvas without creating points
+    if (pendingGestureRef.current) {
+      const dx = e.clientX - pendingGestureRef.current.startClientX;
+      const dy = e.clientY - pendingGestureRef.current.startClientY;
+      if (!pendingGestureRef.current.moved && Math.hypot(dx, dy) > 7) {
+        pendingGestureRef.current.moved = true;
+        setIsPanningGesture(true);
+        setHoveredSegment(null);
+      }
+      if (pendingGestureRef.current.moved) {
+        setPan({
+          x: pendingGestureRef.current.startPanX + dx,
+          y: pendingGestureRef.current.startPanY + dy,
+        });
+      }
+      return;
+    }
+
+    const useOrtho = orthoEnabled || shiftHeld || e.shiftKey;
+
+    // Dragging pending QuickScale endpoint before confirmation
+    if (dragPendingScaleRef.current && rawNorm && pendingQuickScale) {
+      const idx = dragPendingScaleRef.current.endpointIndex;
+      const otherPt = idx === 0 ? pendingQuickScale.p2 : pendingQuickScale.p1;
+      const { point: snappedPt, snap } = resolveSmartPoint(
+        rawNorm,
+        otherPt,
+        snapEnabled,
+        useOrtho
+      );
+      setHoverNorm(snappedPt);
+      setSnapInfo(snap);
+      setPendingQuickScale({
+        p1: idx === 0 ? snappedPt : pendingQuickScale.p1,
+        p2: idx === 1 ? snappedPt : pendingQuickScale.p2,
+      });
+      return;
+    }
+
+    // Dragging existing measurement or calibration endpoint
+    if (dragHandleRef.current && rawNorm) {
+      dragHandleRef.current.moved = true;
+      const { target } = dragHandleRef.current;
+
+      let dragAnchor: NormalizedPoint | null = null;
+      if (target.kind === 'CALIBRATION_HANDLE' && currentCalibration) {
+        dragAnchor = target.pointIndex === 0 ? currentCalibration.p2 : currentCalibration.p1;
+      } else if (target.kind === 'MEASUREMENT_HANDLE') {
+        const m = measurements.find((item) => item.id === target.itemId);
+        if (m && m.type === 'DISTANCE' && m.points.length >= 2) {
+          dragAnchor = target.pointIndex === 0 ? m.points[1] : m.points[0];
+        }
+      }
+
+      const { point: snappedPt, snap } = resolveSmartPoint(
+        rawNorm,
+        dragAnchor,
+        snapEnabled,
+        useOrtho
+      );
+      setHoverNorm(snappedPt);
+      setSnapInfo(snap);
+
+      if (target.kind === 'MEASUREMENT_HANDLE' && target.pointIndex !== undefined) {
+        const pIdx = target.pointIndex;
+        setMeasurements((prev) =>
+          prev.map((m) => {
+            if (m.id !== target.itemId) return m;
+            const nextPts = m.points.map((pt, idx) => (idx === pIdx ? snappedPt : pt));
+            return { ...m, points: nextPts };
+          })
+        );
+      } else if (target.kind === 'CALIBRATION_HANDLE' && target.pointIndex !== undefined) {
+        const pIdx = target.pointIndex;
+        setCalibrations((prev) => {
+          const cal = prev[currentPageIndex];
+          if (!cal) return prev;
+          const updated: PageCalibration = {
+            ...cal,
+            p1: pIdx === 0 ? snappedPt : cal.p1,
+            p2: pIdx === 1 ? snappedPt : cal.p2,
+            updatedAt: Date.now(),
+          };
+          if (applyScaleToAllPages && project.pageCount > 1) {
+            const next = { ...prev };
+            for (let i = 0; i < project.pageCount; i++) {
+              next[i] = { ...updated, id: `${project.id}:${i}`, pageIndex: i };
+            }
+            return next;
+          }
+          return { ...prev, [currentPageIndex]: updated };
+        });
+      }
+      return;
+    }
+
+    if (rawNorm) {
+      const anchor = draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
+      const shouldSnap = activeTool !== 'PAN' && snapEnabled;
+      const { point: smartPt, snap } = resolveSmartPoint(
+        rawNorm,
+        anchor,
+        shouldSnap,
+        activeTool !== 'PAN' && useOrtho
+      );
+      setHoverNorm(smartPt);
+      setSnapInfo(snap);
+
+      // Live hover vector segment measurement & 1-tap line highlighting
+      if (
+        (hoverMeasureEnabled || activeTool === 'DISTANCE' || activeTool === 'SCALE') &&
+        renderedPage.vectorSegments.length > 0
+      ) {
+        const segHit = findHoveredVectorSegment(
+          rawNorm,
+          renderedPage.vectorSegments,
+          renderedPage.width * zoom,
+          renderedPage.height * zoom,
+          12
+        );
+        setHoveredSegment(segHit);
+      } else {
+        setHoveredSegment(null);
+      }
+    }
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    activePointersRef.current.delete(e.pointerId);
+    if (activePointersRef.current.size < 2) {
+      pinchStartRef.current = null;
+    }
+    if (wasPinchingRef.current) {
+      if (activePointersRef.current.size === 0) {
+        wasPinchingRef.current = false;
+      }
+      pendingGestureRef.current = null;
+      setIsPointerDownOnCanvas(false);
+      setIsDraggingAnyHandle(false);
+      setIsPanningGesture(false);
+      return;
+    }
+    setIsPointerDownOnCanvas(false);
+    setIsDraggingAnyHandle(false);
+    setIsPanningGesture(false);
+
+    if (dragPendingScaleRef.current) {
+      dragPendingScaleRef.current = null;
+      return;
+    }
+
+    if (dragHandleRef.current) {
+      if (dragHandleRef.current.moved) {
+        pushUndoSnapshot(dragHandleRef.current.beforeSnapshot);
+      }
+      dragHandleRef.current = null;
+      return;
+    }
+
+    if (pendingGestureRef.current) {
+      const gesture = pendingGestureRef.current;
+      pendingGestureRef.current = null;
+
+      // Dragging anywhere always pans cleanly
+      if (gesture.moved) {
+        return;
+      }
+
+      // Only PAN mode selects/deselects committed lines on tap; drawing tools NEVER drop points on touch/tap!
+      if (activeTool === 'PAN') {
+        const rawNorm = clientToNorm(e.clientX, e.clientY);
+        if (!rawNorm) return;
+        const pageScreenW = renderedPage ? renderedPage.width * zoom : 1;
+        const pageScreenH = renderedPage ? renderedPage.height * zoom : 1;
+        const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
+        const hit = findHitTarget(
+          rawNorm,
+          pageScreenW,
+          pageScreenH,
+          currentCalibration,
+          currentPageMeasurements,
+          isTouchOrPen ? 28 : 18
+        );
+        if (hit && hit.kind === 'MEASUREMENT_BODY') {
+          setSelectedId(hit.itemId);
+          setIsScaleSelected(false);
+        } else if (hit && hit.kind === 'CALIBRATION_BODY') {
+          setIsScaleSelected(true);
+          setSelectedId(null);
+        } else {
+          setSelectedId(null);
+          setIsScaleSelected(false);
+        }
+      }
+    }
+  };
+
+  const applyScaleValues = useCallback(
+    (
+      p1: NormalizedPoint,
+      p2: NormalizedPoint,
+      realLength: number,
+      unit: MeasurementUnit,
+      applyAll = applyScaleToAllPages
+    ) => {
+      if (!renderedPage) return;
+      pushUndoSnapshot();
+
+      setCalibrations((prev) => {
+        const next = { ...prev };
+        const indices =
+          applyAll && project.pageCount > 1
+            ? Array.from({ length: project.pageCount }, (_, i) => i)
+            : [currentPageIndex];
+
+        for (const pIdx of indices) {
+          next[pIdx] = {
+            id: `${project.id}:${pIdx}`,
+            projectId: project.id,
+            pageIndex: pIdx,
+            p1,
+            p2,
+            realLength,
+            unit,
+            pageWidthPx: renderedPage.width,
+            pageHeightPx: renderedPage.height,
+            updatedAt: Date.now(),
+          };
+        }
+        return next;
+      });
+
+      onUpdatePreferences({
+        lastReferenceLength: realLength,
+        lastReferenceUnit: unit,
+        applyScaleToAllPages: applyAll,
+      });
+      setPendingQuickScale(null);
+      setPendingCalModal(null);
+      setActiveTool('DISTANCE');
+      if (applyAll && project.pageCount > 1) {
+        showToast(t.copiedScaleNotice);
+      }
+    },
+    [
+      renderedPage,
+      pushUndoSnapshot,
+      project.id,
+      project.pageCount,
+      currentPageIndex,
+      applyScaleToAllPages,
+      onUpdatePreferences,
+      showToast,
+      t.copiedScaleNotice,
+    ]
+  );
+
+  const handleCopyScaleToAllPages = () => {
+    if (!currentCalibration || project.pageCount <= 1) return;
+    pushUndoSnapshot();
+    setCalibrations((prev) => {
+      const next = { ...prev };
+      for (let i = 0; i < project.pageCount; i++) {
+        next[i] = {
+          ...currentCalibration,
+          id: `${project.id}:${i}`,
+          pageIndex: i,
+          updatedAt: Date.now(),
+        };
+      }
+      return next;
+    });
+    showToast(t.copiedScaleNotice);
+  };
+
+  const handleApplyPdfRatio = useCallback(
+    (ratio: number) => {
+      if (!renderedPage || !renderedPage.pdfPointsWidth || !Number.isFinite(ratio) || ratio <= 0) {
+        return;
+      }
+      pushUndoSnapshot();
+      const baseCal = createCalibrationFromPdfRatio(
+        ratio,
+        renderedPage.pdfPointsWidth,
+        renderedPage.width,
+        renderedPage.height,
+        project.id,
+        currentPageIndex
+      );
+      setCalibrations((prev) => {
+        const next = { ...prev };
+        const indices =
+          applyScaleToAllPages && project.pageCount > 1
+            ? Array.from({ length: project.pageCount }, (_, i) => i)
+            : [currentPageIndex];
+        for (const idx of indices) {
+          next[idx] = {
+            ...baseCal,
+            id: `${project.id}:${idx}`,
+            pageIndex: idx,
+          };
+        }
+        return next;
+      });
+      setPendingQuickScale(null);
+      setDraftPoints([]);
+      setIsScaleSelected(false);
+      showToast(t.appliedRatioNotice(`1:${ratio}`));
+    },
+    [
+      renderedPage,
+      pushUndoSnapshot,
+      project.id,
+      project.pageCount,
+      currentPageIndex,
+      applyScaleToAllPages,
+      showToast,
+      t,
+    ]
+  );
+
+  const handleContextMenu = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!renderedPage || !viewportRef.current) return;
+    e.preventDefault();
+    const rect = viewportRef.current.getBoundingClientRect();
+    const menuX = Math.max(8, Math.min(rect.width - 220, e.clientX - rect.left));
+    const menuY = Math.max(8, Math.min(rect.height - 140, e.clientY - rect.top));
+
+    if (draftPoints.length > 0) {
+      setContextMenu({ x: menuX, y: menuY, target: null, mode: 'DRAWING' });
+      return;
+    }
+
+    if (pendingQuickScale) {
+      setContextMenu({ x: menuX, y: menuY, target: null, mode: 'PENDING_SCALE' });
+      return;
+    }
+
+    const rawNorm = clientToNorm(e.clientX, e.clientY);
+    if (!rawNorm) {
+      setContextMenu(null);
+      return;
+    }
+
+    const hit = findHitTarget(
+      rawNorm,
+      renderedPage.width * zoom,
+      renderedPage.height * zoom,
+      currentCalibration,
+      currentPageMeasurements,
+      18
+    );
+
+    if (hit && (hit.kind === 'MEASUREMENT_HANDLE' || hit.kind === 'MEASUREMENT_BODY')) {
+      setSelectedId(hit.itemId);
+      setIsScaleSelected(false);
+      setContextMenu({ x: menuX, y: menuY, target: hit, mode: 'MEASUREMENT' });
+    } else if (hit && (hit.kind === 'CALIBRATION_HANDLE' || hit.kind === 'CALIBRATION_BODY')) {
+      setIsScaleSelected(true);
+      setSelectedId(null);
+      setContextMenu({ x: menuX, y: menuY, target: hit, mode: 'SCALE' });
+    } else {
+      setContextMenu(null);
+    }
+  };
+
+  // Hybrid Local PDF + Server-Side Gemini AI Blueprint Scan
+  const handleRunAiScan = async () => {
+    if (!renderedPage) return;
+    setIsAiPanelOpen(true);
+    setIsAiScanning(true);
+    setAiError(null);
+
+    try {
+      const maxDim = 1600;
+      const ratio = Math.min(1, maxDim / Math.max(renderedPage.width, renderedPage.height));
+      const snapCanvas = document.createElement('canvas');
+      snapCanvas.width = Math.max(1, Math.round(renderedPage.width * ratio));
+      snapCanvas.height = Math.max(1, Math.round(renderedPage.height * ratio));
+      const sctx = snapCanvas.getContext('2d');
+      if (!sctx) throw new Error('Canvas encoding unavailable');
+      sctx.drawImage(renderedPage.canvas, 0, 0, snapCanvas.width, snapCanvas.height);
+
+      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
+      const imageBase64 = dataUrl.split(',')[1] || '';
+
+      const resp = await fetch('/api/ai/analyze-blueprint', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType: 'image/jpeg',
+          pdfTextHints: renderedPage.textHints.map((h) => ({
+            text: h.text,
+            x: h.x,
+            y: h.y,
+          })),
+          vectorCandidates: renderedPage.vectorSegments.slice(0, 35),
+          language,
+        }),
+      });
+
+      const payload = await resp.json();
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      const clampPt = (p: NormalizedPoint): NormalizedPoint => ({
+        x: Math.max(0, Math.min(1, Number(p?.x) || 0)),
+        y: Math.max(0, Math.min(1, Number(p?.y) || 0)),
+      });
+
+      const sanitized: AiBlueprintAnalysis = {
+        summary: String(payload.summary || ''),
+        suggestedScales: Array.isArray(payload.suggestedScales)
+          ? payload.suggestedScales.map((s: AiSuggestedScale) => ({
+              label: String(s.label || 'Reference'),
+              p1: clampPt(s.p1),
+              p2: clampPt(s.p2),
+              length: Math.max(0.001, Number(s.length) || 1),
+              unit: normalizeUnit(s.unit),
+              confidence: Math.max(0, Math.min(1, Number(s.confidence) || 0.7)),
+            }))
+          : [],
+        detectedDimensions: Array.isArray(payload.detectedDimensions)
+          ? payload.detectedDimensions.map((d: AiDetectedDimension) => ({
+              label: String(d.label || ''),
+              p1: clampPt(d.p1),
+              p2: clampPt(d.p2),
+              numericValue: Math.max(0.001, Number(d.numericValue) || 1),
+              unit: normalizeUnit(d.unit),
+            }))
+          : [],
+      };
+      setAiAnalysis(sanitized);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI analysis failed');
+    } finally {
+      setIsAiScanning(false);
+    }
+  };
+
+  const handleApplyAiScale = (scale: AiSuggestedScale) => {
+    applyScaleValues(scale.p1, scale.p2, scale.length, scale.unit, applyScaleToAllPages);
+    showToast(t.aiAppliedNotice);
+  };
+
+  const handleAddAiDimension = (dim: AiDetectedDimension) => {
+    commitDistance(dim.p1, dim.p2, dim.label);
+  };
+
+  const handleAddAllAiDimensions = (dims: AiDetectedDimension[]) => {
+    if (dims.length === 0) return;
+    pushUndoSnapshot();
+    const now = Date.now();
+    const additions: MeasurementItem[] = dims.map((d, idx) => ({
+      id: `m-ai-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+      projectId: project.id,
+      pageIndex: currentPageIndex,
+      type: 'DISTANCE',
+      points: [d.p1, d.p2],
+      label: d.label,
+      color: preferredStrokeColor,
+      strokeWidth: preferredStrokeWidth,
+      createdAt: now + idx,
+    }));
+    setMeasurements((prev) => [...prev, ...additions]);
+  };
+
+  const handleExport = async (options: ExportOptions, share: boolean) => {
+    if (!doc) return;
+    setIsExporting(true);
+    try {
+      const result = await buildExportFile(project, doc, calibrations, measurements, options);
+      if (share && navigator.share && navigator.canShare) {
+        const file = new File([result.blob], result.filename, { type: result.mimeType });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({
+            title: project.title,
+            files: [file],
+          });
+          setIsExportOpen(false);
+          return;
+        }
+      }
+      triggerBlobDownload(result.blob, result.filename);
+      setIsExportOpen(false);
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Magnifier Loupe: docked at top-end corner when aiming center crosshair (even while panning!),
+  // or floating beside manually dragged endpoints.
+  const crosshairTargetNorm = crosshairResolved.point ?? crosshairNorm;
+  const isActivelyPlacingOrDragging =
+    renderedPage !== null &&
+    !pendingCalModal &&
+    !isExportOpen &&
+    (isDraggingAnyHandle || (isCrosshairActive && crosshairTargetNorm !== null));
+
+  const loupeDocked = !isDraggingAnyHandle && isCrosshairActive;
+  const loupeNormPoint = isDraggingAnyHandle ? hoverNorm : crosshairTargetNorm;
+  const loupeSnapInfo = isDraggingAnyHandle ? snapInfo : crosshairResolved.snap;
+  const loupeAccent = isDraggingAnyHandle && pendingQuickScale ? '#FFB300' : TOOL_COLORS[activeTool];
+  const inv = 1 / Math.max(0.08, zoom);
+
+  const pxPerDisplayUnit =
+    currentCalibration && renderedPage
+      ? getPixelsPerDisplayUnit(currentCalibration, displayUnit, renderedPage.height)
+      : null;
+
+  const zoomPercent = Math.round((zoom / Math.max(0.01, fitScale)) * 100);
+
+  const closestPdfHint = useMemo(() => {
+    if (!pendingQuickScale || !renderedPage) return null;
+    return findClosestPdfHint(
+      pendingQuickScale.p1,
+      pendingQuickScale.p2,
+      renderedPage.textHints
+    );
+  }, [pendingQuickScale, renderedPage]);
+
+  const renderCalloutSvg = (
+    cx: number,
+    cy: number,
+    lines: string[],
+    accent: string,
+    selected: boolean,
+    scaleMul = 1
+  ) => {
+    const k = inv * scaleMul;
+    const fontSize = 12 * k;
+    const padX = 8 * k;
+    const padY = 4.5 * k;
+    const lineH = 15 * k;
+    const maxChars = Math.max(...lines.map((l) => l.length), 3);
+    const boxW = maxChars * 7.2 * k + padX * 2;
+    const boxH = lines.length * lineH + padY * 2;
+
+    return (
+      <g className="pointer-events-none">
+        <rect
+          x={cx - boxW / 2}
+          y={cy - boxH / 2}
+          width={boxW}
+          height={boxH}
+          rx={5 * k}
+          fill="#0B0F14"
+          fillOpacity={0.92}
+          stroke={accent}
+          strokeWidth={(selected ? 2 : 1.2) * inv}
+        />
+        {lines.map((line, i) => (
+          <text
+            key={i}
+            x={cx}
+            y={cy - boxH / 2 + padY + lineH * (i + 0.52)}
+            fill="#F1F5F9"
+            fontSize={fontSize}
+            fontWeight={600}
+            fontFamily='"JetBrains Mono", "Cairo", monospace'
+            textAnchor="middle"
+            dominantBaseline="central"
+          >
+            {line}
+          </text>
+        ))}
+      </g>
+    );
+  };
+
+  const renderEndTicksSvg = (x1: number, y1: number, x2: number, y2: number, color: string) => {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-3) return null;
+    const nx = -dy / len;
+    const ny = dx / len;
+    const tick = 7 * inv;
+    return (
+      <g stroke={color} strokeWidth={1.8 * inv} strokeLinecap="round">
+        <line x1={x1 - nx * tick} y1={y1 - ny * tick} x2={x1 + nx * tick} y2={y1 + ny * tick} />
+        <line x1={x2 - nx * tick} y1={y2 - ny * tick} x2={x2 + nx * tick} y2={y2 + ny * tick} />
+      </g>
+    );
+  };
+
+  const renderSnapGlyphSvg = (snap: SnapResult, W: number, H: number) => {
+    const x = snap.point.x * W;
+    const y = snap.point.y * H;
+    const r = 8 * inv;
+
+    return (
+      <g className="pointer-events-none">
+        {snap.snappedSegment && (
+          <line
+            x1={snap.snappedSegment.p1.x * W}
+            y1={snap.snappedSegment.p1.y * H}
+            x2={snap.snappedSegment.p2.x * W}
+            y2={snap.snappedSegment.p2.y * H}
+            stroke="#34D399"
+            strokeWidth={3.2 * inv}
+            strokeOpacity={0.75}
+          />
+        )}
+        {snap.kind === 'MIDPOINT' && (
+          <polygon
+            points={`${x},${y - r} ${x + r},${y + r * 0.8} ${x - r},${y + r * 0.8}`}
+            fill="none"
+            stroke="#34D399"
+            strokeWidth={2 * inv}
+          />
+        )}
+        {snap.kind === 'INTERSECTION' && (
+          <g stroke="#34D399" strokeWidth={2.2 * inv}>
+            <line x1={x - r} y1={y - r} x2={x + r} y2={y + r} />
+            <line x1={x + r} y1={y - r} x2={x - r} y2={y + r} />
+          </g>
+        )}
+        {snap.kind === 'PERPENDICULAR' && (
+          <polyline
+            points={`${x - r},${y - r} ${x - r},${y + r} ${x + r},${y + r}`}
+            fill="none"
+            stroke="#34D399"
+            strokeWidth={2 * inv}
+          />
+        )}
+        {snap.kind === 'EDGE' && (
+          <polygon
+            points={`${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}`}
+            fill="none"
+            stroke="#34D399"
+            strokeWidth={2 * inv}
+          />
+        )}
+        {(snap.kind === 'CORNER' || snap.kind === 'VERTEX') && (
+          <rect
+            x={x - r}
+            y={y - r}
+            width={r * 2}
+            height={r * 2}
+            fill="none"
+            stroke="#34D399"
+            strokeWidth={2 * inv}
+          />
+        )}
+      </g>
+    );
+  };
+
+  const BackIcon = isRtl ? ArrowRight : ArrowLeft;
+
+  return (
+    <div className="flex h-[100dvh] w-full flex-col overflow-hidden bg-[#0B0F14] text-[#F1F5F9]">
+      {/* Reorganized Responsive Top Bar: Compact Single-Row on Mobile, Full 3-Zone Hub on Desktop */}
+      <header className="relative z-30 flex items-center justify-between gap-1.5 border-b border-[#243040] bg-[#131A22] px-2 py-1.5 sm:flex-wrap sm:gap-2 sm:px-3 sm:py-2">
+        {/* Zone 1: Back, Project Title & Desktop PDF Pager */}
+        <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label={t.backToProjects}
+            className="flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2 py-1.5 text-xs font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap shrink-0 sm:min-h-0 sm:min-w-0 sm:px-2.5"
+          >
+            <BackIcon className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">{t.backToProjects}</span>
+          </button>
+
+          <h1 className="hidden max-w-[130px] truncate text-sm font-semibold text-[#F1F5F9] md:block md:max-w-[190px]">
+            {project.title}
+          </h1>
+
+          {project.pageCount > 1 && (
+            <div className="hidden items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 shrink-0 sm:flex">
+              <button
+                type="button"
+                disabled={currentPageIndex === 0}
+                onClick={() => setCurrentPageIndex((p) => Math.max(0, p - 1))}
+                className="rounded-md p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] disabled:opacity-30"
+                aria-label="Previous page"
+              >
+                {isRtl ? (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                )}
+              </button>
+              <span className="font-mono-tabular px-1.5 text-[11px] font-medium text-[#F1F5F9] whitespace-nowrap">
+                {t.pageCounter(currentPageIndex + 1, project.pageCount)}
+              </span>
+              <button
+                type="button"
+                disabled={currentPageIndex >= project.pageCount - 1}
+                onClick={() =>
+                  setCurrentPageIndex((p) => Math.min(project.pageCount - 1, p + 1))
+                }
+                className="rounded-md p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] disabled:opacity-30"
+                aria-label="Next page"
+              >
+                {isRtl ? (
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Mobile Compact Scale Pill (Visible only on < sm) */}
+        <div className="flex min-w-0 flex-1 items-center justify-center sm:hidden">
+          {currentCalibration && pxPerDisplayUnit ? (
+            <button
+              type="button"
+              onClick={() =>
+                setPendingCalModal({
+                  p1: currentCalibration.p1,
+                  p2: currentCalibration.p2,
+                  isEditExisting: true,
+                })
+              }
+              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2.5 text-[11px] font-semibold text-[#FFB300]"
+            >
+              <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="font-mono-tabular truncate" dir="ltr">
+                1 {t.units[displayUnit].short} = {formatNumeric(pxPerDisplayUnit)}px
+              </span>
+            </button>
+          ) : renderedPage?.detectedPdfScale ? (
+            <button
+              type="button"
+              onClick={() => handleApplyPdfRatio(renderedPage.detectedPdfScale!.ratio)}
+              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2.5 text-[11px] font-semibold text-[#34D399]"
+            >
+              <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{renderedPage.detectedPdfScale.label}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTool('SCALE');
+                setDraftPoints([]);
+                setIsHintDismissed(false);
+              }}
+              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2.5 text-[11px] font-medium text-[#FFB300]"
+            >
+              <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t.toolScale}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Desktop Zone 2: Effortless 3-in-1 Scale Control Hub */}
+        <div className="hidden flex-wrap items-center gap-1.5 sm:flex">
+          {currentCalibration && pxPerDisplayUnit ? (
+            <div className="flex items-center gap-1.5 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2.5 py-1 text-xs">
+              <Ruler className="h-3.5 w-3.5 shrink-0 text-[#FFB300]" aria-hidden="true" />
+              <span className="font-mono-tabular font-semibold text-[#FFB300]" dir="ltr">
+                {t.scaleReadout(t.units[displayUnit].short, formatNumeric(pxPerDisplayUnit))}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setPendingCalModal({
+                    p1: currentCalibration.p1,
+                    p2: currentCalibration.p2,
+                    isEditExisting: true,
+                  })
+                }
+                className="ms-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[#F1F5F9] underline decoration-[#FFB300]/60 underline-offset-2 hover:text-[#FFB300] whitespace-nowrap"
+              >
+                {t.editCalibration}
+              </button>
+              {project.pageCount > 1 && (
+                <button
+                  type="button"
+                  onClick={handleCopyScaleToAllPages}
+                  title={t.copyScaleToAll}
+                  aria-label={t.copyScaleToAll}
+                  className="rounded p-1 text-[#F1F5F9] transition-colors hover:bg-[#FFB300]/20 hover:text-[#FFB300]"
+                >
+                  <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => handleClearCalibration(applyScaleToAllPages)}
+                title={t.cancelScale}
+                className="flex items-center gap-1 rounded border border-[#FB7185]/40 bg-[#FB7185]/15 px-1.5 py-0.5 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/25 whitespace-nowrap"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+                <span>{t.cancelScale}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {renderedPage?.detectedPdfScale && (
+                <button
+                  type="button"
+                  onClick={() => handleApplyPdfRatio(renderedPage.detectedPdfScale!.ratio)}
+                  className="flex items-center gap-1.5 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2.5 py-1.5 text-xs font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap"
+                >
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.autoScaleDetected(renderedPage.detectedPdfScale.label)}</span>
+                  <span className="rounded bg-[#34D399] px-1.5 py-0.5 text-[10px] font-bold text-[#0B0F14]">
+                    {t.applyAutoScaleBtn}
+                  </span>
+                </button>
+              )}
+
+              {renderedPage?.pdfPointsWidth && (
+                <select
+                  value=""
+                  onChange={(e) => {
+                    const val = Number.parseInt(e.target.value, 10);
+                    if (val > 0) handleApplyPdfRatio(val);
+                  }}
+                  aria-label={t.pdfRatioPlaceholder}
+                  className="font-mono-tabular rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1.5 text-xs font-medium text-[#CBD5E1] outline-none hover:border-[#FFB300]/60 focus:border-[#FFB300]"
+                >
+                  <option value="" disabled>
+                    {t.pdfRatioPlaceholder}
+                  </option>
+                  {PDF_SCALE_RATIOS.map((r) => (
+                    <option key={r} value={r}>
+                      1:{r}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTool('SCALE');
+                  setDraftPoints([]);
+                  setIsHintDismissed(false);
+                }}
+                className="flex items-center gap-1.5 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2.5 py-1.5 text-xs font-medium text-[#FFB300] transition-colors hover:bg-[#FFB300]/20 whitespace-nowrap"
+              >
+                <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.uncalibratedBanner}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Zone 3: Mobile Compact Actions + Desktop Full Toolbar */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {/* Desktop AI Scan */}
+          <button
+            type="button"
+            disabled={!renderedPage || isAiScanning}
+            onClick={handleRunAiScan}
+            className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:flex ${
+              isAiPanelOpen
+                ? 'border-[#A78BFA] bg-[#A78BFA]/15 text-[#A78BFA]'
+                : 'border-[#A78BFA]/50 bg-[#A78BFA]/10 text-[#A78BFA] hover:bg-[#A78BFA]/20'
+            } disabled:opacity-40`}
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{isAiScanning ? t.aiScanning : t.aiScanBtn}</span>
+          </button>
+
+          {/* Quantities Toggle (both Mobile & Desktop) */}
+          <button
+            type="button"
+            onClick={() => setIsQuantitiesOpen((o) => !o)}
+            aria-label={t.quantitiesBtn}
+            aria-expanded={isQuantitiesOpen}
+            className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              isQuantitiesOpen
+                ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9] hover:border-[#00E5FF]/60'
+            }`}
+          >
+            <TableProperties className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+            <span className="hidden md:inline">{t.quantitiesBtn}</span>
+            <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
+              ({currentPageMeasurements.length})
+            </span>
+          </button>
+
+          {/* Desktop-only Unit, Undo/Redo, Commands, Language */}
+          <select
+            value={displayUnit}
+            onChange={(e) => onChangeUnit(e.target.value as MeasurementUnit)}
+            aria-label={t.defaultUnitLabel}
+            className="font-mono-tabular hidden rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1.5 text-xs font-medium text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:block"
+          >
+            {UNITS.map((u) => (
+              <option key={u} value={u}>
+                {t.units[u].short}
+              </option>
+            ))}
+          </select>
+
+          <div className="hidden items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 sm:flex">
+            <button
+              type="button"
+              disabled={undoStack.length === 0}
+              onClick={handleUndo}
+              title={t.undo}
+              aria-label={t.undo}
+              className="rounded-md p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#F1F5F9] disabled:opacity-30"
+            >
+              <Undo2 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={redoStack.length === 0}
+              onClick={handleRedo}
+              title={t.redo}
+              aria-label={t.redo}
+              className="rounded-md p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#F1F5F9] disabled:opacity-30"
+            >
+              <Redo2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setIsCommandsOpen((o) => !o)}
+            title={t.commandsBtn}
+            aria-label={t.commandsBtn}
+            aria-expanded={isCommandsOpen}
+            className={`hidden items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap sm:flex ${
+              isCommandsOpen
+                ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#1B2430] text-[#94A3B8] hover:border-[#00E5FF]/60 hover:text-[#F1F5F9]'
+            }`}
+          >
+            <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden xl:inline">{t.commandsBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleLanguage}
+            aria-label={t.languageToggleLabel}
+            className="hidden items-center gap-1 rounded-lg border border-[#243040] bg-[#1B2430] px-2.5 py-1.5 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] whitespace-nowrap sm:flex"
+          >
+            <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.languageToggleLabel}</span>
+          </button>
+
+          {/* Export CTA */}
+          <button
+            type="button"
+            onClick={() => setIsExportOpen(true)}
+            aria-label={t.exportBtn}
+            className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#00E5FF] px-2.5 py-1.5 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] whitespace-nowrap sm:min-h-0 sm:px-3"
+          >
+            <Download className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">{t.exportBtn}</span>
+          </button>
+
+          {/* Mobile More Overflow Trigger */}
+          <button
+            type="button"
+            onClick={() => setIsMobileMoreOpen((o) => !o)}
+            aria-label={t.moreActions}
+            aria-expanded={isMobileMoreOpen}
+            className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border transition-colors sm:hidden ${
+              isMobileMoreOpen
+                ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9]'
+            }`}
+          >
+            <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+
+        {/* Mobile Overflow More Menu Popover */}
+        {isMobileMoreOpen && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute top-full end-2 z-50 mt-1.5 w-72 max-w-[92vw] space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
+          >
+            <div className="flex items-center justify-between border-b border-[#243040] pb-2">
+              <span className="truncate text-xs font-semibold text-[#F1F5F9]">{project.title}</span>
+              <button
+                type="button"
+                onClick={() => setIsMobileMoreOpen(false)}
+                aria-label={t.cancel}
+                className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {project.pageCount > 1 && (
+              <div className="flex items-center justify-between rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1">
+                <button
+                  type="button"
+                  disabled={currentPageIndex === 0}
+                  onClick={() => setCurrentPageIndex((p) => Math.max(0, p - 1))}
+                  className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#1B2430] disabled:opacity-30"
+                  aria-label="Previous page"
+                >
+                  {isRtl ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+                </button>
+                <span className="font-mono-tabular text-xs font-medium text-[#F1F5F9]">
+                  {t.pageCounter(currentPageIndex + 1, project.pageCount)}
+                </span>
+                <button
+                  type="button"
+                  disabled={currentPageIndex >= project.pageCount - 1}
+                  onClick={() => setCurrentPageIndex((p) => Math.min(project.pageCount - 1, p + 1))}
+                  className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#1B2430] disabled:opacity-30"
+                  aria-label="Next page"
+                >
+                  {isRtl ? <ChevronLeft className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={!renderedPage || isAiScanning}
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  handleRunAiScan();
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/10 px-2.5 text-xs font-semibold text-[#A78BFA] disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{isAiScanning ? t.aiScanning : t.aiScanBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  onToggleLanguage();
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2.5 text-xs font-semibold text-[#F1F5F9]"
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.languageToggleLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={undoStack.length === 0}
+                onClick={handleUndo}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 text-xs font-medium text-[#F1F5F9] disabled:opacity-35"
+              >
+                <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.undo}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={redoStack.length === 0}
+                onClick={handleRedo}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 text-xs font-medium text-[#F1F5F9] disabled:opacity-35"
+              >
+                <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.redo}</span>
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="mobile-unit-select" className="text-xs text-[#94A3B8]">
+                {t.defaultUnitLabel}
+              </label>
+              <select
+                id="mobile-unit-select"
+                value={displayUnit}
+                onChange={(e) => onChangeUnit(e.target.value as MeasurementUnit)}
+                className="font-mono-tabular min-h-[40px] rounded-lg border border-[#243040] bg-[#0B0F14] px-3 text-xs font-medium text-[#F1F5F9]"
+              >
+                {UNITS.map((u) => (
+                  <option key={u} value={u}>
+                    {t.units[u].name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {renderedPage?.pdfPointsWidth && !currentCalibration && (
+              <select
+                value=""
+                onChange={(e) => {
+                  const val = Number.parseInt(e.target.value, 10);
+                  if (val > 0) {
+                    handleApplyPdfRatio(val);
+                    setIsMobileMoreOpen(false);
+                  }
+                }}
+                aria-label={t.pdfRatioPlaceholder}
+                className="font-mono-tabular min-h-[40px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] px-3 text-xs font-medium text-[#CBD5E1]"
+              >
+                <option value="" disabled>
+                  {t.pdfRatioPlaceholder}
+                </option>
+                {PDF_SCALE_RATIOS.map((r) => (
+                  <option key={r} value={r}>
+                    1:{r}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2 border-t border-[#243040] pt-2">
+              {currentCalibration && (
+                <>
+                  {project.pageCount > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleCopyScaleToAllPages();
+                        setIsMobileMoreOpen(false);
+                      }}
+                      className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-2 text-xs font-medium text-[#FFB300]"
+                    >
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t.copyScaleToAll}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClearCalibration(applyScaleToAllPages);
+                      setIsMobileMoreOpen(false);
+                    }}
+                    className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-2 text-xs font-semibold text-[#FB7185]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.cancelScale}</span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setIsCommandsOpen(true);
+                }}
+                className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2.5 text-xs font-medium text-[#94A3B8]"
+              >
+                <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.commandsTitle}</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </header>
+
+      {/* Main Split Workspace */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div
+          ref={viewportRef}
+          onWheel={handleWheel}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onContextMenu={handleContextMenu}
+          onPointerLeave={() => {
+            setHoverNorm(null);
+            setSnapInfo(null);
+            setHoveredSegment(null);
+            setIsPointerDownOnCanvas(false);
+            setIsPanningGesture(false);
+          }}
+          className="cad-grid-bg no-select relative flex-1 touch-none overflow-hidden cursor-grab active:cursor-grabbing"
+        >
+          {isLoadingDoc ? (
+            <div className="flex h-full items-center justify-center text-sm text-[#94A3B8]">
+              {t.loadingFile}
+            </div>
+          ) : docError ? (
+            <div className="flex h-full items-center justify-center p-6 text-center text-sm text-[#FB7185]">
+              {docError}
+            </div>
+          ) : renderedPage ? (
+            <div
+              className="absolute left-0 top-0 origin-top-left will-change-transform"
+              style={{
+                width: renderedPage.width,
+                height: renderedPage.height,
+                transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+              }}
+            >
+              <img
+                src={renderedPage.dataUrl}
+                alt={project.title}
+                draggable={false}
+                referrerPolicy="no-referrer"
+                className="pointer-events-none block h-full w-full shadow-2xl"
+              />
+
+              <svg
+                width={renderedPage.width}
+                height={renderedPage.height}
+                viewBox={`0 0 ${renderedPage.width} ${renderedPage.height}`}
+                className="pointer-events-none absolute inset-0 overflow-visible"
+              >
+                {/* Hybrid Local + AI Preview Overlay */}
+                {isAiPanelOpen && (
+                  <g opacity={0.85}>
+                    {localPdfMatches.map((m, idx) => (
+                      <line
+                        key={`loc-pv-${idx}`}
+                        x1={m.p1.x * renderedPage.width}
+                        y1={m.p1.y * renderedPage.height}
+                        x2={m.p2.x * renderedPage.width}
+                        y2={m.p2.y * renderedPage.height}
+                        stroke="#00E5FF"
+                        strokeWidth={2.2 * inv}
+                        strokeDasharray={`${5 * inv} ${4 * inv}`}
+                      />
+                    ))}
+                    {aiAnalysis?.suggestedScales.map((s, idx) => (
+                      <line
+                        key={`ai-s-${idx}`}
+                        x1={s.p1.x * renderedPage.width}
+                        y1={s.p1.y * renderedPage.height}
+                        x2={s.p2.x * renderedPage.width}
+                        y2={s.p2.y * renderedPage.height}
+                        stroke="#A78BFA"
+                        strokeWidth={2.5 * inv}
+                        strokeDasharray={`${6 * inv} ${4 * inv}`}
+                      />
+                    ))}
+                  </g>
+                )}
+
+                {/* Active Confirmed Scale Reference Line with Grab Handles */}
+                {currentCalibration && (() => {
+                  const x1 = currentCalibration.p1.x * renderedPage.width;
+                  const y1 = currentCalibration.p1.y * renderedPage.height;
+                  const x2 = currentCalibration.p2.x * renderedPage.width;
+                  const y2 = currentCalibration.p2.y * renderedPage.height;
+                  const unitShort = t.units[currentCalibration.unit].short;
+                  return (
+                    <g>
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="#FFB300"
+                        strokeWidth={(isScaleSelected ? 3.8 : 2.6) * inv}
+                        strokeDasharray={`${7 * inv} ${4 * inv}`}
+                      />
+                      {renderEndTicksSvg(x1, y1, x2, y2, '#FFB300')}
+                      {/* Outer halo + crisp inner grab handle for easy adjustment */}
+                      <circle
+                        cx={x1}
+                        cy={y1}
+                        r={(isScaleSelected ? 12 : 10) * inv}
+                        fill="#FFB300"
+                        fillOpacity={isScaleSelected ? 0.34 : 0.2}
+                      />
+                      <circle cx={x1} cy={y1} r={6 * inv} fill="#FFB300" stroke="#0B0F14" strokeWidth={1.6 * inv} />
+                      <circle
+                        cx={x2}
+                        cy={y2}
+                        r={(isScaleSelected ? 12 : 10) * inv}
+                        fill="#FFB300"
+                        fillOpacity={isScaleSelected ? 0.34 : 0.2}
+                      />
+                      <circle cx={x2} cy={y2} r={6 * inv} fill="#FFB300" stroke="#0B0F14" strokeWidth={1.6 * inv} />
+                      {renderCalloutSvg(
+                        (x1 + x2) / 2,
+                        (y1 + y2) / 2 - 20 * inv,
+                        [`REF: ${formatNumeric(currentCalibration.realLength)} ${unitShort}`],
+                        '#FFB300',
+                        isScaleSelected
+                      )}
+                    </g>
+                  );
+                })()}
+
+                {/* Pending Quick Scale Line with Prominent Freely Draggable Endpoints */}
+                {pendingQuickScale && (() => {
+                  const x1 = pendingQuickScale.p1.x * renderedPage.width;
+                  const y1 = pendingQuickScale.p1.y * renderedPage.height;
+                  const x2 = pendingQuickScale.p2.x * renderedPage.width;
+                  const y2 = pendingQuickScale.p2.y * renderedPage.height;
+                  return (
+                    <g>
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke="#FFB300"
+                        strokeWidth={3.2 * inv}
+                      />
+                      {renderEndTicksSvg(x1, y1, x2, y2, '#FFB300')}
+                      <circle cx={x1} cy={y1} r={12 * inv} fill="#FFB300" fillOpacity={0.28} stroke="#FFB300" strokeWidth={1.2 * inv} />
+                      <circle cx={x1} cy={y1} r={6.5 * inv} fill="#FFB300" stroke="#0B0F14" strokeWidth={1.8 * inv} />
+                      <circle cx={x2} cy={y2} r={12 * inv} fill="#FFB300" fillOpacity={0.28} stroke="#FFB300" strokeWidth={1.2 * inv} />
+                      <circle cx={x2} cy={y2} r={6.5 * inv} fill="#FFB300" stroke="#0B0F14" strokeWidth={1.8 * inv} />
+                    </g>
+                  );
+                })()}
+
+                {/* Committed Measurements with Custom Color, Stroke Width & Clean Perpendicular Callout Offsets */}
+                {currentPageMeasurements.map((item) => {
+                  const selected = item.id === selectedId;
+                  const W = renderedPage.width;
+                  const H = renderedPage.height;
+                  const aspect = W / Math.max(1, H);
+                  const strokeColor = item.color || TOOL_COLORS[item.type];
+                  const baseW = item.strokeWidth ?? 2.2;
+                  const strokeW = (selected ? baseW + 1 : baseW) * inv;
+
+                  if (item.type === 'AREA' && item.points.length >= 3) {
+                    const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                    const metrics = computePolygonMetrics(
+                      item.points,
+                      W,
+                      H,
+                      currentCalibration,
+                      displayUnit,
+                      language
+                    );
+                    const lines = item.label.trim()
+                      ? [item.label.trim(), metrics.areaText, `P: ${metrics.perimeterText}`]
+                      : [metrics.areaText, `P: ${metrics.perimeterText}`];
+
+                    return (
+                      <g key={item.id}>
+                        <polygon
+                          points={ptsStr}
+                          fill={strokeColor}
+                          fillOpacity={selected ? 0.28 : 0.16}
+                          stroke={strokeColor}
+                          strokeWidth={strokeW}
+                        />
+                        {showSegmentLengths &&
+                          item.points.map((p, idx) => {
+                            const next = item.points[(idx + 1) % item.points.length];
+                            const seg = formatDistanceLabel(
+                              p,
+                              next,
+                              W,
+                              H,
+                              currentCalibration,
+                              displayUnit,
+                              language
+                            );
+                            const mx = ((p.x + next.x) / 2) * W;
+                            const my = ((p.y + next.y) / 2) * H;
+                            const dx = mx - metrics.centroid.x * W;
+                            const dy = my - metrics.centroid.y * H;
+                            const distToCenter = Math.hypot(dx, dy) || 1;
+                            const outX = mx + (dx / distToCenter) * 12 * inv;
+                            const outY = my + (dy / distToCenter) * 12 * inv;
+                            return (
+                              <React.Fragment key={`seg-${idx}`}>
+                                {renderCalloutSvg(
+                                  outX,
+                                  outY,
+                                  [seg.text],
+                                  strokeColor,
+                                  false,
+                                  0.85
+                                )}
+                              </React.Fragment>
+                            );
+                          })}
+                        {item.points.map((p, idx) => (
+                          <circle
+                            key={idx}
+                            cx={p.x * W}
+                            cy={p.y * H}
+                            r={(selected ? 6.5 : 4.5) * inv}
+                            fill={strokeColor}
+                            stroke="#0B0F14"
+                            strokeWidth={1.5 * inv}
+                          />
+                        ))}
+                        {renderCalloutSvg(
+                          metrics.centroid.x * W,
+                          metrics.centroid.y * H,
+                          lines,
+                          strokeColor,
+                          selected
+                        )}
+                      </g>
+                    );
+                  }
+
+                  if (item.type === 'DISTANCE' && item.points.length >= 2) {
+                    const x1 = item.points[0].x * W;
+                    const y1 = item.points[0].y * H;
+                    const x2 = item.points[1].x * W;
+                    const y2 = item.points[1].y * H;
+                    const dist = formatDistanceLabel(
+                      item.points[0],
+                      item.points[1],
+                      W,
+                      H,
+                      currentCalibration,
+                      displayUnit,
+                      language
+                    );
+                    const dx = x2 - x1;
+                    const dy = y2 - y1;
+                    const segLen = Math.hypot(dx, dy) || 1;
+                    let nx = -dy / segLen;
+                    let ny = dx / segLen;
+                    if (ny > 0) {
+                      nx = -nx;
+                      ny = -ny;
+                    }
+                    const offsetPx = 18 * inv;
+                    const lx = (x1 + x2) / 2 + nx * offsetPx;
+                    const ly = (y1 + y2) / 2 + ny * offsetPx;
+                    const lines = item.label.trim() ? [item.label.trim(), dist.text] : [dist.text];
+                    return (
+                      <g key={item.id}>
+                        <line
+                          x1={x1}
+                          y1={y1}
+                          x2={x2}
+                          y2={y2}
+                          stroke={strokeColor}
+                          strokeWidth={strokeW}
+                        />
+                        {renderEndTicksSvg(x1, y1, x2, y2, strokeColor)}
+                        <circle
+                          cx={x1}
+                          cy={y1}
+                          r={(selected ? 6.5 : 4.5) * inv}
+                          fill={strokeColor}
+                          stroke="#0B0F14"
+                          strokeWidth={1.5 * inv}
+                        />
+                        <circle
+                          cx={x2}
+                          cy={y2}
+                          r={(selected ? 6.5 : 4.5) * inv}
+                          fill={strokeColor}
+                          stroke="#0B0F14"
+                          strokeWidth={1.5 * inv}
+                        />
+                        {renderCalloutSvg(lx, ly, lines, strokeColor, selected)}
+                      </g>
+                    );
+                  }
+
+                  if (item.type === 'ANGLE' && item.points.length >= 3) {
+                    const [p1, vertex, p2] = item.points;
+                    const x1 = p1.x * W;
+                    const y1 = p1.y * H;
+                    const vx = vertex.x * W;
+                    const vy = vertex.y * H;
+                    const x2 = p2.x * W;
+                    const y2 = p2.y * H;
+
+                    const a1 = Math.atan2(y1 - vy, x1 - vx);
+                    const a2 = Math.atan2(y2 - vy, x2 - vx);
+                    let diff = a2 - a1;
+                    while (diff > Math.PI) diff -= 2 * Math.PI;
+                    while (diff < -Math.PI) diff += 2 * Math.PI;
+                    const r = Math.min(
+                      36 * inv,
+                      Math.hypot(x1 - vx, y1 - vy) * 0.45,
+                      Math.hypot(x2 - vx, y2 - vy) * 0.45
+                    );
+                    const endA = a1 + diff;
+                    const sx = vx + Math.cos(a1) * r;
+                    const sy = vy + Math.sin(a1) * r;
+                    const ex = vx + Math.cos(endA) * r;
+                    const ey = vy + Math.sin(endA) * r;
+                    const sweepFlag = diff >= 0 ? 1 : 0;
+                    const deg = computeAngleDegrees(p1, vertex, p2, aspect);
+                    const midA = a1 + diff / 2;
+                    const labelDist = Math.max(46 * inv, r + 24 * inv);
+                    const lines = item.label.trim()
+                      ? [item.label.trim(), `${deg.toFixed(1)}°`]
+                      : [`${deg.toFixed(1)}°`];
+
+                    return (
+                      <g key={item.id}>
+                        {r > 2 && (
+                          <path
+                            d={`M ${vx} ${vy} L ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey} Z`}
+                            fill={strokeColor}
+                            fillOpacity={0.22}
+                          />
+                        )}
+                        {r > 2 && (
+                          <path
+                            d={`M ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey}`}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={1.8 * inv}
+                          />
+                        )}
+                        <polyline
+                          points={`${x1},${y1} ${vx},${vy} ${x2},${y2}`}
+                          fill="none"
+                          stroke={strokeColor}
+                          strokeWidth={strokeW}
+                          strokeLinejoin="round"
+                        />
+                        {[
+                          [x1, y1],
+                          [vx, vy],
+                          [x2, y2],
+                        ].map(([px, py], i) => (
+                          <circle
+                            key={i}
+                            cx={px}
+                            cy={py}
+                            r={(selected ? 6.5 : 4.5) * inv}
+                            fill={strokeColor}
+                            stroke="#0B0F14"
+                            strokeWidth={1.5 * inv}
+                          />
+                        ))}
+                        {renderCalloutSvg(
+                          vx + Math.cos(midA) * labelDist,
+                          vy + Math.sin(midA) * labelDist,
+                          lines,
+                          strokeColor,
+                          selected
+                        )}
+                      </g>
+                    );
+                  }
+
+                  if (item.type === 'NOTE' && item.points.length >= 1) {
+                    const px = item.points[0].x * W;
+                    const py = item.points[0].y * H;
+                    const text = item.label.trim() || t.typeNames.NOTE;
+                    return (
+                      <g key={item.id}>
+                        <circle
+                          cx={px}
+                          cy={py}
+                          r={(selected ? 7 : 5.5) * inv}
+                          fill={strokeColor}
+                          stroke="#0B0F14"
+                          strokeWidth={1.8 * inv}
+                        />
+                        {renderCalloutSvg(px, py - 24 * inv, [text], strokeColor, selected)}
+                      </g>
+                    );
+                  }
+
+                  return null;
+                })}
+
+                {/* Live Draft Preview anchored to Center Crosshair */}
+                {draftPoints.length > 0 && crosshairTargetNorm && (() => {
+                  const W = renderedPage.width;
+                  const H = renderedPage.height;
+                  const hx = crosshairTargetNorm.x * W;
+                  const hy = crosshairTargetNorm.y * H;
+
+                  if (activeTool === 'SCALE' || activeTool === 'DISTANCE') {
+                    const x1 = draftPoints[0].x * W;
+                    const y1 = draftPoints[0].y * H;
+                    const color = activeTool === 'SCALE' ? '#FFB300' : preferredStrokeColor;
+                    const previewLabel =
+                      activeTool === 'DISTANCE'
+                        ? formatDistanceLabel(
+                            draftPoints[0],
+                            crosshairTargetNorm,
+                            W,
+                            H,
+                            currentCalibration,
+                            displayUnit,
+                            language
+                          ).text
+                        : `${Math.round(Math.hypot(hx - x1, hy - y1))} px`;
+
+                    return (
+                      <g>
+                        <line
+                          x1={x1}
+                          y1={y1}
+                          x2={hx}
+                          y2={hy}
+                          stroke={color}
+                          strokeWidth={2.4 * inv}
+                          strokeDasharray={`${5 * inv} ${4 * inv}`}
+                        />
+                        <circle cx={x1} cy={y1} r={5.5 * inv} fill={color} />
+                        <circle cx={hx} cy={hy} r={5.5 * inv} fill={color} />
+                        {renderCalloutSvg((x1 + hx) / 2, (y1 + hy) / 2 - 18 * inv, [previewLabel], color, true)}
+                      </g>
+                    );
+                  }
+
+                  if (activeTool === 'ANGLE') {
+                    const pts = [...draftPoints, crosshairTargetNorm];
+                    const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                    return (
+                      <g>
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke="#FB7185"
+                          strokeWidth={2.2 * inv}
+                          strokeDasharray={`${5 * inv} ${4 * inv}`}
+                        />
+                        {pts.map((p, i) => (
+                          <circle key={i} cx={p.x * W} cy={p.y * H} r={4.5 * inv} fill="#FB7185" />
+                        ))}
+                        {pts.length === 3 &&
+                          renderCalloutSvg(
+                            pts[1].x * W,
+                            pts[1].y * H - 28 * inv,
+                            [
+                              `${computeAngleDegrees(
+                                pts[0],
+                                pts[1],
+                                pts[2],
+                                W / Math.max(1, H)
+                              ).toFixed(1)}°`,
+                            ],
+                            '#FB7185',
+                            true
+                          )}
+                      </g>
+                    );
+                  }
+
+                  if (activeTool === 'AREA') {
+                    const pts = [...draftPoints, crosshairTargetNorm];
+                    const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                    return (
+                      <g>
+                        {pts.length >= 3 && (
+                          <polygon
+                            points={ptsStr}
+                            fill="#34D399"
+                            fillOpacity={0.14}
+                            stroke="#34D399"
+                            strokeWidth={2 * inv}
+                            strokeDasharray={`${5 * inv} ${4 * inv}`}
+                          />
+                        )}
+                        {pts.length === 2 && (
+                          <line
+                            x1={pts[0].x * W}
+                            y1={pts[0].y * H}
+                            x2={pts[1].x * W}
+                            y2={pts[1].y * H}
+                            stroke="#34D399"
+                            strokeWidth={2 * inv}
+                            strokeDasharray={`${5 * inv} ${4 * inv}`}
+                          />
+                        )}
+                        {draftPoints.map((p, i) => (
+                          <circle
+                            key={i}
+                            cx={p.x * W}
+                            cy={p.y * H}
+                            r={(i === 0 && draftPoints.length >= 3 ? 7 : 4.5) * inv}
+                            fill="#34D399"
+                            stroke="#0B0F14"
+                            strokeWidth={1.5 * inv}
+                          />
+                        ))}
+                      </g>
+                    );
+                  }
+
+                  return null;
+                })()}
+
+                {/* Live PDF Vector Line Preview (under crosshair or pointer hover in PAN mode) */}
+                {(() => {
+                  const activeSegHit = isCrosshairActive
+                    ? crosshairResolved.segmentHit
+                    : !isPanningGesture
+                      ? hoveredSegment
+                      : null;
+                  if (
+                    !activeSegHit ||
+                    isDraggingAnyHandle ||
+                    pendingQuickScale ||
+                    draftPoints.length > 0 ||
+                    (!isCrosshairActive && !hoverMeasureEnabled)
+                  ) {
+                    return null;
+                  }
+                  const W = renderedPage.width;
+                  const H = renderedPage.height;
+                  const seg = activeSegHit.segment;
+                  const x1 = seg.p1.x * W;
+                  const y1 = seg.p1.y * H;
+                  const x2 = seg.p2.x * W;
+                  const y2 = seg.p2.y * H;
+                  const dx = x2 - x1;
+                  const dy = y2 - y1;
+                  const segLen = Math.hypot(dx, dy) || 1;
+                  let nx = -dy / segLen;
+                  let ny = dx / segLen;
+                  if (ny > 0) {
+                    nx = -nx;
+                    ny = -ny;
+                  }
+                  const dist = formatDistanceLabel(
+                    seg.p1,
+                    seg.p2,
+                    W,
+                    H,
+                    currentCalibration,
+                    displayUnit,
+                    language
+                  );
+                  const deg =
+                    Math.round(Math.abs((Math.atan2(dy, dx) * 180) / Math.PI) * 10) / 10;
+                  const hoverColor =
+                    activeTool === 'SCALE'
+                      ? '#FFB300'
+                      : activeTool === 'PAN'
+                        ? '#34D399'
+                        : preferredStrokeColor;
+
+                  return (
+                    <g className="pointer-events-none">
+                      <line
+                        x1={x1}
+                        y1={y1}
+                        x2={x2}
+                        y2={y2}
+                        stroke={hoverColor}
+                        strokeWidth={4 * inv}
+                        strokeOpacity={0.85}
+                      />
+                      <circle cx={x1} cy={y1} r={4.5 * inv} fill={hoverColor} />
+                      <circle cx={x2} cy={y2} r={4.5 * inv} fill={hoverColor} />
+                      {renderCalloutSvg(
+                        (x1 + x2) / 2 + nx * 24 * inv,
+                        (y1 + y2) / 2 + ny * 24 * inv,
+                        [`${dist.text} · ${deg}°`],
+                        hoverColor,
+                        true
+                      )}
+                    </g>
+                  );
+                })()}
+
+                {/* Live Magnetic Snap Visual Highlight (on center crosshair or dragged handle) */}
+                {loupeSnapInfo &&
+                  (isCrosshairActive || isDraggingAnyHandle) && (
+                    <>
+                      {isCrosshairActive &&
+                        crosshairNorm &&
+                        crosshairResolved.point &&
+                        (crosshairNorm.x !== crosshairResolved.point.x ||
+                          crosshairNorm.y !== crosshairResolved.point.y) && (
+                          <line
+                            x1={crosshairNorm.x * renderedPage.width}
+                            y1={crosshairNorm.y * renderedPage.height}
+                            x2={crosshairResolved.point.x * renderedPage.width}
+                            y2={crosshairResolved.point.y * renderedPage.height}
+                            stroke="#34D399"
+                            strokeWidth={1.6 * inv}
+                            strokeDasharray={`${3 * inv} ${2 * inv}`}
+                          />
+                        )}
+                      {renderSnapGlyphSvg(loupeSnapInfo, renderedPage.width, renderedPage.height)}
+                    </>
+                  )}
+              </svg>
+            </div>
+          ) : null}
+
+          {/* Fixed Center Precision Crosshair Reticle (when aiming in drawing/scale tools) */}
+          {isCrosshairActive && (
+            <div
+              className="pointer-events-none absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2"
+              aria-hidden="true"
+            >
+              <svg width="56" height="56" viewBox="0 0 56 56" className="overflow-visible">
+                {/* Dark backing shadow lines for contrast over white/dark drawings */}
+                <g stroke="#0B0F14" strokeOpacity={0.75} strokeWidth="3.5" strokeLinecap="round">
+                  <line x1="28" y1="2" x2="28" y2="19" />
+                  <line x1="28" y1="37" x2="28" y2="54" />
+                  <line x1="2" y1="28" x2="19" y2="28" />
+                  <line x1="37" y1="28" x2="54" y2="28" />
+                  <circle cx="28" cy="28" r="9" fill="none" />
+                </g>
+                {/* Crisp active reticle */}
+                <g
+                  stroke={crosshairResolved.snap ? '#34D399' : TOOL_COLORS[activeTool]}
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                >
+                  <line x1="28" y1="2" x2="28" y2="19" />
+                  <line x1="28" y1="37" x2="28" y2="54" />
+                  <line x1="2" y1="28" x2="19" y2="28" />
+                  <line x1="37" y1="28" x2="54" y2="28" />
+                  <circle cx="28" cy="28" r="9" fill="none" />
+                </g>
+                <circle
+                  cx="28"
+                  cy="28"
+                  r="2"
+                  fill={crosshairResolved.snap ? '#34D399' : TOOL_COLORS[activeTool]}
+                />
+              </svg>
+            </div>
+          )}
+
+          {/* Top-Start Contextual Hint (shortened & dismissible on mobile to never block canvas or loupe) */}
+          {!isHintDismissed && (
+            <div className="pointer-events-none absolute top-2.5 start-2.5 z-20 flex max-w-[44vw] items-center gap-1.5 sm:top-3 sm:start-3 sm:max-w-lg">
+              <div className="pointer-events-auto flex items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/90 px-2.5 py-1 text-[11px] text-[#94A3B8] backdrop-blur-sm sm:px-3 sm:py-1.5 sm:text-xs">
+                <span className="hidden sm:inline">
+                  {pendingQuickScale
+                    ? t.hintScaleAdjust
+                    : activeTool === 'PAN'
+                      ? t.hintPan
+                      : activeTool === 'SCALE'
+                        ? t.hintScale
+                        : activeTool === 'DISTANCE'
+                          ? chainMode
+                            ? t.hintDistanceChain
+                            : t.hintDistance
+                          : activeTool === 'ANGLE'
+                            ? t.hintAngle(draftPoints.length)
+                            : activeTool === 'AREA'
+                              ? t.hintArea(draftPoints.length)
+                              : t.hintNote}
+                </span>
+                <span className="truncate sm:hidden">
+                  {pendingQuickScale
+                    ? t.hintMobileScale
+                    : activeTool === 'PAN'
+                      ? t.hintMobilePan
+                      : t.hintMobileCrosshair}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsHintDismissed(true)}
+                  aria-label={t.cancel}
+                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#64748B] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:hidden"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Floating Quick Action Dock (+ Add Point / Pick Line / Finish / Undo / Delete) */}
+          {isCrosshairActive && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="no-scrollbar absolute bottom-3 left-1/2 z-30 flex max-w-[96vw] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-2xl border border-[#243040] bg-[#131A22]/96 px-2 py-1.5 shadow-2xl backdrop-blur-sm sm:bottom-4 sm:px-2.5 sm:py-2"
+            >
+              <button
+                type="button"
+                onClick={handleCommitCrosshairPoint}
+                style={{ backgroundColor: TOOL_COLORS[activeTool] }}
+                className="flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 text-xs font-bold text-[#0B0F14] transition-transform active:scale-95 whitespace-nowrap shrink-0 sm:px-4"
+              >
+                <Plus className="h-4 w-4 stroke-[2.6]" aria-hidden="true" />
+                <span>
+                  {activeTool === 'SCALE'
+                    ? draftPoints.length === 0
+                      ? t.plusSetScaleStart
+                      : t.plusSetScaleEnd
+                    : activeTool === 'DISTANCE'
+                      ? draftPoints.length === 0
+                        ? t.plusAddStart
+                        : t.plusAddEnd
+                      : activeTool === 'ANGLE'
+                        ? draftPoints.length === 0
+                          ? t.plusAddStart
+                          : draftPoints.length === 1
+                            ? t.plusAddVertex
+                            : t.plusAddEnd
+                        : activeTool === 'AREA'
+                          ? `${t.plusAddVertex}${draftPoints.length > 0 ? ` (${draftPoints.length})` : ''}`
+                          : t.plusPlaceNote}
+                </span>
+              </button>
+
+              {draftPoints.length === 0 &&
+                crosshairResolved.segmentHit &&
+                (activeTool === 'DISTANCE' || activeTool === 'SCALE') && (
+                  <button
+                    type="button"
+                    onClick={handleQuickCaptureCrosshairLine}
+                    className="flex min-h-[44px] items-center gap-1 rounded-xl border border-[#34D399]/60 bg-[#34D399]/15 px-3 text-xs font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap shrink-0"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.plusCaptureLine}</span>
+                  </button>
+                )}
+
+              {activeTool === 'AREA' && draftPoints.length >= 3 && (
+                <button
+                  type="button"
+                  onClick={() => commitArea(draftPoints)}
+                  className="flex min-h-[44px] items-center gap-1 rounded-xl bg-[#34D399] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#6EE7B7] whitespace-nowrap shrink-0"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.finishArea}</span>
+                </button>
+              )}
+
+              {activeTool === 'DISTANCE' && chainMode && draftPoints.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDraftPoints([])}
+                  className="flex min-h-[44px] items-center gap-1 rounded-xl border border-[#00E5FF]/60 bg-[#00E5FF]/15 px-3 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/25 whitespace-nowrap shrink-0"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.finishChain}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={draftPoints.length === 0 && undoStack.length === 0}
+                onClick={handleQuickDockUndo}
+                title={t.quickUndoBtn}
+                aria-label={t.quickUndoBtn}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-xl border border-[#243040] bg-[#1B2430] px-2.5 text-xs font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 disabled:opacity-35 whitespace-nowrap shrink-0 sm:px-3"
+              >
+                <Undo2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">{t.quickUndoBtn}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  draftPoints.length === 0 &&
+                  !selectedId &&
+                  !(activeTool === 'SCALE' && currentCalibration) &&
+                  currentPageMeasurements.length === 0
+                }
+                onClick={handleQuickDockDeleteOrCancel}
+                aria-label={draftPoints.length > 0 ? t.cancelDrawing : t.quickDeleteBtn}
+                className="flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-xl border border-[#FB7185]/45 bg-[#FB7185]/12 px-2.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/22 disabled:opacity-35 whitespace-nowrap shrink-0 sm:px-3"
+              >
+                {draftPoints.length > 0 ? (
+                  <>
+                    <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t.cancelDrawing}</span>
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t.quickDeleteBtn}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+
+          {/* Top-End Accessible Zoom (- / % / + / Fit View) */}
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute top-2.5 end-2.5 z-20 flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#131A22]/92 p-0.5 backdrop-blur-sm sm:top-3 sm:end-3 sm:gap-1 sm:p-1"
+          >
+            <button
+              type="button"
+              onClick={() => zoomBy(0.82)}
+              aria-label={t.zoomOutLabel}
+              title={t.zoomOutLabel}
+              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
+            >
+              <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+            </button>
+            <span className="font-mono-tabular px-1.5 text-[11px] font-medium text-[#94A3B8] sm:px-2 sm:text-xs" dir="ltr">
+              {zoomPercent}%
+            </span>
+            <button
+              type="button"
+              onClick={() => zoomBy(1.22)}
+              aria-label={t.zoomInLabel}
+              title={t.zoomInLabel}
+              className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
+            >
+              <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={fitView}
+              aria-label={t.fitView}
+              className="flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] whitespace-nowrap sm:min-h-0"
+            >
+              <Maximize2 className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
+              <span className="hidden sm:inline">{t.fitView}</span>
+            </button>
+          </div>
+
+          {/* Hybrid AI + Local PDF Recognition Panel */}
+          <AiScanPanel
+            isOpen={isAiPanelOpen}
+            isScanning={isAiScanning}
+            error={aiError}
+            localMatches={localPdfMatches}
+            analysis={aiAnalysis}
+            language={language}
+            onApplyScale={handleApplyAiScale}
+            onAddDimension={handleAddAiDimension}
+            onAddAllDimensions={handleAddAllAiDimensions}
+            onClose={() => setIsAiPanelOpen(false)}
+          />
+
+          {/* Selected Measurement Inspector (Bottom Sheet on Mobile, Floating Inspector on Desktop) */}
+          {selectedMeasurement && renderedPage && !pendingQuickScale && (
+            <>
+              <div
+                className={`fixed inset-0 z-30 bg-black/45 sm:hidden ${
+                  activeTool !== 'PAN' ? 'hidden' : ''
+                }`}
+                onClick={() => setSelectedId(null)}
+                aria-hidden="true"
+              />
+              <aside
+                aria-label={t.inspectorTitle}
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`${
+                  activeTool !== 'PAN' ? 'hidden sm:block' : ''
+                } fixed inset-x-0 bottom-0 z-40 max-h-[68dvh] overflow-y-auto rounded-t-2xl border-t border-[#243040] bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-4 sm:end-4 sm:z-20 sm:max-h-none sm:w-72 sm:rounded-xl sm:border sm:pb-4`}
+              >
+                <div className="mb-2 flex justify-center sm:hidden" aria-hidden="true">
+                  <div className="h-1 w-10 rounded-full bg-[#334155]" />
+                </div>
+                <div className="mb-3 flex items-center justify-between border-b border-[#243040] pb-2.5">
+                  <div className="flex items-center gap-2">
+                    <SlidersHorizontal
+                      className="h-4 w-4"
+                      style={{ color: selectedMeasurement.color }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-xs font-semibold text-[#F1F5F9]">
+                      {t.typeNames[selectedMeasurement.type]}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={t.cancel}
+                    onClick={() => setSelectedId(null)}
+                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+                  >
+                    <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                  </button>
+                </div>
+
+                {selectedMeasurement.type === 'DISTANCE' &&
+                  selectedMeasurement.points.length >= 2 && (
+                    <div className="mb-3 flex items-center justify-between text-sm">
+                      <span className="text-[#94A3B8]">{t.distanceLabel}</span>
+                      <span
+                        className="font-mono-tabular font-semibold"
+                        style={{ color: selectedMeasurement.color || '#00E5FF' }}
+                      >
+                        {
+                          formatDistanceLabel(
+                            selectedMeasurement.points[0],
+                            selectedMeasurement.points[1],
+                            renderedPage.width,
+                            renderedPage.height,
+                            currentCalibration,
+                            displayUnit,
+                            language
+                          ).text
+                        }
+                      </span>
+                    </div>
+                  )}
+
+                {selectedMeasurement.type === 'ANGLE' &&
+                  selectedMeasurement.points.length >= 3 && (
+                    <div className="mb-3 flex items-center justify-between text-sm">
+                      <span className="text-[#94A3B8]">{t.angleLabel}</span>
+                      <span
+                        className="font-mono-tabular font-semibold"
+                        style={{ color: selectedMeasurement.color || '#FB7185' }}
+                      >
+                        {computeAngleDegrees(
+                          selectedMeasurement.points[0],
+                          selectedMeasurement.points[1],
+                          selectedMeasurement.points[2],
+                          renderedPage.width / Math.max(1, renderedPage.height)
+                        ).toFixed(1)}
+                        °
+                      </span>
+                    </div>
+                  )}
+
+                {selectedMeasurement.type === 'AREA' &&
+                  selectedMeasurement.points.length >= 3 && (() => {
+                    const m = computePolygonMetrics(
+                      selectedMeasurement.points,
+                      renderedPage.width,
+                      renderedPage.height,
+                      currentCalibration,
+                      displayUnit,
+                      language
+                    );
+                    return (
+                      <div className="mb-3 space-y-2 text-sm">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#94A3B8]">{t.areaLabel}</span>
+                          <span
+                            className="font-mono-tabular font-semibold"
+                            style={{ color: selectedMeasurement.color || '#34D399' }}
+                          >
+                            {m.areaText}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[#94A3B8]">{t.perimeterLabel}</span>
+                          <span className="font-mono-tabular font-medium text-[#F1F5F9]">
+                            {m.perimeterText}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                {/* Per-measurement Color & Stroke Width Style Controls */}
+                <div className="mb-3 space-y-2.5 border-y border-[#243040] py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#94A3B8]">{t.lineColorLabel}</span>
+                    <div className="flex items-center gap-2">
+                      {LINE_COLOR_PALETTE.map((hex) => {
+                        const activeColor =
+                          (selectedMeasurement.color || TOOL_COLORS[selectedMeasurement.type]) === hex;
+                        return (
+                          <button
+                            key={hex}
+                            type="button"
+                            onClick={() => handleUpdateStyle(selectedMeasurement.id, { color: hex })}
+                            aria-label={t.colorNames[hex] ?? hex}
+                            className={`h-6 w-6 rounded-full border transition-transform sm:h-4 sm:w-4 ${
+                              activeColor
+                                ? 'scale-110 border-white ring-1 ring-white/50'
+                                : 'border-[#243040] hover:scale-105'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                  {selectedMeasurement.type !== 'NOTE' && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[#94A3B8]">{t.lineWidthLabel}</span>
+                      <div className="flex items-center gap-1">
+                        {STROKE_WIDTH_OPTIONS.map((wVal, idx) => {
+                          const activeW = (selectedMeasurement.strokeWidth ?? 2.2) === wVal;
+                          const wLabel =
+                            idx === 0 ? t.widthThin : idx === 1 ? t.widthStandard : t.widthBold;
+                          return (
+                            <button
+                              key={wVal}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateStyle(selectedMeasurement.id, { strokeWidth: wVal })
+                              }
+                              className={`min-h-[34px] rounded-md border px-2.5 py-0.5 text-[11px] font-medium transition-colors sm:min-h-0 sm:px-2 ${
+                                activeW
+                                  ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                                  : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                              }`}
+                            >
+                              {wLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label htmlFor="inspector-label-input" className="block text-xs text-[#94A3B8]">
+                    {selectedMeasurement.type === 'NOTE' ? t.noteLabel : t.labelInputTitle}
+                  </label>
+                  {selectedMeasurement.type === 'NOTE' ? (
+                    <textarea
+                      id="inspector-label-input"
+                      rows={2}
+                      value={selectedMeasurement.label}
+                      placeholder={t.notePlaceholder}
+                      onChange={(e) => handleUpdateLabel(selectedMeasurement.id, e.target.value)}
+                      className="min-h-[44px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] px-3 py-2 text-xs text-[#F1F5F9] outline-none focus:border-[#A78BFA]"
+                    />
+                  ) : (
+                    <input
+                      id="inspector-label-input"
+                      type="text"
+                      value={selectedMeasurement.label}
+                      placeholder={t.labelPlaceholder}
+                      onChange={(e) => handleUpdateLabel(selectedMeasurement.id, e.target.value)}
+                      className="min-h-[40px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] px-3 py-1.5 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                    />
+                  )}
+                </div>
+
+                <div className="mt-4 flex items-center justify-end border-t border-[#243040] pt-3">
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteById(selectedMeasurement.id)}
+                    className="flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#FB7185]/15 px-3.5 py-1.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/25 sm:min-h-0 sm:px-3"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.deleteMeasurement} (Del)</span>
+                  </button>
+                </div>
+              </aside>
+            </>
+          )}
+
+          {/* Selected Scale Reference Inspector (Bottom Sheet on Mobile, Corner Card on Desktop) */}
+          {isScaleSelected &&
+            currentCalibration &&
+            renderedPage &&
+            !pendingQuickScale &&
+            !selectedMeasurement && (
+              <>
+                <div
+                  className={`fixed inset-0 z-30 bg-black/45 sm:hidden ${
+                    activeTool !== 'PAN' ? 'hidden' : ''
+                  }`}
+                  onClick={() => setIsScaleSelected(false)}
+                  aria-hidden="true"
+                />
+                <aside
+                  aria-label={t.scaleInspectorTitle}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className={`${
+                    activeTool !== 'PAN' ? 'hidden sm:block' : ''
+                  } fixed inset-x-0 bottom-0 z-40 max-h-[65dvh] overflow-y-auto rounded-t-2xl border-t border-[#FFB300]/50 bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-4 sm:end-4 sm:z-20 sm:max-h-none sm:w-76 sm:rounded-xl sm:border sm:pb-4`}
+                >
+                  <div className="mb-2 flex justify-center sm:hidden" aria-hidden="true">
+                    <div className="h-1 w-10 rounded-full bg-[#334155]" />
+                  </div>
+                  <div className="mb-3 flex items-center justify-between border-b border-[#243040] pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <Ruler className="h-4 w-4 text-[#FFB300]" aria-hidden="true" />
+                      <span className="text-xs font-semibold text-[#F1F5F9]">
+                        {t.scaleInspectorTitle}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label={t.cancel}
+                      onClick={() => setIsScaleSelected(false)}
+                      className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+                    >
+                      <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="mb-3 space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[#94A3B8]">{t.realLengthLabel}</span>
+                      <span className="font-mono-tabular font-semibold text-[#FFB300]">
+                        {formatNumeric(currentCalibration.realLength)}{' '}
+                        {t.units[currentCalibration.unit].short}
+                      </span>
+                    </div>
+                    {pxPerDisplayUnit && (
+                      <div className="flex items-center justify-between">
+                        <span className="text-[#94A3B8]">{t.resultingRatioLabel}</span>
+                        <span className="font-mono-tabular text-[#F1F5F9]" dir="ltr">
+                          {t.scaleReadout(t.units[displayUnit].short, formatNumeric(pxPerDisplayUnit))}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col gap-2 border-t border-[#243040] pt-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingCalModal({
+                          p1: currentCalibration.p1,
+                          p2: currentCalibration.p2,
+                          isEditExisting: true,
+                        })
+                      }
+                      className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/15 px-3 py-1.5 text-xs font-semibold text-[#FFB300] transition-colors hover:bg-[#FFB300]/25 sm:min-h-0"
+                    >
+                      <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{t.editCalibration}</span>
+                    </button>
+
+                    {project.pageCount > 1 ? (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleClearCalibration(false)}
+                          className="flex min-h-[42px] items-center justify-center gap-1 rounded-lg bg-[#FB7185]/15 px-2 py-1.5 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/25 sm:min-h-0"
+                        >
+                          <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{t.clearScaleCurrentPage}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleClearCalibration(true)}
+                          className="flex min-h-[42px] items-center justify-center gap-1 rounded-lg bg-[#FB7185]/15 px-2 py-1.5 text-[11px] font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/25 sm:min-h-0"
+                        >
+                          <Trash2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{t.clearScaleAllPages}</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => handleClearCalibration(false)}
+                        className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-lg bg-[#FB7185]/15 px-3 py-1.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/25 sm:min-h-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t.cancelScale} (Del)</span>
+                      </button>
+                    )}
+                  </div>
+                </aside>
+              </>
+            )}
+
+          {/* Quick Commands & Shortcuts Popover (Bottom Sheet on Mobile, Corner Card on Desktop) */}
+          {isCommandsOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30 bg-black/45 sm:hidden"
+                onClick={() => setIsCommandsOpen(false)}
+                aria-hidden="true"
+              />
+              <div
+                role="dialog"
+                aria-label={t.commandsTitle}
+                onPointerDown={(e) => e.stopPropagation()}
+                className="fixed inset-x-0 bottom-0 z-40 max-h-[70dvh] overflow-y-auto rounded-t-2xl border-t border-[#243040] bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-14 sm:end-3 sm:w-80 sm:rounded-xl sm:border sm:pb-4"
+              >
+                <div className="mb-2 flex justify-center sm:hidden" aria-hidden="true">
+                  <div className="h-1 w-10 rounded-full bg-[#334155]" />
+                </div>
+                <div className="mb-3 flex items-center justify-between border-b border-[#243040] pb-2">
+                  <div className="flex items-center gap-2">
+                    <HelpCircle className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
+                    <h3 className="text-xs font-semibold text-[#F1F5F9]">{t.commandsTitle}</h3>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={t.cancel}
+                    onClick={() => setIsCommandsOpen(false)}
+                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+                  >
+                    <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                  </button>
+                </div>
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <div className="font-semibold text-[#FFB300]">{t.cmdCancelScaleTitle}</div>
+                    <p className="mt-0.5 leading-relaxed text-[#94A3B8]">{t.cmdCancelScaleDesc}</p>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#00E5FF]">{t.cmdDeleteLineTitle}</div>
+                    <p className="mt-0.5 leading-relaxed text-[#94A3B8]">{t.cmdDeleteLineDesc}</p>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#FB7185]">{t.cmdCancelDrawTitle}</div>
+                    <p className="mt-0.5 leading-relaxed text-[#94A3B8]">{t.cmdCancelDrawDesc}</p>
+                  </div>
+                  <div>
+                    <div className="font-semibold text-[#34D399]">{t.cmdUndoTitle}</div>
+                    <p className="mt-0.5 leading-relaxed text-[#94A3B8]">{t.cmdUndoDesc}</p>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Right-Click CAD Context Menu */}
+          {contextMenu && (
+            <div
+              style={{ left: contextMenu.x, top: contextMenu.y }}
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute z-40 min-w-[210px] rounded-xl border border-[#243040] bg-[#131A22]/98 p-1.5 shadow-2xl backdrop-blur-sm"
+            >
+              {contextMenu.mode === 'DRAWING' && (
+                <>
+                  {draftPoints.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraftPoints((pts) => pts.slice(0, -1));
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium text-[#F1F5F9] hover:bg-[#1B2430]"
+                    >
+                      <Undo2 className="h-3.5 w-3.5 text-[#00E5FF]" />
+                      <span>{t.contextUndoPoint}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftPoints([]);
+                      setContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-semibold text-[#FB7185] hover:bg-[#FB7185]/15"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    <span>{t.contextCancelDraw}</span>
+                  </button>
+                </>
+              )}
+
+              {contextMenu.mode === 'PENDING_SCALE' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPendingQuickScale(null);
+                    setContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-semibold text-[#FB7185] hover:bg-[#FB7185]/15"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>{t.contextCancelScale}</span>
+                </button>
+              )}
+
+              {contextMenu.mode === 'MEASUREMENT' && contextMenu.target && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDeleteById(contextMenu.target!.itemId);
+                    setContextMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-semibold text-[#FB7185] hover:bg-[#FB7185]/15"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{t.contextDeleteLine}</span>
+                </button>
+              )}
+
+              {contextMenu.mode === 'SCALE' && currentCalibration && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingCalModal({
+                        p1: currentCalibration.p1,
+                        p2: currentCalibration.p2,
+                        isEditExisting: true,
+                      });
+                      setContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium text-[#FFB300] hover:bg-[#1B2430]"
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span>{t.contextEditScale}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleClearCalibration(applyScaleToAllPages);
+                      setContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-semibold text-[#FB7185] hover:bg-[#FB7185]/15"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>{t.contextCancelScale}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Quick Inline Scale Bar anchored cleanly near gold line midpoint */}
+          {pendingQuickScale && renderedPage && (
+            <QuickScaleBar
+              language={language}
+              pageCount={project.pageCount}
+              applyToAllPages={applyScaleToAllPages}
+              onToggleApplyToAll={(val) =>
+                onUpdatePreferences({ applyScaleToAllPages: val })
+              }
+              p1={pendingQuickScale.p1}
+              p2={pendingQuickScale.p2}
+              pageWidthPx={renderedPage.width}
+              pageHeightPx={renderedPage.height}
+              anchorScreenX={
+                ((pendingQuickScale.p1.x + pendingQuickScale.p2.x) / 2) *
+                  renderedPage.width *
+                  zoom +
+                pan.x
+              }
+              anchorScreenY={
+                ((pendingQuickScale.p1.y + pendingQuickScale.p2.y) / 2) *
+                  renderedPage.height *
+                  zoom +
+                pan.y
+              }
+              viewportWidth={viewportSize.width}
+              viewportHeight={viewportSize.height}
+              pdfHint={closestPdfHint}
+              lastLength={preferences.lastReferenceLength}
+              lastUnit={preferences.lastReferenceUnit}
+              defaultUnit={displayUnit}
+              onQuickApply={(len, unit, applyAll) =>
+                applyScaleValues(pendingQuickScale.p1, pendingQuickScale.p2, len, unit, applyAll)
+              }
+              onOpenCustom={() => {
+                setPendingCalModal({
+                  p1: pendingQuickScale.p1,
+                  p2: pendingQuickScale.p2,
+                  isEditExisting: false,
+                });
+                setPendingQuickScale(null);
+              }}
+              onCancel={() => setPendingQuickScale(null)}
+            />
+          )}
+
+          {/* Precision Magnifier Loupe (docked to top-end corner in Crosshair mode, or floats beside dragged handles) */}
+          <MagnifierLoupe
+            visible={isActivelyPlacingOrDragging}
+            sourceCanvas={renderedPage?.canvas ?? null}
+            normPoint={loupeNormPoint}
+            snapInfo={loupeSnapInfo}
+            language={language}
+            accentColor={loupeAccent}
+            screenX={hoverScreen.x}
+            screenY={hoverScreen.y}
+            viewportWidth={viewportSize.width}
+            docked={loupeDocked}
+          />
+
+          {/* Toast Feedback */}
+          {toastMessage && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute top-16 left-1/2 z-30 max-w-[90vw] -translate-x-1/2 rounded-lg border border-[#34D399]/50 bg-[#131A22]/95 px-4 py-2 text-center text-xs font-medium text-[#34D399] shadow-xl sm:top-14"
+            >
+              {toastMessage}
+            </div>
+          )}
+        </div>
+
+        {/* Quantities Summary Side Drawer */}
+        {renderedPage && (
+          <QuantitiesDrawer
+            isOpen={isQuantitiesOpen}
+            language={language}
+            project={project}
+            currentPageIndex={currentPageIndex}
+            pageWidthPx={renderedPage.width}
+            pageHeightPx={renderedPage.height}
+            measurements={measurements}
+            calibrations={calibrations}
+            displayUnit={displayUnit}
+            selectedId={selectedId}
+            onSelectMeasurement={(item) => {
+              if (item.pageIndex !== currentPageIndex) {
+                setCurrentPageIndex(item.pageIndex);
+              }
+              setSelectedId(item.id);
+              setActiveTool('PAN');
+              if (viewportSize.width < 640) {
+                setIsQuantitiesOpen(false);
+              }
+            }}
+            onUpdateLabel={handleUpdateLabel}
+            onDeleteMeasurement={handleDeleteById}
+            onClearScopeMeasurements={handleClearScopeMeasurements}
+            onClose={() => setIsQuantitiesOpen(false)}
+          />
+        )}
+      </div>
+
+      {/* Bottom Precision Tool Rail (Single Row on Mobile + Assists Popover, Full 2-Group Rail on Desktop) */}
+      <nav
+        aria-label="Measurement Tools"
+        className="relative z-30 flex items-center justify-between gap-1.5 border-t border-[#243040] bg-[#131A22] px-2 py-1.5 pb-safe sm:flex-wrap sm:gap-2 sm:px-3 sm:py-2"
+      >
+        <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+          {(
+            [
+              { mode: 'PAN', label: t.toolPan, icon: Hand, color: '#00E5FF', key: 'V' },
+              { mode: 'SCALE', label: t.toolScale, icon: Ruler, color: '#FFB300', key: 'S' },
+              { mode: 'DISTANCE', label: t.toolDistance, icon: Ruler, color: '#00E5FF', key: 'D' },
+              { mode: 'ANGLE', label: t.toolAngle, icon: Triangle, color: '#FB7185', key: 'A' },
+              { mode: 'AREA', label: t.toolArea, icon: Pentagon, color: '#34D399', key: 'R' },
+              { mode: 'NOTE', label: t.toolNote, icon: MessageSquare, color: '#A78BFA', key: 'N' },
+            ] as const
+          ).map(({ mode, label, icon: Icon, color, key }) => {
+            const active = activeTool === mode;
+            return (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={active}
+                onClick={() => {
+                  setActiveTool(mode);
+                  setDraftPoints([]);
+                  setPendingQuickScale(null);
+                  setSelectedId(null);
+                  setIsScaleSelected(false);
+                  setIsStyleMenuOpen(false);
+                  setIsMobileAssistsOpen(false);
+                  setIsHintDismissed(false);
+                }}
+                title={`${label} (${key})`}
+                className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:min-h-0 ${
+                  active
+                    ? 'bg-[#1B2430] text-[#F1F5F9]'
+                    : 'border-transparent bg-transparent text-[#94A3B8] hover:bg-[#1B2430]/60 hover:text-[#F1F5F9]'
+                }`}
+                style={{
+                  borderColor: active ? color : 'transparent',
+                }}
+              >
+                <Icon
+                  className="h-4 w-4 shrink-0"
+                  style={{ color: active ? color : '#94A3B8' }}
+                  aria-hidden="true"
+                />
+                <span>{label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Mobile Assists & Line Style Compact Popover Trigger */}
+        <button
+          type="button"
+          onClick={() => setIsMobileAssistsOpen((o) => !o)}
+          aria-label={t.assistsLabel}
+          aria-expanded={isMobileAssistsOpen}
+          className={`flex min-h-[44px] items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 sm:hidden ${
+            isMobileAssistsOpen
+              ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+              : 'border-[#243040] bg-[#0B0F14] text-[#F1F5F9]'
+          }`}
+        >
+          <SlidersHorizontal className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
+          <span
+            className="h-2.5 w-2.5 rounded-full border border-white/40"
+            style={{ backgroundColor: preferredStrokeColor }}
+          />
+        </button>
+
+        {/* Desktop Inline Assists & Line Style */}
+        <div className="hidden items-center gap-1.5 overflow-x-auto sm:flex">
+          <button
+            type="button"
+            aria-pressed={snapEnabled}
+            onClick={() => onUpdatePreferences({ snapEnabled: !snapEnabled })}
+            title={`${t.snapLabel} (M)`}
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              snapEnabled
+                ? 'border-[#34D399]/60 bg-[#34D399]/10 text-[#34D399]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.snapLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={orthoEnabled || shiftHeld}
+            onClick={() => onUpdatePreferences({ orthoEnabled: !orthoEnabled })}
+            title={`${t.orthoLabel} (O / Shift)`}
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              orthoEnabled || shiftHeld
+                ? 'border-[#00E5FF]/60 bg-[#00E5FF]/10 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.orthoLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={chainMode}
+            onClick={() => onUpdatePreferences({ chainMode: !chainMode })}
+            title={`${t.chainLabel} (C)`}
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              chainMode
+                ? 'border-[#FFB300]/60 bg-[#FFB300]/10 text-[#FFB300]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.chainLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={hoverMeasureEnabled}
+            onClick={() => onUpdatePreferences({ hoverMeasureEnabled: !hoverMeasureEnabled })}
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              hoverMeasureEnabled
+                ? 'border-[#00E5FF]/60 bg-[#00E5FF]/10 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.hoverMeasureLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-pressed={showSegmentLengths}
+            onClick={() =>
+              onUpdatePreferences({ showSegmentLengths: !showSegmentLengths })
+            }
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              showSegmentLengths
+                ? 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <span>{t.segmentEdgesLabel}</span>
+          </button>
+
+          <button
+            type="button"
+            aria-expanded={isStyleMenuOpen}
+            onClick={() => setIsStyleMenuOpen((o) => !o)}
+            className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              isStyleMenuOpen
+                ? 'border-[#00E5FF] bg-[#1B2430] text-[#F1F5F9]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#F1F5F9] hover:border-[#00E5FF]/60'
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5 text-[#94A3B8]" aria-hidden="true" />
+            <span
+              className="h-2.5 w-2.5 rounded-full border border-white/40"
+              style={{ backgroundColor: preferredStrokeColor }}
+            />
+            <span>{t.lineStyleLabel}</span>
+          </button>
+        </div>
+
+        {/* Mobile Assists & Style Popover */}
+        {isMobileAssistsOpen && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute bottom-full end-2 z-50 mb-2 w-72 max-w-[92vw] space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
+          >
+            <div className="flex items-center justify-between border-b border-[#243040] pb-2">
+              <span className="text-xs font-semibold text-[#F1F5F9]">{t.assistsLabel}</span>
+              <button
+                type="button"
+                aria-label={t.cancel}
+                onClick={() => setIsMobileAssistsOpen(false)}
+                className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={snapEnabled}
+                onClick={() => onUpdatePreferences({ snapEnabled: !snapEnabled })}
+                className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium ${
+                  snapEnabled
+                    ? 'border-[#34D399]/60 bg-[#34D399]/10 text-[#34D399]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                }`}
+              >
+                <Magnet className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.snapLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={orthoEnabled || shiftHeld}
+                onClick={() => onUpdatePreferences({ orthoEnabled: !orthoEnabled })}
+                className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium ${
+                  orthoEnabled || shiftHeld
+                    ? 'border-[#00E5FF]/60 bg-[#00E5FF]/10 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                }`}
+              >
+                <Compass className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.orthoLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={chainMode}
+                onClick={() => onUpdatePreferences({ chainMode: !chainMode })}
+                className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium ${
+                  chainMode
+                    ? 'border-[#FFB300]/60 bg-[#FFB300]/10 text-[#FFB300]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                }`}
+              >
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.chainLabel}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={hoverMeasureEnabled}
+                onClick={() => onUpdatePreferences({ hoverMeasureEnabled: !hoverMeasureEnabled })}
+                className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium ${
+                  hoverMeasureEnabled
+                    ? 'border-[#00E5FF]/60 bg-[#00E5FF]/10 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                }`}
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.hoverMeasureLabel}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              aria-pressed={showSegmentLengths}
+              onClick={() => onUpdatePreferences({ showSegmentLengths: !showSegmentLengths })}
+              className={`flex min-h-[40px] w-full items-center justify-center rounded-lg border px-3 text-xs font-medium ${
+                showSegmentLengths
+                  ? 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]'
+                  : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+              }`}
+            >
+              {t.segmentEdgesLabel}
+            </button>
+
+            <div className="space-y-2.5 border-t border-[#243040] pt-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] text-[#94A3B8]">{t.lineColorLabel}</span>
+                <div className="flex items-center gap-2">
+                  {LINE_COLOR_PALETTE.map((hex) => {
+                    const active = preferredStrokeColor === hex;
+                    return (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => onUpdatePreferences({ preferredStrokeColor: hex })}
+                        aria-label={t.colorNames[hex] ?? hex}
+                        className={`h-6 w-6 rounded-full border transition-transform ${
+                          active
+                            ? 'scale-110 border-white ring-2 ring-white/40'
+                            : 'border-[#243040]'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {STROKE_WIDTH_OPTIONS.map((wVal, idx) => {
+                  const active = preferredStrokeWidth === wVal;
+                  const wLabel =
+                    idx === 0 ? t.widthThin : idx === 1 ? t.widthStandard : t.widthBold;
+                  return (
+                    <button
+                      key={wVal}
+                      type="button"
+                      onClick={() => onUpdatePreferences({ preferredStrokeWidth: wVal })}
+                      className={`min-h-[38px] rounded-lg border px-2 py-1 text-xs font-medium ${
+                        active
+                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                      }`}
+                    >
+                      {wLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Desktop Floating Default Line Style Popover */}
+        {isStyleMenuOpen && (
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            className="absolute bottom-14 end-3 z-40 hidden w-64 rounded-xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:block"
+          >
+            <div className="mb-2.5 flex items-center justify-between border-b border-[#243040] pb-2">
+              <span className="text-xs font-semibold text-[#F1F5F9]">{t.lineStyleLabel}</span>
+              <button
+                type="button"
+                aria-label={t.cancel}
+                onClick={() => setIsStyleMenuOpen(false)}
+                className="rounded p-0.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <div className="mb-1.5 text-[11px] text-[#94A3B8]">{t.lineColorLabel}</div>
+                <div className="flex items-center gap-2">
+                  {LINE_COLOR_PALETTE.map((hex) => {
+                    const active = preferredStrokeColor === hex;
+                    return (
+                      <button
+                        key={hex}
+                        type="button"
+                        onClick={() => onUpdatePreferences({ preferredStrokeColor: hex })}
+                        aria-label={t.colorNames[hex] ?? hex}
+                        className={`h-5 w-5 rounded-full border transition-transform ${
+                          active
+                            ? 'scale-110 border-white ring-2 ring-white/40'
+                            : 'border-[#243040] hover:scale-105'
+                        }`}
+                        style={{ backgroundColor: hex }}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mb-1.5 text-[11px] text-[#94A3B8]">{t.lineWidthLabel}</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {STROKE_WIDTH_OPTIONS.map((wVal, idx) => {
+                    const active = preferredStrokeWidth === wVal;
+                    const wLabel =
+                      idx === 0 ? t.widthThin : idx === 1 ? t.widthStandard : t.widthBold;
+                    return (
+                      <button
+                        key={wVal}
+                        type="button"
+                        onClick={() => onUpdatePreferences({ preferredStrokeWidth: wVal })}
+                        className={`rounded-lg border px-2 py-1 text-xs font-medium transition-colors ${
+                          active
+                            ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                            : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {wLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </nav>
+
+      {/* Custom Calibration Modal */}
+      {pendingCalModal && renderedPage && (
+        <CalibrationModal
+          isOpen={true}
+          language={language}
+          pageCount={project.pageCount}
+          applyToAllPages={applyScaleToAllPages}
+          p1={pendingCalModal.p1}
+          p2={pendingCalModal.p2}
+          pageWidthPx={renderedPage.width}
+          pageHeightPx={renderedPage.height}
+          initialLength={
+            pendingCalModal.isEditExisting && currentCalibration
+              ? currentCalibration.realLength
+              : preferences.lastReferenceLength
+          }
+          initialUnit={
+            pendingCalModal.isEditExisting && currentCalibration
+              ? currentCalibration.unit
+              : preferences.lastReferenceUnit ?? displayUnit
+          }
+          onConfirm={(len, unit, applyAll) =>
+            applyScaleValues(pendingCalModal.p1, pendingCalModal.p2, len, unit, applyAll)
+          }
+          onClearScale={
+            pendingCalModal.isEditExisting
+              ? () => handleClearCalibration(applyScaleToAllPages)
+              : undefined
+          }
+          onCancel={() => setPendingCalModal(null)}
+        />
+      )}
+
+      {/* Export Modal */}
+      <ExportModal
+        isOpen={isExportOpen}
+        language={language}
+        project={project}
+        currentPageIndex={currentPageIndex}
+        displayUnit={displayUnit}
+        isExporting={isExporting}
+        onExport={handleExport}
+        onClose={() => setIsExportOpen(false)}
+      />
+    </div>
+  );
+};

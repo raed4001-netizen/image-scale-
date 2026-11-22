@@ -1,0 +1,677 @@
+import { AppLanguage, MeasurementUnit } from '../types/scalemeter';
+
+export interface TranslationDict {
+  appName: string;
+  projectsTitle: string;
+  projectsSubtitle: string;
+  searchPlaceholder: string;
+  filterAll: string;
+  filterPdf: string;
+  filterImages: string;
+  importPdf: string;
+  importImage: string;
+  trySample: string;
+  sampleProjectTitle: string;
+  defaultUnitLabel: string;
+  pagesLabel: (count: number) => string;
+  measurementsCountLabel: (count: number) => string;
+  calibratedStatus: string;
+  uncalibratedStatus: string;
+  renameAction: string;
+  deleteAction: string;
+  openAction: string;
+  emptyTitle: string;
+  emptyStep1: string;
+  emptyStep2: string;
+  noSearchResults: string;
+  confirmDeleteTitle: string;
+  confirmDeleteBody: (title: string) => string;
+  renameModalTitle: string;
+  projectNameLabel: string;
+  save: string;
+  cancel: string;
+  backToProjects: string;
+  uncalibratedBanner: string;
+  scaleReadout: (unit: string, pxPerUnit: string) => string;
+  pageCounter: (current: number, total: number) => string;
+  copyScaleToAll: string;
+  copiedScaleNotice: string;
+  undo: string;
+  redo: string;
+  exportBtn: string;
+  fitView: string;
+  zoomLabel: string;
+  toolPan: string;
+  toolScale: string;
+  toolDistance: string;
+  toolAngle: string;
+  toolArea: string;
+  toolNote: string;
+  hintPan: string;
+  hintScale: string;
+  hintScaleAdjust: string;
+  hintDistance: string;
+  hintDistanceChain: string;
+  hintAngle: (step: number) => string;
+  hintArea: (count: number) => string;
+  hintNote: string;
+  finishArea: string;
+  finishChain: string;
+  cancelDrawing: string;
+  calibrationTitle: string;
+  calibrationSubtitle: string;
+  realLengthLabel: string;
+  referenceUnitLabel: string;
+  pixelSpanLabel: string;
+  resultingRatioLabel: string;
+  applyToAllPdfPages: string;
+  applyCalibration: string;
+  invalidLengthError: string;
+  editCalibration: string;
+  clearCalibration: string;
+  cancelScale: string;
+  clearScaleCurrentPage: string;
+  clearScaleAllPages: string;
+  clearedScaleNotice: string;
+  scaleInspectorTitle: string;
+  clearPageMeasurements: string;
+  clearedMeasurementsNotice: string;
+  contextCancelDraw: string;
+  contextUndoPoint: string;
+  contextDeleteLine: string;
+  contextEditScale: string;
+  contextCancelScale: string;
+  commandsBtn: string;
+  commandsTitle: string;
+  cmdCancelScaleTitle: string;
+  cmdCancelScaleDesc: string;
+  cmdDeleteLineTitle: string;
+  cmdDeleteLineDesc: string;
+  cmdCancelDrawTitle: string;
+  cmdCancelDrawDesc: string;
+  cmdUndoTitle: string;
+  cmdUndoDesc: string;
+  inspectorTitle: string;
+  labelInputTitle: string;
+  labelPlaceholder: string;
+  distanceLabel: string;
+  angleLabel: string;
+  areaLabel: string;
+  perimeterLabel: string;
+  noteLabel: string;
+  notePlaceholder: string;
+  deleteMeasurement: string;
+  exportTitle: string;
+  exportSubtitle: string;
+  exportFormat: string;
+  formatPdf: string;
+  formatPng: string;
+  exportScope: string;
+  scopeCurrentPage: string;
+  scopeAllPages: string;
+  includeScaleBar: string;
+  includeNotes: string;
+  downloadExport: string;
+  shareExport: string;
+  exportingProgress: string;
+  loadingFile: string;
+  importErrorTitle: string;
+  importErrorBody: string;
+  languageToggleLabel: string;
+  snapLabel: string;
+  orthoLabel: string;
+  chainLabel: string;
+  segmentEdgesLabel: string;
+  quantitiesBtn: string;
+  aiScanBtn: string;
+  aiScanning: string;
+  aiPanelTitle: string;
+  localPdfRecognitionTitle: string;
+  localPdfNoResults: string;
+  aiVisionSectionTitle: string;
+  aiSuggestedScales: string;
+  aiDetectedDimensions: string;
+  aiApplyScale: string;
+  aiAddMeasurement: string;
+  aiAddAllDimensions: string;
+  aiNoResults: string;
+  aiErrorPrefix: string;
+  aiAppliedNotice: string;
+  quickScaleTitle: string;
+  quickScaleDragTip: string;
+  quickScalePdfMatch: string;
+  quickScaleLastUsed: string;
+  quickScaleCustom: string;
+  quantitiesTitle: string;
+  quantitiesEmpty: string;
+  quantitiesScopePage: string;
+  quantitiesScopeAll: string;
+  quantitiesColType: string;
+  quantitiesColLabel: string;
+  quantitiesColPrimary: string;
+  quantitiesColSecondary: string;
+  quantitiesTotalLength: string;
+  quantitiesTotalArea: string;
+  quantitiesExportCsv: string;
+  snapCornerTag: string;
+  snapEdgeTag: string;
+  snapVertexTag: string;
+  snapMidpointTag: string;
+  snapIntersectionTag: string;
+  snapPerpTag: string;
+  hoverMeasureLabel: string;
+  lineStyleLabel: string;
+  lineColorLabel: string;
+  lineWidthLabel: string;
+  widthThin: string;
+  widthStandard: string;
+  widthBold: string;
+  autoScaleDetected: (ratioLabel: string) => string;
+  applyAutoScaleBtn: string;
+  pdfRatioPlaceholder: string;
+  appliedRatioNotice: (ratioLabel: string) => string;
+  hoverTapToMeasure: string;
+  hoverTapToSetScale: string;
+  inlineScaleApply: string;
+  inlineScalePlaceholder: string;
+  plusAddStart: string;
+  plusAddEnd: string;
+  plusSetScaleStart: string;
+  plusSetScaleEnd: string;
+  plusAddVertex: string;
+  plusPlaceNote: string;
+  plusCaptureLine: string;
+  quickUndoBtn: string;
+  quickDeleteBtn: string;
+  crosshairReadyLabel: string;
+  moreActions: string;
+  assistsLabel: string;
+  zoomInLabel: string;
+  zoomOutLabel: string;
+  hintMobilePan: string;
+  hintMobileCrosshair: string;
+  hintMobileScale: string;
+  colorNames: Record<string, string>;
+  units: Record<MeasurementUnit, { short: string; name: string }>;
+  areaUnits: Record<MeasurementUnit, string>;
+  typeNames: {
+    DISTANCE: string;
+    ANGLE: string;
+    AREA: string;
+    NOTE: string;
+  };
+  sampleNotes: {
+    livingRoom: string;
+    referenceWall: string;
+    detailBracket: string;
+  };
+}
+
+export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
+  en: {
+    appName: 'ScaleMeter',
+    projectsTitle: 'Projects Library',
+    projectsSubtitle: 'Import PDF blueprints or field photos, calibrate real-world scale, and extract exact dimensions locally.',
+    searchPlaceholder: 'Search projects...',
+    filterAll: 'All',
+    filterPdf: 'PDF',
+    filterImages: 'Images',
+    importPdf: 'Import PDF',
+    importImage: 'Import Image',
+    trySample: 'Load Sample Blueprint',
+    sampleProjectTitle: 'Studio Floorplan & Mechanical Bracket',
+    defaultUnitLabel: 'Default Unit',
+    pagesLabel: (n) => (n === 1 ? '1 page' : `${n} pages`),
+    measurementsCountLabel: (n) => (n === 1 ? '1 item' : `${n} items`),
+    calibratedStatus: 'Calibrated',
+    uncalibratedStatus: 'Uncalibrated',
+    renameAction: 'Rename',
+    deleteAction: 'Delete',
+    openAction: 'Open Workspace',
+    emptyTitle: 'Start Measuring with Engineering Precision',
+    emptyStep1: '1. Import a multi-page PDF blueprint, image, or load the sample plan.',
+    emptyStep2: '2. Draw the gold Scale Reference line over any known edge, drag its two endpoints freely, and apply across the entire PDF.',
+    noSearchResults: 'No projects match your current filter.',
+    confirmDeleteTitle: 'Delete Project',
+    confirmDeleteBody: (title) => `Remove "${title}" and all saved page calibrations and measurements from this device?`,
+    renameModalTitle: 'Rename Project',
+    projectNameLabel: 'Project Title',
+    save: 'Save',
+    cancel: 'Cancel',
+    backToProjects: 'Projects',
+    uncalibratedBanner: 'Uncalibrated — Draw Scale Reference',
+    scaleReadout: (unit, pxPerUnit) => `1 ${unit} = ${pxPerUnit} px`,
+    pageCounter: (current, total) => `Page ${current} / ${total}`,
+    copyScaleToAll: 'Copy Scale to All Pages',
+    copiedScaleNotice: 'Scale applied to all PDF pages',
+    undo: 'Undo',
+    redo: 'Redo',
+    exportBtn: 'Export',
+    fitView: 'Fit',
+    zoomLabel: 'Zoom',
+    toolPan: 'Pan & Select',
+    toolScale: 'Scale Ref',
+    toolDistance: 'Distance',
+    toolAngle: 'Angle',
+    toolArea: 'Area',
+    toolNote: 'Note',
+    hintPan: 'Drag to pan · Tap any line to select, or drag gold/colored endpoints to adjust',
+    hintScale: 'Pan & zoom freely to aim the center crosshair, then press + to set Start & End',
+    hintScaleAdjust: 'Drag gold endpoints freely to align, then enter length directly in the box',
+    hintDistance: 'Pan freely to aim crosshair · Press + to set Start & End (touch never drops stray points)',
+    hintDistanceChain: 'Chain Mode: Aim crosshair & press + for continuous runs · Press End Chain when done',
+    hintAngle: (step) =>
+      step === 0
+        ? 'Aim crosshair at first arm endpoint and press +'
+        : step === 1
+          ? 'Aim crosshair at angle vertex and press +'
+          : 'Aim crosshair at second arm endpoint and press +',
+    hintArea: (count) =>
+      count < 3
+        ? `Aim crosshair & press + for vertices (${count} placed · min 3)`
+        : `${count} vertices placed · Press + to add more or Finish Area`,
+    hintNote: 'Aim crosshair at target location and press + to place note',
+    finishArea: 'Finish Area',
+    finishChain: 'End Chain',
+    cancelDrawing: 'Cancel',
+    calibrationTitle: 'Set Scale Calibration',
+    calibrationSubtitle: 'Enter the exact physical length represented by the gold reference line.',
+    realLengthLabel: 'Real-World Length',
+    referenceUnitLabel: 'Reference Unit',
+    pixelSpanLabel: 'Reference Span',
+    resultingRatioLabel: 'Calculated Scale Ratio',
+    applyToAllPdfPages: 'Apply to entire PDF (all pages)',
+    applyCalibration: 'Apply Scale',
+    invalidLengthError: 'Please enter a valid number greater than 0.',
+    editCalibration: 'Edit Scale',
+    clearCalibration: 'Clear Scale',
+    cancelScale: 'Cancel Scale',
+    clearScaleCurrentPage: 'Clear This Page',
+    clearScaleAllPages: 'Clear Entire PDF',
+    clearedScaleNotice: 'Scale calibration cancelled',
+    scaleInspectorTitle: 'Active Scale Reference',
+    clearPageMeasurements: 'Clear Page Lines',
+    clearedMeasurementsNotice: 'Measurements cleared (Ctrl+Z to undo)',
+    contextCancelDraw: 'Cancel Current Drawing (Esc)',
+    contextUndoPoint: 'Undo Last Point',
+    contextDeleteLine: 'Delete This Line (Del)',
+    contextEditScale: 'Edit Scale Length',
+    contextCancelScale: 'Cancel / Clear Scale',
+    commandsBtn: 'Commands',
+    commandsTitle: 'Cancel & Delete Commands',
+    cmdCancelScaleTitle: 'Cancel / Clear Scale',
+    cmdCancelScaleDesc: 'Click "Cancel Scale" in the top bar, click the gold Scale line and press Delete, or right-click it.',
+    cmdDeleteLineTitle: 'Delete Any Measured Line',
+    cmdDeleteLineDesc: 'Click any line then click Delete (or press Del/Backspace), right-click a line directly, or delete from Quantities.',
+    cmdCancelDrawTitle: 'Cancel Active Drawing',
+    cmdCancelDrawDesc: 'Press Esc, right-click on the canvas, or click Cancel at the top-left before finishing the line.',
+    cmdUndoTitle: 'Undo / Redo Any Action',
+    cmdUndoDesc: 'Press Ctrl+Z (or Undo button) to restore any accidentally deleted line or scale.',
+    inspectorTitle: 'Selected Measurement',
+    labelInputTitle: 'Item Label',
+    labelPlaceholder: 'e.g. North Wall, Living Room...',
+    distanceLabel: 'Distance',
+    angleLabel: 'Angle',
+    areaLabel: 'Area',
+    perimeterLabel: 'Perimeter',
+    noteLabel: 'Annotation Text',
+    notePlaceholder: 'Enter engineering note...',
+    deleteMeasurement: 'Delete',
+    exportTitle: 'Export & Share Blueprint',
+    exportSubtitle: 'Render high-resolution annotated pages locally for sharing or archival.',
+    exportFormat: 'Export Format',
+    formatPdf: 'Annotated PDF',
+    formatPng: 'High-Res PNG',
+    exportScope: 'Page Scope',
+    scopeCurrentPage: 'Current Page Only',
+    scopeAllPages: 'All Pages',
+    includeScaleBar: 'Show Scale Reference Bar',
+    includeNotes: 'Show Text Notes',
+    downloadExport: 'Download File',
+    shareExport: 'Share',
+    exportingProgress: 'Rendering high-resolution export...',
+    loadingFile: 'Rendering document...',
+    importErrorTitle: 'Could Not Import File',
+    importErrorBody: 'Please select a valid PDF document or image file (PNG, JPG, WEBP).',
+    languageToggleLabel: 'عربي',
+    snapLabel: 'Snap',
+    orthoLabel: 'Ortho',
+    chainLabel: 'Chain',
+    segmentEdgesLabel: 'Edges',
+    quantitiesBtn: 'Quantities',
+    aiScanBtn: 'Smart Scan',
+    aiScanning: 'Analyzing...',
+    aiPanelTitle: 'Hybrid PDF & AI Recognition',
+    localPdfRecognitionTitle: 'Local PDF Vector & Text Matches',
+    localPdfNoResults: 'No labeled vector dimension pairs found in PDF text layer.',
+    aiVisionSectionTitle: 'AI Vision Analysis (Gemini)',
+    aiSuggestedScales: 'Suggested Scale References',
+    aiDetectedDimensions: 'Detected Dimension Spans',
+    aiApplyScale: 'Apply as Scale',
+    aiAddMeasurement: 'Add Line',
+    aiAddAllDimensions: 'Add All Lines',
+    aiNoResults: 'No additional AI scale bars detected on this view.',
+    aiErrorPrefix: 'AI Vision unavailable',
+    aiAppliedNotice: 'Scale reference applied',
+    quickScaleTitle: 'Quick Scale',
+    quickScaleDragTip: 'Drag gold endpoints freely to align before applying',
+    quickScalePdfMatch: 'PDF Text',
+    quickScaleLastUsed: 'Last',
+    quickScaleCustom: 'Custom...',
+    quantitiesTitle: 'Quantities Summary',
+    quantitiesEmpty: 'Draw distances, areas, or angles to populate the quantities table.',
+    quantitiesScopePage: 'This Page',
+    quantitiesScopeAll: 'All Pages',
+    quantitiesColType: 'Type',
+    quantitiesColLabel: 'Label',
+    quantitiesColPrimary: 'Primary',
+    quantitiesColSecondary: 'Perimeter',
+    quantitiesTotalLength: 'Total Distance',
+    quantitiesTotalArea: 'Total Area',
+    quantitiesExportCsv: 'Export CSV',
+    snapCornerTag: 'CORNER',
+    snapEdgeTag: 'EDGE',
+    snapVertexTag: 'POINT',
+    snapMidpointTag: 'MIDPOINT',
+    snapIntersectionTag: 'INTERSECT',
+    snapPerpTag: 'PERP 90°',
+    hoverMeasureLabel: 'Hover Measure',
+    lineStyleLabel: 'Line Style',
+    lineColorLabel: 'Color',
+    lineWidthLabel: 'Thickness',
+    widthThin: 'Thin',
+    widthStandard: 'Normal',
+    widthBold: 'Bold',
+    autoScaleDetected: (ratioLabel) => `Scale ${ratioLabel}`,
+    applyAutoScaleBtn: 'Apply',
+    pdfRatioPlaceholder: '1:N Ratio',
+    appliedRatioNotice: (ratioLabel) => `PDF Scale ${ratioLabel} applied`,
+    hoverTapToMeasure: 'Tap line to measure',
+    hoverTapToSetScale: 'Tap line for Scale',
+    inlineScaleApply: 'Apply',
+    inlineScalePlaceholder: 'Length...',
+    plusAddStart: 'Add Start (+)',
+    plusAddEnd: 'Add End (+)',
+    plusSetScaleStart: 'Scale Start (+)',
+    plusSetScaleEnd: 'Scale End (+)',
+    plusAddVertex: 'Add Point (+)',
+    plusPlaceNote: 'Place Note (+)',
+    plusCaptureLine: 'Pick PDF Line',
+    quickUndoBtn: 'Undo',
+    quickDeleteBtn: 'Delete',
+    crosshairReadyLabel: 'Aim crosshair & press +',
+    moreActions: 'More',
+    assistsLabel: 'Assists',
+    zoomInLabel: 'Zoom In',
+    zoomOutLabel: 'Zoom Out',
+    hintMobilePan: 'Drag to pan · Tap line to edit',
+    hintMobileCrosshair: 'Pan to aim · Press + to set point',
+    hintMobileScale: 'Drag gold dots, then enter length',
+    colorNames: {
+      '#00E5FF': 'Cyan',
+      '#34D399': 'Emerald',
+      '#FFB300': 'Amber',
+      '#FB7185': 'Rose',
+      '#A78BFA': 'Violet',
+      '#F8FAFC': 'White',
+    },
+    units: {
+      mm: { short: 'mm', name: 'Millimeters (mm)' },
+      cm: { short: 'cm', name: 'Centimeters (cm)' },
+      m: { short: 'm', name: 'Meters (m)' },
+      in: { short: 'in', name: 'Inches (in)' },
+      ft: { short: 'ft', name: 'Feet (ft)' },
+    },
+    areaUnits: {
+      mm: 'mm²',
+      cm: 'cm²',
+      m: 'm²',
+      in: 'in²',
+      ft: 'ft²',
+    },
+    typeNames: {
+      DISTANCE: 'Distance',
+      ANGLE: 'Angle',
+      AREA: 'Area Polygon',
+      NOTE: 'Note',
+    },
+    sampleNotes: {
+      livingRoom: 'Main Gallery Zone · Clear ceiling 3.20 m',
+      referenceWall: 'Known Reference Wall = 5.00 m',
+      detailBracket: 'M8 Mounting Flange Clearance',
+    },
+  },
+  ar: {
+    appName: 'ScaleMeter',
+    projectsTitle: 'مكتبة المشاريع',
+    projectsSubtitle: 'استورد مخططات PDF أو الصور الميدانية، واضبط مقياس الرسم، واستخرج الأبعاد الدقيقة محلياً.',
+    searchPlaceholder: 'ابحث في المشاريع...',
+    filterAll: 'الكل',
+    filterPdf: 'PDF',
+    filterImages: 'الصور',
+    importPdf: 'استيراد PDF',
+    importImage: 'استيراد صورة',
+    trySample: 'تجربة المخطط الجاهز',
+    sampleProjectTitle: 'مخطط معماري وتفصيل ميكانيكي',
+    defaultUnitLabel: 'الوحدة الافتراضية',
+    pagesLabel: (n) => (n === 1 ? 'صفحة واحدة' : n === 2 ? 'صفحتان' : `${n} صفحات`),
+    measurementsCountLabel: (n) => (n === 0 ? '0 قياسات' : n === 1 ? 'قياس واحد' : `${n} قياسات`),
+    calibratedStatus: 'معاير',
+    uncalibratedStatus: 'غير معاير',
+    renameAction: 'إعادة تسمية',
+    deleteAction: 'حذف',
+    openAction: 'فتح مساحة العمل',
+    emptyTitle: 'ابدأ القياس بدقة هندسية',
+    emptyStep1: '1. استورد ملف PDF متعدد الصفحات أو صورة، أو افتح المخطط التجريبي.',
+    emptyStep2: '2. ارسم خط المرجع الذهبي، وحرّك نقطتيه بحرية لتثبيتهما على الحواف، ثم طبّق السكال على كامل الـ PDF.',
+    noSearchResults: 'لا توجد مشاريع مطابقة لخيارات البحث الحالية.',
+    confirmDeleteTitle: 'حذف المشروع',
+    confirmDeleteBody: (title) => `هل تريد حذف "${title}" وجميع المعايرات والقياسات المحفوظة محلياً؟`,
+    renameModalTitle: 'إعادة تسمية المشروع',
+    projectNameLabel: 'اسم المشروع',
+    save: 'حفظ',
+    cancel: 'إلغاء',
+    backToProjects: 'المشاريع',
+    uncalibratedBanner: 'غير معاير — ارسم خط المرجع',
+    scaleReadout: (unit, pxPerUnit) => `1 ${unit} = ${pxPerUnit} px`,
+    pageCounter: (current, total) => `صفحة ${current} / ${total}`,
+    copyScaleToAll: 'نسخ لكامل الـ PDF',
+    copiedScaleNotice: 'تم تطبيق السكال على كامل صفحات الـ PDF',
+    undo: 'تراجع',
+    redo: 'إعادة',
+    exportBtn: 'تصدير',
+    fitView: 'ملاءمة',
+    zoomLabel: 'تكبير',
+    toolPan: 'تحريك وتحديد',
+    toolScale: 'ضبط السكال',
+    toolDistance: 'طول',
+    toolAngle: 'زاوية',
+    toolArea: 'مساحة',
+    toolNote: 'ملاحظة',
+    hintPan: 'اسحب للتحريك · انقر على أي خط لتحديده أو اسحب النقاط لتعديلها بدقة',
+    hintScale: 'حرّك المخطط بحرية ليقع التصويب على البداية ثم اضغط +، وحرّك للنهاية ثم اضغط +',
+    hintScaleAdjust: 'حرّك النقطتين الذهبيتين بحرية ثم اكتب الطول مباشرة في المربع الفوري',
+    hintDistance: 'حرّك المخطط بيدك بحرية واضغط + لتثبيت البداية والنهاية (اللمس لا يضع نقاطاً بالخطأ)',
+    hintDistanceChain: 'الوضع المتسلسل: حرّك المخطط واضغط + لكل نقطة متتالية · اضغط إنهاء السلسلة عند الاكتمال',
+    hintAngle: (step) =>
+      step === 0
+        ? 'وجّه مؤشر التصويب لنهاية الضلع الأول واضغط +'
+        : step === 1
+          ? 'وجّه مؤشر التصويب لرأس الزاوية واضغط +'
+          : 'وجّه مؤشر التصويب لنهاية الضلع الثاني واضغط +',
+    hintArea: (count) =>
+      count < 3
+        ? `وجّه المؤشر واضغط + لإضافة نقاط المضلع (${count} محددة · 3 على الأقل)`
+        : `${count} نقاط محددة · اضغط + لإضافة نقطة أو اضغط إنهاء المساحة`,
+    hintNote: 'وجّه مؤشر التصويب للموقع المطلوب واضغط + لإضافة الملاحظة',
+    finishArea: 'إنهاء المساحة',
+    finishChain: 'إنهاء السلسلة',
+    cancelDrawing: 'إلغاء',
+    calibrationTitle: 'ضبط مقياس الرسم (Scale)',
+    calibrationSubtitle: 'أدخل الطول الحقيقي الفعلي الذي يمثله خط المرجع الذهبي.',
+    realLengthLabel: 'الطول الحقيقي',
+    referenceUnitLabel: 'وحدة المرجع',
+    pixelSpanLabel: 'طول المرجع بالبكسل',
+    resultingRatioLabel: 'معامل المقياس المحسوب',
+    applyToAllPdfPages: 'تطبيق السكال على كامل ملف الـ PDF (جميع الصفحات)',
+    applyCalibration: 'اعتماد المقياس',
+    invalidLengthError: 'يرجى إدخال قيمة رقمية صحيحة أكبر من صفر.',
+    editCalibration: 'تعديل السكال',
+    clearCalibration: 'مسح السكال',
+    cancelScale: 'إلغاء السكال',
+    clearScaleCurrentPage: 'إلغاء من هذه الصفحة',
+    clearScaleAllPages: 'إلغاء من كامل الـ PDF',
+    clearedScaleNotice: 'تم إلغاء مقياس الرسم (السكال)',
+    scaleInspectorTitle: 'خط السكال المرجعي النشط',
+    clearPageMeasurements: 'مسح قياسات الصفحة',
+    clearedMeasurementsNotice: 'تم مسح القياسات (اضغط Ctrl+Z للتراجع)',
+    contextCancelDraw: 'إلغاء الرسم الحالي (Esc)',
+    contextUndoPoint: 'تراجع عن آخر نقطة',
+    contextDeleteLine: 'حذف هذا الخط / القياس (Del)',
+    contextEditScale: 'تعديل قيمة السكال',
+    contextCancelScale: 'إلغاء / مسح السكال',
+    commandsBtn: 'الأوامر',
+    commandsTitle: 'أوامر إلغاء السكال وحذف القياسات',
+    cmdCancelScaleTitle: 'إلغاء مقياس الرسم (السكال)',
+    cmdCancelScaleDesc: 'اضغط زر "إلغاء السكال" في الشريط العلوي، أو انقر على الخط الذهبي ثم Delete، أو بزر الفأرة الأيمن فوقه.',
+    cmdDeleteLineTitle: 'إلغاء / حذف أي خط قياس',
+    cmdDeleteLineDesc: 'انقر على أي خط ثم اضغط حذف (أو Delete)، أو انقر بزر الفأرة الأيمن على الخط مباشرة، أو من جدول الكميات.',
+    cmdCancelDrawTitle: 'إلغاء الرسم أثناء السحب',
+    cmdCancelDrawDesc: 'اضغط Esc أو بزر الفأرة الأيمن أو زر "إلغاء" أعلى اللوحة قبل إكمال النقطة الأخيرة.',
+    cmdUndoTitle: 'التراجع الفوري عن أي حذف',
+    cmdUndoDesc: 'اضغط Ctrl+Z أو زر التراجع في الأعلى لاستعادة أي خط أو سكال تم حذفه.',
+    inspectorTitle: 'القياس المحدد',
+    labelInputTitle: 'تسمية القياس',
+    labelPlaceholder: 'مثال: الجدار الشمالي، الصالة...',
+    distanceLabel: 'الطول',
+    angleLabel: 'الزاوية',
+    areaLabel: 'المساحة',
+    perimeterLabel: 'المحيط',
+    noteLabel: 'نص الملاحظة',
+    notePlaceholder: 'اكتب ملاحظة هندسية...',
+    deleteMeasurement: 'حذف',
+    exportTitle: 'تصدير ومشاركة المخطط',
+    exportSubtitle: 'إنشاء ملف عالي الدقة مع كافة القياسات والملاحظات للمشاركة أو الأرشفة.',
+    exportFormat: 'صيغة التصدير',
+    formatPdf: 'ملف PDF مُعنون',
+    formatPng: 'صورة PNG عالية الدقة',
+    exportScope: 'نطاق الصفحات',
+    scopeCurrentPage: 'الصفحة الحالية فقط',
+    scopeAllPages: 'جميع الصفحات',
+    includeScaleBar: 'إظهار خط السكال المرجعي',
+    includeNotes: 'إظهار الملاحظات النصية',
+    downloadExport: 'تنزيل الملف',
+    shareExport: 'مشاركة',
+    exportingProgress: 'جاري تصيير الملف بدقة عالية...',
+    loadingFile: 'جاري تحميل المخطط...',
+    importErrorTitle: 'تعذر استيراد الملف',
+    importErrorBody: 'يرجى اختيار ملف PDF صالح أو صورة بصيغة PNG أو JPG أو WEBP.',
+    languageToggleLabel: 'EN',
+    snapLabel: 'التقاط',
+    orthoLabel: 'تعامد 90°',
+    chainLabel: 'متسلسل',
+    segmentEdgesLabel: 'أطوال الأضلاع',
+    quantitiesBtn: 'الكميات',
+    aiScanBtn: 'تعرف ذكي',
+    aiScanning: 'جاري التحليل...',
+    aiPanelTitle: 'التعرف الذكي الهجين (PDF + AI)',
+    localPdfRecognitionTitle: 'استخراج محلي فوري من خطوط ونصوص PDF',
+    localPdfNoResults: 'لم يتم العثور على أزواج خطوط وأبعاد نصية مطابقة داخل بنية PDF.',
+    aiVisionSectionTitle: 'تحليل الرؤية بالذكاء الاصطناعي (Gemini)',
+    aiSuggestedScales: 'مراجع السكال المقترحة',
+    aiDetectedDimensions: 'أبعاد مكتشفة على الرسم',
+    aiApplyScale: 'اعتماد كسكال',
+    aiAddMeasurement: 'إضافة كقياس',
+    aiAddAllDimensions: 'إضافة جميع الأبعاد',
+    aiNoResults: 'لم يتم العثور على خطوط مقياس إضافية في التحليل البصري.',
+    aiErrorPrefix: 'تعذر التحليل بالذكاء الاصطناعي',
+    aiAppliedNotice: 'تم اعتماد خط السكال وتطبيقه',
+    quickScaleTitle: 'ضبط السكال السريع',
+    quickScaleDragTip: 'حرّك النقطتين الذهبيتين بحرية على الرسم قبل الاعتماد',
+    quickScalePdfMatch: 'من النص',
+    quickScaleLastUsed: 'السابق',
+    quickScaleCustom: 'مخصص...',
+    quantitiesTitle: 'جدول ملخص الكميات',
+    quantitiesEmpty: 'ارسم أطوالاً أو مساحات أو زوايا ليظهر ملخص الكميات هنا.',
+    quantitiesScopePage: 'هذه الصفحة',
+    quantitiesScopeAll: 'كل الصفحات',
+    quantitiesColType: 'النوع',
+    quantitiesColLabel: 'الوصف',
+    quantitiesColPrimary: 'القيمة',
+    quantitiesColSecondary: 'المحيط',
+    quantitiesTotalLength: 'إجمالي الأطوال',
+    quantitiesTotalArea: 'إجمالي المساحات',
+    quantitiesExportCsv: 'تصدير CSV',
+    snapCornerTag: 'ركن / نهاية',
+    snapEdgeTag: 'حافة خط',
+    snapVertexTag: 'نقطة قياس',
+    snapMidpointTag: 'منتصف ضلع',
+    snapIntersectionTag: 'تقاطع',
+    snapPerpTag: 'تعامد 90°',
+    hoverMeasureLabel: 'معاينة الخط',
+    lineStyleLabel: 'نمط الخط',
+    lineColorLabel: 'اللون',
+    lineWidthLabel: 'السمك',
+    widthThin: 'رفيع',
+    widthStandard: 'وسط',
+    widthBold: 'عريض',
+    autoScaleDetected: (ratioLabel) => `مقياس مكتشف ${ratioLabel}`,
+    applyAutoScaleBtn: 'اعتماد',
+    pdfRatioPlaceholder: 'مقياس 1:N',
+    appliedRatioNotice: (ratioLabel) => `تم اعتماد مقياس الرسم ${ratioLabel}`,
+    hoverTapToMeasure: 'انقر لقياس الخط',
+    hoverTapToSetScale: 'انقر لاعتماده كسكال',
+    inlineScaleApply: 'تثبيت',
+    inlineScalePlaceholder: 'الطول...',
+    plusAddStart: 'تثبيت البداية',
+    plusAddEnd: 'تثبيت النهاية',
+    plusSetScaleStart: 'بداية السكال',
+    plusSetScaleEnd: 'نهاية السكال',
+    plusAddVertex: 'إضافة نقطة',
+    plusPlaceNote: 'وضع ملاحظة',
+    plusCaptureLine: 'التقاط الخط',
+    quickUndoBtn: 'تراجع',
+    quickDeleteBtn: 'حذف',
+    crosshairReadyLabel: 'وجّه المؤشر واضغط +',
+    moreActions: 'المزيد',
+    assistsLabel: 'مساعدات',
+    zoomInLabel: 'تكبير',
+    zoomOutLabel: 'تصغير',
+    hintMobilePan: 'اسحب للتحريك · انقر على خط للتعديل',
+    hintMobileCrosshair: 'حرّك للتصويب · اضغط + للتثبيت',
+    hintMobileScale: 'اسحب النقطتين ثم أدخل الطول',
+    colorNames: {
+      '#00E5FF': 'سماوي',
+      '#34D399': 'أخضر زمردي',
+      '#FFB300': 'ذهبي',
+      '#FB7185': 'وردي',
+      '#A78BFA': 'بنفسجي',
+      '#F8FAFC': 'أبيض',
+    },
+    units: {
+      mm: { short: 'مم', name: 'ملليمتر (mm)' },
+      cm: { short: 'سم', name: 'سنتيمتر (cm)' },
+      m: { short: 'م', name: 'متر (m)' },
+      in: { short: 'بوصة', name: 'بوصة (in)' },
+      ft: { short: 'قدم', name: 'قدم (ft)' },
+    },
+    areaUnits: {
+      mm: 'مم²',
+      cm: 'سم²',
+      m: 'م²',
+      in: 'بوصة²',
+      ft: 'قدم²',
+    },
+    typeNames: {
+      DISTANCE: 'مسافة',
+      ANGLE: 'زاوية',
+      AREA: 'مساحة مضلع',
+      NOTE: 'ملاحظة',
+    },
+    sampleNotes: {
+      livingRoom: 'صالة العرض الرئيسية · ارتفاع الصافي 3.20 م',
+      referenceWall: 'جدار مرجعي معلوم = 5.00 م',
+      detailBracket: 'خلوص فلانشة التثبيت M8',
+    },
+  },
+};

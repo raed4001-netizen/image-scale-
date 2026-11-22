@@ -1,0 +1,213 @@
+import React, { useEffect, useRef } from 'react';
+import { AppLanguage, NormalizedPoint, SnapResult } from '../types/scalemeter';
+import { TRANSLATIONS } from '../i18n/translations';
+
+interface MagnifierLoupeProps {
+  visible: boolean;
+  sourceCanvas: HTMLCanvasElement | null;
+  normPoint: NormalizedPoint | null;
+  snapInfo: SnapResult | null;
+  language: AppLanguage;
+  accentColor: string;
+  screenX: number;
+  screenY: number;
+  viewportWidth: number;
+  docked?: boolean;
+}
+
+const DESKTOP_LOUPE_SIZE = 148;
+const MOBILE_LOUPE_SIZE = 104;
+const MAGNIFICATION = 3.5;
+
+export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
+  visible,
+  sourceCanvas,
+  normPoint,
+  snapInfo,
+  language,
+  accentColor,
+  screenX,
+  screenY,
+  viewportWidth,
+  docked = false,
+}) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const t = TRANSLATIONS[language];
+  const isMobile = viewportWidth < 640;
+  const loupeSize = isMobile ? MOBILE_LOUPE_SIZE : DESKTOP_LOUPE_SIZE;
+
+  useEffect(() => {
+    if (!visible || !sourceCanvas || !normPoint || !canvasRef.current) return;
+    const ctx = canvasRef.current.getContext('2d');
+    if (!ctx) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    const size = loupeSize * dpr;
+    if (canvasRef.current.width !== size || canvasRef.current.height !== size) {
+      canvasRef.current.width = size;
+      canvasRef.current.height = size;
+    }
+
+    ctx.save();
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#0B0F14';
+    ctx.fillRect(0, 0, size, size);
+
+    const srcX = normPoint.x * sourceCanvas.width;
+    const srcY = normPoint.y * sourceCanvas.height;
+    const cropRadius = Math.max(
+      20,
+      (loupeSize / MAGNIFICATION) * (sourceCanvas.width / 1000 + 0.48)
+    );
+    const sx = srcX - cropRadius;
+    const sy = srcY - cropRadius;
+    const sw = cropRadius * 2;
+    const sh = cropRadius * 2;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, size, size);
+
+    // Highlight snapped PDF vector line directly inside the loupe
+    if (snapInfo?.snappedSegment) {
+      const seg = snapInfo.snappedSegment;
+      const toLoupe = (p: NormalizedPoint) => {
+        const px = p.x * sourceCanvas.width;
+        const py = p.y * sourceCanvas.height;
+        return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
+      };
+      const [lx1, ly1] = toLoupe(seg.p1);
+      const [lx2, ly2] = toLoupe(seg.p2);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+      ctx.lineWidth = 2.6 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(lx1, ly1);
+      ctx.lineTo(lx2, ly2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Precision crosshair
+    const mid = size / 2;
+    ctx.strokeStyle = 'rgba(11, 15, 20, 0.8)';
+    ctx.lineWidth = 3 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(mid, 0);
+    ctx.lineTo(mid, size);
+    ctx.moveTo(0, mid);
+    ctx.lineTo(size, mid);
+    ctx.stroke();
+
+    const reticleColor = snapInfo ? '#34D399' : accentColor;
+    ctx.strokeStyle = reticleColor;
+    ctx.lineWidth = 1.4 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(mid, 0);
+    ctx.lineTo(mid, size);
+    ctx.moveTo(0, mid);
+    ctx.lineTo(size, mid);
+    ctx.stroke();
+
+    // CAD Geometric Snap Reticle matching snap type
+    ctx.strokeStyle = reticleColor;
+    ctx.lineWidth = 2 * dpr;
+    if (snapInfo) {
+      const r = (isMobile ? 6.5 : 8) * dpr;
+      if (snapInfo.kind === 'MIDPOINT') {
+        ctx.beginPath();
+        ctx.moveTo(mid, mid - r);
+        ctx.lineTo(mid + r, mid + r * 0.8);
+        ctx.lineTo(mid - r, mid + r * 0.8);
+        ctx.closePath();
+        ctx.stroke();
+      } else if (snapInfo.kind === 'INTERSECTION') {
+        ctx.beginPath();
+        ctx.moveTo(mid - r, mid - r);
+        ctx.lineTo(mid + r, mid + r);
+        ctx.moveTo(mid + r, mid - r);
+        ctx.lineTo(mid - r, mid + r);
+        ctx.stroke();
+      } else if (snapInfo.kind === 'PERPENDICULAR') {
+        ctx.beginPath();
+        ctx.moveTo(mid - r, mid - r);
+        ctx.lineTo(mid - r, mid + r);
+        ctx.lineTo(mid + r, mid + r);
+        ctx.stroke();
+      } else if (snapInfo.kind === 'EDGE') {
+        ctx.beginPath();
+        ctx.moveTo(mid, mid - r);
+        ctx.lineTo(mid + r, mid);
+        ctx.lineTo(mid, mid + r);
+        ctx.lineTo(mid - r, mid);
+        ctx.closePath();
+        ctx.stroke();
+      } else {
+        ctx.strokeRect(mid - r, mid - r, r * 2, r * 2);
+      }
+    } else {
+      ctx.beginPath();
+      ctx.arc(mid, mid, (isMobile ? 4 : 5) * dpr, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }, [visible, sourceCanvas, normPoint, snapInfo, accentColor, loupeSize, isMobile]);
+
+  if (!visible || !normPoint || !sourceCanvas) return null;
+
+  const half = loupeSize / 2;
+  const clampedLeft = Math.max(12, Math.min(viewportWidth - loupeSize - 12, screenX - half));
+  const showBelow = screenY < loupeSize + 84;
+  const topPos = showBelow ? screenY + 46 : screenY - loupeSize - 42;
+
+  const snapTag = snapInfo
+    ? snapInfo.kind === 'CORNER'
+      ? t.snapCornerTag
+      : snapInfo.kind === 'INTERSECTION'
+        ? t.snapIntersectionTag
+        : snapInfo.kind === 'MIDPOINT'
+          ? t.snapMidpointTag
+          : snapInfo.kind === 'PERPENDICULAR'
+            ? t.snapPerpTag
+            : snapInfo.kind === 'EDGE'
+              ? t.snapEdgeTag
+              : t.snapVertexTag
+    : null;
+
+  const positionStyle: React.CSSProperties = docked
+    ? {
+        width: loupeSize,
+        height: loupeSize,
+        border: `2px solid ${snapInfo ? '#34D399' : accentColor}`,
+        backgroundColor: '#0B0F14',
+      }
+    : {
+        width: loupeSize,
+        height: loupeSize,
+        left: clampedLeft,
+        top: topPos,
+        border: `2px solid ${snapInfo ? '#34D399' : accentColor}`,
+        backgroundColor: '#0B0F14',
+      };
+
+  return (
+    <div
+      className={`pointer-events-none z-20 overflow-hidden rounded-full shadow-2xl ${
+        docked ? 'absolute top-[64px] end-3 sm:top-16 sm:end-3' : 'fixed z-40'
+      }`}
+      style={positionStyle}
+      aria-hidden="true"
+    >
+      <canvas ref={canvasRef} className="h-full w-full" />
+      <div
+        className="font-mono-tabular absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-[#0B0F14]/92 px-1.5 py-0.5 text-[9px] font-semibold text-[#F1F5F9] whitespace-nowrap sm:bottom-1.5 sm:px-2 sm:text-[10px]"
+        dir="ltr"
+      >
+        {snapTag ? (
+          <span className="text-[#34D399]">{snapTag}</span>
+        ) : (
+          `${(normPoint.x * 100).toFixed(1)},${(normPoint.y * 100).toFixed(1)}%`
+        )}
+      </div>
+    </div>
+  );
+};
