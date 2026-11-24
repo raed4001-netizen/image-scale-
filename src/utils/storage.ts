@@ -1,10 +1,36 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
 import {
+  EngineLoadProgress,
   MeasurementItem,
   PageCalibration,
   Project,
   UserPreferences,
 } from '../types/scalemeter';
+import type { DwgScene } from './dwgEngine';
+import { SpatialGridIndex } from './spatialIndex';
+
+const SCENE_CACHE_SCHEMA_VERSION = 2;
+
+export interface CachedDwgSceneRecord {
+  projectId: string;
+  schemaVersion: number;
+  savedAt: number;
+  bounds: DwgScene['bounds'];
+  paddedBounds: DwgScene['paddedBounds'];
+  aspectRatio: number;
+  insUnitsCode: number;
+  cadAutoScale: DwgScene['cadAutoScale'];
+  textHints: DwgScene['textHints'];
+  texts: NonNullable<DwgScene['texts']>;
+  vectorSegments: DwgScene['vectorSegments'];
+  intersections: DwgScene['intersections'];
+  gpuLineVertexCount: number;
+  gpuFillVertexCount: number;
+  gpuLineCoords: ArrayBuffer;
+  gpuLineColors: ArrayBuffer;
+  gpuFillCoords: ArrayBuffer;
+  gpuFillColors: ArrayBuffer;
+}
 
 interface ScaleMeterDB extends DBSchema {
   projects: {
@@ -30,10 +56,14 @@ interface ScaleMeterDB extends DBSchema {
     key: string;
     value: UserPreferences;
   };
+  sceneCache: {
+    key: string;
+    value: CachedDwgSceneRecord;
+  };
 }
 
 const DB_NAME = 'scalemeter-local-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<ScaleMeterDB>> | null = null;
 
@@ -58,6 +88,9 @@ function getDb(): Promise<IDBPDatabase<ScaleMeterDB>> {
         }
         if (!db.objectStoreNames.contains('preferences')) {
           db.createObjectStore('preferences');
+        }
+        if (!db.objectStoreNames.contains('sceneCache')) {
+          db.createObjectStore('sceneCache', { keyPath: 'projectId' });
         }
       },
     });
@@ -184,11 +217,12 @@ export async function deleteProject(projectId: string): Promise<void> {
   const measList = await db.getAllFromIndex('measurements', 'by-project', projectId);
 
   const tx = db.transaction(
-    ['projects', 'files', 'calibrations', 'measurements'],
+    ['projects', 'files', 'calibrations', 'measurements', 'sceneCache'],
     'readwrite'
   );
   await tx.objectStore('projects').delete(projectId);
   await tx.objectStore('files').delete(projectId);
+  await tx.objectStore('sceneCache').delete(projectId);
   for (const c of calList) {
     await tx.objectStore('calibrations').delete(c.id);
   }
@@ -196,6 +230,124 @@ export async function deleteProject(projectId: string): Promise<void> {
     await tx.objectStore('measurements').delete(m.id);
   }
   await tx.done;
+}
+
+function sliceTypedArrayBuffer(view: ArrayBufferView): ArrayBuffer {
+  const buf = view.buffer;
+  if (buf instanceof ArrayBuffer) {
+    return buf.slice(view.byteOffset, view.byteOffset + view.byteLength);
+  }
+  const copy = new Uint8Array(view.byteLength);
+  copy.set(new Uint8Array(buf, view.byteOffset, view.byteLength));
+  return copy.buffer;
+}
+
+export async function saveProjectDwgSceneCache(
+  projectId: string,
+  scene: DwgScene
+): Promise<void> {
+  try {
+    const db = await getDb();
+    const record: CachedDwgSceneRecord = {
+      projectId,
+      schemaVersion: SCENE_CACHE_SCHEMA_VERSION,
+      savedAt: Date.now(),
+      bounds: scene.bounds,
+      paddedBounds: scene.paddedBounds,
+      aspectRatio: scene.aspectRatio,
+      insUnitsCode: scene.insUnitsCode,
+      cadAutoScale: scene.cadAutoScale,
+      textHints: scene.textHints,
+      texts: scene.texts ?? [],
+      vectorSegments: scene.vectorSegments,
+      intersections: scene.intersections,
+      gpuLineVertexCount: scene.gpuLineVertexCount,
+      gpuFillVertexCount: scene.gpuFillVertexCount,
+      gpuLineCoords: sliceTypedArrayBuffer(scene.gpuLineCoords),
+      gpuLineColors: sliceTypedArrayBuffer(scene.gpuLineColors),
+      gpuFillCoords: sliceTypedArrayBuffer(scene.gpuFillCoords),
+      gpuFillColors: sliceTypedArrayBuffer(scene.gpuFillColors),
+    };
+    await db.put('sceneCache', record);
+  } catch {
+    // Cache persistence is strictly best-effort (never fail import on storage quota issues)
+  }
+}
+
+export async function getProjectDwgSceneCache(
+  projectId: string,
+  onProgress?: (p: EngineLoadProgress) => void
+): Promise<DwgScene | null> {
+  try {
+    const db = await getDb();
+    const rec = await db.get('sceneCache', projectId);
+    if (!rec || rec.schemaVersion !== SCENE_CACHE_SCHEMA_VERSION) {
+      return null;
+    }
+
+    onProgress?.({
+      percent: 48,
+      stage: 'RESTORING_SCENE_CACHE',
+      metrics: {
+        textCount: rec.texts.length,
+        gpuVertexCount: rec.gpuLineVertexCount + rec.gpuFillVertexCount,
+        snapSegmentCount: rec.vectorSegments.length,
+      },
+    });
+
+    const gpuLineCoords = new Float32Array(rec.gpuLineCoords);
+    const gpuLineColors = new Uint8Array(rec.gpuLineColors);
+    const gpuFillCoords = new Float32Array(rec.gpuFillCoords);
+    const gpuFillColors = new Uint8Array(rec.gpuFillColors);
+
+    onProgress?.({
+      percent: 82,
+      stage: 'INDEXING_SPATIAL_GRID',
+      metrics: {
+        textCount: rec.texts.length,
+        gpuVertexCount: rec.gpuLineVertexCount + rec.gpuFillVertexCount,
+        snapSegmentCount: rec.vectorSegments.length,
+        intersectionCount: rec.intersections.length,
+      },
+    });
+
+    const spatialIndex = new SpatialGridIndex(rec.vectorSegments, rec.intersections, {
+      gridSize: 64,
+    });
+
+    onProgress?.({
+      percent: 100,
+      stage: 'READY',
+      metrics: {
+        textCount: rec.texts.length,
+        gpuVertexCount: rec.gpuLineVertexCount + rec.gpuFillVertexCount,
+        snapSegmentCount: rec.vectorSegments.length,
+        intersectionCount: rec.intersections.length,
+      },
+    });
+
+    return {
+      primitives: [],
+      texts: rec.texts,
+      bounds: rec.bounds,
+      paddedBounds: rec.paddedBounds,
+      aspectRatio: rec.aspectRatio,
+      insUnitsCode: rec.insUnitsCode,
+      cadAutoScale: rec.cadAutoScale,
+      textHints: rec.textHints,
+      vectorSegments: rec.vectorSegments,
+      intersections: rec.intersections,
+      spatialIndex,
+      gpuLineCoords,
+      gpuLineColors,
+      gpuLineVertexCount: rec.gpuLineVertexCount,
+      gpuFillCoords,
+      gpuFillColors,
+      gpuFillVertexCount: rec.gpuFillVertexCount,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function saveWorkspaceState(

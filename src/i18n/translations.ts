@@ -1,4 +1,4 @@
-import { AppLanguage, MeasurementUnit } from '../types/scalemeter';
+import { AppLanguage, EngineLoadStage, MeasurementUnit } from '../types/scalemeter';
 
 export interface TranslationDict {
   appName: string;
@@ -121,6 +121,17 @@ export interface TranslationDict {
   exportingProgress: string;
   loadingFile: string;
   loadingCadFile: string;
+  importingBlueprint: string;
+  engineProgressTitle: string;
+  enginePdfIndexing: (percent: number) => string;
+  engineStages: Record<EngineLoadStage, string>;
+  engineMetricFile: (mb: string) => string;
+  engineMetricEntities: (done: string, total?: string) => string;
+  engineMetricVectors: (count: string) => string;
+  engineMetricGpuVerts: (count: string) => string;
+  engineMetricSnaps: (count: string) => string;
+  engineMetricPages: (count: number) => string;
+  mobilePickerTip: string;
   importErrorTitle: string;
   importErrorBody: string;
   languageToggleLabel: string;
@@ -206,6 +217,14 @@ export interface TranslationDict {
   pageOutlineLabel: string;
   minimapLabel: string;
   zoomPresetsTitle: string;
+  displaySettingsTitle: string;
+  sheetThemeLabel: string;
+  themeLightPaper: string;
+  themeDarkBlueprint: string;
+  cadCrispnessLabel: string;
+  crispStandard: string;
+  crispMedium: string;
+  crispBold: string;
   colorNames: Record<string, string>;
   units: Record<MeasurementUnit, { short: string; name: string }>;
   areaUnits: Record<MeasurementUnit, string>;
@@ -352,6 +371,37 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     exportingProgress: 'Rendering high-resolution export...',
     loadingFile: 'Rendering document...',
     loadingCadFile: 'Parsing AutoCAD DWG/DXF vectors...',
+    importingBlueprint: 'Importing blueprint and parsing CAD vectors...',
+    engineProgressTitle: 'CAD & Document Engine',
+    enginePdfIndexing: (pct) => `Indexing CAD snap vectors · ${pct}%`,
+    engineStages: {
+      DETECTING_FILE: 'Detecting blueprint format...',
+      WASM_INIT: 'Initializing WebAssembly CAD kernel...',
+      READING_DWG_BINARY: 'Decoding AutoCAD DWG/DXF binary...',
+      CONVERTING_ENTITIES: 'Converting CAD entities & block hierarchy...',
+      ENRICHING_METADATA: 'Resolving TrueColor & metadata layers...',
+      FLATTENING_BLOCKS: 'Building vector geometry & fills...',
+      PACKING_GPU_BUFFERS: 'Packing WebGL2 GPU shader buffers...',
+      INDEXING_SPATIAL_GRID: 'Indexing spatial CAD snap grid...',
+      RESTORING_SCENE_CACHE: 'Restoring cached GPU CAD scene...',
+      LOADING_PDF_STREAM: 'Streaming PDF blueprint pages...',
+      READING_PDF_BOOKMARKS: 'Reading floor bookmarks & sheet labels...',
+      RENDERING_PREVIEW: 'Rendering crisp sheet preview...',
+      SAVING_PROJECT: 'Saving project & GPU cache locally...',
+      EXTRACTING_PDF_TEXT: 'Scanning PDF dimension labels & scales...',
+      EXTRACTING_PDF_VECTORS: 'Extracting PDF vector wall segments...',
+      COMPUTING_INTERSECTIONS: 'Computing wall & duct intersections...',
+      DECODING_IMAGE: 'Decoding high-resolution blueprint image...',
+      READY: 'Workspace ready',
+    },
+    engineMetricFile: (mb) => `${mb} MB`,
+    engineMetricEntities: (done, total) =>
+      total ? `${done} / ${total} entities` : `${done} entities`,
+    engineMetricVectors: (count) => `${count} primitives`,
+    engineMetricGpuVerts: (count) => `${count} GPU vertices`,
+    engineMetricSnaps: (count) => `${count} snap lines`,
+    engineMetricPages: (count) => (count === 1 ? '1 page' : `${count} pages`),
+    mobilePickerTip: 'Tip: On Android/iOS, choose "Browse / Files / Downloads" in the system picker so .dwg and .dxf files appear (or drag & drop here on desktop).',
     importErrorTitle: 'Could Not Import File',
     importErrorBody: 'Please select a valid PDF, AutoCAD DWG/DXF (.dwg, .dxf), or image file (PNG, JPG, WEBP).',
     languageToggleLabel: 'عربي',
@@ -437,6 +487,14 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     pageOutlineLabel: 'Bookmarks',
     minimapLabel: 'Blueprint Minimap',
     zoomPresetsTitle: 'Zoom Presets',
+    displaySettingsTitle: 'Reading & GPU',
+    sheetThemeLabel: 'Sheet Background',
+    themeLightPaper: 'Crisp Paper',
+    themeDarkBlueprint: 'Dark CAD',
+    cadCrispnessLabel: 'CAD Line Weight',
+    crispStandard: '1.0x',
+    crispMedium: '1.5x',
+    crispBold: '2.0x',
     colorNames: {
       '#00E5FF': 'Cyan',
       '#34D399': 'Emerald',
@@ -600,6 +658,37 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     exportingProgress: 'جاري تصيير الملف بدقة عالية...',
     loadingFile: 'جاري تحميل المخطط...',
     loadingCadFile: 'جاري قراءة متجهات أوتوكاد DWG/DXF...',
+    importingBlueprint: 'جاري استيراد المخطط وقراءة ملف أوتوكاد...',
+    engineProgressTitle: 'محرك المخططات وأوتوكاد',
+    enginePdfIndexing: (pct) => `فهرسة نقاط الالتقاط الهندسي · ${pct}%`,
+    engineStages: {
+      DETECTING_FILE: 'جاري فحص صيغة المخطط...',
+      WASM_INIT: 'جاري تهيئة نواة أوتوكاد WebAssembly...',
+      READING_DWG_BINARY: 'جاري فك تشفير بيانات DWG / DXF...',
+      CONVERTING_ENTITIES: 'جاري تحويل عناصر الرسم والبلوكات...',
+      ENRICHING_METADATA: 'جاري استخلاص الألوان والطبقات والخصائص...',
+      FLATTENING_BLOCKS: 'جاري بناء المتجهات والتظليلات الهندسية...',
+      PACKING_GPU_BUFFERS: 'جاري تجهيز مسرّع الرسوميات WebGL2 GPU...',
+      INDEXING_SPATIAL_GRID: 'جاري فهرسة شبكة الالتقاط الهندسي...',
+      RESTORING_SCENE_CACHE: 'جاري استرجاع مشهد GPU المحفوظ محلياً...',
+      LOADING_PDF_STREAM: 'جاري تحميل صفحات ملف الـ PDF...',
+      READING_PDF_BOOKMARKS: 'جاري قراءة فهرس الطوابق والصفحات...',
+      RENDERING_PREVIEW: 'جاري تصيير معاينة المخطط...',
+      SAVING_PROJECT: 'جاري حفظ المشروع وذاكرة GPU محلياً...',
+      EXTRACTING_PDF_TEXT: 'جاري قراءة النصوص ومقياس الرسم في PDF...',
+      EXTRACTING_PDF_VECTORS: 'جاري استخراج خطوط ومتجهات الـ PDF...',
+      COMPUTING_INTERSECTIONS: 'جاري حساب نقاط التقاطع الهندسية...',
+      DECODING_IMAGE: 'جاري معالجة الصورة عالية الدقة...',
+      READY: 'المحرك جاهز',
+    },
+    engineMetricFile: (mb) => `\u2066${mb}\u2069 م.ب`,
+    engineMetricEntities: (done, total) =>
+      total ? `\u2066${done} / ${total}\u2069 عنصر` : `\u2066${done}\u2069 عنصر`,
+    engineMetricVectors: (count) => `\u2066${count}\u2069 متجه`,
+    engineMetricGpuVerts: (count) => `\u2066${count}\u2069 نقطة GPU`,
+    engineMetricSnaps: (count) => `\u2066${count}\u2069 خط التقاط`,
+    engineMetricPages: (count) => (count === 1 ? 'صفحة واحدة' : count === 2 ? 'صفحتان' : `\u2066${count}\u2069 صفحات`),
+    mobilePickerTip: 'ملاحظة للهاتف: إذا فتح لك الهاتف معرض الصور، اختر "تصفح / الملفات / التنزيلات" لتظهر لك ملفات أوتوكاد (.dwg / .dxf)، أو اسحب الملف وأفلته هنا.',
     importErrorTitle: 'تعذر استيراد الملف',
     importErrorBody: 'يرجى اختيار ملف PDF أو رسم أوتوكاد DWG/DXF أو صورة صالحة (PNG, JPG, WEBP).',
     languageToggleLabel: 'EN',
@@ -685,6 +774,14 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     pageOutlineLabel: 'فهرس المخطط',
     minimapLabel: 'خريطة المخطط المصغرة',
     zoomPresetsTitle: 'مستويات التكبير',
+    displaySettingsTitle: 'القراءة و GPU',
+    sheetThemeLabel: 'خلفية المخطط',
+    themeLightPaper: 'ورق أبيض',
+    themeDarkBlueprint: 'أوتوكاد داكن',
+    cadCrispnessLabel: 'وضوح وسماكة الخطوط',
+    crispStandard: '1.0x',
+    crispMedium: '1.5x',
+    crispBold: '2.0x',
     colorNames: {
       '#00E5FF': 'سماوي',
       '#34D399': 'أخضر زمردي',

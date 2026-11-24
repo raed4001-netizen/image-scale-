@@ -63,10 +63,15 @@ export function sniffBlueprintSourceTypeFromHeader(headBytes?: Uint8Array): Proj
 
   // Binary AutoCAD DWG: "AC10xx" (R13..R2024) or "AC1." (pre-R13) or "MC0.0" (R1.0)
   const asciiHead = new TextDecoder('utf-8', { fatal: false })
-    .decode(headBytes.subarray(0, Math.min(512, headBytes.length)))
+    .decode(headBytes.subarray(0, Math.min(4096, headBytes.length)))
     .replace(/^\uFEFF/, '');
 
   if (/^(AC10\d{2}|AC1\.|AC2\.|MC0\.0)/i.test(asciiHead)) {
+    return 'DWG';
+  }
+
+  // Binary DXF: "AutoCAD Binary DXF"
+  if (/^AutoCAD Binary DXF/i.test(asciiHead)) {
     return 'DWG';
   }
 
@@ -75,6 +80,7 @@ export function sniffBlueprintSourceTypeFromHeader(headBytes?: Uint8Array): Proj
     /^(?:\s*999\r?\n[^\r\n]*\r?\n)*\s*0\r?\n\s*(?:SECTION|EOF|HEADER|TABLES|BLOCKS|ENTITIES)\b/i.test(
       asciiHead
     ) ||
+    /\b0\r?\n\s*SECTION\b/i.test(asciiHead) ||
     asciiHead.includes('SECTION')
   ) {
     return 'DWG';
@@ -84,25 +90,30 @@ export function sniffBlueprintSourceTypeFromHeader(headBytes?: Uint8Array): Proj
 }
 
 /**
- * Determines whether a CAD buffer should be parsed as ASCII DXF or binary DWG.
+ * Determines whether a CAD buffer should be parsed as ASCII/Binary DXF or binary DWG.
  */
 export function isDxfBuffer(buffer: ArrayBuffer, filename?: string): boolean {
-  const headLen = Math.min(512, buffer.byteLength);
+  const headLen = Math.min(4096, buffer.byteLength);
   if (headLen > 0) {
     const headBytes = new Uint8Array(buffer, 0, headLen);
     const headText = new TextDecoder('utf-8', { fatal: false })
       .decode(headBytes)
       .replace(/^\uFEFF/, '');
 
-    // Explicit binary AutoCAD signature always forces DWG binary parser
+    // Explicit binary AutoCAD DWG signature always forces DWG binary parser
     if (/^(AC10\d{2}|AC1\.|AC2\.|MC0\.0)/i.test(headText)) {
       return false;
+    }
+
+    if (/^AutoCAD Binary DXF/i.test(headText)) {
+      return true;
     }
 
     if (
       /^(?:\s*999\r?\n[^\r\n]*\r?\n)*\s*0\r?\n\s*(?:SECTION|EOF|LINE|LWPOLYLINE|CIRCLE)\b/i.test(
         headText
       ) ||
+      /\b0\r?\n\s*SECTION\b/i.test(headText) ||
       headText.includes('SECTION')
     ) {
       return true;
@@ -136,7 +147,7 @@ export function detectBlueprintSourceType(
   }
 
   // 2. Explicit file extension
-  if (lowerName.endsWith('.dwg') || lowerName.endsWith('.dxf')) {
+  if (lowerName.endsWith('.dwg') || lowerName.endsWith('.dxf') || lowerName.endsWith('.dwt')) {
     return 'DWG';
   }
   if (lowerName.endsWith('.pdf')) {
@@ -147,7 +158,7 @@ export function detectBlueprintSourceType(
   }
 
   // 3. MIME type (check CAD MIMEs BEFORE `image/*` because `image/vnd.dwg` starts with `image/`)
-  if (/(dwg|dxf|acad|autocad)/i.test(lowerType)) {
+  if (/(dwg|dxf|dwt|acad|autocad)/i.test(lowerType)) {
     return 'DWG';
   }
   if (lowerType === 'application/pdf') {

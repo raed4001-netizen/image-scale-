@@ -285,3 +285,57 @@ export function computeViewportRoiPlan(params: {
     canvasHeight,
   };
 }
+
+export interface AdaptiveCanvasProfile {
+  isMobileProfile: boolean;
+  pageCacheSize: number;
+  baseMaxDim: number;
+  roiMaxDim: number;
+  maxWebGlDpr: number;
+  minLineWidthBoost: number;
+}
+
+/**
+ * Computes safe GPU framebuffer, raster canvas, and LRU cache budgets so Android phones
+ * and low-memory devices get crisp rendering without thermal throttling or OOM crashes.
+ */
+export function getAdaptiveCanvasProfile(params: {
+  viewportWidth: number;
+  viewportHeight?: number;
+  devicePixelRatio?: number;
+  deviceMemoryGb?: number;
+  isCoarsePointer?: boolean;
+}): AdaptiveCanvasProfile {
+  const {
+    viewportWidth,
+    devicePixelRatio = 1,
+    deviceMemoryGb,
+    isCoarsePointer = false,
+  } = params;
+
+  const lowMemory = typeof deviceMemoryGb === 'number' && deviceMemoryGb > 0 && deviceMemoryGb <= 4;
+  const compactScreen = viewportWidth > 0 && viewportWidth < 768;
+  const touchTablet = isCoarsePointer && viewportWidth > 0 && viewportWidth < 1024;
+  const isMobileProfile = lowMemory || compactScreen || touchTablet;
+
+  if (isMobileProfile) {
+    return {
+      isMobileProfile: true,
+      pageCacheSize: lowMemory ? 2 : 3,
+      baseMaxDim: lowMemory ? 1280 : 1480,
+      roiMaxDim: lowMemory ? 1480 : 1680,
+      maxWebGlDpr: devicePixelRatio >= 2.5 ? 2.0 : Math.max(1, Math.min(2.0, devicePixelRatio)),
+      minLineWidthBoost: devicePixelRatio >= 2 ? 1.18 : 1.08,
+    };
+  }
+
+  return {
+    isMobileProfile: false,
+    pageCacheSize: 8,
+    baseMaxDim: 1850,
+    roiMaxDim: 2200,
+    maxWebGlDpr: Math.max(1, Math.min(2.5, devicePixelRatio || 1)),
+    minLineWidthBoost: 1.0,
+  };
+}
+

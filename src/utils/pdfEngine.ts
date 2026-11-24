@@ -3,6 +3,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   AiSuggestedScale,
   DetectedPdfScale,
+  EngineLoadProgress,
   HdViewportTile,
   MeasurementUnit,
   NormalizedPoint,
@@ -19,10 +20,11 @@ import {
   buildRenderedDwgPage,
   computeDwgCanvasSize,
   DwgScene,
-  parseDwgBufferToScene,
+  parseDwgBufferFast,
   renderDwgRegionRoi,
   renderDwgSceneToCanvas,
 } from './dwgEngine';
+import { getProjectDwgSceneCache } from './storage';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -113,7 +115,8 @@ async function extractPdfVectorSegments(
   viewport: pdfjsLib.PageViewport,
   canvasWidth: number,
   canvasHeight: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (p: EngineLoadProgress) => void
 ): Promise<{ vectorSegments: PdfVectorSegment[]; intersections: NormalizedPoint[] }> {
   const segments: PdfVectorSegment[] = [];
   const OPS = pdfjsLib.OPS;
@@ -161,9 +164,26 @@ async function extractPdfVectorSegments(
     let startY = 0;
 
     const totalOps = opList.fnArray.length;
+    onProgress?.({
+      percent: 18,
+      stage: 'EXTRACTING_PDF_VECTORS',
+      metrics: {
+        entityCount: 0,
+        totalEntities: totalOps > 0 ? totalOps : undefined,
+      },
+    });
     for (let i = 0; i < totalOps; i++) {
-      if (i > 0 && i % 6000 === 0) {
+      if (i > 0 && i % 3000 === 0) {
         if (signal?.aborted) return { vectorSegments: [], intersections: [] };
+        onProgress?.({
+          percent: Math.min(82, 18 + Math.round((i / Math.max(1, totalOps)) * 64)),
+          stage: 'EXTRACTING_PDF_VECTORS',
+          metrics: {
+            entityCount: i,
+            totalEntities: totalOps,
+            snapSegmentCount: segments.length,
+          },
+        });
         await yieldFrame();
       }
 
@@ -400,11 +420,34 @@ async function resolvePdfOutline(
 export async function loadDocumentFromBlob(
   blob: Blob,
   sourceType: ProjectSourceType,
-  filename?: string
+  filename?: string,
+  options?: {
+    projectId?: string;
+    onProgress?: (p: EngineLoadProgress) => void;
+  }
 ): Promise<LoadedDocument> {
+  const onProgress = options?.onProgress;
+
   if (sourceType === 'DWG') {
+    if (options?.projectId) {
+      const cachedScene = await getProjectDwgSceneCache(options.projectId, onProgress);
+      if (cachedScene) {
+        return {
+          sourceType: 'DWG',
+          pageCount: 1,
+          dwgScene: cachedScene,
+          cleanup: () => {},
+        };
+      }
+    }
+
+    onProgress?.({
+      percent: 2,
+      stage: 'READING_DWG_BINARY',
+      metrics: { fileSizeBytes: blob.size },
+    });
     const buffer = await blob.arrayBuffer();
-    const dwgScene = await parseDwgBufferToScene(buffer, filename);
+    const dwgScene = await parseDwgBufferFast(buffer, filename, '/wasm', onProgress);
     return {
       sourceType: 'DWG',
       pageCount: 1,
@@ -418,6 +461,24 @@ export async function loadDocumentFromBlob(
     let loadingTask: pdfjsLib.PDFDocumentLoadingTask;
     let pdfDoc: pdfjsLib.PDFDocumentProxy;
 
+    const attachPdfProgress = (task: pdfjsLib.PDFDocumentLoadingTask) => {
+      task.onProgress = ({ loaded, total }: { loaded: number; total: number }) => {
+        const denom = total > 0 ? total : Math.max(1, blob.size);
+        const ratio = Math.min(1, Math.max(0, loaded / denom));
+        onProgress?.({
+          percent: 8 + Math.round(ratio * 64),
+          stage: 'LOADING_PDF_STREAM',
+          metrics: { fileSizeBytes: denom },
+        });
+      };
+    };
+
+    onProgress?.({
+      percent: 8,
+      stage: 'LOADING_PDF_STREAM',
+      metrics: { fileSizeBytes: blob.size },
+    });
+
     try {
       // Streaming via Blob URL avoids copying massive 100MB+ buffers across worker boundary
       // and enables page-on-demand byte fetching for huge multi-floor architectural PDFs.
@@ -426,10 +487,11 @@ export async function loadDocumentFromBlob(
         url: blobUrl,
         disableAutoFetch: true,
         disableStream: false,
-        rangeChunkSize: 65536,
+        rangeChunkSize: 262144,
         enableXfa: false,
         verbosity: pdfjsLib.VerbosityLevel.ERRORS,
       });
+      attachPdfProgress(loadingTask);
       pdfDoc = await loadingTask.promise;
     } catch {
       if (blobUrl) {
@@ -442,13 +504,26 @@ export async function loadDocumentFromBlob(
         enableXfa: false,
         verbosity: pdfjsLib.VerbosityLevel.ERRORS,
       });
+      attachPdfProgress(loadingTask);
       pdfDoc = await loadingTask.promise;
     }
+
+    onProgress?.({
+      percent: 80,
+      stage: 'READING_PDF_BOOKMARKS',
+      metrics: { fileSizeBytes: blob.size, pageCount: pdfDoc.numPages },
+    });
 
     const [outline, pageLabels] = await Promise.all([
       resolvePdfOutline(pdfDoc),
       pdfDoc.getPageLabels().catch(() => null),
     ]);
+
+    onProgress?.({
+      percent: 100,
+      stage: 'READY',
+      metrics: { fileSizeBytes: blob.size, pageCount: pdfDoc.numPages },
+    });
 
     return {
       sourceType: 'PDF',
@@ -463,12 +538,24 @@ export async function loadDocumentFromBlob(
     };
   }
 
+  onProgress?.({
+    percent: 25,
+    stage: 'DECODING_IMAGE',
+    metrics: { fileSizeBytes: blob.size },
+  });
+
   const url = URL.createObjectURL(blob);
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error('Failed to decode image'));
     image.src = url;
+  });
+
+  onProgress?.({
+    percent: 100,
+    stage: 'READY',
+    metrics: { fileSizeBytes: blob.size, pageCount: 1 },
   });
 
   return {
@@ -512,7 +599,7 @@ export async function renderDocumentPageFast(
   const signal = options?.signal;
 
   if (doc.sourceType === 'DWG' && doc.dwgScene) {
-    const rendered = buildRenderedDwgPage(doc.dwgScene, Math.max(1800, maxDim));
+    const rendered = buildRenderedDwgPage(doc.dwgScene, Math.max(960, maxDim));
     if (options?.includeDataUrl) {
       rendered.dataUrl = rendered.canvas.toDataURL('image/png');
     }
@@ -615,12 +702,14 @@ export async function renderDocumentPageFast(
 export async function extractPageCadIntelligence(
   doc: LoadedDocument,
   rendered: RenderedPage,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (p: EngineLoadProgress) => void
 ): Promise<Partial<RenderedPage>> {
   if (doc.sourceType !== 'PDF' || !doc.pdfDoc) {
     return { cadReady: true };
   }
 
+  onProgress?.({ percent: 8, stage: 'EXTRACTING_PDF_TEXT' });
   const page = await doc.pdfDoc.getPage(rendered.pageIndex + 1);
   if (signal?.aborted) return {};
 
@@ -706,12 +795,31 @@ export async function extractPageCadIntelligence(
     viewport,
     rendered.width,
     rendered.height,
-    signal
+    signal,
+    onProgress
   );
 
   if (signal?.aborted) return {};
 
+  onProgress?.({
+    percent: 94,
+    stage: 'INDEXING_SPATIAL_GRID',
+    metrics: {
+      snapSegmentCount: vectorSegments.length,
+      intersectionCount: intersections.length,
+    },
+  });
+
   const spatialIndex = new SpatialGridIndex(vectorSegments, intersections, { gridSize: 64 });
+
+  onProgress?.({
+    percent: 100,
+    stage: 'READY',
+    metrics: {
+      snapSegmentCount: vectorSegments.length,
+      intersectionCount: intersections.length,
+    },
+  });
 
   return {
     detectedPdfScale,
@@ -751,11 +859,17 @@ export async function renderPdfRegionRoi(
   doc: LoadedDocument,
   pageIndex: number,
   plan: ViewportRoiPlan,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  dwgOptions?: {
+    skipLines?: boolean;
+    transparentBg?: boolean;
+    darkTheme?: boolean;
+    lineWeight?: number;
+  }
 ): Promise<HdViewportTile | null> {
   if (doc.sourceType === 'DWG' && doc.dwgScene) {
     if (signal?.aborted) return null;
-    return renderDwgRegionRoi(doc.dwgScene, pageIndex, plan);
+    return renderDwgRegionRoi(doc.dwgScene, pageIndex, plan, dwgOptions);
   }
 
   if (doc.sourceType !== 'PDF' || !doc.pdfDoc) return null;

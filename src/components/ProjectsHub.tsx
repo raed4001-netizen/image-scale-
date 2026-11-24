@@ -14,9 +14,11 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { AppLanguage, MeasurementUnit, Project, ProjectSourceType } from '../types/scalemeter';
+import { AppLanguage, EngineLoadProgress, MeasurementUnit, Project, ProjectSourceType } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { ProjectSummary } from '../utils/storage';
+import { prewarmDwgParser } from '../utils/dwgEngine';
+import { EngineProgressCard } from './EngineProgressCard';
 
 interface ProjectsHubProps {
   language: AppLanguage;
@@ -24,6 +26,7 @@ interface ProjectsHubProps {
   projects: ProjectSummary[];
   isLoading: boolean;
   isImporting: boolean;
+  importProgress?: EngineLoadProgress | null;
   importError: string | null;
   onDismissImportError: () => void;
   onToggleLanguage: () => void;
@@ -43,6 +46,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   projects,
   isLoading,
   isImporting,
+  importProgress = null,
   importError,
   onDismissImportError,
   onToggleLanguage,
@@ -74,6 +78,13 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     }
     return true;
   });
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      prewarmDwgParser();
+    }, 350);
+    return () => clearTimeout(timer);
+  }, []);
 
   useEffect(() => {
     if (!renameTarget && !deleteTarget) return;
@@ -132,7 +143,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
   return (
     <div
-      className="relative min-h-[100dvh] bg-[#0B0F14] text-[#F1F5F9]"
+      className="relative min-h-[100dvh] overflow-x-hidden bg-[#0B0F14] text-[#F1F5F9]"
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -154,13 +165,14 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         </div>
       )}
 
-      {/* Hidden native file inputs */}
+      {/* Screen-reader-accessible native file inputs (sr-only avoids mobile WebView display:none click blocks) */}
       {/* Unfiltered unified blueprint input so .dwg / .dxf are never hidden by OS MIME filters */}
       <input
         ref={unifiedInputRef}
         data-testid="unified-file-input"
         type="file"
-        className="hidden"
+        aria-label={t.importPlan}
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             onImportFiles(e.target.files);
@@ -172,7 +184,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         ref={pdfInputRef}
         type="file"
         accept="application/pdf,.pdf"
-        className="hidden"
+        aria-label={t.importPdf}
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             onImportFiles(e.target.files, 'PDF');
@@ -185,7 +198,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         ref={dwgInputRef}
         data-testid="dwg-file-input"
         type="file"
-        className="hidden"
+        aria-label={t.importDwg}
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             onImportFiles(e.target.files, 'DWG');
@@ -197,7 +211,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
         ref={imageInputRef}
         type="file"
         accept="image/png,image/jpeg,image/webp,image/bmp,image/gif"
-        className="hidden"
+        aria-label={t.importImage}
+        className="sr-only"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
             onImportFiles(e.target.files, 'IMAGE');
@@ -208,17 +223,17 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
       {/* Top Bar: clean 3-zone contract */}
       <header className="sticky top-0 z-30 border-b border-[#243040] bg-[#0B0F14]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-2 px-3 py-3 sm:gap-8 sm:px-6 sm:py-4">
+        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-1.5 px-3 py-2.5 sm:gap-6 sm:px-6 sm:py-4">
           {/* Zone 1: Single-line Brand Wordmark */}
-          <div className="flex items-center gap-2 whitespace-nowrap shrink-0 sm:gap-2.5">
-            <Compass className="h-5 w-5 text-[#00E5FF]" aria-hidden="true" />
-            <span className="text-base font-bold tracking-tight text-[#F1F5F9] sm:text-lg">
+          <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0 sm:gap-2.5">
+            <Compass className="h-4 w-4 text-[#00E5FF] sm:h-5 sm:w-5" aria-hidden="true" />
+            <span className="text-sm font-bold tracking-tight text-[#F1F5F9] sm:text-lg">
               {t.appName}
             </span>
           </div>
 
           {/* Zone 2: Language & Default Unit Controls */}
-          <div className="flex items-center gap-2 sm:gap-4">
+          <div className="flex items-center gap-1.5 sm:gap-3">
             <div className="flex items-center gap-2">
               <label htmlFor="default-unit-select" className="hidden text-xs text-[#94A3B8] sm:inline whitespace-nowrap">
                 {t.defaultUnitLabel}
@@ -228,7 +243,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 aria-label={t.defaultUnitLabel}
                 value={defaultUnit}
                 onChange={(e) => onChangeDefaultUnit(e.target.value as MeasurementUnit)}
-                className="font-mono-tabular min-h-[40px] rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5 text-xs font-medium text-[#F1F5F9] outline-none transition-colors hover:border-[#334155] focus:border-[#00E5FF] sm:min-h-0"
+                className="font-mono-tabular min-h-[42px] rounded-lg border border-[#243040] bg-[#131A22] px-2 py-1.5 text-xs font-medium text-[#F1F5F9] outline-none transition-colors hover:border-[#334155] focus:border-[#00E5FF] sm:min-h-0 sm:px-2.5"
               >
                 {UNITS.map((u) => (
                   <option key={u} value={u}>
@@ -241,7 +256,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             <button
               type="button"
               onClick={onToggleLanguage}
-              className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap shrink-0 sm:min-h-0 sm:px-3"
+              className="flex min-h-[42px] items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-1.5 sm:px-3"
             >
               <Globe className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.languageToggleLabel}</span>
@@ -254,10 +269,12 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
               type="button"
               disabled={isImporting}
               onClick={() => unifiedInputRef.current?.click()}
-              className="flex min-h-[40px] items-center gap-1.5 rounded-lg bg-[#00E5FF] px-3 py-2 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4"
+              aria-label={t.importPlan}
+              className="flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#00E5FF] px-3 py-1.5 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4 sm:py-2"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>{t.importPlan}</span>
+              <span className="sm:hidden">{language === 'ar' ? 'استيراد' : 'Import'}</span>
+              <span className="hidden sm:inline">{t.importPlan}</span>
             </button>
           </div>
         </div>
@@ -265,58 +282,78 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
 
       <main className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6 sm:py-8">
         {/* Hero / Workspace Intro + Explicit Format Import Actions */}
-        <section className="mb-8 flex flex-col justify-between gap-6 border-b border-[#243040] pb-8 lg:flex-row lg:items-end">
-          <div className="max-w-2xl space-y-2">
-            <h1 className="text-2xl font-bold tracking-tight text-[#F1F5F9] sm:text-3xl [text-wrap:balance]">
-              {t.projectsTitle}
-            </h1>
-            <p className="text-sm leading-relaxed text-[#94A3B8] sm:text-base">
-              {t.projectsSubtitle}
-            </p>
+        <section className="mb-8 space-y-4 border-b border-[#243040] pb-8">
+          <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
+            <div className="max-w-2xl space-y-2">
+              <h1 className="text-2xl font-bold tracking-tight text-[#F1F5F9] sm:text-3xl [text-wrap:balance]">
+                {t.projectsTitle}
+              </h1>
+              <p className="text-sm leading-relaxed text-[#94A3B8] sm:text-base">
+                {t.projectsSubtitle}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center sm:gap-3 lg:justify-end">
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={() => dwgInputRef.current?.click()}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#34D399]/50 bg-[#34D399]/10 px-2 py-2.5 text-[11px] font-medium text-[#34D399] transition-colors hover:bg-[#34D399]/20 disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
+              >
+                <DraftingCompass className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t.importDwg}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={() => pdfInputRef.current?.click()}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2 py-2.5 text-[11px] font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 hover:bg-[#1B2430] disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
+              >
+                <FileText className="h-4 w-4 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                <span className="truncate">{t.importPdf}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={() => imageInputRef.current?.click()}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2 py-2.5 text-[11px] font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 hover:bg-[#1B2430] disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
+              >
+                <ImageIcon className="h-4 w-4 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                <span className="truncate">{t.importImage}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={onLoadSample}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-2 py-2.5 text-[11px] font-medium text-[#FFB300] transition-colors hover:bg-[#FFB300]/20 disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
+              >
+                <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span className="truncate">{t.trySample}</span>
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
-            <button
-              type="button"
-              disabled={isImporting}
-              onClick={() => dwgInputRef.current?.click()}
-              className="flex items-center gap-2 rounded-lg border border-[#34D399]/50 bg-[#34D399]/10 px-4 py-2.5 text-sm font-medium text-[#34D399] transition-colors hover:bg-[#34D399]/20 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <DraftingCompass className="h-4 w-4" aria-hidden="true" />
-              <span>{t.importDwg}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isImporting}
-              onClick={() => pdfInputRef.current?.click()}
-              className="flex items-center gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-4 py-2.5 text-sm font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 hover:bg-[#1B2430] disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <FileText className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
-              <span>{t.importPdf}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isImporting}
-              onClick={() => imageInputRef.current?.click()}
-              className="flex items-center gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-4 py-2.5 text-sm font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 hover:bg-[#1B2430] disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <ImageIcon className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
-              <span>{t.importImage}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={isImporting}
-              onClick={onLoadSample}
-              className="flex items-center gap-2 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-4 py-2.5 text-sm font-medium text-[#FFB300] transition-colors hover:bg-[#FFB300]/20 disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <Layers className="h-4 w-4" aria-hidden="true" />
-              <span>{t.trySample}</span>
-            </button>
-          </div>
+          <p className="text-xs leading-relaxed text-[#94A3B8]">
+            {t.mobilePickerTip}
+          </p>
         </section>
+
+        {/* Importing Progress Card */}
+        {isImporting && (
+          <div className="mb-6">
+            <EngineProgressCard
+              language={language}
+              progress={importProgress}
+              fallbackText={t.importingBlueprint}
+              testId="import-progress-card"
+              percentTestId="import-progress-percent"
+              compact
+            />
+          </div>
+        )}
 
         {/* Import Error Banner */}
         {importError && (
@@ -411,38 +448,38 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 <p>{t.emptyStep1}</p>
                 <p>{t.emptyStep2}</p>
               </div>
-              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <div className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-3">
                 <button
                   type="button"
                   onClick={() => pdfInputRef.current?.click()}
-                  className="flex items-center gap-2 rounded-lg bg-[#00E5FF] px-4 py-2.5 text-sm font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] whitespace-nowrap"
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#00E5FF] px-2 py-2.5 text-[11px] font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
                 >
-                  <FileText className="h-4 w-4" />
-                  <span>{t.importPdf}</span>
+                  <FileText className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{t.importPdf}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => dwgInputRef.current?.click()}
-                  className="flex items-center gap-2 rounded-lg border border-[#34D399]/50 bg-[#34D399]/10 px-4 py-2.5 text-sm font-medium text-[#34D399] transition-colors hover:bg-[#34D399]/20 whitespace-nowrap"
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#34D399]/50 bg-[#34D399]/10 px-2 py-2.5 text-[11px] font-medium text-[#34D399] transition-colors hover:bg-[#34D399]/20 whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
                 >
-                  <DraftingCompass className="h-4 w-4" />
-                  <span>{t.importDwg}</span>
+                  <DraftingCompass className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{t.importDwg}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => imageInputRef.current?.click()}
-                  className="flex items-center gap-2 rounded-lg border border-[#243040] bg-[#1B2430] px-4 py-2.5 text-sm font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/50 whitespace-nowrap"
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2 py-2.5 text-[11px] font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/50 whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
                 >
-                  <ImageIcon className="h-4 w-4 text-[#00E5FF]" />
-                  <span>{t.importImage}</span>
+                  <ImageIcon className="h-4 w-4 shrink-0 text-[#00E5FF]" />
+                  <span className="truncate">{t.importImage}</span>
                 </button>
                 <button
                   type="button"
                   onClick={onLoadSample}
-                  className="flex items-center gap-2 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-4 py-2.5 text-sm font-medium text-[#FFB300] transition-colors hover:bg-[#FFB300]/20 whitespace-nowrap"
+                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-2 py-2.5 text-[11px] font-medium text-[#FFB300] transition-colors hover:bg-[#FFB300]/20 whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
                 >
-                  <Layers className="h-4 w-4" />
-                  <span>{t.trySample}</span>
+                  <Layers className="h-4 w-4 shrink-0" />
+                  <span className="truncate">{t.trySample}</span>
                 </button>
               </div>
             </div>

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
@@ -27,6 +28,24 @@ function getAiClient(): GoogleGenAI {
 async function createServer() {
   const app = express();
   app.use(express.json({ limit: '16mb' }));
+
+  const wasmDir = path.resolve(
+    __dirname,
+    'node_modules/@mlightcad/libredwg-web/wasm'
+  );
+  if (fs.existsSync(wasmDir)) {
+    app.use(
+      '/wasm',
+      express.static(wasmDir, {
+        maxAge: '1h',
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.wasm')) {
+            res.setHeader('Content-Type', 'application/wasm');
+          }
+        },
+      })
+    );
+  }
 
   app.post('/api/ai/analyze-blueprint', async (req, res) => {
     try {

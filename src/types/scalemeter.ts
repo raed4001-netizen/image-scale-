@@ -63,6 +63,8 @@ export interface UserPreferences {
   lastReferenceLength?: number;
   lastReferenceUnit?: MeasurementUnit;
   applyScaleToAllPages?: boolean;
+  darkBlueprint?: boolean;
+  cadLineWeight?: number;
 }
 
 export interface PdfDimensionTextHint {
@@ -184,3 +186,43 @@ export interface AiBlueprintAnalysis {
   suggestedScales: AiSuggestedScale[];
   detectedDimensions: AiDetectedDimension[];
 }
+
+export type EngineLoadStage =
+  | 'DETECTING_FILE'
+  | 'WASM_INIT'
+  | 'READING_DWG_BINARY'
+  | 'CONVERTING_ENTITIES'
+  | 'ENRICHING_METADATA'
+  | 'FLATTENING_BLOCKS'
+  | 'PACKING_GPU_BUFFERS'
+  | 'INDEXING_SPATIAL_GRID'
+  | 'RESTORING_SCENE_CACHE'
+  | 'LOADING_PDF_STREAM'
+  | 'READING_PDF_BOOKMARKS'
+  | 'RENDERING_PREVIEW'
+  | 'SAVING_PROJECT'
+  | 'EXTRACTING_PDF_TEXT'
+  | 'EXTRACTING_PDF_VECTORS'
+  | 'COMPUTING_INTERSECTIONS'
+  | 'DECODING_IMAGE'
+  | 'READY';
+
+export interface EngineLoadMetrics {
+  fileSizeBytes?: number;
+  entityCount?: number;
+  totalEntities?: number;
+  primitiveCount?: number;
+  fillCount?: number;
+  textCount?: number;
+  gpuVertexCount?: number;
+  snapSegmentCount?: number;
+  intersectionCount?: number;
+  pageCount?: number;
+}
+
+export interface EngineLoadProgress {
+  percent: number;
+  stage: EngineLoadStage;
+  metrics?: EngineLoadMetrics;
+}
+

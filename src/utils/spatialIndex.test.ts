@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SpatialGridIndex, computeViewportRoiPlan } from './spatialIndex';
+import {
+  SpatialGridIndex,
+  computeViewportRoiPlan,
+  getAdaptiveCanvasProfile,
+} from './spatialIndex';
 import { LruPageCache } from './pdfCache';
+import {
+  buildSpatialLineBuckets,
+  queryVisibleLineRanges,
+  transformCadHexForTheme,
+} from './webglCadRenderer';
 import { PdfVectorSegment, NormalizedPoint } from '../types/scalemeter';
 
 test('SpatialGridIndex indexes short and long diagonal segments and retrieves localized matches', () => {
@@ -79,7 +88,7 @@ test('computeViewportRoiPlan triggers only when zoomed past base resolution and 
   assert.ok(deepZoom.baseY + deepZoom.baseH <= 1800);
 });
 
-test('LruPageCache refreshes recency on get and invokes onEvict for oldest unused entry', () => {
+test('LruPageCache refreshes recency on get, resizes dynamically, and invokes onEvict', () => {
   const evicted: Array<{ idx: number; val: string }> = [];
   const cache = new LruPageCache<string>(3, (idx, val) => {
     evicted.push({ idx, val });
@@ -98,7 +107,83 @@ test('LruPageCache refreshes recency on get and invokes onEvict for oldest unuse
   assert.equal(cache.has(0), true, 'recently accessed page 0 should remain');
   assert.deepEqual(evicted, [{ idx: 1, val: 'first' }]);
 
+  cache.setMaxEntries(2);
+  assert.equal(cache.size, 2);
+  assert.equal(cache.has(2), false, 'oldest remaining entry evicted after downsize');
+
   cache.clear();
   assert.equal(cache.size, 0);
   assert.equal(evicted.length, 4);
 });
+
+test('getAdaptiveCanvasProfile scales memory budgets for Android phones and desktop', () => {
+  const desktop = getAdaptiveCanvasProfile({
+    viewportWidth: 1440,
+    devicePixelRatio: 2,
+    deviceMemoryGb: 16,
+    isCoarsePointer: false,
+  });
+  assert.equal(desktop.isMobileProfile, false);
+  assert.equal(desktop.pageCacheSize, 8);
+  assert.equal(desktop.roiMaxDim, 2200);
+  assert.equal(desktop.minLineWidthBoost, 1.0);
+
+  const androidLowRam = getAdaptiveCanvasProfile({
+    viewportWidth: 390,
+    devicePixelRatio: 3,
+    deviceMemoryGb: 4,
+    isCoarsePointer: true,
+  });
+  assert.equal(androidLowRam.isMobileProfile, true);
+  assert.equal(androidLowRam.pageCacheSize, 2);
+  assert.equal(androidLowRam.maxWebGlDpr, 2.0, 'should cap 3x DPR on Android to 2.0');
+  assert.ok(androidLowRam.baseMaxDim <= 1480);
+  assert.ok(androidLowRam.minLineWidthBoost > 1.1);
+});
+
+test('transformCadHexForTheme preserves chromatic CAD layers and converts dark ink to crisp light ink', () => {
+  assert.equal(transformCadHexForTheme('#111827', false), '#111827');
+  assert.equal(transformCadHexForTheme('#111827', true), '#F1F5F9');
+
+  const darkBlueWall = transformCadHexForTheme('#003399', true);
+  assert.notEqual(darkBlueWall, '#F1F5F9');
+  const r = Number.parseInt(darkBlueWall.slice(1, 3), 16);
+  const b = Number.parseInt(darkBlueWall.slice(5, 7), 16);
+  assert.ok(b > r + 40, `expected blue hue dominance in ${darkBlueWall}`);
+});
+
+test('buildSpatialLineBuckets and queryVisibleLineRanges cull offscreen quadrants while keeping boundary & wide lines', () => {
+  // Segments:
+  // 0: top-left local (0.04,0.04 -> 0.05,0.05)
+  // 1: boundary-crossing near cell (0->1) (0.06,0.06 -> 0.11,0.08)
+  // 2: bottom-right far (0.91,0.91 -> 0.94,0.94)
+  // 3: wide diagonal spanning whole sheet (0.05,0.05 -> 0.95,0.95)
+  const coords = new Float32Array([
+    0.04, 0.04, 0.05, 0.05,
+    0.06, 0.06, 0.11, 0.08,
+    0.91, 0.91, 0.94, 0.94,
+    0.05, 0.05, 0.95, 0.95,
+  ]);
+  const colors = new Uint8Array(4 * 8).fill(255);
+  const buckets = buildSpatialLineBuckets(coords, colors, 4);
+
+  let totalInBuckets = 0;
+  for (let i = 0; i < buckets.bucketCounts.length; i++) {
+    totalInBuckets += buckets.bucketCounts[i];
+  }
+  assert.equal(totalInBuckets, 4, 'all segments must be preserved across buckets');
+
+  // Query zoomed into [0.09..0.18, 0.02..0.15]: must include boundary segment #1 and wide segment #3,
+  // and must exclude bottom-right far segment #2.
+  const q = queryVisibleLineRanges(buckets, 0.09, 0.02, 0.18, 0.15);
+  const collectedStarts: number[] = [];
+  for (const slice of q.slices) {
+    for (let s = slice.startSeg; s < slice.startSeg + slice.count; s++) {
+      collectedStarts.push(buckets.packedCoords[s * 4]);
+    }
+  }
+  assert.ok(collectedStarts.some((x) => Math.abs(x - 0.06) < 1e-5), 'should include boundary-crossing segment');
+  assert.ok(collectedStarts.some((x) => Math.abs(x - 0.05) < 1e-5), 'should include wide diagonal segment');
+  assert.ok(!collectedStarts.some((x) => Math.abs(x - 0.91) < 1e-5), 'should cull bottom-right far segment');
+});
+

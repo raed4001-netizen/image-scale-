@@ -3,13 +3,26 @@
  * so multi-floor PDF projects switch pages instantaneously without leaking canvas memory.
  */
 export class LruPageCache<T> {
-  private readonly maxEntries: number;
+  private maxEntries: number;
   private readonly map = new Map<number, T>();
   private readonly onEvict?: (pageIndex: number, value: T) => void;
 
   constructor(maxEntries = 8, onEvict?: (pageIndex: number, value: T) => void) {
     this.maxEntries = Math.max(1, maxEntries);
     this.onEvict = onEvict;
+  }
+
+  setMaxEntries(nextMax: number): void {
+    this.maxEntries = Math.max(1, nextMax);
+    while (this.map.size > this.maxEntries) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey === undefined) break;
+      const oldestVal = this.map.get(oldestKey);
+      this.map.delete(oldestKey);
+      if (oldestVal !== undefined) {
+        this.onEvict?.(oldestKey, oldestVal);
+      }
+    }
   }
 
   get size(): number {

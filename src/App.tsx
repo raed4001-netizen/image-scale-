@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AppLanguage,
+  EngineLoadProgress,
   MeasurementUnit,
   Project,
   ProjectSourceType,
@@ -16,9 +17,11 @@ import {
   renameProject,
   saveNewProject,
   savePreferences,
+  saveProjectDwgSceneCache,
 } from './utils/storage';
-import { generateThumbnailFromBlob } from './utils/pdfEngine';
-import { detectBlueprintSourceType } from './utils/fileDetection';
+import { loadDocumentFromBlob, renderPageThumbnail } from './utils/pdfEngine';
+import { evictCachedLoadedDocument, setCachedLoadedDocument } from './utils/docMemoryCache';
+import { detectBlueprintSourceType, isDxfBuffer } from './utils/fileDetection';
 import { createSampleBlueprintProject } from './utils/sampleBlueprint';
 import { ProjectsHub } from './components/ProjectsHub';
 import { MeasurementCanvasWorkspace } from './components/MeasurementCanvasWorkspace';
@@ -27,8 +30,11 @@ export default function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [activeProject, setActiveProject] = useState<Project | null>(null);
+  const activeProjectRef = useRef<Project | null>(null);
+  activeProjectRef.current = activeProject;
   const [isLoading, setIsLoading] = useState(true);
   const [isImporting, setIsImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState<EngineLoadProgress | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
 
   const language = preferences.language;
@@ -86,15 +92,45 @@ export default function App() {
     [updatePreferences]
   );
 
+  const openProjectWorkspace = useCallback((project: Project) => {
+    setActiveProject(project);
+    try {
+      if (window.history.state?.scalemeterView !== 'workspace') {
+        window.history.pushState(
+          { scalemeterView: 'workspace', projectId: project.id },
+          ''
+        );
+      }
+    } catch {
+      // Ignore sandboxed history errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const handlePopState = (e: PopStateEvent) => {
+      if (activeProjectRef.current && e.state?.scalemeterView !== 'workspace') {
+        setActiveProject(null);
+        void refreshProjects();
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [refreshProjects]);
+
   const handleImportFiles = useCallback(
     async (files: FileList, forcedType?: ProjectSourceType) => {
       const file = files[0];
       if (!file) return;
       setIsImporting(true);
       setImportError(null);
+      setImportProgress({
+        percent: 3,
+        stage: 'DETECTING_FILE',
+        metrics: { fileSizeBytes: file.size },
+      });
 
       try {
-        const headBuf = await file.slice(0, 512).arrayBuffer();
+        const headBuf = await file.slice(0, 4096).arrayBuffer();
         const detectedType = detectBlueprintSourceType(
           file,
           new Uint8Array(headBuf),
@@ -106,65 +142,124 @@ export default function App() {
         }
 
         const sourceType: ProjectSourceType = detectedType;
-        const { pageCount, thumbnailDataUrl } = await generateThumbnailFromBlob(
-          file,
-          sourceType,
-          file.name
-        );
+        const loadedDoc = await loadDocumentFromBlob(file, sourceType, file.name, {
+          onProgress: (p) => {
+            const scaledPct = Math.max(5, Math.min(88, 5 + Math.round((p.percent / 100) * 83)));
+            setImportProgress({
+              percent: scaledPct,
+              stage: p.stage,
+              metrics: {
+                fileSizeBytes: file.size,
+                ...p.metrics,
+              },
+            });
+          },
+        });
+
+        setImportProgress((prev) => ({
+          percent: 91,
+          stage: 'RENDERING_PREVIEW',
+          metrics: {
+            fileSizeBytes: file.size,
+            pageCount: loadedDoc.pageCount,
+            ...prev?.metrics,
+          },
+        }));
+
+        let thumbnailDataUrl = '';
+        try {
+          thumbnailDataUrl = await renderPageThumbnail(loadedDoc, 0, 480);
+        } catch {
+          thumbnailDataUrl = '';
+        }
 
         const cleanName = file.name.replace(/\.[^/.]+$/, '') || 'Blueprint';
-        const lowerName = file.name.toLowerCase();
         const now = Date.now();
+        const resolvedMime =
+          sourceType === 'DWG'
+            ? isDxfBuffer(headBuf, file.name)
+              ? 'application/dxf'
+              : file.type || 'application/acad'
+            : file.type ||
+              (sourceType === 'PDF' ? 'application/pdf' : 'image/png');
         const project: Project = {
           id: `proj-${now}-${Math.random().toString(36).slice(2, 6)}`,
           title: cleanName,
           sourceType,
-          mimeType:
-            file.type ||
-            (sourceType === 'DWG'
-              ? lowerName.endsWith('.dxf')
-                ? 'application/dxf'
-                : 'application/acad'
-              : sourceType === 'PDF'
-                ? 'application/pdf'
-                : 'image/png'),
-          pageCount,
+          mimeType: resolvedMime,
+          pageCount: loadedDoc.pageCount,
           thumbnailDataUrl,
           createdAt: now,
           updatedAt: now,
         };
 
-        await saveNewProject(project, file, [], []);
+        setImportProgress((prev) => ({
+          percent: 96,
+          stage: 'SAVING_PROJECT',
+          metrics: {
+            fileSizeBytes: file.size,
+            pageCount: loadedDoc.pageCount,
+            ...prev?.metrics,
+          },
+        }));
+
+        try {
+          await saveNewProject(project, file, [], []);
+        } catch (saveErr) {
+          loadedDoc.cleanup();
+          throw saveErr;
+        }
+
+        if (sourceType === 'DWG' && loadedDoc.dwgScene) {
+          // Persist GPU buffers + spatial snap vectors in background so re-opening skips 15s WASM re-parse
+          void saveProjectDwgSceneCache(project.id, loadedDoc.dwgScene);
+        }
+
+        setImportProgress((prev) => ({
+          percent: 100,
+          stage: 'READY',
+          metrics: {
+            fileSizeBytes: file.size,
+            pageCount: loadedDoc.pageCount,
+            ...prev?.metrics,
+          },
+        }));
+
+        setCachedLoadedDocument(project.id, loadedDoc);
         await refreshProjects();
-        setActiveProject(project);
+        openProjectWorkspace(project);
       } catch (err) {
         setImportError(
           err instanceof Error ? err.message : TRANSLATIONS[language].importErrorBody
         );
       } finally {
         setIsImporting(false);
+        setImportProgress(null);
       }
     },
-    [language, refreshProjects]
+    [language, openProjectWorkspace, refreshProjects]
   );
 
   const handleLoadSample = useCallback(async () => {
     setIsImporting(true);
     setImportError(null);
+    setImportProgress({ percent: 35, stage: 'SAVING_PROJECT' });
     try {
       const { project, blob, calibrations, measurements } =
         await createSampleBlueprintProject(language);
       await saveNewProject(project, blob, calibrations, measurements);
+      setImportProgress({ percent: 100, stage: 'READY', metrics: { pageCount: project.pageCount } });
       await refreshProjects();
-      setActiveProject(project);
+      openProjectWorkspace(project);
     } catch (err) {
       setImportError(
         err instanceof Error ? err.message : TRANSLATIONS[language].importErrorBody
       );
     } finally {
       setIsImporting(false);
+      setImportProgress(null);
     }
-  }, [language, refreshProjects]);
+  }, [language, openProjectWorkspace, refreshProjects]);
 
   const handleRenameProject = useCallback(
     async (projectId: string, newTitle: string) => {
@@ -176,6 +271,7 @@ export default function App() {
 
   const handleDeleteProject = useCallback(
     async (projectId: string) => {
+      evictCachedLoadedDocument(projectId);
       await deleteProject(projectId);
       await refreshProjects();
     },
@@ -183,6 +279,14 @@ export default function App() {
   );
 
   const handleBackFromWorkspace = useCallback(async () => {
+    try {
+      if (window.history.state?.scalemeterView === 'workspace') {
+        window.history.back();
+        return;
+      }
+    } catch {
+      // Fall through to direct state reset
+    }
     setActiveProject(null);
     await refreshProjects();
   }, [refreshProjects]);
@@ -209,13 +313,14 @@ export default function App() {
       projects={projects}
       isLoading={isLoading}
       isImporting={isImporting}
+      importProgress={importProgress}
       importError={importError}
       onDismissImportError={() => setImportError(null)}
       onToggleLanguage={handleToggleLanguage}
       onChangeDefaultUnit={handleChangeDefaultUnit}
       onImportFiles={handleImportFiles}
       onLoadSample={handleLoadSample}
-      onOpenProject={setActiveProject}
+      onOpenProject={openProjectWorkspace}
       onRenameProject={handleRenameProject}
       onDeleteProject={handleDeleteProject}
     />

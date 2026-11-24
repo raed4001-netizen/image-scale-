@@ -8,10 +8,13 @@
     --font-mono-tech: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
 
-  html {
+  html,
+  body {
     background-color: #0B0F14;
     color: #F1F5F9;
     font-family: var(--font-sans-en);
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
   }
 
   html[dir="rtl"] {
