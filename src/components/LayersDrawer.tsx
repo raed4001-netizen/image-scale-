@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Eye, EyeOff, Focus, Layers, Pipette, Search, Trash2, Type, Upload, X } from 'lucide-react';
+import { Eye, EyeOff, Focus, Layers, ListPlus, Pipette, Search, Sparkles, Trash2, Type, Upload, X } from 'lucide-react';
 import {
   AppLanguage,
   CadLayerFilterTab,
@@ -7,7 +7,7 @@ import {
   CadStyleFontInfo,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
-import { filterLayersByCriteria } from '../utils/cadGeometry';
+import { filterLayersByCriteria, LayerDetectedSummary } from '../utils/cadGeometry';
 import {
   listRegisteredShxFonts,
   normalizeShxFontKey,
@@ -28,8 +28,13 @@ interface LayersDrawerProps {
   isLayerPickerActive: boolean;
   pickedLayerIndex: number | null;
   hoveredLayerIndex: number | null;
+  shapeCountByLayer?: ReadonlyMap<number, number>;
+  isolatedLayerSummary?: LayerDetectedSummary | null;
+  highlightLayerShapes?: boolean;
+  onToggleHighlightLayerShapes?: () => void;
   onToggleLayer: (layerIndex: number) => void;
   onIsolateLayer: (layerIndex: number) => void;
+  onTakeoffLayer?: (layerIndex: number) => void;
   onShowAll: () => void;
   onHideAll: () => void;
   onToggleLayerPicker: () => void;
@@ -47,8 +52,13 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
   isLayerPickerActive,
   pickedLayerIndex,
   hoveredLayerIndex,
+  shapeCountByLayer,
+  isolatedLayerSummary,
+  highlightLayerShapes = true,
+  onToggleHighlightLayerShapes,
   onToggleLayer,
   onIsolateLayer,
+  onTakeoffLayer,
   onShowAll,
   onHideAll,
   onToggleLayerPicker,
@@ -99,6 +109,14 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
   const filteredLayers = useMemo(
     () => filterLayersByCriteria(layers, hiddenLayerIndices, filterTab, query),
     [layers, hiddenLayerIndices, filterTab, query]
+  );
+
+  const isolatedLayerObj = useMemo(
+    () =>
+      isolatedLayerIndex !== null
+        ? layers.find((l) => l.index === isolatedLayerIndex) ?? null
+        : null,
+    [layers, isolatedLayerIndex]
   );
 
   useEffect(() => {
@@ -304,6 +322,53 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
               <span>{t.layersHideAll}</span>
             </button>
           </div>
+
+          {isolatedLayerObj && onTakeoffLayer && (
+            <div className="space-y-1.5 rounded-lg border border-[#34D399]/40 bg-[#34D399]/10 p-2">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="truncate font-semibold text-[#F1F5F9]">
+                  {isolatedLayerObj.name}
+                </span>
+                <span className="font-mono-tabular shrink-0 text-[#A7F3D0]">
+                  {t.layerShapesBadge(
+                    isolatedLayerSummary?.shapeCount ??
+                      shapeCountByLayer?.get(isolatedLayerObj.index) ??
+                      isolatedLayerObj.entityCount
+                  )}
+                  {isolatedLayerSummary && isolatedLayerSummary.shapeCount > 0
+                    ? ` · ${isolatedLayerSummary.totalLengthText}`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="layers-takeoff-isolated-btn"
+                  onClick={() => onTakeoffLayer(isolatedLayerObj.index)}
+                  className="flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#34D399]/60 bg-[#34D399]/18 px-2.5 py-1 text-xs font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/28 sm:min-h-[30px]"
+                >
+                  <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.layerTakeoffAllBtn}</span>
+                </button>
+                {onToggleHighlightLayerShapes && (
+                  <button
+                    type="button"
+                    data-testid="layers-highlight-toggle-btn"
+                    aria-pressed={highlightLayerShapes}
+                    onClick={onToggleHighlightLayerShapes}
+                    className={`flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors sm:min-h-[30px] ${
+                      highlightLayerShapes
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                        : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.highlightLayerBtn}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Layer List */}
@@ -321,6 +386,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
               const isIsolated = isolatedLayerIndex === layer.index;
               const isPicked = pickedLayerIndex === layer.index;
               const isHovered = hoveredLayerIndex === layer.index;
+              const detectedShapes = shapeCountByLayer?.get(layer.index) ?? 0;
               const swatchColor =
                 layer.color.toLowerCase() === '#111827' ? '#F1F5F9' : layer.color;
 
@@ -365,11 +431,24 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
                       {layer.name}
                     </span>
                     <span className="font-mono-tabular ms-auto shrink-0 text-[11px] text-[#64748B]">
-                      {layer.entityCount}
+                      {detectedShapes > 0 ? `${detectedShapes}/${layer.entityCount}` : layer.entityCount}
                     </span>
                   </button>
 
                   <div className="flex shrink-0 items-center gap-1">
+                    {onTakeoffLayer && (layer.entityCount > 0 || detectedShapes > 0) && (
+                      <button
+                        type="button"
+                        data-testid={`layer-takeoff-${layer.index}`}
+                        aria-label={t.layerTakeoffLayerTitle(layer.name, detectedShapes || layer.entityCount)}
+                        title={t.layerTakeoffLayerTitle(layer.name, detectedShapes || layer.entityCount)}
+                        onClick={() => onTakeoffLayer(layer.index)}
+                        className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] px-1.5 text-[#34D399] transition-colors hover:border-[#34D399]/60 hover:bg-[#34D399]/15 sm:min-h-[30px] sm:min-w-[30px]"
+                      >
+                        <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       data-testid={`layer-isolate-${layer.index}`}

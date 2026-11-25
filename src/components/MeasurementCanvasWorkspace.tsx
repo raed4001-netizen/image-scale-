@@ -18,6 +18,7 @@ import {
   Info,
   Layers,
   Link2,
+  ListPlus,
   Magnet,
   Maximize2,
   MessageSquare,
@@ -32,6 +33,7 @@ import {
   Sparkles,
   Sun,
   TableProperties,
+  Tag,
   Trash2,
   Triangle,
   Undo2,
@@ -69,13 +71,17 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
+  computeMeasurementsTotals,
   computePolygonMetrics,
   computePolylineMetrics,
+  computeViewportNormBounds,
   findHitTarget,
   formatDistanceLabel,
   formatNumeric,
+  getMeasurementNormBounds,
   getPixelsPerDisplayUnit,
   HitTarget,
+  selectVisibleBulkMeasurementIds,
 } from '../utils/geometry';
 import {
   applyOrthoLock,
@@ -126,6 +132,10 @@ import {
   collectTraceSegments,
   traceDisjointedPolyline,
 } from '../utils/tracePathEngine';
+import {
+  collectLayerPolylinesForOrder,
+  computeLayerDetectedSummary,
+} from '../utils/cadGeometry';
 import {
   getProjectData,
   getProjectFileBlob,
@@ -226,6 +236,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const orthoEnabled = preferences.orthoEnabled ?? false;
   const chainMode = preferences.chainMode ?? false;
   const showSegmentLengths = preferences.showSegmentLengths ?? true;
+  const showMeasurementLabels = preferences.showMeasurementLabels ?? true;
+  const highlightLayerShapes = preferences.highlightLayerShapes ?? true;
   const applyScaleToAllPages = preferences.applyScaleToAllPages ?? true;
   const hoverMeasureEnabled = preferences.hoverMeasureEnabled ?? true;
   const preferredStrokeColor = preferences.preferredStrokeColor ?? '#00E5FF';
@@ -318,14 +330,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [isLayerPickerActive, setIsLayerPickerActive] = useState(false);
   const [pickedLayerIndex, setPickedLayerIndex] = useState<number | null>(null);
   const [hoveredLayerIndex, setHoveredLayerIndex] = useState<number | null>(null);
+  const [drawerHoveredMeasurementId, setDrawerHoveredMeasurementId] = useState<string | null>(null);
+  const [canvasHoveredMeasurementId, setCanvasHoveredMeasurementId] = useState<string | null>(null);
+  const activeHoveredMeasurementId = drawerHoveredMeasurementId ?? canvasHoveredMeasurementId;
   const layerSpotlightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const spotlightBuffersRef = useRef<{
     layerIndex: number;
+    isHover: boolean;
     gpuLineCoords: Float32Array;
     gpuLineVertexCount: number;
     gpuFillCoords: Float32Array;
     gpuFillVertexCount: number;
     fallbackSegments?: PdfVectorSegment[];
+    detectedShapes?: CadDetectedShape[];
   } | null>(null);
   const [inspectedTarget, setInspectedTarget] = useState<InspectedVectorTarget | null>(null);
   const [highlightedEdgeIndex, setHighlightedEdgeIndex] = useState<number | null>(null);
@@ -477,7 +494,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const visMaxY = (vpEl.clientHeight - cur.panY + 16) / hPx;
 
     if (spot.gpuFillVertexCount >= 3) {
-      ctx.fillStyle = 'rgba(0, 229, 255, 0.22)';
+      ctx.fillStyle = spot.isHover ? 'rgba(0, 229, 255, 0.22)' : 'rgba(52, 211, 153, 0.12)';
       ctx.beginPath();
       const fc = spot.gpuFillCoords;
       for (let v = 0; v + 2 < spot.gpuFillVertexCount; v += 3) {
@@ -490,38 +507,121 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ctx.fill();
     }
 
-    ctx.strokeStyle = '#00E5FF';
-    ctx.lineWidth = 2.6;
-    ctx.lineCap = 'round';
-    ctx.beginPath();
+    if (spot.isHover) {
+      ctx.strokeStyle = '#00E5FF';
+      ctx.lineWidth = 2.6;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
 
-    if (spot.gpuLineVertexCount >= 2) {
-      const lc = spot.gpuLineCoords;
-      const segs = spot.gpuLineVertexCount >> 1;
-      for (let s = 0; s < segs; s++) {
-        const o = s * 4;
-        const x1 = lc[o];
-        const y1 = lc[o + 1];
-        const x2 = lc[o + 2];
-        const y2 = lc[o + 3];
+      if (spot.gpuLineVertexCount >= 2) {
+        const lc = spot.gpuLineCoords;
+        const segs = spot.gpuLineVertexCount >> 1;
+        for (let s = 0; s < segs; s++) {
+          const o = s * 4;
+          const x1 = lc[o];
+          const y1 = lc[o + 1];
+          const x2 = lc[o + 2];
+          const y2 = lc[o + 3];
+          if (
+            (x1 < visMinX && x2 < visMinX) ||
+            (x1 > visMaxX && x2 > visMaxX) ||
+            (y1 < visMinY && y2 < visMinY) ||
+            (y1 > visMaxY && y2 > visMaxY)
+          ) {
+            continue;
+          }
+          ctx.moveTo(cur.panX + x1 * wPx, cur.panY + y1 * hPx);
+          ctx.lineTo(cur.panX + x2 * wPx, cur.panY + y2 * hPx);
+        }
+      } else if (spot.fallbackSegments) {
+        for (const seg of spot.fallbackSegments) {
+          ctx.moveTo(cur.panX + seg.p1.x * wPx, cur.panY + seg.p1.y * hPx);
+          ctx.lineTo(cur.panX + seg.p2.x * wPx, cur.panY + seg.p2.y * hPx);
+        }
+      }
+      ctx.stroke();
+    }
+
+    // Highlight all detected open polylines (cyan glow) & closed shapes (emerald fill + contour)
+    const shapes = spot.detectedShapes;
+    if (shapes && shapes.length > 0) {
+      const visibleOpen: CadDetectedShape[] = [];
+      const visibleClosed: CadDetectedShape[] = [];
+      for (let i = 0; i < shapes.length; i++) {
+        const sh = shapes[i];
         if (
-          (x1 < visMinX && x2 < visMinX) ||
-          (x1 > visMaxX && x2 > visMaxX) ||
-          (y1 < visMinY && y2 < visMinY) ||
-          (y1 > visMaxY && y2 > visMaxY)
+          sh.maxX < visMinX ||
+          sh.minX > visMaxX ||
+          sh.maxY < visMinY ||
+          sh.minY > visMaxY
         ) {
           continue;
         }
-        ctx.moveTo(cur.panX + x1 * wPx, cur.panY + y1 * hPx);
-        ctx.lineTo(cur.panX + x2 * wPx, cur.panY + y2 * hPx);
+        if (sh.closed && sh.points.length >= 3) visibleClosed.push(sh);
+        else if (sh.points.length >= 2) visibleOpen.push(sh);
       }
-    } else if (spot.fallbackSegments) {
-      for (const seg of spot.fallbackSegments) {
-        ctx.moveTo(cur.panX + seg.p1.x * wPx, cur.panY + seg.p1.y * hPx);
-        ctx.lineTo(cur.panX + seg.p2.x * wPx, cur.panY + seg.p2.y * hPx);
+
+      if (visibleClosed.length > 0) {
+        ctx.fillStyle = 'rgba(52, 211, 153, 0.16)';
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.92)';
+        ctx.lineWidth = 2.0;
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < visibleClosed.length; i++) {
+          const pts = visibleClosed[i].points;
+          ctx.moveTo(cur.panX + pts[0].x * wPx, cur.panY + pts[0].y * hPx);
+          for (let j = 1; j < pts.length; j++) {
+            ctx.lineTo(cur.panX + pts[j].x * wPx, cur.panY + pts[j].y * hPx);
+          }
+          ctx.closePath();
+        }
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      if (visibleOpen.length > 0) {
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < visibleOpen.length; i++) {
+          const pts = visibleOpen[i].points;
+          ctx.moveTo(cur.panX + pts[0].x * wPx, cur.panY + pts[0].y * hPx);
+          for (let j = 1; j < pts.length; j++) {
+            ctx.lineTo(cur.panX + pts[j].x * wPx, cur.panY + pts[j].y * hPx);
+          }
+        }
+        // Soft outer halo + crisp cyan core stroke
+        ctx.strokeStyle = 'rgba(0, 229, 255, 0.28)';
+        ctx.lineWidth = 5.5;
+        ctx.stroke();
+        ctx.strokeStyle = '#38BDF8';
+        ctx.lineWidth = 2.1;
+        ctx.stroke();
+
+        // Crisp endpoint markers when zoomed to reasonable count
+        if (visibleOpen.length <= 280) {
+          ctx.fillStyle = '#F8FAFC';
+          ctx.strokeStyle = '#00E5FF';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          for (let i = 0; i < visibleOpen.length; i++) {
+            const pts = visibleOpen[i].points;
+            const first = pts[0];
+            const last = pts[pts.length - 1];
+            const fx = cur.panX + first.x * wPx;
+            const fy = cur.panY + first.y * hPx;
+            ctx.moveTo(fx + 2.6, fy);
+            ctx.arc(fx, fy, 2.6, 0, Math.PI * 2);
+            const lx = cur.panX + last.x * wPx;
+            const ly = cur.panY + last.y * hPx;
+            ctx.moveTo(lx + 2.6, ly);
+            ctx.arc(lx, ly, 2.6, 0, Math.PI * 2);
+          }
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     }
-    ctx.stroke();
   }, []);
 
   const commitViewportTransform = useCallback(
@@ -852,6 +952,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [doc, activeDwgScene]
   );
 
+  const shapeCountByLayer = useMemo(() => {
+    const counts = new Map<number, number>();
+    const shapes = renderedPage?.vectorShapes;
+    if (!shapes || shapes.length === 0) return counts;
+    for (let i = 0; i < shapes.length; i++) {
+      const li = shapes[i].layerIndex;
+      if (li !== undefined) {
+        counts.set(li, (counts.get(li) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [renderedPage?.vectorShapes]);
+
+  const getLayerLabel = useCallback(
+    (layerIndex?: number) => {
+      if (layerIndex === undefined) return '';
+      return dwgLayers.find((l) => l.index === layerIndex)?.name ?? '';
+    },
+    [dwgLayers]
+  );
+
   const visibleLayersCount = useMemo(
     () => dwgLayers.reduce((acc, l) => acc + (hiddenLayerIndices.has(l.index) ? 0 : 1), 0),
     [dwgLayers, hiddenLayerIndices]
@@ -914,39 +1035,61 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setIsAiTapMode(false);
   }, [doc, currentPageIndex]);
 
-  // Extract hovered layer GPU segments for live Canvas Layer Spotlight
+  const activeSpotlightLayerIndex =
+    hoveredLayerIndex !== null
+      ? hoveredLayerIndex
+      : highlightLayerShapes && isolatedLayerIndex !== null
+        ? isolatedLayerIndex
+        : null;
+
+  // Extract hovered or isolated layer GPU segments + detected shapes for live Canvas Layer Highlight
   useEffect(() => {
-    if (hoveredLayerIndex === null || !renderedPage) {
+    if (activeSpotlightLayerIndex === null || !renderedPage) {
       spotlightBuffersRef.current = null;
       drawSpotlightFrame();
       return;
     }
+    const isHover = hoveredLayerIndex !== null;
+    const layerShapes = (renderedPage.vectorShapes ?? []).filter(
+      (s) => s.layerIndex === activeSpotlightLayerIndex
+    );
     if (doc?.sourceType === 'DWG' && activeDwgScene) {
-      const single = filterDwgGpuBuffersBySingleLayer(activeDwgScene, hoveredLayerIndex);
+      const single = isHover
+        ? filterDwgGpuBuffersBySingleLayer(activeDwgScene, activeSpotlightLayerIndex)
+        : {
+            gpuLineCoords: new Float32Array(0),
+            gpuLineVertexCount: 0,
+            gpuFillCoords: new Float32Array(0),
+            gpuFillVertexCount: 0,
+          };
       spotlightBuffersRef.current = {
-        layerIndex: hoveredLayerIndex,
+        layerIndex: activeSpotlightLayerIndex,
+        isHover,
         ...single,
+        detectedShapes: layerShapes,
       };
     } else {
       spotlightBuffersRef.current = {
-        layerIndex: hoveredLayerIndex,
+        layerIndex: activeSpotlightLayerIndex,
+        isHover,
         gpuLineCoords: new Float32Array(0),
         gpuLineVertexCount: 0,
         gpuFillCoords: new Float32Array(0),
         gpuFillVertexCount: 0,
-        fallbackSegments: renderedPage.vectorSegments.filter(
-          (s) => s.layerIndex === hoveredLayerIndex
-        ),
+        fallbackSegments: isHover
+          ? renderedPage.vectorSegments.filter((s) => s.layerIndex === activeSpotlightLayerIndex)
+          : [],
+        detectedShapes: layerShapes,
       };
     }
     drawSpotlightFrame();
-  }, [hoveredLayerIndex, doc, activeDwgScene, renderedPage, drawSpotlightFrame]);
+  }, [activeSpotlightLayerIndex, hoveredLayerIndex, doc, activeDwgScene, renderedPage, drawSpotlightFrame]);
 
   useEffect(() => {
-    if (hoveredLayerIndex !== null) {
+    if (activeSpotlightLayerIndex !== null) {
       drawSpotlightFrame();
     }
-  }, [hoveredLayerIndex, viewportSize.width, viewportSize.height, pan.x, pan.y, zoom, drawSpotlightFrame]);
+  }, [activeSpotlightLayerIndex, viewportSize.width, viewportSize.height, pan.x, pan.y, zoom, drawSpotlightFrame]);
 
   const handleToggleLayerVisibility = useCallback((layerIndex: number) => {
     setIsolatedLayerIndex(null);
@@ -1436,6 +1579,90 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [currentPageMeasurements, selectedId]
   );
 
+  const pageMeasurementsTotals = useMemo(() => {
+    if (!renderedPage || currentPageMeasurements.length === 0) return null;
+    return computeMeasurementsTotals(
+      currentPageMeasurements,
+      renderedPage.width,
+      renderedPage.height,
+      currentCalibration,
+      displayUnit,
+      language
+    );
+  }, [currentPageMeasurements, renderedPage, currentCalibration, displayUnit, language]);
+
+  const isolatedLayerObj = useMemo(
+    () =>
+      isolatedLayerIndex !== null
+        ? dwgLayers.find((l) => l.index === isolatedLayerIndex) ?? null
+        : null,
+    [dwgLayers, isolatedLayerIndex]
+  );
+
+  const isolatedLayerSummary = useMemo(() => {
+    if (isolatedLayerIndex === null || !renderedPage) return null;
+    return computeLayerDetectedSummary(
+      renderedPage.vectorShapes,
+      renderedPage.vectorSegments,
+      isolatedLayerIndex,
+      renderedPage.width,
+      renderedPage.height,
+      currentCalibration,
+      displayUnit,
+      language
+    );
+  }, [isolatedLayerIndex, renderedPage, currentCalibration, displayUnit, language]);
+
+  const viewportNormBounds = useMemo(() => {
+    if (!renderedPage) {
+      return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
+    }
+    return computeViewportNormBounds(
+      pan.x,
+      pan.y,
+      zoom,
+      viewportSize.width,
+      viewportSize.height,
+      renderedPage.width,
+      renderedPage.height,
+      64
+    );
+  }, [pan.x, pan.y, zoom, viewportSize.width, viewportSize.height, renderedPage]);
+
+  const bulkLabelPlan = useMemo(() => {
+    if (!renderedPage || currentPageMeasurements.length === 0) {
+      return {
+        visibleItemIds: new Set<string>(),
+        detailIds: new Set<string>(),
+        compactLabelIds: new Set<string>(),
+      };
+    }
+    return selectVisibleBulkMeasurementIds(
+      currentPageMeasurements,
+      viewportNormBounds,
+      renderedPage.width,
+      renderedPage.height,
+      zoom,
+      {
+        selectedId,
+        hoveredId: activeHoveredMeasurementId,
+        showLabels: showMeasurementLabels,
+        maxLabels: 180,
+        minScreenSpanPx: 14,
+        cellWidthPx: 68,
+        cellHeightPx: 22,
+      }
+    );
+  }, [
+    renderedPage,
+    currentPageMeasurements,
+    viewportNormBounds,
+    zoom,
+    selectedId,
+    activeHoveredMeasurementId,
+    showMeasurementLabels,
+  ]);
+
   // Instant local deterministic PDF dimension matches
   const localPdfMatches = useMemo(() => {
     if (!renderedPage) return [];
@@ -1589,7 +1816,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const commitArea = useCallback(
-    (pts: NormalizedPoint[]) => {
+    (pts: NormalizedPoint[], label = '') => {
       if (pts.length < 3) return;
       pushUndoSnapshot();
       const newItem: MeasurementItem = {
@@ -1598,7 +1825,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         pageIndex: currentPageIndex,
         type: 'AREA',
         points: pts,
-        label: '',
+        label,
         color: TOOL_COLORS.AREA,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
@@ -1608,6 +1835,84 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setDraftPoints([]);
     },
     [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+  );
+
+  const handleTakeoffLayer = useCallback(
+    (layerIndex: number) => {
+      if (!renderedPage) return;
+      const layerObj = dwgLayers.find((l) => l.index === layerIndex);
+      const layerName = layerObj?.name ?? `Layer ${layerIndex}`;
+      const batch = collectLayerPolylinesForOrder(
+        renderedPage.vectorShapes,
+        renderedPage.vectorSegments,
+        layerIndex,
+        {
+          layerName,
+          includeStandaloneSegments: true,
+          maxItems: 2500,
+        }
+      );
+      if (batch.items.length === 0) {
+        showToast(t.layerTakeoffEmptyNotice);
+        return;
+      }
+      pushUndoSnapshot();
+      const baseTs = Date.now();
+      const newItems: MeasurementItem[] = batch.items.map((item, idx) => ({
+        id: `m-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: item.type,
+        points: item.points,
+        label: item.label,
+        color: item.type === 'AREA' ? TOOL_COLORS.AREA : preferredStrokeColor,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: baseTs + idx,
+      }));
+      setMeasurements((prev) => [...prev, ...newItems]);
+      setSelectedId(null);
+      setDraftPoints([]);
+      setIsLayersOpen(false);
+      setIsQuantitiesOpen(true);
+      showToast(t.layerTakeoffNotice(newItems.length, layerName));
+    },
+    [
+      renderedPage,
+      dwgLayers,
+      pushUndoSnapshot,
+      project.id,
+      currentPageIndex,
+      preferredStrokeColor,
+      preferredStrokeWidth,
+      showToast,
+      t,
+    ]
+  );
+
+  const focusMeasurementOnCanvas = useCallback(
+    (item: MeasurementItem) => {
+      if (!renderedPage) return;
+      const b = getMeasurementNormBounds(item.points);
+      if (!b) return;
+      const cx = (b.minX + b.maxX) * 0.5 * renderedPage.width;
+      const cy = (b.minY + b.maxY) * 0.5 * renderedPage.height;
+      const spanW = Math.max(0.002, b.maxX - b.minX) * renderedPage.width;
+      const spanH = Math.max(0.002, b.maxY - b.minY) * renderedPage.height;
+      const curZoom = liveTransformRef.current.zoom;
+      let targetZoom = curZoom;
+      if (spanW * curZoom < 72 && spanH * curZoom < 72) {
+        const fitW = (viewportSize.width * 0.28) / spanW;
+        const fitH = (viewportSize.height * 0.28) / spanH;
+        targetZoom = Math.max(
+          curZoom,
+          Math.min(maxZoomScale * 0.6, Math.max(minZoomScale, Math.min(fitW, fitH)))
+        );
+      }
+      const nextPanX = viewportSize.width * 0.5 - cx * targetZoom;
+      const nextPanY = viewportSize.height * 0.5 - cy * targetZoom;
+      commitViewportTransform(targetZoom, nextPanX, nextPanY, false);
+    },
+    [renderedPage, viewportSize.width, viewportSize.height, minZoomScale, maxZoomScale, commitViewportTransform]
   );
 
   const commitNote = useCallback(
@@ -1860,16 +2165,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const handleQuickCaptureCrosshairShape = useCallback(() => {
     const shapeHit = crosshairResolved.shapeHit;
     if (!shapeHit || draftPoints.length > 0) return;
+    const lbl = getLayerLabel(shapeHit.shape.layerIndex);
     if (shapeHit.shape.closed) {
-      commitArea(shapeHit.shape.points);
+      commitArea(shapeHit.shape.points, lbl);
       showToast(t.polygonCapturedNotice);
     } else {
-      commitPolylineDistance(shapeHit.shape.points);
+      commitPolylineDistance(shapeHit.shape.points, lbl);
       showToast(t.polylineCapturedNotice);
     }
   }, [
     crosshairResolved.shapeHit,
     draftPoints.length,
+    getLayerLabel,
     commitArea,
     commitPolylineDistance,
     showToast,
@@ -2481,6 +2788,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       } else {
         setHoveredSegment(null);
       }
+
+      if (
+        activeTool === 'PAN' &&
+        !isDraggingAnyHandle &&
+        !pendingQuickScale &&
+        currentPageMeasurements.length > 0 &&
+        currentPageMeasurements.length <= 2000
+      ) {
+        const mHit = findHitTarget(
+          rawNorm,
+          pageScreenW,
+          pageScreenH,
+          undefined,
+          currentPageMeasurements,
+          isCoarsePointer ? 18 : 12
+        );
+        setCanvasHoveredMeasurementId(
+          mHit && (mHit.kind === 'MEASUREMENT_BODY' || mHit.kind === 'MEASUREMENT_HANDLE')
+            ? mHit.itemId
+            : null
+        );
+      } else {
+        setCanvasHoveredMeasurementId(null);
+      }
     }
   };
 
@@ -2609,11 +2940,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         );
         if (shapeHit && (activeTool === 'DISTANCE' || shapeHit.shape.closed)) {
           lastTapRef.current = null;
+          const lbl = getLayerLabel(shapeHit.shape.layerIndex);
           if (shapeHit.shape.closed) {
-            commitArea(shapeHit.shape.points);
+            commitArea(shapeHit.shape.points, lbl);
             showToast(t.polygonCapturedNotice);
           } else {
-            commitPolylineDistance(shapeHit.shape.points);
+            commitPolylineDistance(shapeHit.shape.points, lbl);
             showToast(t.polylineCapturedNotice);
           }
           return;
@@ -2660,11 +2992,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             );
             if (shapeHit) {
               lastTapRef.current = null;
+              const lbl = getLayerLabel(shapeHit.shape.layerIndex);
               if (shapeHit.shape.closed) {
-                commitArea(shapeHit.shape.points);
+                commitArea(shapeHit.shape.points, lbl);
                 showToast(t.polygonCapturedNotice);
               } else {
-                commitPolylineDistance(shapeHit.shape.points);
+                commitPolylineDistance(shapeHit.shape.points, lbl);
                 showToast(t.polylineCapturedNotice);
               }
               return;
@@ -4608,6 +4941,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             setSnapInfo(null);
             setHoveredSegment(null);
             setHoveredShape(null);
+            setCanvasHoveredMeasurementId(null);
             setIsPointerDownOnCanvas(false);
             setIsPanningGesture(false);
             setIsGesturingFast(false);
@@ -4654,7 +4988,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               <canvas
                 ref={layerSpotlightCanvasRef}
                 data-testid="layer-spotlight-canvas"
-                data-spotlight-layer={hoveredLayerIndex ?? ''}
+                data-spotlight-layer={activeSpotlightLayerIndex ?? ''}
                 className="pointer-events-none absolute inset-0 z-10 h-full w-full"
               />
               <div
@@ -4943,161 +5277,127 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   );
                 })()}
 
-                {/* Committed Measurements with Custom Color, Stroke Width & Clean Perpendicular Callout Offsets */}
-                {currentPageMeasurements.map((item) => {
-                  const selected = item.id === selectedId;
+                {/* Committed Measurements with Viewport Culling, LOD Labels, Glow Highlight & Callouts */}
+                {(() => {
                   const W = renderedPage.width;
                   const H = renderedPage.height;
                   const aspect = W / Math.max(1, H);
-                  const strokeColor = item.color || TOOL_COLORS[item.type];
-                  const baseW = item.strokeWidth ?? 2.2;
-                  const strokeW = (selected ? baseW + 1 : baseW) * inv;
+                  const visibleItems = currentPageMeasurements.filter((m) =>
+                    bulkLabelPlan.visibleItemIds.has(m.id)
+                  );
+                  // Render priority (selected / hovered) measurements last so their glow & callout stay on top
+                  visibleItems.sort((a, b) => {
+                    const pa =
+                      a.id === selectedId ? 2 : a.id === activeHoveredMeasurementId ? 1 : 0;
+                    const pb =
+                      b.id === selectedId ? 2 : b.id === activeHoveredMeasurementId ? 1 : 0;
+                    return pa - pb;
+                  });
 
-                  if (item.type === 'AREA' && item.points.length >= 3) {
-                    const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
-                    const metrics = computePolygonMetrics(
-                      item.points,
-                      W,
-                      H,
-                      currentCalibration,
-                      displayUnit,
-                      language
-                    );
-                    const lines = item.label.trim()
-                      ? [item.label.trim(), metrics.areaText, `P: ${metrics.perimeterText}`]
-                      : [metrics.areaText, `P: ${metrics.perimeterText}`];
+                  return visibleItems.map((item) => {
+                    const selected = item.id === selectedId;
+                    const hovered = item.id === activeHoveredMeasurementId;
+                    const isHighlighted = selected || hovered;
+                    const showDetail = bulkLabelPlan.detailIds.has(item.id);
+                    const showCompactLabel =
+                      !showDetail && bulkLabelPlan.compactLabelIds.has(item.id);
+                    const strokeColor = item.color || TOOL_COLORS[item.type];
+                    const baseW = item.strokeWidth ?? 2.2;
+                    const strokeW = (isHighlighted ? baseW + 1.4 : baseW) * inv;
+                    const haloW = strokeW + 6 * inv;
 
-                    return (
-                      <g key={item.id}>
-                        <polygon
-                          points={ptsStr}
-                          fill={strokeColor}
-                          fillOpacity={selected ? 0.28 : 0.16}
-                          stroke={strokeColor}
-                          strokeWidth={strokeW}
-                        />
-                        {showSegmentLengths &&
-                          item.points.map((p, idx) => {
-                            const next = item.points[(idx + 1) % item.points.length];
-                            const seg = formatDistanceLabel(
-                              p,
-                              next,
-                              W,
-                              H,
-                              currentCalibration,
-                              displayUnit,
-                              language
-                            );
-                            const mx = ((p.x + next.x) / 2) * W;
-                            const my = ((p.y + next.y) / 2) * H;
-                            const dx = mx - metrics.centroid.x * W;
-                            const dy = my - metrics.centroid.y * H;
-                            const distToCenter = Math.hypot(dx, dy) || 1;
-                            const outX = mx + (dx / distToCenter) * 12 * inv;
-                            const outY = my + (dy / distToCenter) * 12 * inv;
-                            return (
-                              <React.Fragment key={`seg-${idx}`}>
-                                {renderCalloutSvg(
-                                  outX,
-                                  outY,
-                                  [seg.text],
-                                  strokeColor,
-                                  false,
-                                  0.85
-                                )}
-                              </React.Fragment>
-                            );
-                          })}
-                        {item.points.map((p, idx) => (
-                          <circle
-                            key={idx}
-                            cx={p.x * W}
-                            cy={p.y * H}
-                            r={(selected ? 6.5 : 4.5) * inv}
-                            fill={strokeColor}
-                            stroke="#0B0F14"
-                            strokeWidth={1.5 * inv}
-                          />
-                        ))}
-                        {renderCalloutSvg(
-                          metrics.centroid.x * W,
-                          metrics.centroid.y * H,
-                          lines,
-                          strokeColor,
-                          selected
-                        )}
-                      </g>
-                    );
-                  }
-
-                  if (item.type === 'DISTANCE' && item.points.length >= 2) {
-                    const polyMetrics = computePolylineMetrics(
-                      item.points,
-                      W,
-                      H,
-                      currentCalibration,
-                      displayUnit,
-                      language
-                    );
-                    if (item.points.length > 2) {
+                    if (item.type === 'AREA' && item.points.length >= 3) {
                       const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
-                      const firstP = item.points[0];
-                      const secondP = item.points[1];
-                      const prevLastP = item.points[item.points.length - 2];
-                      const lastP = item.points[item.points.length - 1];
-                      const segCountLabel = `${item.points.length - 1} ${
-                        language === 'ar' ? 'أضلاع' : 'segs'
-                      }`;
+                      if (!showDetail && !showCompactLabel) {
+                        return (
+                          <g key={item.id}>
+                            <polygon
+                              points={ptsStr}
+                              fill={strokeColor}
+                              fillOpacity={0.16}
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                            />
+                          </g>
+                        );
+                      }
+                      const metrics = computePolygonMetrics(
+                        item.points,
+                        W,
+                        H,
+                        currentCalibration,
+                        displayUnit,
+                        language
+                      );
+                      if (showCompactLabel) {
+                        return (
+                          <g key={item.id}>
+                            <polygon
+                              points={ptsStr}
+                              fill={strokeColor}
+                              fillOpacity={0.16}
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                            />
+                            {renderCalloutSvg(
+                              metrics.centroid.x * W,
+                              metrics.centroid.y * H,
+                              [metrics.areaText],
+                              strokeColor,
+                              false,
+                              0.84
+                            )}
+                          </g>
+                        );
+                      }
                       const lines = item.label.trim()
-                        ? [item.label.trim(), `${polyMetrics.text} (${segCountLabel})`]
-                        : [`${polyMetrics.text} · ${segCountLabel}`];
+                        ? [item.label.trim(), metrics.areaText, `P: ${metrics.perimeterText}`]
+                        : [metrics.areaText, `P: ${metrics.perimeterText}`];
+
                       return (
                         <g key={item.id}>
-                          <polyline
+                          {isHighlighted && (
+                            <polygon
+                              points={ptsStr}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeOpacity={0.34}
+                              strokeWidth={haloW}
+                              strokeLinejoin="round"
+                            />
+                          )}
+                          <polygon
                             points={ptsStr}
-                            fill="none"
+                            fill={strokeColor}
+                            fillOpacity={isHighlighted ? 0.28 : 0.16}
                             stroke={strokeColor}
                             strokeWidth={strokeW}
-                            strokeLinejoin="round"
-                            strokeLinecap="round"
                           />
-                          {renderEndTicksSvg(
-                            firstP.x * W,
-                            firstP.y * H,
-                            secondP.x * W,
-                            secondP.y * H,
-                            strokeColor
-                          )}
-                          {renderEndTicksSvg(
-                            prevLastP.x * W,
-                            prevLastP.y * H,
-                            lastP.x * W,
-                            lastP.y * H,
-                            strokeColor
-                          )}
                           {showSegmentLengths &&
-                            polyMetrics.segmentDistances.map((segDist, idx) => {
-                              const a = item.points[idx];
-                              const b = item.points[idx + 1];
-                              const ax = a.x * W;
-                              const ay = a.y * H;
-                              const bx = b.x * W;
-                              const by = b.y * H;
-                              const sdx = bx - ax;
-                              const sdy = by - ay;
-                              const sLen = Math.hypot(sdx, sdy) || 1;
-                              let nx = -sdy / sLen;
-                              let ny = sdx / sLen;
-                              if (ny > 0) {
-                                nx = -nx;
-                                ny = -ny;
-                              }
+                            item.points.map((p, idx) => {
+                              const next = item.points[(idx + 1) % item.points.length];
+                              const seg = formatDistanceLabel(
+                                p,
+                                next,
+                                W,
+                                H,
+                                currentCalibration,
+                                displayUnit,
+                                language
+                              );
+                              const mx = ((p.x + next.x) / 2) * W;
+                              const my = ((p.y + next.y) / 2) * H;
+                              const dx = mx - metrics.centroid.x * W;
+                              const dy = my - metrics.centroid.y * H;
+                              const distToCenter = Math.hypot(dx, dy) || 1;
+                              const outX = mx + (dx / distToCenter) * 12 * inv;
+                              const outY = my + (dy / distToCenter) * 12 * inv;
                               return (
-                                <React.Fragment key={`pl-seg-${idx}`}>
+                                <React.Fragment key={`seg-${idx}`}>
                                   {renderCalloutSvg(
-                                    (ax + bx) / 2 + nx * 14 * inv,
-                                    (ay + by) / 2 + ny * 14 * inv,
-                                    [segDist.text],
+                                    outX,
+                                    outY,
+                                    [seg.text],
                                     strokeColor,
                                     false,
                                     0.85
@@ -5110,177 +5410,388 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               key={idx}
                               cx={p.x * W}
                               cy={p.y * H}
-                              r={(selected ? 6.2 : 4.2) * inv}
+                              r={(isHighlighted ? 6.5 : 4.5) * inv}
                               fill={strokeColor}
                               stroke="#0B0F14"
                               strokeWidth={1.5 * inv}
                             />
                           ))}
                           {renderCalloutSvg(
-                            polyMetrics.labelAnchor.x * W,
-                            polyMetrics.labelAnchor.y * H - 20 * inv,
+                            metrics.centroid.x * W,
+                            metrics.centroid.y * H,
                             lines,
                             strokeColor,
-                            selected
+                            isHighlighted
                           )}
                         </g>
                       );
                     }
 
-                    const x1 = item.points[0].x * W;
-                    const y1 = item.points[0].y * H;
-                    const x2 = item.points[1].x * W;
-                    const y2 = item.points[1].y * H;
-                    const dx = x2 - x1;
-                    const dy = y2 - y1;
-                    const segLen = Math.hypot(dx, dy) || 1;
-                    let nx = -dy / segLen;
-                    let ny = dx / segLen;
-                    if (ny > 0) {
-                      nx = -nx;
-                      ny = -ny;
-                    }
-                    const offsetPx = 18 * inv;
-                    const lx = (x1 + x2) / 2 + nx * offsetPx;
-                    const ly = (y1 + y2) / 2 + ny * offsetPx;
-                    const lines = item.label.trim()
-                      ? [item.label.trim(), polyMetrics.text]
-                      : [polyMetrics.text];
-                    return (
-                      <g key={item.id}>
-                        <line
-                          x1={x1}
-                          y1={y1}
-                          x2={x2}
-                          y2={y2}
-                          stroke={strokeColor}
-                          strokeWidth={strokeW}
-                        />
-                        {renderEndTicksSvg(x1, y1, x2, y2, strokeColor)}
-                        <circle
-                          cx={x1}
-                          cy={y1}
-                          r={(selected ? 6.5 : 4.5) * inv}
-                          fill={strokeColor}
-                          stroke="#0B0F14"
-                          strokeWidth={1.5 * inv}
-                        />
-                        <circle
-                          cx={x2}
-                          cy={y2}
-                          r={(selected ? 6.5 : 4.5) * inv}
-                          fill={strokeColor}
-                          stroke="#0B0F14"
-                          strokeWidth={1.5 * inv}
-                        />
-                        {renderCalloutSvg(lx, ly, lines, strokeColor, selected)}
-                      </g>
-                    );
-                  }
+                    if (item.type === 'DISTANCE' && item.points.length >= 2) {
+                      if (!showDetail && !showCompactLabel) {
+                        if (item.points.length > 2) {
+                          const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                          return (
+                            <g key={item.id}>
+                              <polyline
+                                points={ptsStr}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeWidth={strokeW}
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                              />
+                            </g>
+                          );
+                        }
+                        return (
+                          <g key={item.id}>
+                            <line
+                              x1={item.points[0].x * W}
+                              y1={item.points[0].y * H}
+                              x2={item.points[1].x * W}
+                              y2={item.points[1].y * H}
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                            />
+                          </g>
+                        );
+                      }
+                      const polyMetrics = computePolylineMetrics(
+                        item.points,
+                        W,
+                        H,
+                        currentCalibration,
+                        displayUnit,
+                        language
+                      );
+                      if (showCompactLabel) {
+                        if (item.points.length > 2) {
+                          const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                          return (
+                            <g key={item.id}>
+                              <polyline
+                                points={ptsStr}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeWidth={strokeW}
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                              />
+                              {renderCalloutSvg(
+                                polyMetrics.labelAnchor.x * W,
+                                polyMetrics.labelAnchor.y * H - 14 * inv,
+                                [polyMetrics.text],
+                                strokeColor,
+                                false,
+                                0.82
+                              )}
+                            </g>
+                          );
+                        }
+                        const x1 = item.points[0].x * W;
+                        const y1 = item.points[0].y * H;
+                        const x2 = item.points[1].x * W;
+                        const y2 = item.points[1].y * H;
+                        return (
+                          <g key={item.id}>
+                            <line
+                              x1={x1}
+                              y1={y1}
+                              x2={x2}
+                              y2={y2}
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                            />
+                            {renderCalloutSvg(
+                              (x1 + x2) / 2,
+                              (y1 + y2) / 2 - 14 * inv,
+                              [polyMetrics.text],
+                              strokeColor,
+                              false,
+                              0.82
+                            )}
+                          </g>
+                        );
+                      }
+                      if (item.points.length > 2) {
+                        const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                        const firstP = item.points[0];
+                        const secondP = item.points[1];
+                        const prevLastP = item.points[item.points.length - 2];
+                        const lastP = item.points[item.points.length - 1];
+                        const segCountLabel = `${item.points.length - 1} ${
+                          language === 'ar' ? 'أضلاع' : 'segs'
+                        }`;
+                        const lines = item.label.trim()
+                          ? [item.label.trim(), `${polyMetrics.text} (${segCountLabel})`]
+                          : [`${polyMetrics.text} · ${segCountLabel}`];
+                        return (
+                          <g key={item.id}>
+                            {isHighlighted && (
+                              <polyline
+                                points={ptsStr}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={0.34}
+                                strokeWidth={haloW}
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                              />
+                            )}
+                            <polyline
+                              points={ptsStr}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                            />
+                            {renderEndTicksSvg(
+                              firstP.x * W,
+                              firstP.y * H,
+                              secondP.x * W,
+                              secondP.y * H,
+                              strokeColor
+                            )}
+                            {renderEndTicksSvg(
+                              prevLastP.x * W,
+                              prevLastP.y * H,
+                              lastP.x * W,
+                              lastP.y * H,
+                              strokeColor
+                            )}
+                            {showSegmentLengths &&
+                              polyMetrics.segmentDistances.map((segDist, idx) => {
+                                const a = item.points[idx];
+                                const b = item.points[idx + 1];
+                                const ax = a.x * W;
+                                const ay = a.y * H;
+                                const bx = b.x * W;
+                                const by = b.y * H;
+                                const sdx = bx - ax;
+                                const sdy = by - ay;
+                                const sLen = Math.hypot(sdx, sdy) || 1;
+                                let nx = -sdy / sLen;
+                                let ny = sdx / sLen;
+                                if (ny > 0) {
+                                  nx = -nx;
+                                  ny = -ny;
+                                }
+                                return (
+                                  <React.Fragment key={`pl-seg-${idx}`}>
+                                    {renderCalloutSvg(
+                                      (ax + bx) / 2 + nx * 14 * inv,
+                                      (ay + by) / 2 + ny * 14 * inv,
+                                      [segDist.text],
+                                      strokeColor,
+                                      false,
+                                      0.85
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
+                            {item.points.map((p, idx) => (
+                              <circle
+                                key={idx}
+                                cx={p.x * W}
+                                cy={p.y * H}
+                                r={(isHighlighted ? 6.2 : 4.2) * inv}
+                                fill={strokeColor}
+                                stroke="#0B0F14"
+                                strokeWidth={1.5 * inv}
+                              />
+                            ))}
+                            {renderCalloutSvg(
+                              polyMetrics.labelAnchor.x * W,
+                              polyMetrics.labelAnchor.y * H - 20 * inv,
+                              lines,
+                              strokeColor,
+                              isHighlighted
+                            )}
+                          </g>
+                        );
+                      }
 
-                  if (item.type === 'ANGLE' && item.points.length >= 3) {
-                    const [p1, vertex, p2] = item.points;
-                    const x1 = p1.x * W;
-                    const y1 = p1.y * H;
-                    const vx = vertex.x * W;
-                    const vy = vertex.y * H;
-                    const x2 = p2.x * W;
-                    const y2 = p2.y * H;
-
-                    const a1 = Math.atan2(y1 - vy, x1 - vx);
-                    const a2 = Math.atan2(y2 - vy, x2 - vx);
-                    let diff = a2 - a1;
-                    while (diff > Math.PI) diff -= 2 * Math.PI;
-                    while (diff < -Math.PI) diff += 2 * Math.PI;
-                    const r = Math.min(
-                      36 * inv,
-                      Math.hypot(x1 - vx, y1 - vy) * 0.45,
-                      Math.hypot(x2 - vx, y2 - vy) * 0.45
-                    );
-                    const endA = a1 + diff;
-                    const sx = vx + Math.cos(a1) * r;
-                    const sy = vy + Math.sin(a1) * r;
-                    const ex = vx + Math.cos(endA) * r;
-                    const ey = vy + Math.sin(endA) * r;
-                    const sweepFlag = diff >= 0 ? 1 : 0;
-                    const deg = computeAngleDegrees(p1, vertex, p2, aspect);
-                    const midA = a1 + diff / 2;
-                    const labelDist = Math.max(46 * inv, r + 24 * inv);
-                    const lines = item.label.trim()
-                      ? [item.label.trim(), `${deg.toFixed(1)}°`]
-                      : [`${deg.toFixed(1)}°`];
-
-                    return (
-                      <g key={item.id}>
-                        {r > 2 && (
-                          <path
-                            d={`M ${vx} ${vy} L ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey} Z`}
-                            fill={strokeColor}
-                            fillOpacity={0.22}
-                          />
-                        )}
-                        {r > 2 && (
-                          <path
-                            d={`M ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey}`}
-                            fill="none"
+                      const x1 = item.points[0].x * W;
+                      const y1 = item.points[0].y * H;
+                      const x2 = item.points[1].x * W;
+                      const y2 = item.points[1].y * H;
+                      const dx = x2 - x1;
+                      const dy = y2 - y1;
+                      const segLen = Math.hypot(dx, dy) || 1;
+                      let nx = -dy / segLen;
+                      let ny = dx / segLen;
+                      if (ny > 0) {
+                        nx = -nx;
+                        ny = -ny;
+                      }
+                      const offsetPx = 18 * inv;
+                      const lx = (x1 + x2) / 2 + nx * offsetPx;
+                      const ly = (y1 + y2) / 2 + ny * offsetPx;
+                      const lines = item.label.trim()
+                        ? [item.label.trim(), polyMetrics.text]
+                        : [polyMetrics.text];
+                      return (
+                        <g key={item.id}>
+                          {isHighlighted && (
+                            <line
+                              x1={x1}
+                              y1={y1}
+                              x2={x2}
+                              y2={y2}
+                              stroke={strokeColor}
+                              strokeOpacity={0.34}
+                              strokeWidth={haloW}
+                              strokeLinecap="round"
+                            />
+                          )}
+                          <line
+                            x1={x1}
+                            y1={y1}
+                            x2={x2}
+                            y2={y2}
                             stroke={strokeColor}
-                            strokeWidth={1.8 * inv}
+                            strokeWidth={strokeW}
                           />
-                        )}
-                        <polyline
-                          points={`${x1},${y1} ${vx},${vy} ${x2},${y2}`}
-                          fill="none"
-                          stroke={strokeColor}
-                          strokeWidth={strokeW}
-                          strokeLinejoin="round"
-                        />
-                        {[
-                          [x1, y1],
-                          [vx, vy],
-                          [x2, y2],
-                        ].map(([px, py], i) => (
+                          {renderEndTicksSvg(x1, y1, x2, y2, strokeColor)}
                           <circle
-                            key={i}
-                            cx={px}
-                            cy={py}
-                            r={(selected ? 6.5 : 4.5) * inv}
+                            cx={x1}
+                            cy={y1}
+                            r={(isHighlighted ? 6.5 : 4.5) * inv}
                             fill={strokeColor}
                             stroke="#0B0F14"
                             strokeWidth={1.5 * inv}
                           />
-                        ))}
-                        {renderCalloutSvg(
-                          vx + Math.cos(midA) * labelDist,
-                          vy + Math.sin(midA) * labelDist,
-                          lines,
-                          strokeColor,
-                          selected
-                        )}
-                      </g>
-                    );
-                  }
+                          <circle
+                            cx={x2}
+                            cy={y2}
+                            r={(isHighlighted ? 6.5 : 4.5) * inv}
+                            fill={strokeColor}
+                            stroke="#0B0F14"
+                            strokeWidth={1.5 * inv}
+                          />
+                          {renderCalloutSvg(lx, ly, lines, strokeColor, isHighlighted)}
+                        </g>
+                      );
+                    }
 
-                  if (item.type === 'NOTE' && item.points.length >= 1) {
-                    const px = item.points[0].x * W;
-                    const py = item.points[0].y * H;
-                    const text = item.label.trim() || t.typeNames.NOTE;
-                    return (
-                      <g key={item.id}>
-                        <circle
-                          cx={px}
-                          cy={py}
-                          r={(selected ? 7 : 5.5) * inv}
-                          fill={strokeColor}
-                          stroke="#0B0F14"
-                          strokeWidth={1.8 * inv}
-                        />
-                        {renderCalloutSvg(px, py - 24 * inv, [text], strokeColor, selected)}
-                      </g>
-                    );
-                  }
+                    if (item.type === 'ANGLE' && item.points.length >= 3) {
+                      const [p1, vertex, p2] = item.points;
+                      const x1 = p1.x * W;
+                      const y1 = p1.y * H;
+                      const vx = vertex.x * W;
+                      const vy = vertex.y * H;
+                      const x2 = p2.x * W;
+                      const y2 = p2.y * H;
 
-                  return null;
-                })}
+                      const a1 = Math.atan2(y1 - vy, x1 - vx);
+                      const a2 = Math.atan2(y2 - vy, x2 - vx);
+                      let diff = a2 - a1;
+                      while (diff > Math.PI) diff -= 2 * Math.PI;
+                      while (diff < -Math.PI) diff += 2 * Math.PI;
+                      const r = Math.min(
+                        36 * inv,
+                        Math.hypot(x1 - vx, y1 - vy) * 0.45,
+                        Math.hypot(x2 - vx, y2 - vy) * 0.45
+                      );
+                      const endA = a1 + diff;
+                      const sx = vx + Math.cos(a1) * r;
+                      const sy = vy + Math.sin(a1) * r;
+                      const ex = vx + Math.cos(endA) * r;
+                      const ey = vy + Math.sin(endA) * r;
+                      const sweepFlag = diff >= 0 ? 1 : 0;
+                      const deg = computeAngleDegrees(p1, vertex, p2, aspect);
+                      const midA = a1 + diff / 2;
+                      const labelDist = Math.max(46 * inv, r + 24 * inv);
+                      const lines = item.label.trim()
+                        ? [item.label.trim(), `${deg.toFixed(1)}°`]
+                        : [`${deg.toFixed(1)}°`];
+
+                      return (
+                        <g key={item.id}>
+                          {isHighlighted && (
+                            <polyline
+                              points={`${x1},${y1} ${vx},${vy} ${x2},${y2}`}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeOpacity={0.34}
+                              strokeWidth={haloW}
+                              strokeLinejoin="round"
+                            />
+                          )}
+                          {r > 2 && (
+                            <path
+                              d={`M ${vx} ${vy} L ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey} Z`}
+                              fill={strokeColor}
+                              fillOpacity={0.22}
+                            />
+                          )}
+                          {r > 2 && (
+                            <path
+                              d={`M ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey}`}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth={1.8 * inv}
+                            />
+                          )}
+                          <polyline
+                            points={`${x1},${y1} ${vx},${vy} ${x2},${y2}`}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={strokeW}
+                            strokeLinejoin="round"
+                          />
+                          {[
+                            [x1, y1],
+                            [vx, vy],
+                            [x2, y2],
+                          ].map(([px, py], i) => (
+                            <circle
+                              key={i}
+                              cx={px}
+                              cy={py}
+                              r={(isHighlighted ? 6.5 : 4.5) * inv}
+                              fill={strokeColor}
+                              stroke="#0B0F14"
+                              strokeWidth={1.5 * inv}
+                            />
+                          ))}
+                          {(showDetail || showCompactLabel) &&
+                            renderCalloutSvg(
+                              vx + Math.cos(midA) * labelDist,
+                              vy + Math.sin(midA) * labelDist,
+                              showCompactLabel ? [`${deg.toFixed(1)}°`] : lines,
+                              strokeColor,
+                              isHighlighted
+                            )}
+                        </g>
+                      );
+                    }
+
+                    if (item.type === 'NOTE' && item.points.length >= 1) {
+                      const px = item.points[0].x * W;
+                      const py = item.points[0].y * H;
+                      const text = item.label.trim() || t.typeNames.NOTE;
+                      return (
+                        <g key={item.id}>
+                          <circle
+                            cx={px}
+                            cy={py}
+                            r={(isHighlighted ? 7 : 5.5) * inv}
+                            fill={strokeColor}
+                            stroke="#0B0F14"
+                            strokeWidth={1.8 * inv}
+                          />
+                          {(showDetail || showCompactLabel) &&
+                            renderCalloutSvg(px, py - 24 * inv, [text], strokeColor, isHighlighted)}
+                        </g>
+                      );
+                    }
+
+                    return null;
+                  });
+                })()}
 
                 {/* Live Draft Preview anchored to Center Crosshair */}
                 {draftPoints.length > 0 && crosshairTargetNorm && (() => {
@@ -5425,6 +5936,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     const pts = activeShapeHit.shape.points;
                     const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
 
+                    const shapeLayerName = getLayerLabel(activeShapeHit.shape.layerIndex);
                     if (activeShapeHit.shape.closed) {
                       const m = computePolygonMetrics(
                         pts,
@@ -5439,8 +5951,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         <g data-testid="detected-polygon-highlight" className="pointer-events-none">
                           <polygon
                             points={ptsStr}
+                            fill="none"
+                            stroke={accent}
+                            strokeOpacity={0.28}
+                            strokeWidth={8.5 * inv}
+                            strokeLinejoin="round"
+                          />
+                          <polygon
+                            points={ptsStr}
                             fill={accent}
-                            fillOpacity={0.18}
+                            fillOpacity={0.2}
                             stroke={accent}
                             strokeWidth={3.2 * inv}
                             strokeLinejoin="round"
@@ -5460,7 +5980,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             m.centroid.x * W,
                             m.centroid.y * H,
                             [
-                              t.polygonTag,
+                              shapeLayerName ? `${t.polygonTag} · ${shapeLayerName}` : t.polygonTag,
                               `${m.areaText} · ${t.perimeterShort} ${m.perimeterText}`,
                               t.hoverTapToMeasurePolygon,
                             ],
@@ -5486,8 +6006,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           points={ptsStr}
                           fill="none"
                           stroke={accent}
+                          strokeOpacity={0.28}
+                          strokeWidth={9 * inv}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke={accent}
                           strokeWidth={3.8 * inv}
-                          strokeOpacity={0.9}
+                          strokeOpacity={0.95}
                           strokeLinejoin="round"
                           strokeLinecap="round"
                         />
@@ -5506,7 +6035,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           pm.labelAnchor.x * W,
                           pm.labelAnchor.y * H - 24 * inv,
                           [
-                            `${t.polylineTag} (${pts.length - 1})`,
+                            shapeLayerName
+                              ? `${t.polylineTag} (${pts.length - 1}) · ${shapeLayerName}`
+                              : `${t.polylineTag} (${pts.length - 1})`,
                             pm.text,
                             t.hoverTapToMeasurePolyline,
                           ],
@@ -5806,54 +6337,55 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           )}
 
-          {/* Shared Top HUD Row: Contextual Hint (Start) + Zoom & Display Controls (End) — guarantees zero collision on 360px/390px mobile */}
-          <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-20 flex items-start justify-between gap-2 sm:inset-x-3 sm:top-3">
-            {!isHintDismissed && (
-              <div
-                data-testid="top-contextual-hint"
-                className="pointer-events-auto flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/90 px-2 py-1 text-[11px] text-[#94A3B8] backdrop-blur-sm sm:max-w-lg sm:px-3 sm:py-1.5 sm:text-xs"
-              >
-                <span className="hidden sm:inline">
-                  {pendingQuickScale
-                    ? t.hintScaleAdjust
-                    : activeTool === 'PAN'
-                      ? t.hintPan
-                      : activeTool === 'SCALE'
-                        ? t.hintScale
-                        : activeTool === 'DISTANCE'
-                          ? chainMode
-                            ? t.hintDistanceChain
-                            : t.hintDistance
-                          : activeTool === 'ANGLE'
-                            ? t.hintAngle(draftPoints.length)
-                            : activeTool === 'AREA'
-                              ? t.hintArea(draftPoints.length)
-                              : t.hintNote}
-                </span>
-                <span className="truncate sm:hidden">
-                  {pendingQuickScale
-                    ? t.hintMobileScale
-                    : activeTool === 'PAN'
-                      ? t.hintMobilePan
-                      : t.hintMobileCrosshair}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setIsHintDismissed(true)}
-                  aria-label={t.cancel}
-                  className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#64748B] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:hidden"
+          {/* Shared Top HUD Stack: Row 1 = Contextual Hint + Zoom/Display Controls; Row 2 = Live Isolated Layer & Measurements HUD */}
+          <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-20 flex flex-col items-start gap-1.5 sm:inset-x-3 sm:top-3">
+            <div className="flex w-full items-start justify-between gap-2">
+              {!isHintDismissed && (
+                <div
+                  data-testid="top-contextual-hint"
+                  className="pointer-events-auto flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/90 px-2 py-1 text-[11px] text-[#94A3B8] backdrop-blur-sm sm:max-w-lg sm:px-3 sm:py-1.5 sm:text-xs"
                 >
-                  <X className="h-3 w-3" />
-                </button>
-              </div>
-            )}
+                  <span className="hidden sm:inline">
+                    {pendingQuickScale
+                      ? t.hintScaleAdjust
+                      : activeTool === 'PAN'
+                        ? t.hintPan
+                        : activeTool === 'SCALE'
+                          ? t.hintScale
+                          : activeTool === 'DISTANCE'
+                            ? chainMode
+                              ? t.hintDistanceChain
+                              : t.hintDistance
+                            : activeTool === 'ANGLE'
+                              ? t.hintAngle(draftPoints.length)
+                              : activeTool === 'AREA'
+                                ? t.hintArea(draftPoints.length)
+                                : t.hintNote}
+                  </span>
+                  <span className="truncate sm:hidden">
+                    {pendingQuickScale
+                      ? t.hintMobileScale
+                      : activeTool === 'PAN'
+                        ? t.hintMobilePan
+                        : t.hintMobileCrosshair}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setIsHintDismissed(true)}
+                    aria-label={t.cancel}
+                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#64748B] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:hidden"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
 
-            {/* Top-End Accessible Zoom (- / % Presets / + / Fit View) + Reading/GPU Display Popover */}
-            <div
-              onPointerDown={(e) => e.stopPropagation()}
-              data-testid="top-zoom-display-bar"
-              className="pointer-events-auto ms-auto flex shrink-0 flex-col items-end gap-1.5"
-            >
+              {/* Top-End Accessible Zoom (- / % Presets / + / Fit View) + Reading/GPU Display Popover */}
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                data-testid="top-zoom-display-bar"
+                className="pointer-events-auto ms-auto flex shrink-0 flex-col items-end gap-1.5"
+              >
               <div className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#131A22]/92 p-0.5 backdrop-blur-sm sm:gap-1 sm:p-1">
                 <button
                   type="button"
@@ -6095,6 +6627,112 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           </div>
 
+          {renderedPage && (isolatedLayerObj || pageMeasurementsTotals) && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto flex w-full flex-wrap items-center gap-1.5"
+            >
+              {isolatedLayerObj && (
+                <div
+                  data-testid="isolated-layer-hud"
+                  className="flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#00E5FF]/45 bg-[#131A22]/94 px-2.5 py-1 text-[11px] text-[#F1F5F9] shadow-lg backdrop-blur-sm"
+                >
+                  <span
+                    className="h-2.5 w-2.5 shrink-0 rounded-sm border border-white/20"
+                    style={{ backgroundColor: isolatedLayerObj.color }}
+                  />
+                  <span className="max-w-[140px] truncate font-semibold text-[#00E5FF] sm:max-w-[220px]">
+                    {isolatedLayerObj.name}
+                  </span>
+                  {isolatedLayerSummary && isolatedLayerSummary.shapeCount > 0 && (
+                    <span className="font-mono-tabular text-[#CBD5E1]" dir="ltr">
+                      {t.layerShapesBadge(isolatedLayerSummary.shapeCount)}
+                      {isolatedLayerSummary.totalLengthText ? ` · ${isolatedLayerSummary.totalLengthText}` : ''}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="toggle-layer-highlight-btn"
+                    aria-pressed={highlightLayerShapes}
+                    onClick={() => onUpdatePreferences({ highlightLayerShapes: !highlightLayerShapes })}
+                    className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                      highlightLayerShapes
+                        ? 'bg-[#00E5FF]/20 text-[#00E5FF]'
+                        : 'bg-[#1B2430] text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    <Sparkles className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.highlightLayerBtn}</span>
+                  </button>
+                  {isolatedLayerSummary && isolatedLayerSummary.shapeCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="hud-takeoff-layer-btn"
+                      onClick={() => handleTakeoffLayer(isolatedLayerObj.index)}
+                      className="flex items-center gap-1 rounded bg-[#34D399]/18 px-1.5 py-0.5 text-[10px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/30"
+                    >
+                      <ListPlus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                      <span>{t.layerTakeoffAllBtn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="hud-clear-isolate-btn"
+                    onClick={handleShowAllLayers}
+                    className="flex items-center gap-1 rounded bg-[#1B2430] px-1.5 py-0.5 text-[10px] font-medium text-[#CBD5E1] transition-colors hover:bg-[#243040] hover:text-[#F1F5F9]"
+                  >
+                    <Eye className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.isolatedHudExit}</span>
+                  </button>
+                </div>
+              )}
+
+              {pageMeasurementsTotals && (
+                <div
+                  data-testid="canvas-measurements-hud"
+                  className="flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/94 px-2.5 py-1 text-[11px] text-[#F1F5F9] shadow-lg backdrop-blur-sm"
+                >
+                  <button
+                    type="button"
+                    data-testid="hud-quantities-btn"
+                    onClick={() => setIsQuantitiesOpen(true)}
+                    className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[#34D399] transition-colors hover:bg-[#1B2430]"
+                  >
+                    <TableProperties className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="font-semibold">
+                      {t.measurementsHudCount(pageMeasurementsTotals.count)}
+                    </span>
+                    {pageMeasurementsTotals.distanceCount > 0 && pageMeasurementsTotals.totalLengthText && (
+                      <span className="font-mono-tabular text-[#CBD5E1]" dir="ltr">
+                        · {pageMeasurementsTotals.totalLengthText}
+                      </span>
+                    )}
+                    {pageMeasurementsTotals.areaCount > 0 && pageMeasurementsTotals.totalAreaText && (
+                      <span className="font-mono-tabular text-[#A78BFA]" dir="ltr">
+                        · {pageMeasurementsTotals.totalAreaText}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="hud-labels-toggle-btn"
+                    aria-pressed={showMeasurementLabels}
+                    onClick={() => onUpdatePreferences({ showMeasurementLabels: !showMeasurementLabels })}
+                    className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                      showMeasurementLabels
+                        ? 'bg-[#38BDF8]/18 text-[#38BDF8]'
+                        : 'bg-[#1B2430] text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    <Tag className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.allLabelsBtn}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          </div>
+
           {/* Bottom-Start Blueprint Minimap, Dynamic Scale Bar & Non-Blocking PDF Vector Indexing Pill */}
           {renderedPage && (
             <div
@@ -6318,10 +6956,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 }}
                 onMeasureArea={(pts, lbl) => {
                   if (pts.length >= 3) {
-                    commitArea(pts);
-                    if (lbl) {
-                      // optional label already captured cleanly via commitArea; leave toast consistent
-                    }
+                    commitArea(pts, lbl ?? '');
                     setInspectedTarget(null);
                     showToast(t.polygonCapturedNotice);
                   }
@@ -6332,6 +6967,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 }}
                 onIsolateLayer={handleIsolateLayer}
                 onToggleLayer={handleToggleLayerVisibility}
+                onTakeoffLayer={handleTakeoffLayer}
                 onClose={() => {
                   setInspectedTarget(null);
                   setHighlightedEdgeIndex(null);
@@ -6967,8 +7603,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             isLayerPickerActive={isLayerPickerActive}
             pickedLayerIndex={pickedLayerIndex}
             hoveredLayerIndex={hoveredLayerIndex}
+            shapeCountByLayer={shapeCountByLayer}
+            isolatedLayerSummary={isolatedLayerSummary}
+            highlightLayerShapes={highlightLayerShapes}
+            onToggleHighlightLayerShapes={() =>
+              onUpdatePreferences({ highlightLayerShapes: !highlightLayerShapes })
+            }
             onToggleLayer={handleToggleLayerVisibility}
             onIsolateLayer={handleIsolateLayer}
+            onTakeoffLayer={handleTakeoffLayer}
             onShowAll={handleShowAllLayers}
             onHideAll={handleHideAllLayers}
             onToggleLayerPicker={() => setIsLayerPickerActive((v) => !v)}
@@ -6994,12 +7637,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             calibrations={calibrations}
             displayUnit={displayUnit}
             selectedId={selectedId}
+            hoveredMeasurementId={drawerHoveredMeasurementId}
+            onHoverMeasurement={setDrawerHoveredMeasurementId}
             onSelectMeasurement={(item) => {
               if (item.pageIndex !== currentPageIndex) {
                 setCurrentPageIndex(item.pageIndex);
               }
               setSelectedId(item.id);
               setActiveTool('PAN');
+              focusMeasurementOnCanvas(item);
               if (viewportSize.width < 640) {
                 setIsQuantitiesOpen(false);
               }
@@ -7007,7 +7653,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onUpdateLabel={handleUpdateLabel}
             onDeleteMeasurement={handleDeleteById}
             onClearScopeMeasurements={handleClearScopeMeasurements}
-            onClose={() => setIsQuantitiesOpen(false)}
+            onClose={() => {
+              setDrawerHoveredMeasurementId(null);
+              setIsQuantitiesOpen(false);
+            }}
           />
         )}
       </div>
@@ -7147,6 +7796,23 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
           <button
             type="button"
+            data-testid="toggle-labels-btn"
+            aria-pressed={showMeasurementLabels}
+            onClick={() =>
+              onUpdatePreferences({ showMeasurementLabels: !showMeasurementLabels })
+            }
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              showMeasurementLabels
+                ? 'border-[#00E5FF]/60 bg-[#00E5FF]/10 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.allLabelsBtn}</span>
+          </button>
+
+          <button
+            type="button"
             aria-pressed={showSegmentLengths}
             onClick={() =>
               onUpdatePreferences({ showSegmentLengths: !showSegmentLengths })
@@ -7252,18 +7918,35 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               </button>
             </div>
 
-            <button
-              type="button"
-              aria-pressed={showSegmentLengths}
-              onClick={() => onUpdatePreferences({ showSegmentLengths: !showSegmentLengths })}
-              className={`flex min-h-[40px] w-full items-center justify-center rounded-lg border px-3 text-xs font-medium ${
-                showSegmentLengths
-                  ? 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]'
-                  : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
-              }`}
-            >
-              {t.segmentEdgesLabel}
-            </button>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                aria-pressed={showMeasurementLabels}
+                onClick={() =>
+                  onUpdatePreferences({ showMeasurementLabels: !showMeasurementLabels })
+                }
+                className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium ${
+                  showMeasurementLabels
+                    ? 'border-[#00E5FF]/60 bg-[#00E5FF]/10 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                }`}
+              >
+                <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.allLabelsBtn}</span>
+              </button>
+              <button
+                type="button"
+                aria-pressed={showSegmentLengths}
+                onClick={() => onUpdatePreferences({ showSegmentLengths: !showSegmentLengths })}
+                className={`flex min-h-[40px] items-center justify-center rounded-lg border px-2 text-xs font-medium ${
+                  showSegmentLengths
+                    ? 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                }`}
+              >
+                {t.segmentEdgesLabel}
+              </button>
+            </div>
 
             <div className="space-y-2.5 border-t border-[#243040] pt-2.5">
               <div className="flex items-center justify-between">

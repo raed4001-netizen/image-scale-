@@ -1746,7 +1746,7 @@ export function buildDetectedShapeFromNormPoints(
   }
 
   let isClosed = closed;
-  if (deduped.length >= 3) {
+  if (deduped.length >= 4) {
     const first = deduped[0];
     const last = deduped[deduped.length - 1];
     if (Math.hypot(first.x - last.x, first.y - last.y) <= 6e-4) {
@@ -1761,14 +1761,17 @@ export function buildDetectedShapeFromNormPoints(
     sourceKind === 'ELLIPSE' ||
     sourceKind === 'SPLINE';
 
+  const hadPolylineOrigin =
+    deduped.length >= 3 || sourceKind === 'POLYLINE' || isCurvedEntity;
+
   if (!isCurvedEntity && deduped.length >= 3) {
     deduped = simplifyCollinearNormPoints(deduped, isClosed);
   }
 
-  // Open shapes require at least 3 vertices (except curved open ARC/ELLIPSE/SPLINE)
+  // Closed polygons need >=3 vertices; open shapes from 3+ colinear segments or native LWPOLYLINE retain >=2
   if (isClosed && deduped.length < 3) return null;
-  if (!isClosed && !isCurvedEntity && deduped.length < 3) return null;
-  if (!isClosed && isCurvedEntity && deduped.length < 2) return null;
+  if (!isClosed && !hadPolylineOrigin && deduped.length < 3) return null;
+  if (!isClosed && hadPolylineOrigin && deduped.length < 2) return null;
 
   let minX = Infinity;
   let minY = Infinity;
@@ -1806,7 +1809,7 @@ export function buildDetectedShapeFromNormPoints(
 
   const spanX = maxX - minX;
   const spanY = maxY - minY;
-  if (totalLengthNorm < 0.004 || (spanX < 0.002 && spanY < 0.002)) {
+  if (totalLengthNorm < 0.0008 || (spanX < 0.0004 && spanY < 0.0004)) {
     return null;
   }
 
@@ -1832,7 +1835,8 @@ export function buildDetectedShapeFromNormPoints(
 
 /**
  * Reconstructs continuous open polylines (degree-2 chains) and closed polygons (minimal chordless cycles)
- * from flattened vector segments, bridging small endpoint gaps and merging against native CAD/PDF polylines.
+ * from flattened vector segments, partitioned cleanly per CAD layer so crossing architectural walls/grids
+ * never split MEP duct polylines.
  */
 export function extractConnectedVectorShapes(
   segments: PdfVectorSegment[],
@@ -1843,9 +1847,9 @@ export function extractConnectedVectorShapes(
     bridgeToleranceNorm?: number;
   }
 ): CadDetectedShape[] {
-  const maxShapes = options?.maxShapes ?? 6000;
-  const maxScanCap = options?.maxScanSegments ?? 90000;
-  const bridgeToleranceNorm = options?.bridgeToleranceNorm ?? 0.0006;
+  const maxShapes = options?.maxShapes ?? 16000;
+  const maxScanCap = options?.maxScanSegments ?? 160000;
+  const bridgeToleranceNorm = options?.bridgeToleranceNorm ?? 0.0009;
   const result: CadDetectedShape[] = [];
   const seenSignatures = new Set<string>();
   let shapeSeq = 0;
@@ -1865,287 +1869,393 @@ export function extractConnectedVectorShapes(
     return result;
   }
 
-  // Quantize vertices cleanly; also perform neighborhood endpoint welding below
-  const QUANT = 10000;
-  const nodeKeyToId = new Map<string, number>();
-  const nodeCoords: NormalizedPoint[] = [];
-
-  const getOrCreateNode = (pt: NormalizedPoint): number => {
-    const qx = Math.round(pt.x * QUANT);
-    const qy = Math.round(pt.y * QUANT);
-    const key = `${qx},${qy}`;
-    let id = nodeKeyToId.get(key);
-    if (id === undefined) {
-      id = nodeCoords.length;
-      nodeKeyToId.set(key, id);
-      nodeCoords.push({ x: pt.x, y: pt.y });
+  // Partition segments by CAD layerIndex so lines on crossing layers never create false degree>=3 forks
+  const segmentsByLayer = new Map<number, PdfVectorSegment[]>();
+  const maxScanSegments = Math.min(segments.length, maxScanCap);
+  for (let i = 0; i < maxScanSegments; i++) {
+    const seg = segments[i];
+    if (seg.lengthNorm < 0.0002 || seg.lengthNorm > 0.96) continue;
+    const layerKey = seg.layerIndex ?? -1;
+    let bucket = segmentsByLayer.get(layerKey);
+    if (!bucket) {
+      bucket = [];
+      segmentsByLayer.set(layerKey, bucket);
     }
-    return id;
-  };
+    bucket.push(seg);
+  }
+
+  const QUANT = 10000;
 
   interface GraphEdge {
     u: number;
     v: number;
-    layerIndex?: number;
     visited: boolean;
   }
 
-  const edges: GraphEdge[] = [];
-  const adj: number[][] = [];
-  const edgePairKeys = new Set<string>();
+  for (const [layerKey, layerSegments] of segmentsByLayer.entries()) {
+    if (result.length >= maxShapes) break;
+    if (layerSegments.length < 2) continue;
 
-  const maxScanSegments = Math.min(segments.length, maxScanCap);
-  for (let i = 0; i < maxScanSegments; i++) {
-    const seg = segments[i];
-    if (seg.lengthNorm < 0.0022 || seg.lengthNorm > 0.96) continue;
-    const u = getOrCreateNode(seg.p1);
-    const v = getOrCreateNode(seg.p2);
-    if (u === v) continue;
-    const a = Math.min(u, v);
-    const b = Math.max(u, v);
-    const pairKey = `${a}:${b}`;
-    if (edgePairKeys.has(pairKey)) continue;
-    edgePairKeys.add(pairKey);
+    const commonLayer = layerKey >= 0 ? layerKey : undefined;
+    const nodeKeyToId = new Map<string, number>();
+    const nodeCoords: NormalizedPoint[] = [];
 
-    const eIdx = edges.length;
-    edges.push({ u, v, layerIndex: seg.layerIndex, visited: false });
-    while (adj.length <= Math.max(u, v)) adj.push([]);
-    adj[u].push(eIdx);
-    adj[v].push(eIdx);
-  }
-
-  if (edges.length < 2) {
-    return result;
-  }
-
-  // Bridge microscopic CAD floating-point/offset gaps between degree-1 endpoints
-  if (bridgeToleranceNorm > 0 && adj.length <= 120000) {
-    const cellScale = 1 / Math.max(1e-5, bridgeToleranceNorm);
-    const d1Buckets = new Map<string, number[]>();
-    const d1Nodes: number[] = [];
-    for (let nId = 0; nId < adj.length; nId++) {
-      if (adj[nId].length !== 1) continue;
-      d1Nodes.push(nId);
-      const cx = Math.floor(nodeCoords[nId].x * cellScale);
-      const cy = Math.floor(nodeCoords[nId].y * cellScale);
-      const bKey = `${cx},${cy}`;
-      const list = d1Buckets.get(bKey);
-      if (list) list.push(nId);
-      else d1Buckets.set(bKey, [nId]);
-    }
-
-    const parentMerge = new Map<number, number>();
-    const findRoot = (id: number): number => {
-      let cur = id;
-      while (parentMerge.has(cur)) cur = parentMerge.get(cur)!;
-      return cur;
+    const getOrCreateNode = (pt: NormalizedPoint): number => {
+      const qx = Math.round(pt.x * QUANT);
+      const qy = Math.round(pt.y * QUANT);
+      const key = `${qx},${qy}`;
+      let id = nodeKeyToId.get(key);
+      if (id === undefined) {
+        id = nodeCoords.length;
+        nodeKeyToId.set(key, id);
+        nodeCoords.push({ x: pt.x, y: pt.y });
+      }
+      return id;
     };
 
-    for (const u of d1Nodes) {
-      if (findRoot(u) !== u || adj[u].length !== 1) continue;
-      const ux = nodeCoords[u].x;
-      const uy = nodeCoords[u].y;
-      const uEdge = edges[adj[u][0]];
-      const cx = Math.floor(ux * cellScale);
-      const cy = Math.floor(uy * cellScale);
-      let bestMatch = -1;
-      let bestDist = bridgeToleranceNorm;
+    const edges: GraphEdge[] = [];
+    const adj: number[][] = [];
+    const edgePairKeys = new Set<string>();
 
-      for (let dx = -1; dx <= 1; dx++) {
-        for (let dy = -1; dy <= 1; dy++) {
-          const bucket = d1Buckets.get(`${cx + dx},${cy + dy}`);
-          if (!bucket) continue;
-          for (const v of bucket) {
-            if (v === u || findRoot(v) !== v || adj[v].length !== 1) continue;
-            if (adj[v][0] === adj[u][0]) continue;
-            const vEdge = edges[adj[v][0]];
-            if (
-              uEdge.layerIndex !== undefined &&
-              vEdge.layerIndex !== undefined &&
-              uEdge.layerIndex !== vEdge.layerIndex
-            ) {
-              continue;
-            }
-            const d = Math.hypot(nodeCoords[v].x - ux, nodeCoords[v].y - uy);
-            if (d <= bestDist) {
-              bestDist = d;
-              bestMatch = v;
+    for (let i = 0; i < layerSegments.length; i++) {
+      const seg = layerSegments[i];
+      const u = getOrCreateNode(seg.p1);
+      const v = getOrCreateNode(seg.p2);
+      if (u === v) continue;
+      const a = Math.min(u, v);
+      const b = Math.max(u, v);
+      const pairKey = `${a}:${b}`;
+      if (edgePairKeys.has(pairKey)) continue;
+      edgePairKeys.add(pairKey);
+
+      const eIdx = edges.length;
+      edges.push({ u, v, visited: false });
+      while (adj.length <= Math.max(u, v)) adj.push([]);
+      adj[u].push(eIdx);
+      adj[v].push(eIdx);
+    }
+
+    if (edges.length < 2) continue;
+
+    // Bridge microscopic CAD floating-point/offset gaps between same-layer degree-1 endpoints
+    if (bridgeToleranceNorm > 0 && adj.length <= 120000) {
+      const cellScale = 1 / Math.max(1e-5, bridgeToleranceNorm);
+      const d1Buckets = new Map<string, number[]>();
+      const d1Nodes: number[] = [];
+      for (let nId = 0; nId < adj.length; nId++) {
+        if (adj[nId].length !== 1) continue;
+        d1Nodes.push(nId);
+        const cx = Math.floor(nodeCoords[nId].x * cellScale);
+        const cy = Math.floor(nodeCoords[nId].y * cellScale);
+        const bKey = `${cx},${cy}`;
+        const list = d1Buckets.get(bKey);
+        if (list) list.push(nId);
+        else d1Buckets.set(bKey, [nId]);
+      }
+
+      const parentMerge = new Map<number, number>();
+      const findRoot = (id: number): number => {
+        let cur = id;
+        while (parentMerge.has(cur)) cur = parentMerge.get(cur)!;
+        return cur;
+      };
+
+      for (const u of d1Nodes) {
+        if (findRoot(u) !== u || adj[u].length !== 1) continue;
+        const ux = nodeCoords[u].x;
+        const uy = nodeCoords[u].y;
+        const cx = Math.floor(ux * cellScale);
+        const cy = Math.floor(uy * cellScale);
+        let bestMatch = -1;
+        let bestDist = bridgeToleranceNorm;
+
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dy = -1; dy <= 1; dy++) {
+            const bucket = d1Buckets.get(`${cx + dx},${cy + dy}`);
+            if (!bucket) continue;
+            for (const v of bucket) {
+              if (v === u || findRoot(v) !== v || adj[v].length !== 1) continue;
+              if (adj[v][0] === adj[u][0]) continue;
+              const eu = edges[adj[u][0]];
+              const ev = edges[adj[v][0]];
+              const uNbr = eu.u === u ? eu.v : eu.u;
+              const vNbr = ev.u === v ? ev.v : ev.u;
+              if (uNbr === vNbr) continue;
+              const d = Math.hypot(nodeCoords[v].x - ux, nodeCoords[v].y - uy);
+              if (d <= bestDist) {
+                bestDist = d;
+                bestMatch = v;
+              }
             }
           }
         }
-      }
 
-      if (bestMatch >= 0) {
-        // Merge bestMatch into u
-        const mEdgeIdx = adj[bestMatch][0];
-        const mEdge = edges[mEdgeIdx];
-        if (mEdge.u === bestMatch) mEdge.u = u;
-        if (mEdge.v === bestMatch) mEdge.v = u;
-        if (mEdge.u !== mEdge.v) {
-          adj[u].push(mEdgeIdx);
-          adj[bestMatch] = [];
-          parentMerge.set(bestMatch, u);
+        if (bestMatch >= 0) {
+          const mEdgeIdx = adj[bestMatch][0];
+          const mEdge = edges[mEdgeIdx];
+          if (mEdge.u === bestMatch) mEdge.u = u;
+          if (mEdge.v === bestMatch) mEdge.v = u;
+          if (mEdge.u !== mEdge.v) {
+            adj[u].push(mEdgeIdx);
+            adj[bestMatch] = [];
+            parentMerge.set(bestMatch, u);
+          }
         }
       }
     }
-  }
 
-  const pushDetected = (
-    nodeIds: number[],
-    closed: boolean,
-    edgeIndices: number[]
-  ) => {
-    if (result.length >= maxShapes) return;
-    let commonLayer: number | undefined = edgeIndices.length > 0 ? edges[edgeIndices[0]].layerIndex : undefined;
-    for (let i = 1; i < edgeIndices.length; i++) {
-      if (edges[edgeIndices[i]].layerIndex !== commonLayer) {
-        commonLayer = undefined;
-        break;
+    const pushDetected = (nodeIds: number[], closed: boolean) => {
+      if (result.length >= maxShapes) return;
+      const pts = nodeIds.map((nid) => nodeCoords[nid]);
+      const built = buildDetectedShapeFromNormPoints(
+        `cad_shape_${++shapeSeq}`,
+        pts,
+        closed,
+        commonLayer
+      );
+      if (!built) return;
+      const sig = getCanonicalShapeSignature(built.points, built.closed);
+      if (sig && !seenSignatures.has(sig)) {
+        seenSignatures.add(sig);
+        result.push(built);
+      }
+    };
+
+    const otherNode = (e: GraphEdge, node: number) => (e.u === node ? e.v : e.u);
+
+    // 1. Walk open chains & pure degree-2 closed loops within this layer
+    for (let startNode = 0; startNode < adj.length; startNode++) {
+      if (adj[startNode].length === 0 || adj[startNode].length === 2) continue;
+      for (const startEdgeIdx of adj[startNode]) {
+        const startEdge = edges[startEdgeIdx];
+        if (startEdge.visited) continue;
+        startEdge.visited = true;
+
+        const chainNodes: number[] = [startNode];
+        let curr = otherNode(startEdge, startNode);
+        chainNodes.push(curr);
+
+        while (adj[curr].length === 2 && chainNodes.length < 1500) {
+          const nextEdgeIdx = adj[curr].find((ei) => !edges[ei].visited);
+          if (nextEdgeIdx === undefined) break;
+          const nextEdge = edges[nextEdgeIdx];
+          nextEdge.visited = true;
+          curr = otherNode(nextEdge, curr);
+          if (curr === startNode) {
+            pushDetected(chainNodes, true);
+            chainNodes.length = 0;
+            break;
+          }
+          chainNodes.push(curr);
+        }
+
+        if (chainNodes.length >= 3) {
+          pushDetected(chainNodes, false);
+        }
+        if (result.length >= maxShapes) return result;
       }
     }
-    const pts = nodeIds.map((nid) => nodeCoords[nid]);
-    const built = buildDetectedShapeFromNormPoints(
-      `cad_shape_${++shapeSeq}`,
-      pts,
-      closed,
-      commonLayer
-    );
-    if (!built) return;
-    const sig = getCanonicalShapeSignature(built.points, built.closed);
-    if (sig && !seenSignatures.has(sig)) {
-      seenSignatures.add(sig);
-      result.push(built);
-    }
-  };
 
-  const otherNode = (e: GraphEdge, node: number) => (e.u === node ? e.v : e.u);
+    // Remaining unvisited edges belong to isolated degree-2 closed rings
+    for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+      if (edges[eIdx].visited) continue;
+      const e0 = edges[eIdx];
+      e0.visited = true;
+      const ringNodes: number[] = [e0.u, e0.v];
+      let curr = e0.v;
 
-  // 1. Walk open chains & pure degree-2 closed loops
-  for (let startNode = 0; startNode < adj.length; startNode++) {
-    if (adj[startNode].length === 0 || adj[startNode].length === 2) continue;
-    for (const startEdgeIdx of adj[startNode]) {
-      const startEdge = edges[startEdgeIdx];
-      if (startEdge.visited) continue;
-      startEdge.visited = true;
-
-      const chainNodes: number[] = [startNode];
-      const chainEdges: number[] = [startEdgeIdx];
-      let curr = otherNode(startEdge, startNode);
-      chainNodes.push(curr);
-
-      while (adj[curr].length === 2 && chainNodes.length < 768) {
+      while (ringNodes.length < 1500) {
         const nextEdgeIdx = adj[curr].find((ei) => !edges[ei].visited);
         if (nextEdgeIdx === undefined) break;
         const nextEdge = edges[nextEdgeIdx];
         nextEdge.visited = true;
-        chainEdges.push(nextEdgeIdx);
         curr = otherNode(nextEdge, curr);
-        if (curr === startNode) {
-          pushDetected(chainNodes, true, chainEdges);
-          chainNodes.length = 0;
+        if (curr === e0.u) {
+          pushDetected(ringNodes, true);
+          ringNodes.length = 0;
           break;
         }
-        chainNodes.push(curr);
+        ringNodes.push(curr);
       }
 
-      if (chainNodes.length >= 3) {
-        pushDetected(chainNodes, false, chainEdges);
+      if (ringNodes.length >= 3) {
+        pushDetected(ringNodes, false);
       }
       if (result.length >= maxShapes) return result;
     }
-  }
 
-  // Remaining unvisited edges belong to isolated degree-2 closed rings
-  for (let eIdx = 0; eIdx < edges.length; eIdx++) {
-    if (edges[eIdx].visited) continue;
-    const e0 = edges[eIdx];
-    e0.visited = true;
-    const ringNodes: number[] = [e0.u, e0.v];
-    const ringEdges: number[] = [eIdx];
-    let curr = e0.v;
+    // 2. Detect minimal closed cycles (rooms/rects/fittings) around branching nodes (deg >= 3)
+    const MAX_CYCLE_VERTICES = 14;
+    const parentEdge = new Int32Array(adj.length);
+    const visitedStamp = new Int32Array(adj.length);
+    let stamp = 0;
 
-    while (ringNodes.length < 768) {
-      const nextEdgeIdx = adj[curr].find((ei) => !edges[ei].visited);
-      if (nextEdgeIdx === undefined) break;
-      const nextEdge = edges[nextEdgeIdx];
-      nextEdge.visited = true;
-      ringEdges.push(nextEdgeIdx);
-      curr = otherNode(nextEdge, curr);
-      if (curr === e0.u) {
-        pushDetected(ringNodes, true, ringEdges);
-        ringNodes.length = 0;
-        break;
-      }
-      ringNodes.push(curr);
-    }
+    for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+      if (result.length >= maxShapes) break;
+      const edge = edges[eIdx];
+      if (adj[edge.u].length < 2 || adj[edge.v].length < 2) continue;
+      if (adj[edge.u].length > 8 || adj[edge.v].length > 8) continue;
+      if (adj[edge.u].length === 2 && adj[edge.v].length === 2) continue;
 
-    if (ringNodes.length >= 3) {
-      pushDetected(ringNodes, false, ringEdges);
-    }
-    if (result.length >= maxShapes) return result;
-  }
+      stamp++;
+      const queue: number[] = [edge.u];
+      const depth = new Int16Array(adj.length);
+      visitedStamp[edge.u] = stamp;
+      parentEdge[edge.u] = -1;
+      depth[edge.u] = 0;
 
-  // 2. Detect minimal closed cycles (rooms/rects) around branching nodes (deg >= 3)
-  const MAX_CYCLE_VERTICES = 14;
-  const parentEdge = new Int32Array(adj.length);
-  const visitedStamp = new Int32Array(adj.length);
-  let stamp = 0;
+      let found = false;
+      let qHead = 0;
+      while (qHead < queue.length && !found) {
+        const u = queue[qHead++];
+        if (depth[u] >= MAX_CYCLE_VERTICES - 1) continue;
 
-  for (let eIdx = 0; eIdx < edges.length; eIdx++) {
-    if (result.length >= maxShapes) break;
-    const edge = edges[eIdx];
-    if (adj[edge.u].length < 2 || adj[edge.v].length < 2) continue;
-    if (adj[edge.u].length > 8 || adj[edge.v].length > 8) continue;
-    // Pure degree-2 rings already detected above
-    if (adj[edge.u].length === 2 && adj[edge.v].length === 2) continue;
-
-    stamp++;
-    const queue: number[] = [edge.u];
-    const depth = new Int16Array(adj.length);
-    visitedStamp[edge.u] = stamp;
-    parentEdge[edge.u] = -1;
-    depth[edge.u] = 0;
-
-    let found = false;
-    let qHead = 0;
-    while (qHead < queue.length && !found) {
-      const u = queue[qHead++];
-      if (depth[u] >= MAX_CYCLE_VERTICES - 1) continue;
-
-      for (const adjEdgeIdx of adj[u]) {
-        if (adjEdgeIdx === eIdx) continue;
-        const w = otherNode(edges[adjEdgeIdx], u);
-        if (visitedStamp[w] === stamp) continue;
-        visitedStamp[w] = stamp;
-        parentEdge[w] = adjEdgeIdx;
-        depth[w] = depth[u] + 1;
-        if (w === edge.v) {
-          found = true;
-          break;
+        for (const adjEdgeIdx of adj[u]) {
+          if (adjEdgeIdx === eIdx) continue;
+          const w = otherNode(edges[adjEdgeIdx], u);
+          if (visitedStamp[w] === stamp) continue;
+          visitedStamp[w] = stamp;
+          parentEdge[w] = adjEdgeIdx;
+          depth[w] = depth[u] + 1;
+          if (w === edge.v) {
+            found = true;
+            break;
+          }
+          queue.push(w);
         }
-        queue.push(w);
       }
-    }
 
-    if (found) {
-      const cycleNodes: number[] = [];
-      const cycleEdges: number[] = [eIdx];
-      let curr = edge.v;
-      while (curr !== edge.u) {
-        cycleNodes.push(curr);
-        const pEdgeIdx = parentEdge[curr];
-        if (pEdgeIdx < 0) break;
-        cycleEdges.push(pEdgeIdx);
-        curr = otherNode(edges[pEdgeIdx], curr);
-      }
-      cycleNodes.push(edge.u);
-      if (cycleNodes.length >= 3) {
-        pushDetected(cycleNodes, true, cycleEdges);
+      if (found) {
+        const cycleNodes: number[] = [];
+        let curr = edge.v;
+        while (curr !== edge.u) {
+          cycleNodes.push(curr);
+          const pEdgeIdx = parentEdge[curr];
+          if (pEdgeIdx < 0) break;
+          curr = otherNode(edges[pEdgeIdx], curr);
+        }
+        cycleNodes.push(edge.u);
+        if (cycleNodes.length >= 3) {
+          pushDetected(cycleNodes, true);
+        }
       }
     }
   }
 
   return result;
+}
+
+export interface LayerOrderBatchItem {
+  type: 'DISTANCE' | 'AREA';
+  points: NormalizedPoint[];
+  sourceKind: CadShapeSourceKind;
+  label: string;
+}
+
+export interface LayerOrderBatchResult {
+  layerIndex: number;
+  items: LayerOrderBatchItem[];
+  distanceCount: number;
+  areaCount: number;
+  standaloneSegmentCount: number;
+}
+
+/**
+ * Collects all detected polylines, closed polygons, curved shapes, and uncovered standalone
+ * segments belonging to a single CAD layer for one-click bulk quantity takeoff ("large order").
+ */
+export function collectLayerPolylinesForOrder(
+  vectorShapes: CadDetectedShape[] | undefined,
+  vectorSegments: PdfVectorSegment[] | undefined,
+  layerIndex: number,
+  options?: {
+    layerName?: string;
+    includeStandaloneSegments?: boolean;
+    maxItems?: number;
+  }
+): LayerOrderBatchResult {
+  const layerName = (options?.layerName ?? `Layer ${layerIndex}`).trim() || `Layer ${layerIndex}`;
+  const includeStandalone = options?.includeStandaloneSegments ?? true;
+  const maxItems = options?.maxItems ?? 2500;
+
+  const items: LayerOrderBatchItem[] = [];
+  const seenSigs = new Set<string>();
+  const coveredEdgeKeys = new Set<string>();
+  const EDGE_QUANT = 5000;
+
+  const makeEdgeKey = (a: NormalizedPoint, b: NormalizedPoint): string => {
+    const ax = Math.round(a.x * EDGE_QUANT);
+    const ay = Math.round(a.y * EDGE_QUANT);
+    const bx = Math.round(b.x * EDGE_QUANT);
+    const by = Math.round(b.y * EDGE_QUANT);
+    const ka = `${ax},${ay}`;
+    const kb = `${bx},${by}`;
+    return ka <= kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+  };
+
+  let distanceCount = 0;
+  let areaCount = 0;
+  let standaloneSegmentCount = 0;
+  let seq = 0;
+
+  if (vectorShapes && vectorShapes.length > 0) {
+    for (const shape of vectorShapes) {
+      if (shape.layerIndex !== layerIndex) continue;
+      if (shape.points.length < 2) continue;
+      const sig = getCanonicalShapeSignature(shape.points, shape.closed);
+      if (sig && seenSigs.has(sig)) continue;
+      if (sig) seenSigs.add(sig);
+
+      const isArea = shape.closed && shape.points.length >= 3;
+      const edgeLimit = shape.closed ? shape.points.length : shape.points.length - 1;
+      for (let i = 0; i < edgeLimit; i++) {
+        coveredEdgeKeys.add(
+          makeEdgeKey(shape.points[i], shape.points[(i + 1) % shape.points.length])
+        );
+      }
+
+      if (items.length < maxItems) {
+        items.push({
+          type: isArea ? 'AREA' : 'DISTANCE',
+          points: shape.points.map((p) => ({ x: p.x, y: p.y })),
+          sourceKind: shape.sourceKind ?? (isArea ? 'POLYGON' : 'POLYLINE'),
+          label: `${layerName} #${++seq}`,
+        });
+        if (isArea) areaCount++;
+        else distanceCount++;
+      }
+    }
+  }
+
+  if (includeStandalone && vectorSegments && vectorSegments.length > 0 && items.length < maxItems) {
+    for (const seg of vectorSegments) {
+      if (items.length >= maxItems) break;
+      if (seg.layerIndex !== layerIndex) continue;
+      if (seg.lengthNorm < 0.001) continue;
+      const ek = makeEdgeKey(seg.p1, seg.p2);
+      if (coveredEdgeKeys.has(ek)) continue;
+      coveredEdgeKeys.add(ek);
+      items.push({
+        type: 'DISTANCE',
+        points: [
+          { x: seg.p1.x, y: seg.p1.y },
+          { x: seg.p2.x, y: seg.p2.y },
+        ],
+        sourceKind: 'SEGMENT',
+        label: `${layerName} #${++seq}`,
+      });
+      distanceCount++;
+      standaloneSegmentCount++;
+    }
+  }
+
+  return {
+    layerIndex,
+    items,
+    distanceCount,
+    areaCount,
+    standaloneSegmentCount,
+  };
 }
 
 /**
@@ -2317,5 +2427,142 @@ export function buildShapeBreakdown(
 export function formatAngleDisplay(deg: number): string {
   return `${formatNumeric(deg)}°`;
 }
+
+export interface LayerDetectedSummary {
+  layerIndex: number;
+  shapeCount: number;
+  openCount: number;
+  closedCount: number;
+  standaloneSegmentCount: number;
+  totalLengthText: string;
+  totalAreaText: string;
+  calibrated: boolean;
+}
+
+/**
+ * Summarizes detected polylines, closed polygons, and standalone segments on a CAD layer
+ * in calibrated display units (or pixels when uncalibrated) for live layer highlight HUDs.
+ */
+export function computeLayerDetectedSummary(
+  vectorShapes: CadDetectedShape[] | undefined,
+  vectorSegments: PdfVectorSegment[] | undefined,
+  layerIndex: number,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage
+): LayerDetectedSummary {
+  const safeW = Math.max(1, pageWidthPx);
+  const safeH = Math.max(1, pageHeightPx);
+  const seenSigs = new Set<string>();
+  const coveredEdgeKeys = new Set<string>();
+  const EDGE_QUANT = 5000;
+
+  const makeEdgeKey = (a: NormalizedPoint, b: NormalizedPoint): string => {
+    const ax = Math.round(a.x * EDGE_QUANT);
+    const ay = Math.round(a.y * EDGE_QUANT);
+    const bx = Math.round(b.x * EDGE_QUANT);
+    const by = Math.round(b.y * EDGE_QUANT);
+    const ka = `${ax},${ay}`;
+    const kb = `${bx},${by}`;
+    return ka <= kb ? `${ka}|${kb}` : `${kb}|${ka}`;
+  };
+
+  let shapeCount = 0;
+  let openCount = 0;
+  let closedCount = 0;
+  let standaloneSegmentCount = 0;
+  let totalLengthVal = 0;
+  let totalAreaVal = 0;
+  let allCalibrated = Boolean(calibration);
+
+  if (vectorShapes && vectorShapes.length > 0) {
+    for (let i = 0; i < vectorShapes.length; i++) {
+      const shape = vectorShapes[i];
+      if (shape.layerIndex !== layerIndex || shape.points.length < 2) continue;
+      const sig = getCanonicalShapeSignature(shape.points, shape.closed);
+      if (sig && seenSigs.has(sig)) continue;
+      if (sig) seenSigs.add(sig);
+
+      shapeCount++;
+      const edgeLimit = shape.closed ? shape.points.length : shape.points.length - 1;
+      for (let e = 0; e < edgeLimit; e++) {
+        coveredEdgeKeys.add(
+          makeEdgeKey(shape.points[e], shape.points[(e + 1) % shape.points.length])
+        );
+      }
+
+      if (shape.closed && shape.points.length >= 3) {
+        closedCount++;
+        const pm = computePolygonMetrics(
+          shape.points,
+          safeW,
+          safeH,
+          calibration,
+          displayUnit,
+          language
+        );
+        if (pm.calibrated) {
+          totalAreaVal += pm.areaValue;
+          totalLengthVal += pm.perimeterValue;
+        } else {
+          allCalibrated = false;
+          totalAreaVal += pm.areaValue;
+          totalLengthVal += pm.perimeterValue;
+        }
+      } else {
+        openCount++;
+        const lm = computePolylineMetrics(
+          shape.points,
+          safeW,
+          safeH,
+          calibration,
+          displayUnit,
+          language
+        );
+        if (!lm.calibrated) allCalibrated = false;
+        totalLengthVal += lm.totalValue;
+      }
+    }
+  }
+
+  if (vectorSegments && vectorSegments.length > 0) {
+    for (let i = 0; i < vectorSegments.length; i++) {
+      const seg = vectorSegments[i];
+      if (seg.layerIndex !== layerIndex || seg.lengthNorm < 0.001) continue;
+      const ek = makeEdgeKey(seg.p1, seg.p2);
+      if (coveredEdgeKeys.has(ek)) continue;
+      coveredEdgeKeys.add(ek);
+      standaloneSegmentCount++;
+      const d = formatDistanceLabel(
+        seg.p1,
+        seg.p2,
+        safeW,
+        safeH,
+        calibration,
+        displayUnit,
+        language
+      );
+      if (!d.calibrated) allCalibrated = false;
+      totalLengthVal += d.value;
+    }
+  }
+
+  const unitShort = TRANSLATIONS[language].units[displayUnit].short;
+  const areaShort = TRANSLATIONS[language].areaUnits[displayUnit];
+
+  return {
+    layerIndex,
+    shapeCount,
+    openCount,
+    closedCount,
+    standaloneSegmentCount,
+    totalLengthText: `${formatNumeric(totalLengthVal)} ${allCalibrated ? unitShort : 'px'}`,
+    totalAreaText: `${formatNumeric(totalAreaVal)} ${allCalibrated ? areaShort : 'px²'}`,
+    calibrated: allCalibrated,
+  };
+}
+
 
 

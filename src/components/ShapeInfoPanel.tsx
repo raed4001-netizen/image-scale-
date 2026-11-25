@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Eye, EyeOff, Focus, GitBranch, Info, Pentagon, Ruler, Scale, X } from 'lucide-react';
+import { Eye, EyeOff, Focus, GitBranch, Info, ListPlus, Pentagon, Ruler, Scale, X } from 'lucide-react';
 import {
   AppLanguage,
   CadLayerInfo,
@@ -28,6 +28,7 @@ interface ShapeInfoPanelProps {
   onSetAsScale: (p1: NormalizedPoint, p2: NormalizedPoint) => void;
   onIsolateLayer: (layerIndex: number) => void;
   onToggleLayer: (layerIndex: number) => void;
+  onTakeoffLayer?: (layerIndex: number) => void;
   onClose: () => void;
 }
 
@@ -48,6 +49,7 @@ export const ShapeInfoPanel: React.FC<ShapeInfoPanelProps> = ({
   onSetAsScale,
   onIsolateLayer,
   onToggleLayer,
+  onTakeoffLayer,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
@@ -253,6 +255,18 @@ export const ShapeInfoPanel: React.FC<ShapeInfoPanelProps> = ({
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
+                {onTakeoffLayer && (
+                  <button
+                    type="button"
+                    data-testid="shape-info-takeoff-layer-btn"
+                    title={t.layerTakeoffAllBtn}
+                    onClick={() => onTakeoffLayer(layer.index)}
+                    className="flex min-h-[36px] items-center gap-1 rounded-lg border border-[#34D399]/50 bg-[#34D399]/15 px-2 text-[11px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap sm:min-h-[28px]"
+                  >
+                    <ListPlus className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.layerTakeoffAllBtn}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="shape-info-isolate-layer-btn"

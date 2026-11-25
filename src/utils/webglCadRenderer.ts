@@ -768,22 +768,44 @@ function acquireWebGLContext(
   canvas: HTMLCanvasElement,
   preserveDrawingBuffer: boolean
 ): { gl: WebGLRenderingContext | WebGL2RenderingContext; isWebGL2: boolean } | null {
-  const attrs: WebGLContextAttributes = {
-    alpha: true,
-    antialias: true,
-    depth: false,
-    stencil: false,
-    preserveDrawingBuffer,
-    powerPreference: 'high-performance',
-  };
   try {
-    const gl2 = canvas.getContext('webgl2', attrs) as WebGL2RenderingContext | null;
+    // WebGL2 uses per-pixel analytic AA in GLSL quads, so hardware MSAA is redundant
+    // and adds 4x fillrate cost on mobile & software GPUs.
+    const gl2 = canvas.getContext('webgl2', {
+      alpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer,
+      powerPreference: 'high-performance',
+    }) as WebGL2RenderingContext | null;
     if (gl2) return { gl: gl2, isWebGL2: true };
-    const gl1 = canvas.getContext('webgl', attrs) as WebGLRenderingContext | null;
+    const gl1 = canvas.getContext('webgl', {
+      alpha: true,
+      antialias: true,
+      depth: false,
+      stencil: false,
+      preserveDrawingBuffer,
+      powerPreference: 'high-performance',
+    }) as WebGLRenderingContext | null;
     if (gl1) return { gl: gl1, isWebGL2: false };
     return null;
   } catch {
     return null;
+  }
+}
+
+function detectSoftwareWebGLRenderer(
+  gl: WebGLRenderingContext | WebGL2RenderingContext
+): boolean {
+  try {
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    const raw = dbg
+      ? String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '')
+      : String(gl.getParameter(gl.RENDERER) || '');
+    return /swiftshader|llvmpipe|software|softpipe|mesa offscreen/i.test(raw);
+  } catch {
+    return false;
   }
 }
 
@@ -844,6 +866,7 @@ export function createWebGLCadViewport(
   const acquired = acquireWebGLContext(canvas, preserveDrawingBuffer);
   if (!acquired) return null;
   const { gl, isWebGL2 } = acquired;
+  const isSoftwareRenderer = detectSoftwareWebGLRenderer(gl);
 
   interface GlBundle {
     basic: CompiledBasicShader;
@@ -1142,6 +1165,8 @@ export function createWebGLCadViewport(
   let packedInstT: Float32Array | null = null;
   let packedInstCol: Uint8Array | null = null;
 
+  let geometryRev = 0;
+  let lastRenderSig = '';
   let disposed = false;
 
   const pushGeometryBuffers = (bundle: GlBundle) => {
@@ -1450,6 +1475,7 @@ export function createWebGLCadViewport(
       if (disposed || gl.isContextLost() || !res) return;
       const safeLineCount = Math.max(0, vertexCount);
       const safeFillCount = Math.max(0, fillVertexCount);
+      let changed = false;
 
       if (
         lastCoordsRef !== lineCoords ||
@@ -1540,6 +1566,7 @@ export function createWebGLCadViewport(
         : '';
 
       if (nextBlock !== lastBlockRef) {
+        changed = true;
         lastBlockRef = nextBlock;
         lastBlockHiddenKey = hiddenKey;
         if (nextBlock && nextBlock.instanceCount > 0 && nextBlock.templates.length > 0) {
@@ -1550,8 +1577,16 @@ export function createWebGLCadViewport(
           blockBatches = [];
         }
       } else if (nextBlock && hiddenKey !== lastBlockHiddenKey) {
+        changed = true;
         lastBlockHiddenKey = hiddenKey;
         syncBlockInstances(res, nextBlock, hiddenLayerIndices);
+      }
+      if (
+        changed ||
+        lastCoordsRef === lineCoords ||
+        lastFillCoordsRef === (fillCoords ?? null)
+      ) {
+        geometryRev++;
       }
     },
 
@@ -1571,6 +1606,12 @@ export function createWebGLCadViewport(
       if (viewportWidth <= 0 || viewportHeight <= 0 || stageWidth <= 0 || stageHeight <= 0) return;
 
       const safeDpr = Math.max(1, Math.min(2.5, dpr || 1));
+      const clampedLineW = Math.max(0.75, Math.min(3.5, lineWidth));
+      const renderSig = `${geometryRev}|${stageWidth}|${stageHeight}|${panX.toFixed(2)}|${panY.toFixed(2)}|${zoom.toFixed(4)}|${viewportWidth}|${viewportHeight}|${safeDpr.toFixed(2)}|${darkMode ? 1 : 0}|${clampedLineW.toFixed(2)}`;
+      if (renderSig === lastRenderSig && canvas.width > 0 && canvas.height > 0) {
+        return;
+      }
+      lastRenderSig = renderSig;
       const targetW = Math.max(1, Math.round(viewportWidth * safeDpr));
       const targetH = Math.max(1, Math.round(viewportHeight * safeDpr));
 
@@ -1672,8 +1713,6 @@ export function createWebGLCadViewport(
       );
       gl.drawArrays(gl.LINES, 0, 8);
 
-      const clampedLineW = Math.max(0.75, Math.min(3.5, lineWidth));
-
       // Pass 4: Spatially culled CAD vectors (WebGL2 Instanced AA quads + dashed linetypes)
       if (uploadedVertexCount >= 2) {
         const segmentCount = uploadedVertexCount >> 1;
@@ -1703,9 +1742,10 @@ export function createWebGLCadViewport(
         }
 
         const megaOverviewFastPath =
-          !hasActiveDashes &&
-          (visibleSegCount > 150_000 ||
-            (segmentCount > 120_000 && (zoom < 1.25 || (clampedLineW <= 1.15 && zoom < 1.6))));
+          (isSoftwareRenderer && visibleSegCount > 15_000 && zoom < 2.2) ||
+          (!hasActiveDashes &&
+            (visibleSegCount > 150_000 ||
+              (segmentCount > 120_000 && (zoom < 1.25 || (clampedLineW <= 1.15 && zoom < 1.6)))));
 
         if (drawSlices.length > 0) {
           if (

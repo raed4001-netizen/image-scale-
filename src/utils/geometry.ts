@@ -491,3 +491,233 @@ export function findHitTarget(
 
   return null;
 }
+
+export interface ViewportNormBounds {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export function computeViewportNormBounds(
+  panX: number,
+  panY: number,
+  zoom: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  pageWidth: number,
+  pageHeight: number,
+  marginPx = 48
+): ViewportNormBounds {
+  const wPx = Math.max(1, pageWidth * zoom);
+  const hPx = Math.max(1, pageHeight * zoom);
+  return {
+    minX: (-panX - marginPx) / wPx,
+    maxX: (viewportWidth - panX + marginPx) / wPx,
+    minY: (-panY - marginPx) / hPx,
+    maxY: (viewportHeight - panY + marginPx) / hPx,
+  };
+}
+
+export function getMeasurementNormBounds(
+  points: NormalizedPoint[]
+): ViewportNormBounds | null {
+  if (!points || points.length === 0) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    if (p.x < minX) minX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y > maxY) maxY = p.y;
+  }
+  if (!Number.isFinite(minX)) return null;
+  return { minX, minY, maxX, maxY };
+}
+
+export interface VisibleBulkLabelSelection {
+  visibleItemIds: Set<string>;
+  detailIds: Set<string>;
+  compactLabelIds: Set<string>;
+}
+
+/**
+ * Selects which measurements should render geometry, full detail callouts, or compact value pills
+ * within the current viewport so large bulk takeoffs (hundreds/thousands of ducts) remain both
+ * fast (viewport-culled + bounded SVG labels) and readable (collision-suppressed pills as you zoom).
+ */
+export function selectVisibleBulkMeasurementIds(
+  measurements: MeasurementItem[],
+  viewportBounds: ViewportNormBounds,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  zoom: number,
+  options?: {
+    selectedId?: string | null;
+    hoveredId?: string | null;
+    showLabels?: boolean;
+    maxLabels?: number;
+    minScreenSpanPx?: number;
+    cellWidthPx?: number;
+    cellHeightPx?: number;
+  }
+): VisibleBulkLabelSelection {
+  const visibleItemIds = new Set<string>();
+  const detailIds = new Set<string>();
+  const compactLabelIds = new Set<string>();
+
+  const selectedId = options?.selectedId ?? null;
+  const hoveredId = options?.hoveredId ?? null;
+  const showLabels = options?.showLabels ?? true;
+  const isSmallBatch = measurements.length <= 60;
+  const maxLabels = options?.maxLabels ?? 160;
+  const minScreenSpanPx = options?.minScreenSpanPx ?? 18;
+  const cellW = Math.max(24, options?.cellWidthPx ?? 76);
+  const cellH = Math.max(16, options?.cellHeightPx ?? 24);
+
+  const scaleX = Math.max(1, pageWidthPx * zoom);
+  const scaleY = Math.max(1, pageHeightPx * zoom);
+
+  interface Candidate {
+    id: string;
+    spanPx: number;
+    anchorScreenX: number;
+    anchorScreenY: number;
+  }
+  const candidates: Candidate[] = [];
+
+  for (let i = 0; i < measurements.length; i++) {
+    const item = measurements[i];
+    const isPriority = item.id === selectedId || item.id === hoveredId;
+    const b = getMeasurementNormBounds(item.points);
+    if (!b) continue;
+
+    const intersects =
+      b.maxX >= viewportBounds.minX &&
+      b.minX <= viewportBounds.maxX &&
+      b.maxY >= viewportBounds.minY &&
+      b.minY <= viewportBounds.maxY;
+
+    if (intersects || isPriority) {
+      visibleItemIds.add(item.id);
+    } else {
+      continue;
+    }
+
+    if (isPriority) {
+      detailIds.add(item.id);
+      continue;
+    }
+
+    if (!showLabels) {
+      continue;
+    }
+
+    if (isSmallBatch) {
+      detailIds.add(item.id);
+      continue;
+    }
+
+    const spanPx =
+      item.type === 'NOTE'
+        ? Math.max(minScreenSpanPx, 40)
+        : Math.hypot((b.maxX - b.minX) * scaleX, (b.maxY - b.minY) * scaleY);
+    if (spanPx < minScreenSpanPx) continue;
+
+    const anchorNormX = (b.minX + b.maxX) * 0.5;
+    const anchorNormY = (b.minY + b.maxY) * 0.5;
+    candidates.push({
+      id: item.id,
+      spanPx,
+      anchorScreenX: anchorNormX * scaleX,
+      anchorScreenY: anchorNormY * scaleY,
+    });
+  }
+
+  if (showLabels && !isSmallBatch && candidates.length > 0 && maxLabels > 0) {
+    candidates.sort((a, b) => b.spanPx - a.spanPx);
+    const occupiedCells = new Set<string>();
+    for (let i = 0; i < candidates.length && compactLabelIds.size < maxLabels; i++) {
+      const c = candidates[i];
+      const gx = Math.floor(c.anchorScreenX / cellW);
+      const gy = Math.floor(c.anchorScreenY / cellH);
+      const cellKey = `${gx},${gy}`;
+      if (occupiedCells.has(cellKey)) continue;
+      occupiedCells.add(cellKey);
+      compactLabelIds.add(c.id);
+    }
+  }
+
+  return { visibleItemIds, detailIds, compactLabelIds };
+}
+
+export function computeMeasurementsTotals(
+  measurements: MeasurementItem[],
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage
+): {
+  count: number;
+  distanceCount: number;
+  areaCount: number;
+  totalLengthValue: number;
+  totalLengthText: string;
+  totalAreaValue: number;
+  totalAreaText: string;
+  calibrated: boolean;
+} {
+  let distanceCount = 0;
+  let areaCount = 0;
+  let totalLengthValue = 0;
+  let totalAreaValue = 0;
+  let hasCalibrated = Boolean(calibration);
+
+  for (let i = 0; i < measurements.length; i++) {
+    const m = measurements[i];
+    if (m.type === 'DISTANCE' && m.points.length >= 2) {
+      distanceCount++;
+      const res = computePolylineMetrics(
+        m.points,
+        pageWidthPx,
+        pageHeightPx,
+        calibration,
+        displayUnit,
+        language
+      );
+      if (res.calibrated) totalLengthValue += res.totalValue;
+      else hasCalibrated = false;
+    } else if (m.type === 'AREA' && m.points.length >= 3) {
+      areaCount++;
+      const res = computePolygonMetrics(
+        m.points,
+        pageWidthPx,
+        pageHeightPx,
+        calibration,
+        displayUnit,
+        language
+      );
+      if (res.calibrated) totalAreaValue += res.areaValue;
+      else hasCalibrated = false;
+    }
+  }
+
+  const unitShort = TRANSLATIONS[language].units[displayUnit].short;
+  const areaShort = TRANSLATIONS[language].areaUnits[displayUnit];
+
+  return {
+    count: measurements.length,
+    distanceCount,
+    areaCount,
+    totalLengthValue,
+    totalLengthText: `${formatNumeric(totalLengthValue)} ${hasCalibrated ? unitShort : 'px'}`,
+    totalAreaValue,
+    totalAreaText: `${formatNumeric(totalAreaValue)} ${hasCalibrated ? areaShort : 'px²'}`,
+    calibrated: hasCalibrated,
+  };
+}
+

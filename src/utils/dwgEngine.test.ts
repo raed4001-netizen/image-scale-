@@ -6,6 +6,7 @@ import {
   bridgePolygonHoles,
   bulgeToArcPoints,
   cleanCadText,
+  collectLayerPolylinesForOrder,
   computeNormalizedFocusBounds,
   computeRobustBounds,
   computeSegmentIntersectionsFast,
@@ -20,6 +21,7 @@ import {
   triangulateSimplePolygon,
 } from './cadGeometry';
 import {
+  DwgPrimitive,
   buildDwgSceneFromDatabase,
   buildDwgSceneFromDatabaseProgressive,
   collectDwgLayouts,
@@ -49,7 +51,7 @@ import {
   isDxfBuffer,
   sniffBlueprintSourceTypeFromHeader,
 } from './fileDetection';
-import { EngineLoadProgress, PdfVectorSegment } from '../types/scalemeter';
+import { CadDetectedShape, EngineLoadProgress, PdfVectorSegment } from '../types/scalemeter';
 import type { LoadedDocument } from './pdfEngine';
 
 test('cadGeometry maps ACI colors, transforms, bulges, B-splines, INSUNITS, and MTEXT cleanly', () => {
@@ -1965,8 +1967,8 @@ test('CIRCLE and ARC primitives emit snap vectorSegments and spatial index hits 
     onProgress: (p) => events.push(p),
   });
 
-  // 8 octant chords from CIRCLE + 6 chords from ARC = 14 snap segments
-  assert.equal(scene.vectorSegments.length, 14, `expected 14 curved snap segments, got ${scene.vectorSegments.length}`);
+  // 8 octant chords from CIRCLE + 8 chords from ARC = 16 snap segments
+  assert.equal(scene.vectorSegments.length, 16, `expected 16 curved snap segments, got ${scene.vectorSegments.length}`);
   assert.ok(events.length >= 3, 'expected progress callbacks during scene build');
   for (let i = 1; i < events.length; i++) {
     assert.ok(events[i].percent >= events[i - 1].percent);
@@ -2769,6 +2771,283 @@ test('exportDocumentToSvg emits semantic data-layer groups, stroke-dasharray, de
   assert.ok(svg.includes('ROOM 101'));
   assert.ok(svg.includes('data-layer="SCALEMETER_ANNOTATIONS"'));
   assert.ok(svg.includes('North Span'));
+});
+
+test('extractConnectedVectorShapes partitions by layerIndex so crossing walls do not split HVAC ducts, keeps short fittings, and preserves 2-point LWPOLYLINEs', () => {
+  const segs: PdfVectorSegment[] = [
+    // Continuous HVAC duct on layer 2 split into 3 collinear/elbow edges
+    { p1: { x: 0.1, y: 0.4 }, p2: { x: 0.3, y: 0.4 }, lengthNorm: 0.2, layerIndex: 2 },
+    { p1: { x: 0.3, y: 0.4 }, p2: { x: 0.6, y: 0.4 }, lengthNorm: 0.3, layerIndex: 2 },
+    { p1: { x: 0.6, y: 0.4 }, p2: { x: 0.6, y: 0.6 }, lengthNorm: 0.2, layerIndex: 2 },
+    // Short duct fitting on layer 2 (~0.0005 lengthNorm)
+    { p1: { x: 0.12, y: 0.12 }, p2: { x: 0.1205, y: 0.12 }, lengthNorm: 0.0005, layerIndex: 2 },
+    { p1: { x: 0.1205, y: 0.12 }, p2: { x: 0.1205, y: 0.1205 }, lengthNorm: 0.0005, layerIndex: 2 },
+    // Architectural wall on layer 1 crossing right through (0.3, 0.4) — must NOT create deg>=3 fork on layer 2
+    { p1: { x: 0.3, y: 0.1 }, p2: { x: 0.3, y: 0.4 }, lengthNorm: 0.3, layerIndex: 1 },
+    { p1: { x: 0.3, y: 0.4 }, p2: { x: 0.3, y: 0.8 }, lengthNorm: 0.4, layerIndex: 1 },
+  ];
+
+  const shapes = extractConnectedVectorShapes(segs);
+  const ductShapes = shapes.filter((s) => s.layerIndex === 2);
+  const mainDuct = ductShapes.find((s) => s.points.length >= 3 && s.totalLengthNorm > 0.65);
+  assert.ok(mainDuct, 'expected uninterrupted main HVAC duct across wall crossing');
+  assert.ok(Math.abs(mainDuct.totalLengthNorm - 0.7) < 1e-4, `expected total duct length 0.7, got ${mainDuct.totalLengthNorm}`);
+  assert.ok(
+    ductShapes.some((s) => s.totalLengthNorm >= 0.0009 && s.totalLengthNorm < 0.002),
+    'expected short duct fitting (~0.001 total norm) to be preserved'
+  );
+
+  // Also verify 2-point straight native LWPOLYLINEs in buildDwgSceneFromDatabase survive into vectorShapes
+  const scene = buildDwgSceneFromDatabase({
+    header: { INSUNITS: 6 },
+    tables: {
+      LAYER: { entries: [{ name: 'M-HVAC-DUCT', colorIndex: 4, color: 0x00ffff }] },
+      BLOCK_RECORD: { entries: [] },
+    },
+    entities: [
+      {
+        type: 'LWPOLYLINE',
+        layer: 'M-HVAC-DUCT',
+        colorIndex: 256,
+        flag: 0,
+        vertices: [
+          { x: 0, y: 0, bulge: 0 },
+          { x: 10, y: 0, bulge: 0 },
+        ],
+      },
+      {
+        type: 'LWPOLYLINE',
+        layer: 'M-HVAC-DUCT',
+        colorIndex: 256,
+        flag: 0,
+        vertices: [
+          { x: 0, y: 5, bulge: 0 },
+          { x: 4, y: 5, bulge: 0 },
+          { x: 10, y: 5, bulge: 0 },
+        ],
+      },
+    ],
+  } as never);
+
+  const ductLayer = scene.layers?.find((l) => l.name === 'M-HVAC-DUCT');
+  assert.ok(ductLayer);
+  const detectedOnDuctLayer = (scene.vectorShapes ?? []).filter((s) => s.layerIndex === ductLayer.index);
+  assert.equal(detectedOnDuctLayer.length, 2, 'both 2-vertex straight and 3-vertex collinear LWPOLYLINEs must be preserved');
+});
+
+test('extractDwgSnapAndShapesPhase excludes hatch patterns and reserves slots for instanced block geometry', () => {
+  const primitives: DwgPrimitive[] = [];
+  // 500 hatch pattern lines on layerIndex 99 (isHatchPattern: true) that must be excluded
+  for (let i = 0; i < 500; i++) {
+    primitives.push({
+      kind: 'POLYLINE',
+      coords: [0, i * 0.1, 100, i * 0.1],
+      closed: false,
+      color: '#475569',
+      layerIndex: 99,
+      isHatchPattern: true,
+      minX: 0,
+      minY: i * 0.1,
+      maxX: 100,
+      maxY: i * 0.1,
+    });
+  }
+  // 105,000 non-hatch structural lines to exceed MAX_SNAP_SEGMENTS if block slots weren't reserved
+  for (let i = 0; i < 105_000; i++) {
+    const y = (i % 1000) * 0.1;
+    const x = Math.floor(i / 1000);
+    primitives.push({
+      kind: 'POLYLINE',
+      coords: [x, y, x + 0.8, y],
+      closed: false,
+      color: '#111827',
+      layerIndex: 0,
+      minX: x,
+      minY: y,
+      maxX: x + 0.8,
+      maxY: y,
+    });
+  }
+
+  // Build scene with repeated block instances via INSERT to obtain a real CadGpuBlockInstances payload
+  const blockHolderScene = buildDwgSceneFromDatabase({
+    header: { INSUNITS: 6 },
+    tables: {
+      LAYER: { entries: [{ name: '0', colorIndex: 7 }, { name: 'HVAC_EQUIP', colorIndex: 3 }] },
+      BLOCK_RECORD: {
+        entries: [
+          {
+            name: 'VAV_BOX',
+            handle: 'V1',
+            basePoint: { x: 0, y: 0, z: 0 },
+            entities: [
+              { type: 'LINE', layer: '0', colorIndex: 0, startPoint: { x: 0, y: 0, z: 0 }, endPoint: { x: 4, y: 0, z: 0 } },
+              { type: 'LINE', layer: '0', colorIndex: 0, startPoint: { x: 4, y: 0, z: 0 }, endPoint: { x: 4, y: 3, z: 0 } },
+            ],
+          },
+        ],
+      },
+    },
+    entities: [
+      { type: 'INSERT', name: 'VAV_BOX', layer: 'HVAC_EQUIP', colorIndex: 256, insertionPoint: { x: 10, y: 10, z: 0 } },
+      { type: 'INSERT', name: 'VAV_BOX', layer: 'HVAC_EQUIP', colorIndex: 256, insertionPoint: { x: 25, y: 10, z: 0 } },
+      { type: 'INSERT', name: 'VAV_BOX', layer: 'HVAC_EQUIP', colorIndex: 256, insertionPoint: { x: 40, y: 10, z: 0 } },
+      { type: 'INSERT', name: 'VAV_BOX', layer: 'HVAC_EQUIP', colorIndex: 256, insertionPoint: { x: 55, y: 10, z: 0 } },
+      { type: 'INSERT', name: 'VAV_BOX', layer: 'HVAC_EQUIP', colorIndex: 256, insertionPoint: { x: 70, y: 10, z: 0 } },
+    ],
+  } as never);
+
+  assert.ok(blockHolderScene.blockInstances);
+  const equipLayer = blockHolderScene.layers?.find((l) => l.name === 'HVAC_EQUIP');
+  assert.ok(equipLayer);
+
+  const extracted = extractDwgSnapAndShapesPhase(
+    primitives,
+    [],
+    { minX: 0, minY: 0, maxX: 110, maxY: 110, width: 110, height: 110 },
+    undefined,
+    blockHolderScene.blockInstances
+  );
+
+  // Hatch layerIndex 99 must be completely absent; block instance layerIndex (HVAC_EQUIP) must survive
+  assert.equal(
+    extracted.vectorSegments.some((s) => s.layerIndex === 99),
+    false,
+    'hatch pattern primitives must be skipped from vectorSegments'
+  );
+  const blockSegs = extracted.vectorSegments.filter((s) => s.layerIndex === equipLayer.index);
+  assert.equal(blockSegs.length, 10, 'reservedBlockSlots must protect all 10 block instance segments');
+});
+
+test('findHoveredVectorShape locates small 8px shapes inside 5000+ shape drawings via cached WeakMap spatial grid', () => {
+  const shapes: CadDetectedShape[] = [];
+  for (let i = 0; i < 5000; i++) {
+    const cx = 0.05 + ((i % 100) / 145);
+    const cy = 0.05 + (Math.floor(i / 100) / 80);
+    shapes.push({
+      id: `bg-${i}`,
+      kind: 'POLYLINE',
+      sourceKind: 'POLYLINE',
+      points: [
+        { x: cx, y: cy },
+        { x: cx + 0.005, y: cy },
+        { x: cx + 0.005, y: cy + 0.005 },
+      ],
+      closed: false,
+      minX: cx,
+      minY: cy,
+      maxX: cx + 0.005,
+      maxY: cy + 0.005,
+      totalLengthNorm: 0.01,
+      layerIndex: 3,
+    });
+  }
+
+  // Insert one small 8px target fitting near (0.85, 0.85) on a 1000x1000 viewport
+  const target: CadDetectedShape = {
+    id: 'target-fitting',
+    kind: 'POLYLINE',
+    sourceKind: 'POLYLINE',
+    points: [
+      { x: 0.85, y: 0.85 },
+      { x: 0.858, y: 0.85 },
+      { x: 0.858, y: 0.856 },
+    ],
+    closed: false,
+    minX: 0.85,
+    minY: 0.85,
+    maxX: 0.858,
+    maxY: 0.856,
+    totalLengthNorm: 0.014,
+    layerIndex: 7,
+  };
+  shapes.push(target);
+
+  const hit = findHoveredVectorShape({ x: 0.854, y: 0.85 }, shapes, 1000, 1000, 10);
+  assert.ok(hit, 'expected small 8px shape to be detected');
+  assert.equal(hit.shape.layerIndex, 7);
+  assert.equal(hit.hitKind, 'EDGE');
+});
+
+test('collectLayerPolylinesForOrder aggregates AREA, DISTANCE, and uncovered standalone segments per layer cleanly', () => {
+  const shapes: CadDetectedShape[] = [
+    {
+      id: 'room-1',
+      kind: 'POLYGON',
+      sourceKind: 'POLYGON',
+      points: [
+        { x: 0.1, y: 0.1 },
+        { x: 0.3, y: 0.1 },
+        { x: 0.3, y: 0.2 },
+        { x: 0.1, y: 0.2 },
+      ],
+      closed: true,
+      minX: 0.1,
+      minY: 0.1,
+      maxX: 0.3,
+      maxY: 0.2,
+      totalLengthNorm: 0.6,
+      layerIndex: 5,
+    },
+    {
+      id: 'duct-1',
+      kind: 'POLYLINE',
+      sourceKind: 'POLYLINE',
+      points: [
+        { x: 0.4, y: 0.4 },
+        { x: 0.7, y: 0.4 },
+        { x: 0.7, y: 0.6 },
+      ],
+      closed: false,
+      minX: 0.4,
+      minY: 0.4,
+      maxX: 0.7,
+      maxY: 0.6,
+      totalLengthNorm: 0.5,
+      layerIndex: 5,
+    },
+    // Different layer — must be excluded
+    {
+      id: 'other-1',
+      kind: 'POLYLINE',
+      sourceKind: 'POLYLINE',
+      points: [
+        { x: 0.1, y: 0.8 },
+        { x: 0.5, y: 0.8 },
+      ],
+      closed: false,
+      minX: 0.1,
+      minY: 0.8,
+      maxX: 0.5,
+      maxY: 0.8,
+      totalLengthNorm: 0.4,
+      layerIndex: 9,
+    },
+  ];
+
+  const segments: PdfVectorSegment[] = [
+    // Already covered edge of the closed shape above — must NOT duplicate
+    { p1: { x: 0.1, y: 0.1 }, p2: { x: 0.3, y: 0.1 }, lengthNorm: 0.2, layerIndex: 5 },
+    // Uncovered standalone duct run on layer 5
+    { p1: { x: 0.75, y: 0.75 }, p2: { x: 0.9, y: 0.75 }, lengthNorm: 0.15, layerIndex: 5 },
+    // Sub-threshold noise segment on layer 5
+    { p1: { x: 0.1, y: 0.5 }, p2: { x: 0.1003, y: 0.5 }, lengthNorm: 0.0003, layerIndex: 5 },
+    // Segment on another layer
+    { p1: { x: 0.2, y: 0.9 }, p2: { x: 0.6, y: 0.9 }, lengthNorm: 0.4, layerIndex: 9 },
+  ];
+
+  const batch = collectLayerPolylinesForOrder(shapes, segments, 5, { layerName: 'M-SA-DUCT' });
+  assert.equal(batch.areaCount, 1);
+  assert.equal(batch.distanceCount, 2);
+  assert.equal(batch.standaloneSegmentCount, 1);
+  assert.equal(batch.items.length, 3);
+  assert.deepEqual(
+    batch.items.map((it) => it.label),
+    ['M-SA-DUCT #1', 'M-SA-DUCT #2', 'M-SA-DUCT #3']
+  );
+  assert.equal(batch.items[0].type, 'AREA');
+  assert.equal(batch.items[1].type, 'DISTANCE');
+  assert.equal(batch.items[2].sourceKind, 'SEGMENT');
 });
 
 

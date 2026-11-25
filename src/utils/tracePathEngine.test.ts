@@ -93,3 +93,32 @@ test('collectTraceSegments extracts local visible lines from GPU buffers before 
   assert.equal(traced.primaryHypothesis.matchedSegmentsCount, 2);
   assert.equal(traced.primaryHypothesis.bridgedGaps.length, 1);
 });
+
+test('collectTraceSegments merges local GPU buffer segments with existing vectorSegments', () => {
+  const gpuLineCoords = new Float32Array([
+    0.2, 0.3, 0.35, 0.3, // already present in vectorSegments (should deduplicate)
+    0.35, 0.3, 0.48, 0.3, // missing from sampled vectorSegments — must be pulled from GPU buffer
+  ]);
+  const gpuLineLayers = new Uint16Array([2, 2]);
+  const vectorSegments: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.3 }, p2: { x: 0.35, y: 0.3 }, lengthNorm: 0.15, layerIndex: 2 },
+    // Extra block instance segment near seed that might not exist in flat GPU line array
+    { p1: { x: 0.48, y: 0.3 }, p2: { x: 0.48, y: 0.42 }, lengthNorm: 0.12, layerIndex: 2 },
+  ];
+
+  const merged = collectTraceSegments({
+    vectorSegments,
+    hiddenLayerIndices: new Set(),
+    gpuLineCoords,
+    gpuLineLayers,
+    gpuLineVertexCount: 4,
+    seedNorm: { x: 0.35, y: 0.3 },
+    localRadiusNorm: 0.3,
+  });
+
+  assert.equal(merged.length, 3, 'should merge deduplicated GPU lines + vectorSegments');
+  const traced = traceDisjointedPolyline({ x: 0.25, y: 0.3 }, 1, merged);
+  assert.ok(traced);
+  assert.equal(traced.primaryHypothesis.matchedSegmentsCount, 3);
+});
+

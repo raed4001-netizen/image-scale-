@@ -127,31 +127,51 @@ export function collectTraceSegments(params: CollectTraceSegmentsParams): PdfVec
   const isHidden = (layerIdx?: number) =>
     Boolean(hiddenLayerIndices && layerIdx !== undefined && hiddenLayerIndices.has(layerIdx));
 
-  if (vectorSegments.length > 0) {
+  const hasGpuLines = Boolean(gpuLineCoords && gpuLineVertexCount >= 2);
+  if (!hasGpuLines) {
+    if (vectorSegments.length === 0) return [];
     if (!hiddenLayerIndices || hiddenLayerIndices.size === 0) {
       return vectorSegments;
     }
     return vectorSegments.filter((s) => !isHidden(s.layerIndex));
   }
 
-  if (!gpuLineCoords || gpuLineVertexCount < 2) {
-    return [];
-  }
-
   const out: PdfVectorSegment[] = [];
+  const seenSegKey = new Set<string>();
   const segCount = gpuLineVertexCount >> 1;
   const hasSeed = Boolean(seedNorm);
   const rLimit = localRadiusNorm;
+
+  const pushUnique = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    lenNorm: number,
+    layerIdx?: number
+  ) => {
+    const k1 = `${Math.round(x1 * 4000)},${Math.round(y1 * 4000)}`;
+    const k2 = `${Math.round(x2 * 4000)},${Math.round(y2 * 4000)}`;
+    const key = k1 <= k2 ? `${k1}|${k2}|${layerIdx ?? -1}` : `${k2}|${k1}|${layerIdx ?? -1}`;
+    if (seenSegKey.has(key)) return;
+    seenSegKey.add(key);
+    out.push({
+      p1: { x: x1, y: y1 },
+      p2: { x: x2, y: y2 },
+      lengthNorm: lenNorm,
+      layerIndex: layerIdx,
+    });
+  };
 
   for (let s = 0; s < segCount; s++) {
     if (out.length >= maxSegments) break;
     const layerIdx = gpuLineLayers && s < gpuLineLayers.length ? gpuLineLayers[s] : undefined;
     if (isHidden(layerIdx)) continue;
     const o = s * 4;
-    const x1 = gpuLineCoords[o];
-    const y1 = gpuLineCoords[o + 1];
-    const x2 = gpuLineCoords[o + 2];
-    const y2 = gpuLineCoords[o + 3];
+    const x1 = gpuLineCoords![o];
+    const y1 = gpuLineCoords![o + 1];
+    const x2 = gpuLineCoords![o + 2];
+    const y2 = gpuLineCoords![o + 3];
     if (hasSeed && seedNorm) {
       const minX = Math.min(x1, x2);
       const maxX = Math.max(x1, x2);
@@ -167,13 +187,31 @@ export function collectTraceSegments(params: CollectTraceSegmentsParams): PdfVec
       }
     }
     const lenNorm = Math.hypot(x2 - x1, y2 - y1);
-    if (lenNorm < 0.0008) continue;
-    out.push({
-      p1: { x: x1, y: y1 },
-      p2: { x: x2, y: y2 },
-      lengthNorm: lenNorm,
-      layerIndex: layerIdx,
-    });
+    if (lenNorm < 0.00025) continue;
+    pushUnique(x1, y1, x2, y2, lenNorm, layerIdx);
+  }
+
+  // Merge local visible vectorSegments (includes instanced block geometry not present in flat gpuLineCoords)
+  for (let i = 0; i < vectorSegments.length; i++) {
+    if (out.length >= maxSegments) break;
+    const seg = vectorSegments[i];
+    if (isHidden(seg.layerIndex)) continue;
+    if (hasSeed && seedNorm) {
+      const minX = Math.min(seg.p1.x, seg.p2.x);
+      const maxX = Math.max(seg.p1.x, seg.p2.x);
+      const minY = Math.min(seg.p1.y, seg.p2.y);
+      const maxY = Math.max(seg.p1.y, seg.p2.y);
+      if (
+        maxX < seedNorm.x - rLimit ||
+        minX > seedNorm.x + rLimit ||
+        maxY < seedNorm.y - rLimit ||
+        minY > seedNorm.y + rLimit
+      ) {
+        continue;
+      }
+    }
+    if (seg.lengthNorm < 0.00025) continue;
+    pushUnique(seg.p1.x, seg.p1.y, seg.p2.x, seg.p2.y, seg.lengthNorm, seg.layerIndex);
   }
 
   return out;
@@ -213,7 +251,7 @@ export function traceDisjointedPolyline(
     const dx = p2.x - p1.x;
     const dy = p2.y - p1.y;
     const lenIso = Math.hypot(dx, dy);
-    if (lenIso < 0.0006) continue;
+    if (lenIso < 0.0002) continue;
 
     const kA = `${Math.round(p1.x * 2000)},${Math.round(p1.y * 2000)}`;
     const kB = `${Math.round(p2.x * 2000)},${Math.round(p2.y * 2000)}`;

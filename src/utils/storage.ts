@@ -184,6 +184,8 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   lastReferenceLength: 1,
   lastReferenceUnit: 'm',
   applyScaleToAllPages: true,
+  showMeasurementLabels: true,
+  highlightLayerShapes: true,
 };
 
 export async function getPreferences(): Promise<UserPreferences> {

@@ -22,7 +22,7 @@ export class SpatialGridIndex {
     intersections: NormalizedPoint[],
     config: SpatialIndexConfig = {}
   ) {
-    this.gridSize = Math.max(8, Math.min(128, config.gridSize ?? 64));
+    this.gridSize = Math.max(8, Math.min(160, config.gridSize ?? 64));
     this.segments = segments;
     this.intersections = intersections;
     this.segmentCells = new Map();

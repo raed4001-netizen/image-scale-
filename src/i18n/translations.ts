@@ -253,6 +253,15 @@ export interface TranslationDict {
   pickLayerActiveHint: string;
   layerPickedNotice: (name: string) => string;
   layerNotFoundAtTap: string;
+  layerTakeoffAllBtn: string;
+  layerTakeoffLayerTitle: (layerName: string, count: number) => string;
+  layerTakeoffNotice: (count: number, layerName: string) => string;
+  layerTakeoffEmptyNotice: string;
+  layerShapesBadge: (count: number) => string;
+  allLabelsBtn: string;
+  highlightLayerBtn: string;
+  isolatedHudExit: string;
+  measurementsHudCount: (count: number) => string;
   shapeInfoBtn: string;
   shapeInfoTitle: string;
   shapeKinds: Record<'POLYLINE' | 'POLYGON' | 'CIRCLE' | 'ARC' | 'ELLIPSE' | 'SPLINE' | 'SEGMENT', string>;
@@ -608,6 +617,15 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     pickLayerActiveHint: 'Tap any line or shape on the drawing to pick its layer',
     layerPickedNotice: (name) => `Picked layer: ${name}`,
     layerNotFoundAtTap: 'No CAD geometry at that spot — zoom in or tap directly on a line',
+    layerTakeoffAllBtn: 'Order Layer',
+    layerTakeoffLayerTitle: (layerName, count) => `Order all ${count} detected shapes on ${layerName}`,
+    layerTakeoffNotice: (count, layerName) => `Added ${count} items from "${layerName}" to Quantities`,
+    layerTakeoffEmptyNotice: 'No measurable polylines or segments found on this layer.',
+    layerShapesBadge: (count) => `${count} shapes`,
+    allLabelsBtn: 'Labels',
+    highlightLayerBtn: 'Highlight',
+    isolatedHudExit: 'Show All Layers',
+    measurementsHudCount: (count) => (count === 1 ? '1 item' : `${count} items`),
     shapeInfoBtn: 'Info',
     shapeInfoTitle: 'Shape & Polyline Info',
     shapeKinds: {
@@ -988,6 +1006,15 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     pickLayerActiveHint: 'انقر على أي خط أو شكل في المخطط لتحديد طبقته',
     layerPickedNotice: (name) => `تم تحديد الطبقة: ${name}`,
     layerNotFoundAtTap: 'لا يوجد عنصر CAD في هذه النقطة — قرّب العرض أو انقر على الخط مباشرة',
+    layerTakeoffAllBtn: 'حصر الطبقة',
+    layerTakeoffLayerTitle: (layerName, count) => `إضافة كل الأشكال (${count}) في طبقة ${layerName} للكميات`,
+    layerTakeoffNotice: (count, layerName) => `تمت إضافة \u2066${count}\u2069 عنصر من "${layerName}" إلى جدول الكميات`,
+    layerTakeoffEmptyNotice: 'لم يتم العثور على خطوط متعددة أو أضلاع قابلة للحصر في هذه الطبقة.',
+    layerShapesBadge: (count) => `\u2066${count}\u2069 شكل`,
+    allLabelsBtn: 'الأرقام',
+    highlightLayerBtn: 'إبراز',
+    isolatedHudExit: 'إظهار كل الطبقات',
+    measurementsHudCount: (count) => (count === 1 ? 'قياس واحد' : `\u2066${count}\u2069 قياس`),
     shapeInfoBtn: 'معلومات',
     shapeInfoTitle: 'تفاصيل الشكل والخط المتعدد',
     shapeKinds: {

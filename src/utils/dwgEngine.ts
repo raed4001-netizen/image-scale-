@@ -102,6 +102,7 @@ export interface DwgPolylinePrimitive {
   layerIndex?: number;
   dashCycleWorld?: number;
   dashRatio?: number;
+  isHatchPattern?: boolean;
   minX: number;
   minY: number;
   maxX: number;
@@ -1353,8 +1354,13 @@ export function buildDwgSceneFromDatabaseProgressive(
     sourceKind?: CadShapeSourceKind
   ) => {
     const minPts =
-      sourceKind === 'ARC' || sourceKind === 'ELLIPSE' || sourceKind === 'SPLINE' ? 2 : 3;
-    if (rawNativeShapes.length >= 4500 || pts.length < minPts) return;
+      sourceKind === 'ARC' ||
+      sourceKind === 'ELLIPSE' ||
+      sourceKind === 'SPLINE' ||
+      (!closed && sourceKind === 'POLYLINE')
+        ? 2
+        : 3;
+    if (rawNativeShapes.length >= 12000 || pts.length < minPts) return;
     rawNativeShapes.push({ pts, closed, layerIndex, sourceKind });
   };
 
@@ -1518,7 +1524,8 @@ export function buildDwgSceneFromDatabaseProgressive(
     pts: Point2D[],
     closed: boolean,
     color: string,
-    dash?: { dashCycleWorld?: number; dashRatio?: number }
+    dash?: { dashCycleWorld?: number; dashRatio?: number },
+    isHatchPattern = false
   ) => {
     if (pts.length < 2) return;
     if (activeClipBox) {
@@ -1543,6 +1550,7 @@ export function buildDwgSceneFromDatabaseProgressive(
           layerIndex: currentLayerIndex,
           dashCycleWorld: dash?.dashCycleWorld,
           dashRatio: dash?.dashRatio,
+          isHatchPattern: isHatchPattern || undefined,
           minX: Math.min(clipped[0].x, clipped[1].x),
           minY: Math.min(clipped[0].y, clipped[1].y),
           maxX: Math.max(clipped[0].x, clipped[1].x),
@@ -1578,6 +1586,7 @@ export function buildDwgSceneFromDatabaseProgressive(
         layerIndex: currentLayerIndex,
         dashCycleWorld: dash?.dashCycleWorld,
         dashRatio: dash?.dashRatio,
+        isHatchPattern: isHatchPattern || undefined,
         minX,
         minY,
         maxX,
@@ -1966,7 +1975,7 @@ export function buildDwgSceneFromDatabaseProgressive(
           }
           emitMiteredRibbon(ribbonSamples, closed, color);
           pushPolyline(polyPts, false, color, dash);
-          if ((closed && polyPts.length >= 4) || (!closed && polyPts.length >= 3)) {
+          if ((closed && polyPts.length >= 3) || (!closed && polyPts.length >= 2)) {
             recordNativeShape(polyPts, closed, currentLayerIndex, closed ? 'POLYGON' : 'POLYLINE');
           }
         } else {
@@ -2041,7 +2050,7 @@ export function buildDwgSceneFromDatabaseProgressive(
           if (!isSmoothed) emitMiteredRibbon(ribbonSamples, closed, color);
           const finalPts = isSmoothed && pts.length >= 3 ? interpolateCatmullRom(pts, closed, 6) : pts;
           pushPolyline(finalPts, closed && isSmoothed, color, dash);
-          if ((closed && finalPts.length >= 4) || (!closed && finalPts.length >= 3)) {
+          if ((closed && finalPts.length >= 3) || (!closed && finalPts.length >= 2)) {
             recordNativeShape(finalPts, closed, currentLayerIndex, closed ? 'POLYGON' : 'POLYLINE');
           }
         }
@@ -2674,7 +2683,7 @@ export function buildDwgSceneFromDatabaseProgressive(
             );
             for (const [s1, s2] of segs) {
               if (primitives.length >= MAX_PRIMITIVES) break;
-              pushPolyline([s1, s2], false, hatchColor);
+              pushPolyline([s1, s2], false, hatchColor, undefined, true);
             }
           }
         }
@@ -4294,8 +4303,8 @@ export function buildDwgSceneFromDatabaseProgressive(
 
   const spatialIndex =
     deferSnapAndShapes || options?.skipSpatialIndex
-      ? new SpatialGridIndex([], [], { gridSize: 64 })
-      : new SpatialGridIndex(vectorSegments, intersections, { gridSize: 64 });
+      ? new SpatialGridIndex([], [], { gridSize: 96 })
+      : new SpatialGridIndex(vectorSegments, intersections, { gridSize: 96 });
 
   const {
     gpuLineCoords,
@@ -4541,15 +4550,17 @@ export function extractDwgSnapAndShapesPhase(
   onProgress?.(18, 0, 0);
 
   const vectorSegments: PdfVectorSegment[] = [];
-  const MAX_SNAP_SEGMENTS = 24000;
-  const MIN_SNAP_NORM = 0.0012;
+  const MAX_SNAP_SEGMENTS = 100000;
+  const MIN_SNAP_NORM = 0.00025;
   const CIRCLE_SNAP_STEPS = 8;
-  const ARC_SNAP_STEPS = 6;
-  let eligibleSnapSegs = 0;
+  const ARC_SNAP_STEPS = 8;
+  let primEligible = 0;
+  let blockEligible = 0;
 
   for (let i = 0; i < primitives.length; i++) {
     const prim = primitives[i];
     if (prim.kind === 'POLYLINE') {
+      if (prim.isHatchPattern) continue;
       const coords = prim.coords;
       const numPts = coords.length >> 1;
       if (numPts < 2) continue;
@@ -4560,33 +4571,46 @@ export function extractDwgSnapAndShapesPhase(
         const nextIdx = (k + 1) % numPts;
         const dx = (coords[nextIdx * 2] - coords[k * 2]) * invPbW;
         const dy = (coords[k * 2 + 1] - coords[nextIdx * 2 + 1]) * invPbH;
-        if (Math.hypot(dx, dy) >= MIN_SNAP_NORM) eligibleSnapSegs++;
+        if (Math.hypot(dx, dy) >= MIN_SNAP_NORM) primEligible++;
       }
     } else if (prim.kind === 'CIRCLE') {
       const chordW = 2 * prim.r * Math.sin(Math.PI / CIRCLE_SNAP_STEPS);
       if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
-        eligibleSnapSegs += CIRCLE_SNAP_STEPS;
+        primEligible += CIRCLE_SNAP_STEPS;
       }
     } else if (prim.kind === 'ARC') {
       const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
       const stepAng = span / ARC_SNAP_STEPS;
       const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
       if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
-        eligibleSnapSegs += ARC_SNAP_STEPS;
+        primEligible += ARC_SNAP_STEPS;
       }
     }
   }
   if (blockInstances && blockInstances.instanceCount > 0) {
     iterateDwgBlockInstanceSegments(blockInstances, (x1, y1, x2, y2) => {
-      if (Math.hypot(x2 - x1, y2 - y1) >= MIN_SNAP_NORM) eligibleSnapSegs++;
+      if (Math.hypot(x2 - x1, y2 - y1) >= MIN_SNAP_NORM) blockEligible++;
     });
   }
 
-  const sampleAccStep = eligibleSnapSegs > MAX_SNAP_SEGMENTS ? MAX_SNAP_SEGMENTS : 1;
-  const sampleDenom = eligibleSnapSegs > MAX_SNAP_SEGMENTS ? eligibleSnapSegs : 1;
-  let sampleAcc = sampleDenom;
+  const eligibleSnapSegs = primEligible + blockEligible;
+  const reservedBlockSlots =
+    blockEligible > 0
+      ? Math.min(
+          blockEligible,
+          Math.max(
+            Math.round((MAX_SNAP_SEGMENTS * blockEligible) / Math.max(1, eligibleSnapSegs)),
+            Math.min(blockEligible, 20000)
+          )
+        )
+      : 0;
+  const primCap = Math.max(0, MAX_SNAP_SEGMENTS - reservedBlockSlots);
 
-  const tryPushSnapSeg = (
+  const primStep = primEligible > primCap && primCap > 0 ? primCap : 1;
+  const primDenom = primEligible > primCap && primCap > 0 ? primEligible : 1;
+  let primAcc = primDenom;
+
+  const tryPushPrimSeg = (
     x1: number,
     y1: number,
     x2: number,
@@ -4594,9 +4618,9 @@ export function extractDwgSnapAndShapesPhase(
     lenNorm: number,
     layerIndex?: number
   ) => {
-    sampleAcc += sampleAccStep;
-    if (sampleAcc < sampleDenom) return;
-    sampleAcc -= sampleDenom;
+    primAcc += primStep;
+    if (primAcc < primDenom) return;
+    primAcc -= primDenom;
     if (x1 < -0.02 || x1 > 1.02 || x2 < -0.02 || x2 > 1.02 || y1 < -0.02 || y1 > 1.02 || y2 < -0.02 || y2 > 1.02) {
       return;
     }
@@ -4609,9 +4633,10 @@ export function extractDwgSnapAndShapesPhase(
   };
 
   for (let i = 0; i < primitives.length; i++) {
-    if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+    if (vectorSegments.length >= primCap) break;
     const prim = primitives[i];
     if (prim.kind === 'POLYLINE') {
+      if (prim.isHatchPattern) continue;
       const bboxSpan = Math.hypot((prim.maxX - prim.minX) * invPbW, (prim.maxY - prim.minY) * invPbH);
       if (bboxSpan < MIN_SNAP_NORM) continue;
       const coords = prim.coords;
@@ -4626,8 +4651,8 @@ export function extractDwgSnapAndShapesPhase(
         const y2 = toNormY(coords[nextIdx * 2 + 1]);
         const lenNorm = Math.hypot(x2 - x1, y2 - y1);
         if (lenNorm < MIN_SNAP_NORM) continue;
-        tryPushSnapSeg(x1, y1, x2, y2, lenNorm, prim.layerIndex);
-        if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+        tryPushPrimSeg(x1, y1, x2, y2, lenNorm, prim.layerIndex);
+        if (vectorSegments.length >= primCap) break;
       }
     } else if (prim.kind === 'CIRCLE') {
       const chordW = 2 * prim.r * Math.sin(Math.PI / CIRCLE_SNAP_STEPS);
@@ -4640,8 +4665,8 @@ export function extractDwgSnapAndShapesPhase(
         const ny = toNormY(prim.cy + Math.sin(ang) * prim.r);
         const lenNorm = Math.hypot(nx - prevX, ny - prevY);
         if (lenNorm >= MIN_SNAP_NORM) {
-          tryPushSnapSeg(prevX, prevY, nx, ny, lenNorm, prim.layerIndex);
-          if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+          tryPushPrimSeg(prevX, prevY, nx, ny, lenNorm, prim.layerIndex);
+          if (vectorSegments.length >= primCap) break;
         }
         prevX = nx;
         prevY = ny;
@@ -4659,8 +4684,8 @@ export function extractDwgSnapAndShapesPhase(
         const ny = toNormY(prim.cy + Math.sin(ang) * prim.r);
         const lenNorm = Math.hypot(nx - prevX, ny - prevY);
         if (lenNorm >= MIN_SNAP_NORM) {
-          tryPushSnapSeg(prevX, prevY, nx, ny, lenNorm, prim.layerIndex);
-          if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+          tryPushPrimSeg(prevX, prevY, nx, ny, lenNorm, prim.layerIndex);
+          if (vectorSegments.length >= primCap) break;
         }
         prevX = nx;
         prevY = ny;
@@ -4668,12 +4693,26 @@ export function extractDwgSnapAndShapesPhase(
     }
   }
   if (blockInstances && blockInstances.instanceCount > 0 && vectorSegments.length < MAX_SNAP_SEGMENTS) {
+    const remainingBlockBudget = MAX_SNAP_SEGMENTS - vectorSegments.length;
+    const blockStep = blockEligible > remainingBlockBudget ? remainingBlockBudget : 1;
+    const blockDenom = blockEligible > remainingBlockBudget ? blockEligible : 1;
+    let blockAcc = blockDenom;
     iterateDwgBlockInstanceSegments(blockInstances, (x1, y1, x2, y2, layerIdx) => {
       if (vectorSegments.length >= MAX_SNAP_SEGMENTS) return;
       const lenNorm = Math.hypot(x2 - x1, y2 - y1);
-      if (lenNorm >= MIN_SNAP_NORM) {
-        tryPushSnapSeg(x1, y1, x2, y2, lenNorm, layerIdx);
+      if (lenNorm < MIN_SNAP_NORM) return;
+      blockAcc += blockStep;
+      if (blockAcc < blockDenom) return;
+      blockAcc -= blockDenom;
+      if (x1 < -0.02 || x1 > 1.02 || x2 < -0.02 || x2 > 1.02 || y1 < -0.02 || y1 > 1.02 || y2 < -0.02 || y2 > 1.02) {
+        return;
       }
+      vectorSegments.push({
+        p1: { x: Math.max(0, Math.min(1, x1)), y: Math.max(0, Math.min(1, y1)) },
+        p2: { x: Math.max(0, Math.min(1, x2)), y: Math.max(0, Math.min(1, y2)) },
+        lengthNorm: lenNorm,
+        layerIndex: layerIdx,
+      });
     });
   }
 
@@ -4706,8 +4745,8 @@ export function extractDwgSnapAndShapesPhase(
 
   const vectorShapes = extractConnectedVectorShapes(vectorSegments, {
     existingShapes: nativeShapes,
-    maxShapes: 6000,
-    maxScanSegments: 90000,
+    maxShapes: 16000,
+    maxScanSegments: 160000,
   });
 
   onProgress?.(76, vectorSegments.length, 0);
@@ -5541,7 +5580,7 @@ function getOrCreateDwgWorker(): Worker | null {
           const vectorShapes = msg.vectorShapes ?? [];
           const intersections = msg.intersections ?? [];
           const spatialIndex = new SpatialGridIndex(vectorSegments, intersections, {
-            gridSize: 64,
+            gridSize: 96,
           });
           scene.vectorSegments = vectorSegments;
           scene.vectorShapes = vectorShapes;
@@ -5554,7 +5593,7 @@ function getOrCreateDwgWorker(): Worker | null {
               hydratedSecondary[idx] = {
                 ...rawSec,
                 spatialIndex: new SpatialGridIndex(rawSec.vectorSegments, rawSec.intersections, {
-                  gridSize: 64,
+                  gridSize: 96,
                 }),
                 cadReady: true,
               };
@@ -5583,8 +5622,8 @@ function getOrCreateDwgWorker(): Worker | null {
         const p = msg.payload;
         const isLazyPaint = msg.type === 'paint' && p.cadReady === false;
         const spatialIndex = isLazyPaint
-          ? new SpatialGridIndex([], [], { gridSize: 64 })
-          : new SpatialGridIndex(p.vectorSegments, p.intersections, { gridSize: 64 });
+          ? new SpatialGridIndex([], [], { gridSize: 96 })
+          : new SpatialGridIndex(p.vectorSegments, p.intersections, { gridSize: 96 });
 
         let hydratedSecondary: Record<number, DwgScene> | undefined;
         if (p.secondaryLayouts) {
@@ -5594,7 +5633,7 @@ function getOrCreateDwgWorker(): Worker | null {
             hydratedSecondary[idx] = {
               ...rawSec,
               spatialIndex: new SpatialGridIndex(rawSec.vectorSegments, rawSec.intersections, {
-                gridSize: 64,
+                gridSize: 96,
               }),
               cadReady: true,
             };

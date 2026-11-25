@@ -72,6 +72,8 @@ export interface UserPreferences {
   applyScaleToAllPages?: boolean;
   darkBlueprint?: boolean;
   cadLineWeight?: number;
+  showMeasurementLabels?: boolean;
+  highlightLayerShapes?: boolean;
 }
 
 export interface PdfDimensionTextHint {

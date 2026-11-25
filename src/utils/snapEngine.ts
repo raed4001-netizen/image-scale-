@@ -432,7 +432,7 @@ export function findHoveredVectorSegment(
     const bx = seg.p2.x * pageWidthScreenPx;
     const by = seg.p2.y * pageHeightScreenPx;
     const segLen = Math.hypot(bx - ax, by - ay);
-    if (segLen < 12) continue;
+    if (segLen < 2) continue;
     const res = closestPointOnSegment(sx, sy, ax, ay, bx, by);
     if (res.dist < bestDist) {
       bestDist = res.dist;
@@ -448,6 +448,95 @@ export interface HoveredVectorShapeHit {
   shape: CadDetectedShape;
   distPx: number;
   hitKind: 'EDGE' | 'INTERIOR';
+}
+
+interface CachedShapeGrid {
+  gridSize: number;
+  cells: Map<number, number[]>;
+  oversized: number[];
+}
+
+const shapeGridCache = new WeakMap<CadDetectedShape[], CachedShapeGrid>();
+
+function getShapeSpatialGrid(vectorShapes: CadDetectedShape[]): CachedShapeGrid {
+  const cached = shapeGridCache.get(vectorShapes);
+  if (cached) return cached;
+
+  const gridSize = 64;
+  const cells = new Map<number, number[]>();
+  const oversized: number[] = [];
+
+  const clampCell = (v: number) =>
+    !Number.isFinite(v) ? 0 : Math.max(0, Math.min(gridSize - 1, Math.floor(v * gridSize)));
+
+  for (let i = 0; i < vectorShapes.length; i++) {
+    const s = vectorShapes[i];
+    const minCx = clampCell(s.minX);
+    const maxCx = clampCell(s.maxX);
+    const minCy = clampCell(s.minY);
+    const maxCy = clampCell(s.maxY);
+    const spanCells = (maxCx - minCx + 1) * (maxCy - minCy + 1);
+    if (spanCells > 196) {
+      oversized.push(i);
+      continue;
+    }
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = cy * gridSize + cx;
+        let bucket = cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          cells.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const built: CachedShapeGrid = { gridSize, cells, oversized };
+  shapeGridCache.set(vectorShapes, built);
+  return built;
+}
+
+function queryCandidateShapeIndices(
+  vectorShapes: CadDetectedShape[],
+  rawNorm: NormalizedPoint,
+  marginX: number,
+  marginY: number
+): number[] | null {
+  if (vectorShapes.length < 48) return null;
+  const grid = getShapeSpatialGrid(vectorShapes);
+  const gs = grid.gridSize;
+  const clampCell = (v: number) =>
+    !Number.isFinite(v) ? 0 : Math.max(0, Math.min(gs - 1, Math.floor(v * gs)));
+  const minCx = clampCell(rawNorm.x - marginX);
+  const maxCx = clampCell(rawNorm.x + marginX);
+  const minCy = clampCell(rawNorm.y - marginY);
+  const maxCy = clampCell(rawNorm.y + marginY);
+
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (let cy = minCy; cy <= maxCy; cy++) {
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      const bucket = grid.cells.get(cy * gs + cx);
+      if (!bucket) continue;
+      for (let b = 0; b < bucket.length; b++) {
+        const idx = bucket[b];
+        if (!seen.has(idx)) {
+          seen.add(idx);
+          out.push(idx);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < grid.oversized.length; i++) {
+    const idx = grid.oversized[i];
+    if (!seen.has(idx)) {
+      seen.add(idx);
+      out.push(idx);
+    }
+  }
+  return out;
 }
 
 /**
@@ -479,7 +568,11 @@ export function findHoveredVectorShape(
   let bestInteriorShape: CadDetectedShape | null = null;
   let bestInteriorArea = Infinity;
 
-  for (const shape of vectorShapes) {
+  const candidateIndices = queryCandidateShapeIndices(vectorShapes, rawNorm, marginX, marginY);
+  const loopCount = candidateIndices ? candidateIndices.length : vectorShapes.length;
+
+  for (let k = 0; k < loopCount; k++) {
+    const shape = candidateIndices ? vectorShapes[candidateIndices[k]] : vectorShapes[k];
     if (
       hasHiddenLayers &&
       shape.layerIndex !== undefined &&
@@ -514,8 +607,8 @@ export function findHoveredVectorShape(
       if (py > maxYScreen) maxYScreen = py;
     }
 
-    // Skip sub-pixel shapes when zoomed far out
-    if (Math.hypot(maxXScreen - minXScreen, maxYScreen - minYScreen) < 18) {
+    // Skip sub-pixel shapes only when tiny (< 4px screen span)
+    if (Math.hypot(maxXScreen - minXScreen, maxYScreen - minYScreen) < 4) {
       continue;
     }
 

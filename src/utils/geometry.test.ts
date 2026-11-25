@@ -4,16 +4,23 @@ import {
   convertArea,
   convertLength,
   computeAngleDegrees,
+  computeMeasurementsTotals,
   computePolygonMetrics,
   computePolylineMetrics,
+  computeViewportNormBounds,
   findHitTarget,
   formatDistanceLabel,
   getPixelsPerDisplayUnit,
   getScaleFactorPerHeight,
+  selectVisibleBulkMeasurementIds,
 } from './geometry';
-import { buildShapeBreakdown, filterLayersByCriteria } from './cadGeometry';
+import {
+  buildShapeBreakdown,
+  computeLayerDetectedSummary,
+  filterLayersByCriteria,
+} from './cadGeometry';
 import { findLayerAtCanvasPoint } from './snapEngine';
-import { CadLayerInfo, MeasurementItem, PageCalibration } from '../types/scalemeter';
+import { CadDetectedShape, CadLayerInfo, MeasurementItem, PageCalibration } from '../types/scalemeter';
 
 test('convertLength and convertArea handle metric and imperial conversions accurately', () => {
   assert.ok(Math.abs(convertLength(2.5, 'm', 'cm') - 250) < 1e-9);
@@ -252,4 +259,162 @@ test('filterLayersByCriteria and findLayerAtCanvasPoint filter accurately and pi
   assert.equal(pickFill?.layerIndex, 3);
   assert.equal(pickFill?.source, 'GPU_FILL');
 });
+
+test('selectVisibleBulkMeasurementIds culls offscreen items, prioritizes selected/hovered, and unlocks dense labels on zoom', () => {
+  const items: MeasurementItem[] = [];
+  for (let i = 0; i < 150; i++) {
+    const row = Math.floor(i / 15);
+    const col = i % 15;
+    const x0 = 0.05 + col * 0.06;
+    const y0 = 0.05 + row * 0.08;
+    // Short 0.008 normalized ducts -> 8px at zoom=1 on 1000px page, 32px at zoom=4
+    items.push({
+      id: `duct-${i}`,
+      projectId: 'p',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: x0, y: y0 },
+        { x: x0 + 0.008, y: y0 },
+      ],
+      label: `Duct #${i + 1}`,
+      color: '#00E5FF',
+      createdAt: i,
+    });
+  }
+  // One long duct that is readable even at zoom=1 (120px)
+  items.push({
+    id: 'duct-long',
+    projectId: 'p',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.1, y: 0.9 },
+      { x: 0.22, y: 0.9 },
+    ],
+    label: 'Main Header',
+    color: '#00E5FF',
+    createdAt: 999,
+  });
+
+  const fullBounds = computeViewportNormBounds(0, 0, 1, 1000, 1000, 1000, 1000, 10);
+  const overview = selectVisibleBulkMeasurementIds(items, fullBounds, 1000, 1000, 1, {
+    selectedId: 'duct-0',
+    hoveredId: 'duct-5',
+    showLabels: true,
+    minScreenSpanPx: 14,
+  });
+  assert.ok(overview.detailIds.has('duct-0'));
+  assert.ok(overview.detailIds.has('duct-5'));
+  assert.ok(overview.compactLabelIds.has('duct-long'), 'long duct visible at overview zoom');
+  assert.ok(!overview.compactLabelIds.has('duct-1'), 'tiny 8px duct suppressed at overview zoom');
+
+  // Zoom 4x onto top-left quadrant: offscreen ducts culled, local 32px ducts get readable labels
+  const zoomedBounds = computeViewportNormBounds(0, 0, 4, 1000, 1000, 1000, 1000, 10);
+  const zoomed = selectVisibleBulkMeasurementIds(items, zoomedBounds, 1000, 1000, 4, {
+    selectedId: 'duct-0',
+    hoveredId: 'duct-149', // offscreen priority item stays visible in detailIds
+    showLabels: true,
+    minScreenSpanPx: 14,
+  });
+  assert.ok(zoomed.detailIds.has('duct-149'));
+  assert.ok(zoomed.visibleItemIds.has('duct-149'));
+  assert.ok(!zoomed.visibleItemIds.has('duct-long'), 'offscreen non-priority item culled');
+  assert.ok(zoomed.compactLabelIds.has('duct-1'), 'zooming reveals small duct measurement labels');
+
+  // Disabling labels hides compactLabelIds while keeping selected/hovered details
+  const labelsOff = selectVisibleBulkMeasurementIds(items, zoomedBounds, 1000, 1000, 4, {
+    selectedId: 'duct-0',
+    showLabels: false,
+  });
+  assert.equal(labelsOff.compactLabelIds.size, 0);
+  assert.ok(labelsOff.detailIds.has('duct-0'));
+});
+
+test('computeMeasurementsTotals and computeLayerDetectedSummary report calibrated layer & page totals', () => {
+  const calibration: PageCalibration = {
+    id: 'proj:0',
+    projectId: 'proj',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10,
+    unit: 'm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+
+  const measurements: MeasurementItem[] = [
+    {
+      id: 'm1',
+      projectId: 'proj',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.1 },
+        { x: 0.4, y: 0.1 },
+      ],
+      label: 'Run 1',
+      color: '#00E5FF',
+      createdAt: 1,
+    },
+    {
+      id: 'm2',
+      projectId: 'proj',
+      pageIndex: 0,
+      type: 'AREA',
+      points: [
+        { x: 0.2, y: 0.2 },
+        { x: 0.4, y: 0.2 },
+        { x: 0.4, y: 0.5 },
+        { x: 0.2, y: 0.5 },
+      ],
+      label: 'Plenum',
+      color: '#34D399',
+      createdAt: 2,
+    },
+  ];
+
+  const totals = computeMeasurementsTotals(measurements, 1000, 1000, calibration, 'm', 'en');
+  assert.equal(totals.count, 2);
+  assert.equal(totals.distanceCount, 1);
+  assert.equal(totals.areaCount, 1);
+  assert.ok(Math.abs(totals.totalLengthValue - 3) < 1e-6);
+  assert.ok(Math.abs(totals.totalAreaValue - 6) < 1e-6);
+
+  const shapes: CadDetectedShape[] = [
+    {
+      id: 's1',
+      kind: 'POLYLINE',
+      sourceKind: 'POLYLINE',
+      points: [
+        { x: 0.1, y: 0.1 },
+        { x: 0.6, y: 0.1 },
+      ],
+      closed: false,
+      totalLengthNorm: 0.5,
+      layerIndex: 7,
+      minX: 0.1,
+      minY: 0.1,
+      maxX: 0.6,
+      maxY: 0.1,
+    },
+  ];
+  const layerSummary = computeLayerDetectedSummary(
+    shapes,
+    undefined,
+    7,
+    1000,
+    1000,
+    calibration,
+    'm',
+    'en'
+  );
+  assert.equal(layerSummary.shapeCount, 1);
+  assert.equal(layerSummary.openCount, 1);
+  assert.equal(layerSummary.calibrated, true);
+  assert.ok(layerSummary.totalLengthText.startsWith('5'));
+});
+
 

@@ -28,7 +28,9 @@ interface QuantitiesDrawerProps {
   calibrations: Record<number, PageCalibration | undefined>;
   displayUnit: MeasurementUnit;
   selectedId: string | null;
+  hoveredMeasurementId?: string | null;
   onSelectMeasurement: (item: MeasurementItem) => void;
+  onHoverMeasurement?: (id: string | null) => void;
   onUpdateLabel: (id: string, label: string) => void;
   onDeleteMeasurement: (id: string) => void;
   onClearScopeMeasurements?: (scope: 'PAGE' | 'ALL') => void;
@@ -46,7 +48,9 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   calibrations,
   displayUnit,
   selectedId,
+  hoveredMeasurementId,
   onSelectMeasurement,
+  onHoverMeasurement,
   onUpdateLabel,
   onDeleteMeasurement,
   onClearScopeMeasurements,
@@ -54,6 +58,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 }) => {
   const t = TRANSLATIONS[language];
   const [scope, setScope] = useState<'PAGE' | 'ALL'>('PAGE');
+  const [showAllRows, setShowAllRows] = useState(false);
 
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
@@ -128,6 +133,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     return { rows: computedRows, totalLength: sumLen, totalArea: sumArea };
   }, [filtered, calibrations, pageWidthPx, pageHeightPx, displayUnit, language, t.typeNames.NOTE]);
 
+  const MAX_INITIAL_ROWS = 120;
+  const visibleRows =
+    showAllRows || rows.length <= MAX_INITIAL_ROWS ? rows : rows.slice(0, MAX_INITIAL_ROWS);
+  const hiddenRowCount = Math.max(0, rows.length - visibleRows.length);
+
   if (!isOpen) return null;
 
   const handleExportCsv = () => {
@@ -170,6 +180,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           <div className="flex items-center gap-2">
             <TableProperties className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-[#F1F5F9]">{t.quantitiesTitle}</h2>
+            {rows.length > 0 && (
+              <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
+                ({rows.length})
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
@@ -214,78 +229,104 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               {t.quantitiesEmpty}
             </div>
           ) : (
-            <table className="w-full border-collapse text-xs">
-              <thead className="sticky top-0 border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
-                <tr>
-                  <th className="px-3 py-2 text-start font-medium">{t.quantitiesColType}</th>
-                  <th className="px-2 py-2 text-start font-medium">{t.quantitiesColLabel}</th>
-                  <th className="px-2 py-2 text-end font-medium">{t.quantitiesColPrimary}</th>
-                  <th className="w-10 px-2 py-2" />
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#243040]/70">
-                {rows.map(({ item, primary, secondary }) => {
-                  const isSelected = item.id === selectedId;
-                  return (
-                    <tr
-                      key={item.id}
-                      onClick={() => onSelectMeasurement(item)}
-                      className={`cursor-pointer transition-colors ${
-                        isSelected ? 'bg-[#1B2430]' : 'hover:bg-[#1B2430]/50'
-                      }`}
-                    >
-                      <td className="px-3 py-2.5 align-top whitespace-nowrap">
-                        <span
-                          className="font-semibold"
-                          style={{ color: item.color }}
-                        >
-                          {t.typeNames[item.type]}
-                        </span>
-                        {scope === 'ALL' && project.pageCount > 1 && (
-                          <div className="font-mono-tabular text-[10px] text-[#64748B]">
-                            P{item.pageIndex + 1}
-                          </div>
-                        )}
-                      </td>
-                      <td
-                        className="px-2 py-2 align-top"
-                        onClick={(e) => e.stopPropagation()}
+            <>
+              <table className="w-full border-collapse text-xs">
+                <thead className="sticky top-0 border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
+                  <tr>
+                    <th className="px-3 py-2 text-start font-medium">{t.quantitiesColType}</th>
+                    <th className="px-2 py-2 text-start font-medium">{t.quantitiesColLabel}</th>
+                    <th className="px-2 py-2 text-end font-medium">{t.quantitiesColPrimary}</th>
+                    <th className="w-10 px-2 py-2" />
+                  </tr>
+                </thead>
+                <tbody
+                  className="divide-y divide-[#243040]/70"
+                  onMouseLeave={() => onHoverMeasurement?.(null)}
+                >
+                  {visibleRows.map(({ item, primary, secondary }) => {
+                    const isSelected = item.id === selectedId;
+                    const isHovered = item.id === hoveredMeasurementId;
+                    return (
+                      <tr
+                        key={item.id}
+                        data-testid={`quantity-row-${item.id}`}
+                        onClick={() => onSelectMeasurement(item)}
+                        onMouseEnter={() => onHoverMeasurement?.(item.id)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
+                            : isHovered
+                              ? 'bg-[#00E5FF]/12 ring-1 ring-inset ring-[#00E5FF]/35'
+                              : 'hover:bg-[#1B2430]/50'
+                        }`}
                       >
-                        <input
-                          type="text"
-                          aria-label={t.labelInputTitle}
-                          value={item.label}
-                          placeholder={t.labelPlaceholder}
-                          onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-                          className="min-h-[34px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14] sm:min-h-0"
-                        />
-                      </td>
-                      <td className="font-mono-tabular px-2 py-2.5 text-end align-top whitespace-nowrap">
-                        <div className="font-semibold text-[#F1F5F9]">{primary}</div>
-                        {secondary !== '—' && (
-                          <div className="text-[10px] text-[#94A3B8]">
-                            P: {secondary}
-                          </div>
-                        )}
-                      </td>
-                      <td
-                        className="px-2 py-2 align-top text-end"
-                        onClick={(e) => e.stopPropagation()}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => onDeleteMeasurement(item.id)}
-                          aria-label={t.deleteMeasurement}
-                          className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#FB7185] sm:min-h-0 sm:min-w-0"
+                        <td className="px-3 py-2.5 align-top whitespace-nowrap">
+                          <span
+                            className="font-semibold"
+                            style={{ color: item.color }}
+                          >
+                            {t.typeNames[item.type]}
+                          </span>
+                          {scope === 'ALL' && project.pageCount > 1 && (
+                            <div className="font-mono-tabular text-[10px] text-[#64748B]">
+                              P{item.pageIndex + 1}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className="px-2 py-2 align-top"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+                          <input
+                            type="text"
+                            aria-label={t.labelInputTitle}
+                            value={item.label}
+                            placeholder={t.labelPlaceholder}
+                            onChange={(e) => onUpdateLabel(item.id, e.target.value)}
+                            className="min-h-[34px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14] sm:min-h-0"
+                          />
+                        </td>
+                        <td className="font-mono-tabular px-2 py-2.5 text-end align-top whitespace-nowrap">
+                          <div className="font-semibold text-[#F1F5F9]">{primary}</div>
+                          {secondary !== '—' && (
+                            <div className="text-[10px] text-[#94A3B8]">
+                              P: {secondary}
+                            </div>
+                          )}
+                        </td>
+                        <td
+                          className="px-2 py-2 align-top text-end"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => onDeleteMeasurement(item.id)}
+                            aria-label={t.deleteMeasurement}
+                            className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#FB7185] sm:min-h-0 sm:min-w-0"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+              {hiddenRowCount > 0 && (
+                <div className="border-t border-[#243040] p-2.5 text-center">
+                  <button
+                    type="button"
+                    data-testid="quantities-show-all-btn"
+                    onClick={() => setShowAllRows(true)}
+                    className="w-full rounded-lg border border-[#243040] bg-[#0B0F14] px-3 py-1.5 text-xs font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60"
+                  >
+                    {language === 'ar'
+                      ? `عرض كل العناصر (+${hiddenRowCount} متبقية من ${rows.length})`
+                      : `Show all ${rows.length} items (+${hiddenRowCount} more)`}
+                  </button>
+                </div>
+              )}
+            </>
           )}
         </div>
 
