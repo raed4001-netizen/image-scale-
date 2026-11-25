@@ -60,10 +60,13 @@ void main() {
 }
 `;
 
+import type { CadGpuBlockInstances } from '../types/scalemeter';
+
 const INSTANCED_AA_LINE_VS = `#version 300 es
 layout(location = 0) in vec2 a_quad;
 layout(location = 1) in vec4 a_seg;
 layout(location = 2) in vec4 a_color;
+layout(location = 3) in vec2 a_dash;
 
 uniform vec2 u_stageSize;
 uniform vec2 u_pan;
@@ -76,6 +79,9 @@ uniform float u_darkMode;
 out float v_edgeDist;
 out float v_halfW;
 out float v_feather;
+out float v_alongPx;
+out float v_cyclePx;
+out float v_dashRatio;
 out vec4 v_color;
 
 vec4 adjustCadColor(vec4 col, float darkMode) {
@@ -110,6 +116,9 @@ void main() {
     v_edgeDist = 0.0;
     v_halfW = 0.0;
     v_feather = 0.0;
+    v_alongPx = 0.0;
+    v_cyclePx = 0.0;
+    v_dashRatio = 1.0;
     v_color = vec4(0.0);
     return;
   }
@@ -134,6 +143,10 @@ void main() {
   v_edgeDist = a_quad.y * ext;
   v_halfW = halfW;
   v_feather = feather;
+  v_alongPx = a_quad.x * segLen;
+  float rawCyclePx = a_dash.x * max(u_stageSize.x, u_stageSize.y) * u_zoom;
+  v_cyclePx = a_dash.x > 0.00001 ? clamp(rawCyclePx, 5.0, 96.0) : 0.0;
+  v_dashRatio = a_dash.y;
   v_color = adjustCadColor(a_color, u_darkMode);
 }
 `;
@@ -144,16 +157,183 @@ precision highp float;
 in float v_edgeDist;
 in float v_halfW;
 in float v_feather;
+in float v_alongPx;
+in float v_cyclePx;
+in float v_dashRatio;
 in vec4 v_color;
 
 out vec4 fragColor;
 
 void main() {
+  if (v_cyclePx > 0.5) {
+    float phase = fract(v_alongPx / v_cyclePx);
+    if (v_dashRatio > 0.0 && v_dashRatio < 0.995) {
+      if (phase > v_dashRatio) discard;
+    } else if (v_dashRatio < 0.0) {
+      // Negative dashRatio encodes dash-gap-dot-gap (e.g. CENTER / DASHDOT)
+      float mainDash = clamp(-v_dashRatio, 0.35, 0.72);
+      float dotStart = mix(mainDash, 1.0, 0.42);
+      float dotEnd = min(0.92, dotStart + 0.12);
+      if (phase > mainDash && (phase < dotStart || phase > dotEnd)) discard;
+    }
+  }
   float d = abs(v_edgeDist);
   float cov = 1.0 - smoothstep(max(0.0, v_halfW - v_feather), v_halfW + v_feather, d);
   float alpha = v_color.a * cov;
   if (alpha <= 0.004) discard;
   fragColor = vec4(v_color.rgb, alpha);
+}
+`;
+
+const BLOCK_INSTANCED_LINE_VS = `#version 300 es
+layout(location = 0) in vec4 a_seg;
+layout(location = 1) in vec2 a_quad;
+layout(location = 2) in vec4 a_tmplColor;
+layout(location = 3) in vec2 a_dash;
+layout(location = 4) in vec4 a_matABCD;
+layout(location = 5) in vec2 a_matT;
+layout(location = 6) in vec4 a_instColor;
+
+uniform vec2 u_stageSize;
+uniform vec2 u_pan;
+uniform float u_zoom;
+uniform vec2 u_viewportSize;
+uniform float u_dpr;
+uniform float u_lineWidth;
+uniform float u_darkMode;
+
+out float v_edgeDist;
+out float v_halfW;
+out float v_feather;
+out float v_alongPx;
+out float v_cyclePx;
+out float v_dashRatio;
+out vec4 v_color;
+
+vec4 adjustCadColor(vec4 col, float darkMode) {
+  if (darkMode < 0.5) return col;
+  float lum = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+  float maxC = max(col.r, max(col.g, col.b));
+  float minC = min(col.r, min(col.g, col.b));
+  float chroma = maxC - minC;
+  if (chroma < 0.14) {
+    if (lum < 0.28) return vec4(0.945, 0.961, 0.976, col.a);
+    float inv = clamp(1.05 - lum, 0.48, 0.95);
+    return vec4(vec3(inv), col.a);
+  }
+  float boost = lum < 0.52 ? clamp(0.58 / max(lum, 0.12), 1.0, 2.35) : 1.05;
+  vec3 vivid = clamp(col.rgb * boost + vec3(0.08), 0.0, 1.0);
+  return vec4(vivid, col.a);
+}
+
+void main() {
+  vec2 n0 = vec2(
+    a_matABCD.x * a_seg.x + a_matABCD.z * a_seg.y + a_matT.x,
+    a_matABCD.y * a_seg.x + a_matABCD.w * a_seg.y + a_matT.y
+  );
+  vec2 n1 = vec2(
+    a_matABCD.x * a_seg.z + a_matABCD.z * a_seg.w + a_matT.x,
+    a_matABCD.y * a_seg.z + a_matABCD.w * a_seg.w + a_matT.y
+  );
+  vec2 p0 = n0 * u_stageSize * u_zoom + u_pan;
+  vec2 p1 = n1 * u_stageSize * u_zoom + u_pan;
+
+  vec2 minB = min(p0, p1);
+  vec2 maxB = max(p0, p1);
+  float cullPad = max(4.0, u_lineWidth * 2.0);
+  if (maxB.x < -cullPad || minB.x > u_viewportSize.x + cullPad ||
+      maxB.y < -cullPad || minB.y > u_viewportSize.y + cullPad) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    v_edgeDist = 0.0;
+    v_halfW = 0.0;
+    v_feather = 0.0;
+    v_alongPx = 0.0;
+    v_cyclePx = 0.0;
+    v_dashRatio = 1.0;
+    v_color = vec4(0.0);
+    return;
+  }
+
+  vec2 delta = p1 - p0;
+  float segLen = length(delta);
+  vec2 dir = segLen > 0.0005 ? (delta / segLen) : vec2(1.0, 0.0);
+  vec2 norm = vec2(-dir.y, dir.x);
+
+  float halfW = max(0.45, u_lineWidth * 0.54);
+  float feather = 0.72 / max(1.0, u_dpr);
+  float ext = halfW + feather;
+  float capExt = min(halfW * 0.45, 0.85);
+
+  vec2 posAlong = mix(p0 - dir * capExt, p1 + dir * capExt, a_quad.x);
+  vec2 screenPx = posAlong + norm * (a_quad.y * ext);
+
+  vec2 safeVp = max(u_viewportSize, vec2(1.0, 1.0));
+  vec2 clip = (screenPx / safeVp) * 2.0 - 1.0;
+  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+
+  v_edgeDist = a_quad.y * ext;
+  v_halfW = halfW;
+  v_feather = feather;
+  v_alongPx = a_quad.x * segLen;
+  float rawCyclePx = a_dash.x * max(u_stageSize.x, u_stageSize.y) * u_zoom;
+  v_cyclePx = a_dash.x > 0.00001 ? clamp(rawCyclePx, 5.0, 96.0) : 0.0;
+  v_dashRatio = a_dash.y;
+  vec4 chosenCol = a_instColor.a > 0.01 ? vec4(a_instColor.rgb, a_tmplColor.a) : a_tmplColor;
+  v_color = adjustCadColor(chosenCol, u_darkMode);
+}
+`;
+
+const BLOCK_INSTANCED_FILL_VS = `#version 300 es
+layout(location = 0) in vec2 a_pos;
+layout(location = 1) in vec4 a_tmplColor;
+layout(location = 2) in vec4 a_matABCD;
+layout(location = 3) in vec2 a_matT;
+layout(location = 4) in vec4 a_instColor;
+
+uniform vec2 u_stageSize;
+uniform vec2 u_pan;
+uniform float u_zoom;
+uniform vec2 u_viewportSize;
+uniform float u_darkMode;
+
+out vec4 v_color;
+
+vec4 adjustCadColor(vec4 col, float darkMode) {
+  if (darkMode < 0.5) return col;
+  float lum = dot(col.rgb, vec3(0.299, 0.587, 0.114));
+  float maxC = max(col.r, max(col.g, col.b));
+  float minC = min(col.r, min(col.g, col.b));
+  float chroma = maxC - minC;
+  if (chroma < 0.14) {
+    if (lum < 0.28) return vec4(0.945, 0.961, 0.976, col.a);
+    float inv = clamp(1.05 - lum, 0.48, 0.95);
+    return vec4(vec3(inv), col.a);
+  }
+  float boost = lum < 0.52 ? clamp(0.58 / max(lum, 0.12), 1.0, 2.35) : 1.05;
+  vec3 vivid = clamp(col.rgb * boost + vec3(0.08), 0.0, 1.0);
+  return vec4(vivid, col.a);
+}
+
+void main() {
+  vec2 np = vec2(
+    a_matABCD.x * a_pos.x + a_matABCD.z * a_pos.y + a_matT.x,
+    a_matABCD.y * a_pos.x + a_matABCD.w * a_pos.y + a_matT.y
+  );
+  vec2 screenPx = np * u_stageSize * u_zoom + u_pan;
+  vec2 safeVp = max(u_viewportSize, vec2(1.0, 1.0));
+  vec2 clip = (screenPx / safeVp) * 2.0 - 1.0;
+  gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
+  vec4 chosenCol = a_instColor.a > 0.01 ? vec4(a_instColor.rgb, a_tmplColor.a) : a_tmplColor;
+  v_color = adjustCadColor(chosenCol, u_darkMode);
+}
+`;
+
+const BLOCK_INSTANCED_FILL_FS = `#version 300 es
+precision highp float;
+in vec4 v_color;
+out vec4 fragColor;
+void main() {
+  fragColor = v_color;
 }
 `;
 
@@ -286,6 +466,7 @@ export interface SpatialLineBuckets {
   bucketCounts: Int32Array;
   packedCoords: Float32Array;
   packedColors: Uint8Array;
+  packedDashes?: Float32Array;
 }
 
 export interface DrawSegmentSlice {
@@ -300,7 +481,8 @@ export interface DrawSegmentSlice {
 export function buildSpatialLineBuckets(
   lineCoords: Float32Array,
   lineColors: Uint8Array,
-  segmentCount: number
+  segmentCount: number,
+  lineDashes?: Float32Array
 ): SpatialLineBuckets {
   const bucketCounts = new Int32Array(SPATIAL_TOTAL_BUCKETS);
   const segBucket = new Uint16Array(segmentCount);
@@ -342,6 +524,8 @@ export function buildSpatialLineBuckets(
 
   const packedCoords = new Float32Array(segmentCount * 4);
   const packedColors = new Uint8Array(segmentCount * 8);
+  const hasDashes = Boolean(lineDashes && lineDashes.length >= segmentCount * 2);
+  const packedDashes = hasDashes ? new Float32Array(segmentCount * 2) : undefined;
 
   for (let i = 0; i < segmentCount; i++) {
     const b = segBucket[i];
@@ -363,6 +547,13 @@ export function buildSpatialLineBuckets(
     packedColors[dstK + 5] = lineColors[srcK + 5];
     packedColors[dstK + 6] = lineColors[srcK + 6];
     packedColors[dstK + 7] = lineColors[srcK + 7];
+
+    if (packedDashes && lineDashes) {
+      const srcD = i * 2;
+      const dstD = dstSeg * 2;
+      packedDashes[dstD] = lineDashes[srcD];
+      packedDashes[dstD + 1] = lineDashes[srcD + 1];
+    }
   }
 
   return {
@@ -371,6 +562,7 @@ export function buildSpatialLineBuckets(
     bucketCounts,
     packedCoords,
     packedColors,
+    packedDashes,
   };
 }
 
@@ -447,6 +639,15 @@ interface CompiledInstancedShader {
   uViewportSize: WebGLUniformLocation | null;
   uDpr: WebGLUniformLocation | null;
   uLineWidth: WebGLUniformLocation | null;
+  uDarkMode: WebGLUniformLocation | null;
+}
+
+interface CompiledBlockFillShader {
+  program: WebGLProgram;
+  uStageSize: WebGLUniformLocation | null;
+  uPan: WebGLUniformLocation | null;
+  uZoom: WebGLUniformLocation | null;
+  uViewportSize: WebGLUniformLocation | null;
   uDarkMode: WebGLUniformLocation | null;
 }
 
@@ -531,6 +732,34 @@ function createInstancedLineShader(gl: WebGL2RenderingContext): CompiledInstance
   };
 }
 
+function createBlockInstancedLineShader(gl: WebGL2RenderingContext): CompiledInstancedShader | null {
+  const program = linkShaderProgram(gl, BLOCK_INSTANCED_LINE_VS, INSTANCED_AA_LINE_FS);
+  if (!program) return null;
+  return {
+    program,
+    uStageSize: gl.getUniformLocation(program, 'u_stageSize'),
+    uPan: gl.getUniformLocation(program, 'u_pan'),
+    uZoom: gl.getUniformLocation(program, 'u_zoom'),
+    uViewportSize: gl.getUniformLocation(program, 'u_viewportSize'),
+    uDpr: gl.getUniformLocation(program, 'u_dpr'),
+    uLineWidth: gl.getUniformLocation(program, 'u_lineWidth'),
+    uDarkMode: gl.getUniformLocation(program, 'u_darkMode'),
+  };
+}
+
+function createBlockInstancedFillShader(gl: WebGL2RenderingContext): CompiledBlockFillShader | null {
+  const program = linkShaderProgram(gl, BLOCK_INSTANCED_FILL_VS, BLOCK_INSTANCED_FILL_FS);
+  if (!program) return null;
+  return {
+    program,
+    uStageSize: gl.getUniformLocation(program, 'u_stageSize'),
+    uPan: gl.getUniformLocation(program, 'u_pan'),
+    uZoom: gl.getUniformLocation(program, 'u_zoom'),
+    uViewportSize: gl.getUniformLocation(program, 'u_viewportSize'),
+    uDarkMode: gl.getUniformLocation(program, 'u_darkMode'),
+  };
+}
+
 function isWebGL2Context(gl: WebGLRenderingContext | WebGL2RenderingContext): gl is WebGL2RenderingContext {
   return typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
 }
@@ -580,15 +809,32 @@ export interface WebGLCadViewportController {
     vertexCount: number,
     fillCoords?: Float32Array,
     fillColors?: Uint8Array,
-    fillVertexCount?: number
+    fillVertexCount?: number,
+    lineDashes?: Float32Array,
+    blockInstances?: CadGpuBlockInstances | null,
+    hiddenLayerIndices?: ReadonlySet<number>
   ) => void;
   renderFrame: (frame: WebGLCadViewportFrame) => void;
   dispose: () => void;
 }
 
+interface PackedBlockTemplateRanges {
+  lineVertStart: number;
+  lineVertCount: number;
+  fillVertStart: number;
+  fillVertCount: number;
+}
+
+interface PackedBlockDrawBatch {
+  tmplIdx: number;
+  instOffset: number;
+  instCount: number;
+}
+
 /**
  * Mounts an interactive GPU-accelerated WebGL2/WebGL1 shader viewport on an HTMLCanvasElement.
- * Uploads geometry once to GPU VRAM and renders pan/zoom/theme/thickness updates in O(1) via uniforms.
+ * Uploads geometry + dashed attributes + instanced CAD blocks once to GPU VRAM and renders
+ * pan/zoom/theme/thickness updates in O(1) via uniforms.
  */
 export function createWebGLCadViewport(
   canvas: HTMLCanvasElement,
@@ -603,6 +849,10 @@ export function createWebGLCadViewport(
     basic: CompiledBasicShader;
     instanced: CompiledInstancedShader | null;
     instancedVao: WebGLVertexArrayObject | null;
+    blockLineShader: CompiledInstancedShader | null;
+    blockLineVao: WebGLVertexArrayObject | null;
+    blockFillShader: CompiledBlockFillShader | null;
+    blockFillVao: WebGLVertexArrayObject | null;
     unitQuadBuf: WebGLBuffer | null;
     quadPosBuf: WebGLBuffer;
     quadLightColorBuf: WebGLBuffer;
@@ -614,6 +864,17 @@ export function createWebGLCadViewport(
     fillColorBuf: WebGLBuffer;
     linePosBuf: WebGLBuffer;
     lineColorBuf: WebGLBuffer;
+    lineDashBuf: WebGLBuffer;
+    // Block instancing VBOs (WebGL2 hardware instanced)
+    blkTmplSegBuf: WebGLBuffer | null;
+    blkTmplQuadBuf: WebGLBuffer | null;
+    blkTmplColBuf: WebGLBuffer | null;
+    blkTmplDashBuf: WebGLBuffer | null;
+    blkTmplFillPosBuf: WebGLBuffer | null;
+    blkTmplFillColBuf: WebGLBuffer | null;
+    blkInstMatABCDBuf: WebGLBuffer | null;
+    blkInstMatTBuf: WebGLBuffer | null;
+    blkInstColBuf: WebGLBuffer | null;
   }
 
   const buildResources = (): GlBundle | null => {
@@ -630,6 +891,7 @@ export function createWebGLCadViewport(
     const fillColorBuf = gl.createBuffer();
     const linePosBuf = gl.createBuffer();
     const lineColorBuf = gl.createBuffer();
+    const lineDashBuf = gl.createBuffer();
 
     if (
       !quadPosBuf ||
@@ -641,7 +903,8 @@ export function createWebGLCadViewport(
       !fillPosBuf ||
       !fillColorBuf ||
       !linePosBuf ||
-      !lineColorBuf
+      !lineColorBuf ||
+      !lineDashBuf
     ) {
       return null;
     }
@@ -662,7 +925,20 @@ export function createWebGLCadViewport(
 
     let instanced: CompiledInstancedShader | null = null;
     let instancedVao: WebGLVertexArrayObject | null = null;
+    let blockLineShader: CompiledInstancedShader | null = null;
+    let blockLineVao: WebGLVertexArrayObject | null = null;
+    let blockFillShader: CompiledBlockFillShader | null = null;
+    let blockFillVao: WebGLVertexArrayObject | null = null;
     let unitQuadBuf: WebGLBuffer | null = null;
+    let blkTmplSegBuf: WebGLBuffer | null = null;
+    let blkTmplQuadBuf: WebGLBuffer | null = null;
+    let blkTmplColBuf: WebGLBuffer | null = null;
+    let blkTmplDashBuf: WebGLBuffer | null = null;
+    let blkTmplFillPosBuf: WebGLBuffer | null = null;
+    let blkTmplFillColBuf: WebGLBuffer | null = null;
+    let blkInstMatABCDBuf: WebGLBuffer | null = null;
+    let blkInstMatTBuf: WebGLBuffer | null = null;
+    let blkInstColBuf: WebGLBuffer | null = null;
 
     if (isWebGL2 && isWebGL2Context(gl)) {
       instanced = createInstancedLineShader(gl);
@@ -678,22 +954,128 @@ export function createWebGLCadViewport(
           gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
           gl.vertexAttribDivisor(0, 0);
 
-          // Bind existing linePosBuf as instanced segment pairs [x0, y0, x1, y1] (16 bytes/segment)
           gl.bindBuffer(gl.ARRAY_BUFFER, linePosBuf);
           gl.enableVertexAttribArray(1);
           gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 16, 0);
           gl.vertexAttribDivisor(1, 1);
 
-          // Bind existing lineColorBuf as instanced RGBA per segment (stride 8 bytes; vertices share color)
           gl.bindBuffer(gl.ARRAY_BUFFER, lineColorBuf);
           gl.enableVertexAttribArray(2);
           gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 8, 0);
           gl.vertexAttribDivisor(2, 1);
 
+          gl.bindBuffer(gl.ARRAY_BUFFER, lineDashBuf);
+          gl.enableVertexAttribArray(3);
+          gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 8, 0);
+          gl.vertexAttribDivisor(3, 1);
+
           gl.bindVertexArray(null);
         } else {
           instanced = null;
         }
+      }
+
+      blockLineShader = createBlockInstancedLineShader(gl);
+      blockFillShader = createBlockInstancedFillShader(gl);
+      blkTmplSegBuf = gl.createBuffer();
+      blkTmplQuadBuf = gl.createBuffer();
+      blkTmplColBuf = gl.createBuffer();
+      blkTmplDashBuf = gl.createBuffer();
+      blkTmplFillPosBuf = gl.createBuffer();
+      blkTmplFillColBuf = gl.createBuffer();
+      blkInstMatABCDBuf = gl.createBuffer();
+      blkInstMatTBuf = gl.createBuffer();
+      blkInstColBuf = gl.createBuffer();
+
+      if (
+        blockLineShader &&
+        blockFillShader &&
+        blkTmplSegBuf &&
+        blkTmplQuadBuf &&
+        blkTmplColBuf &&
+        blkTmplDashBuf &&
+        blkTmplFillPosBuf &&
+        blkTmplFillColBuf &&
+        blkInstMatABCDBuf &&
+        blkInstMatTBuf &&
+        blkInstColBuf
+      ) {
+        blockLineVao = gl.createVertexArray();
+        if (blockLineVao) {
+          gl.bindVertexArray(blockLineVao);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplSegBuf);
+          gl.enableVertexAttribArray(0);
+          gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+          gl.vertexAttribDivisor(0, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplQuadBuf);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 0, 0);
+          gl.vertexAttribDivisor(1, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplColBuf);
+          gl.enableVertexAttribArray(2);
+          gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+          gl.vertexAttribDivisor(2, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplDashBuf);
+          gl.enableVertexAttribArray(3);
+          gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 0, 0);
+          gl.vertexAttribDivisor(3, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkInstMatABCDBuf);
+          gl.enableVertexAttribArray(4);
+          gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 16, 0);
+          gl.vertexAttribDivisor(4, 1);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkInstMatTBuf);
+          gl.enableVertexAttribArray(5);
+          gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 8, 0);
+          gl.vertexAttribDivisor(5, 1);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkInstColBuf);
+          gl.enableVertexAttribArray(6);
+          gl.vertexAttribPointer(6, 4, gl.UNSIGNED_BYTE, true, 4, 0);
+          gl.vertexAttribDivisor(6, 1);
+
+          gl.bindVertexArray(null);
+        }
+
+        blockFillVao = gl.createVertexArray();
+        if (blockFillVao) {
+          gl.bindVertexArray(blockFillVao);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplFillPosBuf);
+          gl.enableVertexAttribArray(0);
+          gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+          gl.vertexAttribDivisor(0, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplFillColBuf);
+          gl.enableVertexAttribArray(1);
+          gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+          gl.vertexAttribDivisor(1, 0);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkInstMatABCDBuf);
+          gl.enableVertexAttribArray(2);
+          gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, 0);
+          gl.vertexAttribDivisor(2, 1);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkInstMatTBuf);
+          gl.enableVertexAttribArray(3);
+          gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 8, 0);
+          gl.vertexAttribDivisor(3, 1);
+
+          gl.bindBuffer(gl.ARRAY_BUFFER, blkInstColBuf);
+          gl.enableVertexAttribArray(4);
+          gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 4, 0);
+          gl.vertexAttribDivisor(4, 1);
+
+          gl.bindVertexArray(null);
+        }
+      } else {
+        blockLineShader = null;
+        blockFillShader = null;
       }
     }
 
@@ -701,6 +1083,10 @@ export function createWebGLCadViewport(
       basic,
       instanced,
       instancedVao,
+      blockLineShader,
+      blockLineVao,
+      blockFillShader,
+      blockFillVao,
       unitQuadBuf,
       quadPosBuf,
       quadLightColorBuf,
@@ -712,6 +1098,16 @@ export function createWebGLCadViewport(
       fillColorBuf,
       linePosBuf,
       lineColorBuf,
+      lineDashBuf,
+      blkTmplSegBuf,
+      blkTmplQuadBuf,
+      blkTmplColBuf,
+      blkTmplDashBuf,
+      blkTmplFillPosBuf,
+      blkTmplFillColBuf,
+      blkInstMatABCDBuf,
+      blkInstMatTBuf,
+      blkInstColBuf,
     };
   };
 
@@ -721,12 +1117,31 @@ export function createWebGLCadViewport(
   let uploadedVertexCount = 0;
   let lastCoordsRef: Float32Array | null = null;
   let lastColorsRef: Uint8Array | null = null;
+  let lastDashesRef: Float32Array | null = null;
   let uploadedGpuCoords: Float32Array | null = null;
   let uploadedGpuColors: Uint8Array | null = null;
+  let uploadedGpuDashes: Float32Array | null = null;
+  let hasActiveDashes = false;
   let spatialBuckets: SpatialLineBuckets | null = null;
   let uploadedFillVertexCount = 0;
   let lastFillCoordsRef: Float32Array | null = null;
   let lastFillColorsRef: Uint8Array | null = null;
+
+  // Block instance state
+  let lastBlockRef: CadGpuBlockInstances | null = null;
+  let lastBlockHiddenKey = '';
+  let tmplRanges: PackedBlockTemplateRanges[] = [];
+  let blockBatches: PackedBlockDrawBatch[] = [];
+  let packedTmplSegs: Float32Array | null = null;
+  let packedTmplQuads: Float32Array | null = null;
+  let packedTmplCols: Uint8Array | null = null;
+  let packedTmplDashes: Float32Array | null = null;
+  let packedTmplFillPos: Float32Array | null = null;
+  let packedTmplFillCol: Uint8Array | null = null;
+  let packedInstABCD: Float32Array | null = null;
+  let packedInstT: Float32Array | null = null;
+  let packedInstCol: Uint8Array | null = null;
+
   let disposed = false;
 
   const pushGeometryBuffers = (bundle: GlBundle) => {
@@ -743,6 +1158,13 @@ export function createWebGLCadViewport(
         uploadedGpuColors.subarray(0, uploadedVertexCount * 4),
         gl.STATIC_DRAW
       );
+      const segs = uploadedVertexCount >> 1;
+      const dashArr =
+        uploadedGpuDashes && uploadedGpuDashes.length >= segs * 2
+          ? uploadedGpuDashes.subarray(0, segs * 2)
+          : new Float32Array(segs * 2);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.lineDashBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, dashArr, gl.STATIC_DRAW);
     }
     if (uploadedFillVertexCount > 0 && lastFillCoordsRef && lastFillColorsRef) {
       gl.bindBuffer(gl.ARRAY_BUFFER, bundle.fillPosBuf);
@@ -757,6 +1179,51 @@ export function createWebGLCadViewport(
         lastFillColorsRef.subarray(0, uploadedFillVertexCount * 4),
         gl.STATIC_DRAW
       );
+    }
+    if (
+      bundle.blkTmplSegBuf &&
+      bundle.blkTmplQuadBuf &&
+      bundle.blkTmplColBuf &&
+      bundle.blkTmplDashBuf &&
+      packedTmplSegs &&
+      packedTmplQuads &&
+      packedTmplCols &&
+      packedTmplDashes
+    ) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplSegBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplSegs, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplQuadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplQuads, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplCols, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplDashBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplDashes, gl.STATIC_DRAW);
+    }
+    if (
+      bundle.blkTmplFillPosBuf &&
+      bundle.blkTmplFillColBuf &&
+      packedTmplFillPos &&
+      packedTmplFillCol
+    ) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFillPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFillPos, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFillColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFillCol, gl.STATIC_DRAW);
+    }
+    if (
+      bundle.blkInstMatABCDBuf &&
+      bundle.blkInstMatTBuf &&
+      bundle.blkInstColBuf &&
+      packedInstABCD &&
+      packedInstT &&
+      packedInstCol
+    ) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkInstMatABCDBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedInstABCD, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkInstMatTBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedInstT, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkInstColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedInstCol, gl.STATIC_DRAW);
     }
   };
 
@@ -786,6 +1253,185 @@ export function createWebGLCadViewport(
     gl.vertexAttribPointer(bundle.basic.aColor, 4, gl.UNSIGNED_BYTE, true, 0, 0);
   };
 
+  const syncBlockTemplates = (bundle: GlBundle, blockData: CadGpuBlockInstances) => {
+    const templates = blockData.templates;
+    let totalLineSegs = 0;
+    let totalFillTris = 0;
+    for (const tmpl of templates) {
+      totalLineSegs += tmpl.lineSegCount;
+      totalFillTris += tmpl.fillTriCount;
+    }
+
+    const totalLineVerts = totalLineSegs * 6;
+    packedTmplSegs = new Float32Array(totalLineVerts * 4);
+    packedTmplQuads = new Float32Array(totalLineVerts * 2);
+    packedTmplCols = new Uint8Array(totalLineVerts * 4);
+    packedTmplDashes = new Float32Array(totalLineVerts * 2);
+
+    const totalFillVerts = totalFillTris * 3;
+    packedTmplFillPos = new Float32Array(totalFillVerts * 2);
+    packedTmplFillCol = new Uint8Array(totalFillVerts * 4);
+
+    tmplRanges = new Array(templates.length);
+    let lwVert = 0;
+    let fwVert = 0;
+
+    for (let tIdx = 0; tIdx < templates.length; tIdx++) {
+      const tmpl = templates[tIdx];
+      const lineStartVert = lwVert;
+      const fillStartVert = fwVert;
+
+      for (let s = 0; s < tmpl.lineSegCount; s++) {
+        const srcSeg = tmpl.lineStartSeg + s;
+        const pOff = srcSeg * 4;
+        const x0 = blockData.templateLineCoords[pOff];
+        const y0 = blockData.templateLineCoords[pOff + 1];
+        const x1 = blockData.templateLineCoords[pOff + 2];
+        const y1 = blockData.templateLineCoords[pOff + 3];
+
+        const cOff = srcSeg * 8;
+        const r = blockData.templateLineColors[cOff];
+        const g = blockData.templateLineColors[cOff + 1];
+        const b = blockData.templateLineColors[cOff + 2];
+        const a = blockData.templateLineColors[cOff + 3];
+
+        const dCycle = blockData.templateLineDashes ? blockData.templateLineDashes[srcSeg * 2] : 0;
+        const dRatio = blockData.templateLineDashes ? blockData.templateLineDashes[srcSeg * 2 + 1] : 1;
+
+        for (let q = 0; q < 6; q++) {
+          const sBase = lwVert * 4;
+          packedTmplSegs[sBase] = x0;
+          packedTmplSegs[sBase + 1] = y0;
+          packedTmplSegs[sBase + 2] = x1;
+          packedTmplSegs[sBase + 3] = y1;
+
+          const qBase = lwVert * 2;
+          packedTmplQuads[qBase] = UNIT_LINE_QUAD[q * 2];
+          packedTmplQuads[qBase + 1] = UNIT_LINE_QUAD[q * 2 + 1];
+
+          packedTmplCols[sBase] = r;
+          packedTmplCols[sBase + 1] = g;
+          packedTmplCols[sBase + 2] = b;
+          packedTmplCols[sBase + 3] = a;
+
+          packedTmplDashes[qBase] = dCycle;
+          packedTmplDashes[qBase + 1] = dRatio;
+
+          lwVert++;
+        }
+      }
+
+      for (let tr = 0; tr < tmpl.fillTriCount; tr++) {
+        const srcTri = tmpl.fillStartTri + tr;
+        const fp = srcTri * 6;
+        const fc = srcTri * 12;
+        for (let k = 0; k < 3; k++) {
+          const dstP = fwVert * 2;
+          packedTmplFillPos[dstP] = blockData.templateFillCoords[fp + k * 2];
+          packedTmplFillPos[dstP + 1] = blockData.templateFillCoords[fp + k * 2 + 1];
+          const dstC = fwVert * 4;
+          packedTmplFillCol[dstC] = blockData.templateFillColors[fc + k * 4];
+          packedTmplFillCol[dstC + 1] = blockData.templateFillColors[fc + k * 4 + 1];
+          packedTmplFillCol[dstC + 2] = blockData.templateFillColors[fc + k * 4 + 2];
+          packedTmplFillCol[dstC + 3] = blockData.templateFillColors[fc + k * 4 + 3];
+          fwVert++;
+        }
+      }
+
+      tmplRanges[tIdx] = {
+        lineVertStart: lineStartVert,
+        lineVertCount: lwVert - lineStartVert,
+        fillVertStart: fillStartVert,
+        fillVertCount: fwVert - fillStartVert,
+      };
+    }
+
+    if (bundle.blkTmplSegBuf && bundle.blkTmplQuadBuf && bundle.blkTmplColBuf && bundle.blkTmplDashBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplSegBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplSegs, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplQuadBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplQuads, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplCols, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplDashBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplDashes, gl.STATIC_DRAW);
+    }
+    if (bundle.blkTmplFillPosBuf && bundle.blkTmplFillColBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFillPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFillPos, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFillColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFillCol, gl.STATIC_DRAW);
+    }
+  };
+
+  const syncBlockInstances = (
+    bundle: GlBundle,
+    blockData: CadGpuBlockInstances,
+    hiddenLayers?: ReadonlySet<number>
+  ) => {
+    const tCount = blockData.templates.length;
+    const countsByTemplate = new Int32Array(tCount);
+    const total = blockData.instanceCount;
+    let activeTotal = 0;
+
+    for (let i = 0; i < total; i++) {
+      if (hiddenLayers && hiddenLayers.has(blockData.instanceLayerIdx[i])) continue;
+      const ti = blockData.instanceTemplateIdx[i];
+      if (ti < tCount) {
+        countsByTemplate[ti]++;
+        activeTotal++;
+      }
+    }
+
+    packedInstABCD = new Float32Array(activeTotal * 4);
+    packedInstT = new Float32Array(activeTotal * 2);
+    packedInstCol = new Uint8Array(activeTotal * 4);
+
+    const writeIdxByTemplate = new Int32Array(tCount);
+    blockBatches = [];
+    let cursor = 0;
+    for (let ti = 0; ti < tCount; ti++) {
+      const cnt = countsByTemplate[ti];
+      writeIdxByTemplate[ti] = cursor;
+      if (cnt > 0) {
+        blockBatches.push({ tmplIdx: ti, instOffset: cursor, instCount: cnt });
+        cursor += cnt;
+      }
+    }
+
+    for (let i = 0; i < total; i++) {
+      if (hiddenLayers && hiddenLayers.has(blockData.instanceLayerIdx[i])) continue;
+      const ti = blockData.instanceTemplateIdx[i];
+      if (ti >= tCount) continue;
+      const dst = writeIdxByTemplate[ti]++;
+      const srcM = i * 6;
+      const dstM = dst * 4;
+      packedInstABCD[dstM] = blockData.instanceMatrices[srcM];
+      packedInstABCD[dstM + 1] = blockData.instanceMatrices[srcM + 1];
+      packedInstABCD[dstM + 2] = blockData.instanceMatrices[srcM + 2];
+      packedInstABCD[dstM + 3] = blockData.instanceMatrices[srcM + 3];
+
+      const dstT = dst * 2;
+      packedInstT[dstT] = blockData.instanceMatrices[srcM + 4];
+      packedInstT[dstT + 1] = blockData.instanceMatrices[srcM + 5];
+
+      const srcC = i * 4;
+      packedInstCol[dstM] = blockData.instanceColors[srcC];
+      packedInstCol[dstM + 1] = blockData.instanceColors[srcC + 1];
+      packedInstCol[dstM + 2] = blockData.instanceColors[srcC + 2];
+      packedInstCol[dstM + 3] = blockData.instanceColors[srcC + 3];
+    }
+
+    if (bundle.blkInstMatABCDBuf && bundle.blkInstMatTBuf && bundle.blkInstColBuf) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkInstMatABCDBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedInstABCD, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkInstMatTBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedInstT, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkInstColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedInstCol, gl.STATIC_DRAW);
+    }
+  };
+
   return {
     isReady: () => !disposed && !gl.isContextLost() && res !== null,
     isInstancedAAActive: () => Boolean(res?.instanced && res?.instancedVao),
@@ -796,7 +1442,10 @@ export function createWebGLCadViewport(
       vertexCount,
       fillCoords,
       fillColors,
-      fillVertexCount = 0
+      fillVertexCount = 0,
+      lineDashes,
+      blockInstances,
+      hiddenLayerIndices
     ) => {
       if (disposed || gl.isContextLost() || !res) return;
       const safeLineCount = Math.max(0, vertexCount);
@@ -805,21 +1454,35 @@ export function createWebGLCadViewport(
       if (
         lastCoordsRef !== lineCoords ||
         lastColorsRef !== lineColors ||
+        lastDashesRef !== (lineDashes ?? null) ||
         uploadedVertexCount !== safeLineCount
       ) {
         lastCoordsRef = lineCoords;
         lastColorsRef = lineColors;
+        lastDashesRef = lineDashes ?? null;
         uploadedVertexCount = safeLineCount;
         const segmentCount = uploadedVertexCount >> 1;
 
+        hasActiveDashes = false;
+        if (lineDashes && lineDashes.length >= segmentCount * 2) {
+          for (let s = 0; s < segmentCount; s++) {
+            if (lineDashes[s * 2] > 0.00001) {
+              hasActiveDashes = true;
+              break;
+            }
+          }
+        }
+
         if (segmentCount >= 16_000) {
-          spatialBuckets = buildSpatialLineBuckets(lineCoords, lineColors, segmentCount);
+          spatialBuckets = buildSpatialLineBuckets(lineCoords, lineColors, segmentCount, lineDashes);
           uploadedGpuCoords = spatialBuckets.packedCoords;
           uploadedGpuColors = spatialBuckets.packedColors;
+          uploadedGpuDashes = spatialBuckets.packedDashes ?? null;
         } else {
           spatialBuckets = null;
           uploadedGpuCoords = lineCoords;
           uploadedGpuColors = lineColors;
+          uploadedGpuDashes = lineDashes ?? null;
         }
 
         if (uploadedVertexCount > 0 && uploadedGpuCoords && uploadedGpuColors) {
@@ -836,6 +1499,13 @@ export function createWebGLCadViewport(
             uploadedGpuColors.subarray(0, uploadedVertexCount * 4),
             gl.STATIC_DRAW
           );
+
+          const dashArr =
+            uploadedGpuDashes && uploadedGpuDashes.length >= segmentCount * 2
+              ? uploadedGpuDashes.subarray(0, segmentCount * 2)
+              : new Float32Array(segmentCount * 2);
+          gl.bindBuffer(gl.ARRAY_BUFFER, res.lineDashBuf);
+          gl.bufferData(gl.ARRAY_BUFFER, dashArr, gl.STATIC_DRAW);
         }
       }
 
@@ -862,6 +1532,26 @@ export function createWebGLCadViewport(
             gl.STATIC_DRAW
           );
         }
+      }
+
+      const nextBlock = blockInstances ?? null;
+      const hiddenKey = hiddenLayerIndices && hiddenLayerIndices.size > 0
+        ? Array.from(hiddenLayerIndices).sort((a, b) => a - b).join(',')
+        : '';
+
+      if (nextBlock !== lastBlockRef) {
+        lastBlockRef = nextBlock;
+        lastBlockHiddenKey = hiddenKey;
+        if (nextBlock && nextBlock.instanceCount > 0 && nextBlock.templates.length > 0) {
+          syncBlockTemplates(res, nextBlock);
+          syncBlockInstances(res, nextBlock, hiddenLayerIndices);
+        } else {
+          tmplRanges = [];
+          blockBatches = [];
+        }
+      } else if (nextBlock && hiddenKey !== lastBlockHiddenKey) {
+        lastBlockHiddenKey = hiddenKey;
+        syncBlockInstances(res, nextBlock, hiddenLayerIndices);
       }
     },
 
@@ -925,6 +1615,53 @@ export function createWebGLCadViewport(
         gl.drawArrays(gl.TRIANGLES, 0, uploadedFillVertexCount);
       }
 
+      // Pass 2b: Hardware Instanced Block Fills (WebGL2)
+      if (
+        blockBatches.length > 0 &&
+        res.blockFillShader &&
+        res.blockFillVao &&
+        res.blkInstMatABCDBuf &&
+        res.blkInstMatTBuf &&
+        res.blkInstColBuf &&
+        isWebGL2Context(gl)
+      ) {
+        let hasAnyFill = false;
+        for (const batch of blockBatches) {
+          if (tmplRanges[batch.tmplIdx]?.fillVertCount > 0) {
+            hasAnyFill = true;
+            break;
+          }
+        }
+        if (hasAnyFill) {
+          gl.useProgram(res.blockFillShader.program);
+          gl.uniform2f(res.blockFillShader.uStageSize, stageWidth, stageHeight);
+          gl.uniform2f(res.blockFillShader.uPan, panX, panY);
+          gl.uniform1f(res.blockFillShader.uZoom, zoom);
+          gl.uniform2f(res.blockFillShader.uViewportSize, viewportWidth, viewportHeight);
+          gl.uniform1f(res.blockFillShader.uDarkMode, darkFloat);
+          gl.bindVertexArray(res.blockFillVao);
+          for (let b = 0; b < blockBatches.length; b++) {
+            const batch = blockBatches[b];
+            const range = tmplRanges[batch.tmplIdx];
+            if (!range || range.fillVertCount <= 0) continue;
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatABCDBuf);
+            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, batch.instOffset * 16);
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatTBuf);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 8, batch.instOffset * 8);
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstColBuf);
+            gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 4, batch.instOffset * 4);
+            gl.drawArraysInstanced(
+              gl.TRIANGLES,
+              range.fillVertStart,
+              range.fillVertCount,
+              batch.instCount
+            );
+          }
+          gl.bindVertexArray(null);
+          gl.useProgram(res.basic.program);
+        }
+      }
+
       // Pass 3: Crisp 1px CAD border
       gl.uniform1f(res.basic.uAdjustTheme, 0.0);
       gl.lineWidth(1);
@@ -935,10 +1672,11 @@ export function createWebGLCadViewport(
       );
       gl.drawArrays(gl.LINES, 0, 8);
 
-      // Pass 4: Spatially culled CAD vectors (WebGL2 Instanced AA quads + dense-overview LOD fallback)
+      const clampedLineW = Math.max(0.75, Math.min(3.5, lineWidth));
+
+      // Pass 4: Spatially culled CAD vectors (WebGL2 Instanced AA quads + dashed linetypes)
       if (uploadedVertexCount >= 2) {
         const segmentCount = uploadedVertexCount >> 1;
-        const clampedLineW = Math.max(0.75, Math.min(3.5, lineWidth));
 
         let drawSlices: DrawSegmentSlice[];
         let visibleSegCount: number;
@@ -965,8 +1703,9 @@ export function createWebGLCadViewport(
         }
 
         const megaOverviewFastPath =
-          visibleSegCount > 150_000 ||
-          (segmentCount > 120_000 && (zoom < 1.25 || (clampedLineW <= 1.15 && zoom < 1.6)));
+          !hasActiveDashes &&
+          (visibleSegCount > 150_000 ||
+            (segmentCount > 120_000 && (zoom < 1.25 || (clampedLineW <= 1.15 && zoom < 1.6))));
 
         if (drawSlices.length > 0) {
           if (
@@ -991,11 +1730,13 @@ export function createWebGLCadViewport(
               gl.vertexAttribPointer(1, 4, gl.FLOAT, false, 16, slice.startSeg * 16);
               gl.bindBuffer(gl.ARRAY_BUFFER, res.lineColorBuf);
               gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 8, slice.startSeg * 8);
+              gl.bindBuffer(gl.ARRAY_BUFFER, res.lineDashBuf);
+              gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 8, slice.startSeg * 8);
               gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, slice.count);
             }
             gl.bindVertexArray(null);
           } else {
-            // WebGL1 hardware fallback / ultra-dense >150k visible-segment overview LOD fast path
+            gl.useProgram(res.basic.program);
             gl.uniform1f(res.basic.uAdjustTheme, 1.0);
             bindBasicAttributes(res, res.linePosBuf, res.lineColorBuf);
             for (let s = 0; s < drawSlices.length; s++) {
@@ -1004,6 +1745,46 @@ export function createWebGLCadViewport(
             }
           }
         }
+      }
+
+      // Pass 5: Hardware GPU Instanced Block Lines (1 drawArraysInstanced call per repeated CAD block template)
+      if (
+        blockBatches.length > 0 &&
+        res.blockLineShader &&
+        res.blockLineVao &&
+        res.blkInstMatABCDBuf &&
+        res.blkInstMatTBuf &&
+        res.blkInstColBuf &&
+        isWebGL2Context(gl)
+      ) {
+        gl.useProgram(res.blockLineShader.program);
+        gl.uniform2f(res.blockLineShader.uStageSize, stageWidth, stageHeight);
+        gl.uniform2f(res.blockLineShader.uPan, panX, panY);
+        gl.uniform1f(res.blockLineShader.uZoom, zoom);
+        gl.uniform2f(res.blockLineShader.uViewportSize, viewportWidth, viewportHeight);
+        gl.uniform1f(res.blockLineShader.uDpr, safeDpr);
+        gl.uniform1f(res.blockLineShader.uLineWidth, clampedLineW);
+        gl.uniform1f(res.blockLineShader.uDarkMode, darkFloat);
+
+        gl.bindVertexArray(res.blockLineVao);
+        for (let b = 0; b < blockBatches.length; b++) {
+          const batch = blockBatches[b];
+          const range = tmplRanges[batch.tmplIdx];
+          if (!range || range.lineVertCount <= 0) continue;
+          gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatABCDBuf);
+          gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 16, batch.instOffset * 16);
+          gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatTBuf);
+          gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 8, batch.instOffset * 8);
+          gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstColBuf);
+          gl.vertexAttribPointer(6, 4, gl.UNSIGNED_BYTE, true, 4, batch.instOffset * 4);
+          gl.drawArraysInstanced(
+            gl.TRIANGLES,
+            range.lineVertStart,
+            range.lineVertCount,
+            batch.instCount
+          );
+        }
+        gl.bindVertexArray(null);
       }
     },
 
@@ -1023,10 +1804,24 @@ export function createWebGLCadViewport(
       gl.deleteBuffer(res.fillColorBuf);
       gl.deleteBuffer(res.linePosBuf);
       gl.deleteBuffer(res.lineColorBuf);
+      gl.deleteBuffer(res.lineDashBuf);
+      if (res.blkTmplSegBuf) gl.deleteBuffer(res.blkTmplSegBuf);
+      if (res.blkTmplQuadBuf) gl.deleteBuffer(res.blkTmplQuadBuf);
+      if (res.blkTmplColBuf) gl.deleteBuffer(res.blkTmplColBuf);
+      if (res.blkTmplDashBuf) gl.deleteBuffer(res.blkTmplDashBuf);
+      if (res.blkTmplFillPosBuf) gl.deleteBuffer(res.blkTmplFillPosBuf);
+      if (res.blkTmplFillColBuf) gl.deleteBuffer(res.blkTmplFillColBuf);
+      if (res.blkInstMatABCDBuf) gl.deleteBuffer(res.blkInstMatABCDBuf);
+      if (res.blkInstMatTBuf) gl.deleteBuffer(res.blkInstMatTBuf);
+      if (res.blkInstColBuf) gl.deleteBuffer(res.blkInstColBuf);
       if (res.unitQuadBuf) gl.deleteBuffer(res.unitQuadBuf);
       if (res.instancedVao && isWebGL2Context(gl)) gl.deleteVertexArray(res.instancedVao);
+      if (res.blockLineVao && isWebGL2Context(gl)) gl.deleteVertexArray(res.blockLineVao);
+      if (res.blockFillVao && isWebGL2Context(gl)) gl.deleteVertexArray(res.blockFillVao);
       gl.deleteProgram(res.basic.program);
       if (res.instanced) gl.deleteProgram(res.instanced.program);
+      if (res.blockLineShader) gl.deleteProgram(res.blockLineShader.program);
+      if (res.blockFillShader) gl.deleteProgram(res.blockFillShader.program);
       res = null;
     },
   };
@@ -1050,10 +1845,21 @@ export function renderDwgLinesWithWebGLOffscreen(
   canvasHeight: number,
   roi?: { normX: number; normY: number; normW: number; normH: number },
   fill?: { coords: Float32Array; colors: Uint8Array; vertexCount: number },
-  options?: { darkMode?: boolean; lineWidth?: number }
+  options?: {
+    darkMode?: boolean;
+    lineWidth?: number;
+    lineDashes?: Float32Array;
+    blockInstances?: CadGpuBlockInstances | null;
+    hiddenLayerIndices?: ReadonlySet<number>;
+  }
 ): boolean {
   const fillCount = fill?.vertexCount ?? 0;
-  if (offscreenFailed || typeof document === 'undefined' || (vertexCount <= 0 && fillCount <= 0)) {
+  const hasBlocks = Boolean(options?.blockInstances && options.blockInstances.instanceCount > 0);
+  if (
+    offscreenFailed ||
+    typeof document === 'undefined' ||
+    (vertexCount <= 0 && fillCount <= 0 && !hasBlocks)
+  ) {
     return false;
   }
 
@@ -1083,7 +1889,10 @@ export function renderDwgLinesWithWebGLOffscreen(
       vertexCount,
       fill?.coords,
       fill?.colors,
-      fillCount
+      fillCount,
+      options?.lineDashes,
+      options?.blockInstances,
+      options?.hiddenLayerIndices
     );
     offscreenController.renderFrame({
       stageWidth: fullStageW,

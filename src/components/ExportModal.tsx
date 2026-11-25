@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileText, Image as ImageIcon, Share2, X } from 'lucide-react';
+import { Download, FileCode2, FileText, Image as ImageIcon, Share2, X } from 'lucide-react';
 import { AppLanguage, MeasurementUnit, Project } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { ExportOptions } from '../utils/exportEngine';
@@ -10,6 +10,8 @@ interface ExportModalProps {
   project: Project;
   currentPageIndex: number;
   displayUnit: MeasurementUnit;
+  hiddenLayerIndices?: ReadonlySet<number>;
+  darkTheme?: boolean;
   isExporting: boolean;
   onExport: (options: ExportOptions, share: boolean) => void;
   onClose: () => void;
@@ -21,12 +23,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   project,
   currentPageIndex,
   displayUnit,
+  hiddenLayerIndices,
+  darkTheme,
   isExporting,
   onExport,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
-  const [format, setFormat] = useState<'PDF' | 'PNG'>('PDF');
+  const [format, setFormat] = useState<'PDF' | 'PNG' | 'SVG'>('PDF');
   const [scope, setScope] = useState<'CURRENT' | 'ALL'>(
     project.pageCount > 1 ? 'ALL' : 'CURRENT'
   );
@@ -57,12 +61,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const buildOpts = (): ExportOptions => ({
     format,
-    scope: format === 'PNG' ? 'CURRENT' : scope,
+    scope: format === 'PDF' ? scope : 'CURRENT',
     currentPageIndex,
     includeScaleBar,
     includeNotes,
     displayUnit,
     language,
+    hiddenLayerIndices: hiddenLayerIndices ? Array.from(hiddenLayerIndices) : undefined,
+    darkTheme,
   });
 
   return (
@@ -100,11 +106,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="mb-2 block text-xs font-medium text-[#94A3B8]">
               {t.exportFormat}
             </span>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 type="button"
                 onClick={() => setFormat('PDF')}
-                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
                   format === 'PDF'
                     ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -116,7 +122,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => setFormat('PNG')}
-                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
                   format === 'PNG'
                     ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -125,7 +131,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <ImageIcon className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{t.formatPng}</span>
               </button>
+              <button
+                type="button"
+                onClick={() => setFormat('SVG')}
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                  format === 'SVG'
+                    ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <FileCode2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t.formatSvg}</span>
+              </button>
             </div>
+            {format === 'SVG' && (
+              <p className="mt-2 text-xs text-[#94A3B8]">{t.formatSvgDesc}</p>
+            )}
           </div>
 
           {/* Scope selector for multi-page PDFs */}

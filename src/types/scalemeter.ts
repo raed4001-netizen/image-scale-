@@ -13,6 +13,13 @@ export interface NormalizedPoint {
   y: number; // [0.0 .. 1.0] relative to page height
 }
 
+export interface NormalizedRect {
+  x: number; // [0.0 .. 1.0] left offset
+  y: number; // [0.0 .. 1.0] top offset
+  w: number; // (0.0 .. 1.0] width fraction
+  h: number; // (0.0 .. 1.0] height fraction
+}
+
 export interface Project {
   id: string;
   title: string;
@@ -79,6 +86,182 @@ export interface PdfVectorSegment {
   p1: NormalizedPoint;
   p2: NormalizedPoint;
   lengthNorm: number;
+  layerIndex?: number;
+}
+
+export interface CadLayerInfo {
+  index: number;
+  name: string;
+  color: string;
+  defaultVisible: boolean;
+  entityCount: number;
+}
+
+export type CadLayerFilterTab = 'ALL' | 'VISIBLE' | 'HIDDEN' | 'NON_EMPTY';
+
+export interface CadLayoutMeta {
+  index: number;
+  name: string;
+  blockName: string;
+  isModelSpace: boolean;
+  entityCount: number;
+  viewportCount: number;
+}
+
+export interface CadStyleFontInfo {
+  styleName: string;
+  fontFile: string;
+  bigFontFile?: string;
+  widthFactor?: number;
+  obliqueAngle?: number;
+}
+
+export interface CadGpuBlockTemplate {
+  name: string;
+  lineStartSeg: number;
+  lineSegCount: number;
+  fillStartTri: number;
+  fillTriCount: number;
+}
+
+export interface CadGpuBlockInstances {
+  templates: CadGpuBlockTemplate[];
+  templateLineCoords: Float32Array;
+  templateLineColors: Uint8Array;
+  templateLineDashes?: Float32Array;
+  templateFillCoords: Float32Array;
+  templateFillColors: Uint8Array;
+  /** Per-instance 2D affine matrix [a, b, c, d, tx, ty] mapping template-local coords into normalized [0..1] coords */
+  instanceMatrices: Float32Array;
+  /** Per-instance template index */
+  instanceTemplateIdx: Uint16Array;
+  /** Per-instance layer index */
+  instanceLayerIdx: Uint16Array;
+  /** Per-instance RGBA color override; alpha === 0 preserves template color */
+  instanceColors: Uint8Array;
+  instanceCount: number;
+}
+
+export type CadDiffViewMode = 'OVERLAY' | 'BASE' | 'REVISION';
+export type CadDiffAlignment = 'WORLD' | 'BOUNDS';
+
+export type CadDetectedShapeKind = 'POLYLINE' | 'POLYGON';
+
+export type CadShapeSourceKind =
+  | 'POLYLINE'
+  | 'POLYGON'
+  | 'CIRCLE'
+  | 'ARC'
+  | 'ELLIPSE'
+  | 'SPLINE'
+  | 'SEGMENT';
+
+export interface CadDetectedShape {
+  id: string;
+  kind: CadDetectedShapeKind;
+  sourceKind?: CadShapeSourceKind;
+  points: NormalizedPoint[];
+  closed: boolean;
+  totalLengthNorm: number;
+  layerIndex?: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface ShapeEdgeBreakdown {
+  index: number;
+  p1: NormalizedPoint;
+  p2: NormalizedPoint;
+  lengthPx: number;
+  calibratedValue: number | null;
+  lengthText: string;
+  bearingDeg: number;
+  turnAngleDeg?: number;
+}
+
+export interface CadTraceGap {
+  p1: NormalizedPoint;
+  p2: NormalizedPoint;
+  distanceNorm: number;
+}
+
+export interface CadTraceHypothesis {
+  id: string;
+  label: string;
+  points: NormalizedPoint[];
+  closed: boolean;
+  bridgedGaps: CadTraceGap[];
+  matchedSegmentsCount: number;
+  layerIndex?: number;
+  score: number;
+}
+
+export interface InspectedVectorTarget {
+  id: string;
+  title?: string;
+  sourceKind: CadShapeSourceKind;
+  closed: boolean;
+  points: NormalizedPoint[];
+  layerIndex?: number;
+  aiReason?: string;
+  aiConfidence?: number;
+  bridgedGaps?: CadTraceGap[];
+  isTraceResult?: boolean;
+  matchedSegmentsCount?: number;
+  traceVerifying?: boolean;
+  traceVerified?: boolean;
+}
+
+export interface ShapeBreakdownSummary {
+  sourceKind: CadShapeSourceKind;
+  closed: boolean;
+  vertexCount: number;
+  segmentCount: number;
+  totalLengthPx: number;
+  totalCalibratedLength: number | null;
+  totalLengthText: string;
+  areaText: string | null;
+  perimeterText: string | null;
+  bboxWidthText: string;
+  bboxHeightText: string;
+  layer?: CadLayerInfo;
+  edges: ShapeEdgeBreakdown[];
+  longestEdgeIndex: number;
+}
+
+export interface AiSelectLineCandidate {
+  candidateId: string;
+  kind: 'SHAPE' | 'SEGMENT';
+  sourceKind: CadShapeSourceKind;
+  points: NormalizedPoint[];
+  closed: boolean;
+  layerIndex?: number;
+  layerName?: string;
+  lengthNorm: number;
+}
+
+export interface AiSelectLineAlternative {
+  candidateId: string;
+  reason?: string;
+  confidence?: number;
+}
+
+export interface AiSelectLineResult {
+  matchedCandidateId: string;
+  alternatives: AiSelectLineAlternative[];
+  points: NormalizedPoint[];
+  closed: boolean;
+  sourceKind: CadShapeSourceKind;
+  layerIndex?: number;
+  confidence: number;
+  reason: string;
+  bridgedGaps?: CadTraceGap[];
+  isTraceResult?: boolean;
+  matchedSegmentsCount?: number;
+  traceVerifying?: boolean;
+  traceVerified?: boolean;
 }
 
 export interface DetectedPdfScale {
@@ -135,12 +318,17 @@ export interface RenderedPage {
   pdfPointsHeight?: number;
   detectedPdfScale?: DetectedPdfScale | null;
   cadAutoScale?: CadAutoScaleInfo | null;
+  cadFocusBounds?: NormalizedRect | null;
   pageTitle?: string;
   canvas: HTMLCanvasElement;
   dataUrl?: string;
   cadReady?: boolean;
   textHints: PdfDimensionTextHint[];
   vectorSegments: PdfVectorSegment[];
+  vectorShapes?: CadDetectedShape[];
+  layers?: CadLayerInfo[];
+  layouts?: CadLayoutMeta[];
+  cadStyles?: CadStyleFontInfo[];
   intersections: NormalizedPoint[];
   spatialIndex?: SpatialIndexLike;
 }

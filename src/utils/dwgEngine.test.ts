@@ -6,17 +6,36 @@ import {
   bridgePolygonHoles,
   bulgeToArcPoints,
   cleanCadText,
+  computeNormalizedFocusBounds,
   computeRobustBounds,
   computeSegmentIntersectionsFast,
   decodeMLeaderRawColor,
   evaluateBSpline,
+  extractConnectedVectorShapes,
   lookupNamedCadColor,
   mapInsUnitsToUnit,
   rgbToDisplayHex,
+  simplifyCollinearNormPoints,
   transformPoint2D,
   triangulateSimplePolygon,
 } from './cadGeometry';
-import { buildDwgSceneFromDatabase, packDwgSceneGpuBuffers, parseDwgBufferToScene } from './dwgEngine';
+import {
+  buildDwgSceneFromDatabase,
+  buildDwgSceneFromDatabaseProgressive,
+  collectDwgLayouts,
+  extractDwgSnapAndShapesPhase,
+  filterDwgGpuBuffersByLayers,
+  filterDwgGpuBuffersBySingleLayer,
+  getDwgLayoutScene,
+  hasRenderableDwgGeometry,
+  iterateDwgBlockInstanceSegments,
+  packDwgSceneGpuBuffers,
+  parseDwgBufferToScene,
+} from './dwgEngine';
+import { computeDwgDiff } from './dwgDiffEngine';
+import { decodeCadTextEscapes, normalizeShxFontKey } from './shxFontRegistry';
+import { exportDocumentToSvg } from './svgExport';
+import { findHoveredVectorShape, findMagneticSnap } from './snapEngine';
 import { colorHexToRgbaBytes } from './webglCadRenderer';
 import {
   clearCachedLoadedDocuments,
@@ -31,6 +50,7 @@ import {
   sniffBlueprintSourceTypeFromHeader,
 } from './fileDetection';
 import { EngineLoadProgress, PdfVectorSegment } from '../types/scalemeter';
+import type { LoadedDocument } from './pdfEngine';
 
 test('cadGeometry maps ACI colors, transforms, bulges, B-splines, INSUNITS, and MTEXT cleanly', () => {
   // ACI #7 turns to deep ink for white architectural sheet background
@@ -1880,6 +1900,19 @@ test('parseDwgBufferToScene renders full uploaded real shop drawing SD-P3AB-HSP-
   assert.ok(scene.vectorSegments.length >= 10_000, `expected >=10k snap segments, got ${scene.vectorSegments.length}`);
   assert.ok(scene.intersections.length >= 500, `expected >=500 snap intersections, got ${scene.intersections.length}`);
 
+  // Verify smart drawing focus isolates dense lower floorplan while keeping full bounds intact
+  assert.ok(scene.focusNormBounds, 'expected focusNormBounds on asymmetric/sparse real DWG sheet');
+  const fb = scene.focusNormBounds!;
+  assert.ok(fb.y >= 0.40, `expected focus top edge below empty upper void, got y=${fb.y}`);
+  assert.ok(fb.w * fb.h < 0.6, `expected tight inner drawing area <60%, got ${(fb.w * fb.h).toFixed(3)}`);
+
+  // Verify CAD layer metadata and detected polyline/polygon shapes on real shop drawing
+  assert.ok((scene.layers?.length ?? 0) >= 10, `expected >=10 CAD layers, got ${scene.layers?.length ?? 0}`);
+  assert.ok(
+    (scene.vectorShapes?.length ?? 0) >= 20,
+    `expected >=20 detected polylines/polygons, got ${scene.vectorShapes?.length ?? 0}`
+  );
+
   // Verify live monotonic 0..100% progress instrumentation across all DWG pipeline stages
   assert.ok(events.length >= 15, `expected granular progress stream, got ${events.length} events`);
   for (let i = 1; i < events.length; i++) {
@@ -1944,6 +1977,798 @@ test('CIRCLE and ARC primitives emit snap vectorSegments and spatial index hits 
   assert.ok(nearby.length >= 1, 'spatial index must hit circle octant snap segments');
 });
 
+test('computeNormalizedFocusBounds isolates inner drawing inside huge outer square while preserving full bounds', () => {
+  const entities: Record<string, unknown>[] = [
+    // Huge 1000x1000 outer square border frame
+    {
+      type: 'LWPOLYLINE',
+      layer: '0',
+      colorIndex: 7,
+      flag: 1,
+      vertices: [
+        { x: 0, y: 0 },
+        { x: 1000, y: 0 },
+        { x: 1000, y: 1000 },
+        { x: 0, y: 1000 },
+      ],
+    },
+  ];
 
+  // Dense inner floorplan centered inside (350..650, 300..600)
+  for (let i = 0; i <= 10; i++) {
+    const pos = 350 + i * 30;
+    entities.push({
+      type: 'LINE',
+      layer: '0',
+      colorIndex: 1,
+      startPoint: { x: 350, y: pos - 50, z: 0 },
+      endPoint: { x: 650, y: pos - 50, z: 0 },
+    });
+    entities.push({
+      type: 'LINE',
+      layer: '0',
+      colorIndex: 3,
+      startPoint: { x: pos, y: 300, z: 0 },
+      endPoint: { x: pos, y: 600, z: 0 },
+    });
+  }
+
+  const scene = buildDwgSceneFromDatabase({
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LAYER: { entries: [{ name: '0', colorIndex: 7, color: 0xffffff }] },
+      BLOCK_RECORD: { entries: [] },
+    },
+    entities,
+  } as unknown as Parameters<typeof buildDwgSceneFromDatabase>[0]);
+
+  // Full outer square bounds remain completely preserved
+  assert.ok(scene.bounds.minX === 0 && scene.bounds.maxX === 1000);
+  assert.ok(scene.bounds.minY === 0 && scene.bounds.maxY === 1000);
+  assert.ok(scene.vectorSegments.some((s) => s.lengthNorm > 0.85), 'outer square segments preserved');
+
+  // Focus bounds zoom tightly onto the inner 300x300 drawing
+  assert.ok(scene.focusNormBounds, 'expected focusNormBounds when inner drawing sits inside huge outer square');
+  const fb = scene.focusNormBounds!;
+  assert.ok(fb.x > 0.25 && fb.x < 0.40, `expected focus x near 0.33, got ${fb.x}`);
+  assert.ok(fb.y > 0.30 && fb.y < 0.45, `expected focus y near 0.37, got ${fb.y}`);
+  assert.ok(fb.w < 0.42 && fb.h < 0.42, `expected tight focus size (<0.42), got ${fb.w}x${fb.h}`);
+
+  // Normal full-sheet grid without huge margins returns null
+  const fullGridCoords: number[] = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = 0.05 + i * 0.09;
+    fullGridCoords.push(0.05, t, 0.95, t);
+    fullGridCoords.push(t, 0.05, t, 0.95);
+  }
+  const fullFocus = computeNormalizedFocusBounds(
+    new Float32Array(fullGridCoords),
+    fullGridCoords.length / 2
+  );
+  assert.equal(fullFocus, null, 'well-framed full sheet should not emit redundant focusBounds');
+});
+
+test('DWG layer extraction, GPU buffer layer filtering, polyline/polygon detection, and hidden layer hover/snap exclusion', () => {
+  const scene = buildDwgSceneFromDatabase({
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LAYER: {
+        entries: [
+          { name: 'WALLS', colorIndex: 1, off: false, frozen: false } as never,
+          { name: 'DUCTS', colorIndex: 4, off: false, frozen: false } as never,
+          { name: 'FURNITURE', colorIndex: 3, off: true, frozen: false } as never,
+        ],
+      },
+      BLOCK_RECORD: { entries: [] },
+    },
+    entities: [
+      // Closed room polygon on WALLS via native LWPOLYLINE
+      {
+        type: 'LWPOLYLINE',
+        layer: 'WALLS',
+        colorIndex: 256,
+        flag: 1,
+        vertices: [
+          { x: 0, y: 0 },
+          { x: 100, y: 0 },
+          { x: 100, y: 60 },
+          { x: 0, y: 60 },
+        ],
+      },
+      // Open multi-segment polyline on DUCTS via native LWPOLYLINE
+      {
+        type: 'LWPOLYLINE',
+        layer: 'DUCTS',
+        colorIndex: 256,
+        flag: 0,
+        vertices: [
+          { x: 10, y: 30 },
+          { x: 50, y: 30 },
+          { x: 50, y: 50 },
+          { x: 90, y: 50 },
+        ],
+      },
+      // Off layer entity
+      {
+        type: 'LINE',
+        layer: 'FURNITURE',
+        colorIndex: 256,
+        startPoint: { x: 20, y: 10, z: 0 },
+        endPoint: { x: 30, y: 10, z: 0 },
+      },
+    ],
+  } as never);
+
+  const wallsLayer = scene.layers?.find((l) => l.name === 'WALLS');
+  const ductsLayer = scene.layers?.find((l) => l.name === 'DUCTS');
+  const furnLayer = scene.layers?.find((l) => l.name === 'FURNITURE');
+  assert.ok(wallsLayer && ductsLayer && furnLayer, 'expected all 3 layers populated');
+  assert.equal(wallsLayer.defaultVisible, true);
+  assert.equal(ductsLayer.defaultVisible, true);
+  assert.equal(furnLayer.defaultVisible, false);
+  assert.equal(wallsLayer.entityCount, 1);
+  assert.equal(ductsLayer.entityCount, 1);
+  assert.equal(furnLayer.entityCount, 1);
+
+  // GPU layer filtering excludes hidden layers cleanly
+  const allGpu = filterDwgGpuBuffersByLayers(scene, new Set());
+  assert.equal(allGpu.gpuLineVertexCount, scene.gpuLineVertexCount);
+  const onlyWallsGpu = filterDwgGpuBuffersByLayers(
+    scene,
+    new Set([ductsLayer.index, furnLayer.index])
+  );
+  assert.equal(onlyWallsGpu.gpuLineVertexCount, 8, '4 edges * 2 vertices = 8');
+
+  // Native shapes include closed room polygon + open duct polyline
+  const closedPoly = scene.vectorShapes?.find((s) => s.closed && s.layerIndex === wallsLayer.index);
+  const openPoly = scene.vectorShapes?.find((s) => !s.closed && s.layerIndex === ductsLayer.index);
+  assert.ok(closedPoly && closedPoly.points.length === 4, 'expected 4-vertex closed polygon');
+  assert.ok(openPoly && openPoly.points.length === 4, 'expected 4-vertex open polyline');
+
+  // Exploded segments (separate LINE walls forming a closed rectangle + open L-chain) reconstruct shapes
+  const explodedShapes = extractConnectedVectorShapes([
+    { p1: { x: 0.2, y: 0.2 }, p2: { x: 0.5, y: 0.2 }, lengthNorm: 0.3, layerIndex: 0 },
+    { p1: { x: 0.5, y: 0.2 }, p2: { x: 0.5, y: 0.4 }, lengthNorm: 0.2, layerIndex: 0 },
+    { p1: { x: 0.5, y: 0.4 }, p2: { x: 0.2, y: 0.4 }, lengthNorm: 0.3, layerIndex: 0 },
+    { p1: { x: 0.2, y: 0.4 }, p2: { x: 0.2, y: 0.2 }, lengthNorm: 0.2, layerIndex: 0 },
+    { p1: { x: 0.6, y: 0.2 }, p2: { x: 0.8, y: 0.2 }, lengthNorm: 0.2, layerIndex: 1 },
+    { p1: { x: 0.8, y: 0.2 }, p2: { x: 0.8, y: 0.5 }, lengthNorm: 0.3, layerIndex: 1 },
+  ]);
+  assert.ok(explodedShapes.some((s) => s.closed && s.points.length === 4), 'reconstructed closed room');
+  assert.ok(explodedShapes.some((s) => !s.closed && s.points.length === 3), 'reconstructed open polyline');
+
+  // Hover shape detection finds open polyline edge and closed room interior, respecting hiddenLayerIndices
+  const midDuct = openPoly!.points[1];
+  const hitOpen = findHoveredVectorShape(
+    midDuct,
+    scene.vectorShapes,
+    1000,
+    1000,
+    14,
+    new Set(),
+    true
+  );
+  assert.ok(hitOpen && !hitOpen.shape.closed, 'edge hover on duct hits open polyline');
+
+  const hitHiddenDuct = findHoveredVectorShape(
+    midDuct,
+    scene.vectorShapes,
+    1000,
+    1000,
+    14,
+    new Set([ductsLayer.index]),
+    true
+  );
+  assert.ok(
+    hitHiddenDuct?.shape.closed === true,
+    'hiding DUCTS layer suppresses duct polyline and falls through to WALLS room interior'
+  );
+
+  // Magnetic snap skips hidden layer vertices
+  const snapVisible = findMagneticSnap(
+    midDuct,
+    null,
+    [],
+    undefined,
+    scene.vectorSegments,
+    scene.intersections,
+    null,
+    1000,
+    1000,
+    15,
+    scene.spatialIndex,
+    new Set()
+  );
+  assert.ok(snapVisible !== null);
+  const snapHidden = findMagneticSnap(
+    midDuct,
+    null,
+    [],
+    undefined,
+    scene.vectorSegments,
+    scene.intersections,
+    null,
+    1000,
+    1000,
+    15,
+    scene.spatialIndex,
+    new Set([ductsLayer.index, wallsLayer.index])
+  );
+  assert.equal(snapHidden, null, 'snap must ignore vertices on hidden layers');
+});
+
+test('simplifyCollinearNormPoints and extractConnectedVectorShapes merge collinear segments and bridge tiny endpoint gaps', () => {
+  const collinearChain = [
+    { x: 0.1, y: 0.2 },
+    { x: 0.25, y: 0.2 },
+    { x: 0.4, y: 0.20005 },
+    { x: 0.6, y: 0.2 },
+    { x: 0.6, y: 0.5 },
+  ];
+  const simplified = simplifyCollinearNormPoints(collinearChain, false);
+  assert.equal(simplified.length, 3, 'collinear interior points should collapse to corner endpoints');
+  assert.ok(Math.abs(simplified[0].x - 0.1) < 1e-6);
+  assert.ok(Math.abs(simplified[1].x - 0.6) < 1e-6 && Math.abs(simplified[1].y - 0.2) < 1e-6);
+  assert.ok(Math.abs(simplified[2].y - 0.5) < 1e-6);
+
+  // Two walls meeting with a 0.00035 normalized gap (<= 0.0006 default bridgeToleranceNorm) plus a 3rd leg
+  const gappedShapes = extractConnectedVectorShapes([
+    { p1: { x: 0.1, y: 0.2 }, p2: { x: 0.3, y: 0.2 }, lengthNorm: 0.2, layerIndex: 2 },
+    { p1: { x: 0.30035, y: 0.2 }, p2: { x: 0.5, y: 0.2 }, lengthNorm: 0.19965, layerIndex: 2 },
+    { p1: { x: 0.5, y: 0.2 }, p2: { x: 0.5, y: 0.6 }, lengthNorm: 0.4, layerIndex: 2 },
+  ]);
+  assert.equal(gappedShapes.length, 1, 'tiny collinear gap should bridge into one continuous polyline');
+  assert.equal(gappedShapes[0].points.length, 3, 'collinear split along top edge should simplify to 3 corner points');
+  assert.equal(gappedShapes[0].layerIndex, 2);
+});
+
+test('buildDwgSceneFromDatabase emits native curved shapes (CIRCLE, ARC, ELLIPSE, SPLINE) and filterDwgGpuBuffersBySingleLayer isolates spotlight layer', () => {
+  const scene = buildDwgSceneFromDatabase({
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LAYER: {
+        entries: [
+          { name: 'CURVES', colorIndex: 2, off: false, frozen: false } as never,
+          { name: 'ZONES', colorIndex: 4, off: false, frozen: false } as never,
+        ],
+      },
+      BLOCK_RECORD: { entries: [] },
+    },
+    entities: [
+      {
+        type: 'CIRCLE',
+        layer: 'CURVES',
+        colorIndex: 256,
+        center: { x: 20, y: 20, z: 0 },
+        radius: 8,
+      },
+      {
+        type: 'ARC',
+        layer: 'CURVES',
+        colorIndex: 256,
+        center: { x: 50, y: 20, z: 0 },
+        radius: 10,
+        startAngle: 0,
+        endAngle: Math.PI,
+      },
+      {
+        type: 'ELLIPSE',
+        layer: 'CURVES',
+        colorIndex: 256,
+        center: { x: 80, y: 20, z: 0 },
+        majorAxisEndPoint: { x: 10, y: 0, z: 0 },
+        axisRatio: 0.5,
+        startAngle: 0,
+        endAngle: Math.PI * 2,
+      },
+      {
+        type: 'SPLINE',
+        layer: 'CURVES',
+        colorIndex: 256,
+        controlPoints: [
+          { x: 10, y: 50 },
+          { x: 30, y: 65 },
+          { x: 50, y: 50 },
+        ],
+        knots: [0, 0, 0, 1, 1, 1],
+        degreeOfSplineCurve: 2,
+      },
+      {
+        type: 'SOLID',
+        layer: 'ZONES',
+        colorIndex: 256,
+        corner1: { x: 70, y: 45, z: 0 },
+        corner2: { x: 90, y: 45, z: 0 },
+        corner3: { x: 70, y: 65, z: 0 },
+        corner4: { x: 90, y: 65, z: 0 },
+      },
+    ],
+  } as never);
+
+  const curvesLayer = scene.layers?.find((l) => l.name === 'CURVES');
+  const zonesLayer = scene.layers?.find((l) => l.name === 'ZONES');
+  assert.ok(curvesLayer && zonesLayer);
+
+  const kinds = new Set((scene.vectorShapes ?? []).map((s) => s.sourceKind));
+  assert.ok(kinds.has('CIRCLE'), 'expected native CIRCLE shape');
+  assert.ok(kinds.has('ARC'), 'expected native ARC shape');
+  assert.ok(kinds.has('ELLIPSE'), 'expected native ELLIPSE shape');
+  assert.ok(kinds.has('SPLINE'), 'expected native SPLINE shape');
+
+  // Curved shapes must retain smooth tessellation (must not collapse below 10 vertices)
+  const circleShape = scene.vectorShapes?.find((s) => s.sourceKind === 'CIRCLE');
+  assert.ok(circleShape && circleShape.closed && circleShape.points.length >= 16);
+
+  // Single-layer spotlight filter keeps only target layer lines/fills
+  const zonesSpotlight = filterDwgGpuBuffersBySingleLayer(scene, zonesLayer.index);
+  assert.ok(zonesSpotlight.gpuFillVertexCount >= 6, 'expected ZONES fill triangles in spotlight');
+  assert.ok(zonesSpotlight.gpuLineVertexCount > 0 && zonesSpotlight.gpuLineVertexCount < scene.gpuLineVertexCount);
+});
+
+test('buildDwgSceneFromDatabaseProgressive emits lightweight GPU paint scene first and hydrates full snap/shapes cleanly', () => {
+  const db = {
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LAYER: {
+        entries: [
+          { name: '0', colorIndex: 7, color: 0xffffff },
+          { name: 'WALLS', colorIndex: 3, color: 0x00ff00 },
+        ],
+      },
+      BLOCK_RECORD: { entries: [] },
+    },
+    entities: [
+      {
+        type: 'LWPOLYLINE',
+        layer: 'WALLS',
+        colorIndex: 256,
+        flag: 1,
+        vertices: [
+          { x: 0, y: 0 },
+          { x: 100, y: 0 },
+          { x: 100, y: 80 },
+          { x: 0, y: 80 },
+        ],
+      },
+      {
+        type: 'LINE',
+        layer: 'WALLS',
+        colorIndex: 256,
+        startPoint: { x: 0, y: 40, z: 0 },
+        endPoint: { x: 100, y: 40, z: 0 },
+      },
+      {
+        type: 'TEXT',
+        layer: 'WALLS',
+        text: '5.00 m',
+        height: 4,
+        startPoint: { x: 50, y: 45, z: 0 },
+      },
+    ],
+  } as never;
+
+  const fullScene = buildDwgSceneFromDatabase(db);
+  const { scene: paintScene, deferredSnapInputs } = buildDwgSceneFromDatabaseProgressive(db, {
+    deferSnapAndShapes: true,
+  });
+
+  // Paint stage must have zero-copy GPU buffers + texts + layers immediately, with primitives=[] & cadReady=false
+  assert.equal(paintScene.cadReady, false);
+  assert.equal(paintScene.primitives.length, 0);
+  assert.equal(paintScene.gpuLineVertexCount, fullScene.gpuLineVertexCount);
+  assert.equal(paintScene.texts?.length, fullScene.texts?.length);
+  assert.equal(paintScene.layers?.length, fullScene.layers?.length);
+  assert.equal(paintScene.vectorSegments.length, 0);
+  assert.equal(hasRenderableDwgGeometry(paintScene), true);
+  assert.ok(deferredSnapInputs && deferredSnapInputs.primitives.length > 0);
+
+  // Lazy post-paint hydration matches synchronous build 1:1
+  const hydrated = extractDwgSnapAndShapesPhase(
+    deferredSnapInputs!.primitives,
+    deferredSnapInputs!.rawNativeShapes,
+    deferredSnapInputs!.paddedBounds
+  );
+  assert.equal(hydrated.vectorSegments.length, fullScene.vectorSegments.length);
+  assert.equal(hydrated.vectorShapes.length, fullScene.vectorShapes?.length);
+  assert.equal(hydrated.intersections.length, fullScene.intersections.length);
+});
+
+test('collectDwgLayouts and buildDwgSceneFromDatabase support Model + Paper Space layouts with VIEWPORT projection', () => {
+  const db = {
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LAYER: {
+        entries: [
+          { name: '0', colorIndex: 7, color: 0xffffff },
+          { name: 'WALLS', colorIndex: 3, color: 0x00ff00 },
+          { name: 'TITLE', colorIndex: 5, color: 0x0000ff },
+        ],
+      },
+      BLOCK_RECORD: {
+        entries: [
+          { name: '*Model_Space', handle: '1F', entities: [] },
+          {
+            name: '*Paper_Space',
+            handle: '2F',
+            entities: [
+              // Paper border
+              {
+                type: 'LWPOLYLINE',
+                layer: 'TITLE',
+                colorIndex: 256,
+                flag: 1,
+                vertices: [
+                  { x: 0, y: 0 },
+                  { x: 200, y: 0 },
+                  { x: 200, y: 120 },
+                  { x: 0, y: 120 },
+                ],
+              },
+              // Active Paper Space viewport framing model region [0..100, 0..80]
+              {
+                type: 'VIEWPORT',
+                layer: '0',
+                viewportId: 2,
+                statusBitFlags: 0,
+                viewportCenter: { x: 100, y: 60, z: 0 },
+                width: 140,
+                height: 80,
+                displayCenter: { x: 50, y: 40 },
+                targetPoint: { x: 0, y: 0, z: 0 },
+                viewDirection: { x: 0, y: 0, z: 1 },
+                viewHeight: 100,
+              },
+            ],
+          },
+        ],
+      },
+    },
+    objects: {
+      LAYOUT: [
+        { layoutName: 'Model', tabOrder: 0, paperSpaceTableId: '1F' },
+        { layoutName: 'Arch Sheet A1', tabOrder: 1, paperSpaceTableId: '2F' },
+      ],
+    },
+    entities: [
+      {
+        type: 'LINE',
+        layer: 'WALLS',
+        colorIndex: 256,
+        startPoint: { x: 10, y: 10, z: 0 },
+        endPoint: { x: 90, y: 10, z: 0 },
+      },
+      {
+        type: 'LINE',
+        layer: 'WALLS',
+        colorIndex: 256,
+        startPoint: { x: 90, y: 10, z: 0 },
+        endPoint: { x: 90, y: 70, z: 0 },
+      },
+      {
+        type: 'LINE',
+        layer: 'WALLS',
+        colorIndex: 256,
+        startPoint: { x: 10, y: 70, z: 0 },
+        endPoint: { x: 90, y: 70, z: 0 },
+      },
+    ],
+  } as never;
+
+  const targets = collectDwgLayouts(db);
+  assert.equal(targets.length, 2);
+  assert.equal(targets[0].meta.name, 'Model');
+  assert.equal(targets[0].meta.isModelSpace, true);
+  assert.equal(targets[1].meta.name, 'Arch Sheet A1');
+  assert.equal(targets[1].meta.isModelSpace, false);
+  assert.equal(targets[1].meta.viewportCount, 1);
+
+  const rootScene = buildDwgSceneFromDatabase(db, { buildSecondaryLayouts: true });
+  assert.equal(rootScene.layouts?.length, 2);
+  assert.equal(rootScene.activeLayoutIndex, 0);
+
+  const sheetScene = getDwgLayoutScene(rootScene, 1);
+  assert.notEqual(sheetScene, rootScene);
+  assert.equal(sheetScene.activeLayoutIndex, 1);
+  assert.ok(sheetScene.gpuLineVertexCount >= 14, 'Paper Space should include border + projected model walls');
+  assert.equal(getDwgLayoutScene(rootScene, 0), rootScene);
+});
+
+test('LTYPE dashed pattern packing and layer filtering preserve gpuLineDashes, and CAD text escapes decode cleanly', () => {
+  const db = {
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LTYPE: {
+        entries: [
+          {
+            name: 'DASHED',
+            pattern: [
+              { elementLength: 6 },
+              { elementLength: -4 },
+            ],
+          },
+          {
+            name: 'CENTER',
+            pattern: [
+              { elementLength: 10 },
+              { elementLength: -2 },
+              { elementLength: 2 },
+              { elementLength: -2 },
+            ],
+          },
+        ],
+      },
+      STYLE: {
+        entries: [
+          { name: 'ARCHTXT', font: 'C:\\Fonts\\romans.shx', bigFont: '', widthFactor: 0.85 },
+        ],
+      },
+      LAYER: {
+        entries: [
+          { name: '0', colorIndex: 7, color: 0xffffff },
+          { name: 'GRID', colorIndex: 1, color: 0xff0000, lineType: 'CENTER' },
+          { name: 'HIDDEN_WALL', colorIndex: 4, color: 0x00ffff, lineType: 'DASHED' },
+        ],
+      },
+      BLOCK_RECORD: { entries: [] },
+    },
+    entities: [
+      {
+        type: 'LINE',
+        layer: 'GRID',
+        colorIndex: 256,
+        lineType: 'ByLayer',
+        startPoint: { x: 0, y: 0, z: 0 },
+        endPoint: { x: 100, y: 0, z: 0 },
+      },
+      {
+        type: 'LINE',
+        layer: 'HIDDEN_WALL',
+        colorIndex: 256,
+        lineType: 'ByLayer',
+        startPoint: { x: 0, y: 50, z: 0 },
+        endPoint: { x: 100, y: 50, z: 0 },
+      },
+      {
+        type: 'TEXT',
+        layer: 'GRID',
+        styleName: 'ARCHTXT',
+        text: '%%c200 @ 45%%d %%p2mm \\U+00B2',
+        height: 4,
+        startPoint: { x: 10, y: 10, z: 0 },
+      },
+    ],
+  } as never;
+
+  const scene = buildDwgSceneFromDatabase(db);
+  assert.ok(scene.gpuLineDashes && scene.gpuLineDashes.length === scene.gpuLineVertexCount);
+
+  // Verify CENTER has negative dash-dot ratio (< 0) and DASHED has positive ratio (0..1)
+  const ratios: number[] = [];
+  for (let i = 0; i < scene.gpuLineDashes.length; i += 2) {
+    if (scene.gpuLineDashes[i] > 0) ratios.push(scene.gpuLineDashes[i + 1]);
+  }
+  assert.ok(ratios.some((r) => r < 0), 'expected CENTER negative dash-dot ratio');
+  assert.ok(ratios.some((r) => r > 0 && r < 1), 'expected DASHED positive fractional ratio');
+
+  // Verify layer filtering keeps matching dash array length
+  const hiddenLayer = scene.layers?.find((l) => l.name === 'HIDDEN_WALL');
+  assert.ok(hiddenLayer);
+  const filtered = filterDwgGpuBuffersByLayers(scene, new Set([hiddenLayer.index]));
+  assert.ok(filtered.gpuLineDashes);
+  assert.equal(filtered.gpuLineDashes.length, filtered.gpuLineVertexCount);
+  assert.ok(filtered.gpuLineVertexCount > 0 && filtered.gpuLineVertexCount < scene.gpuLineVertexCount);
+
+  // Verify SHX style catalog detection & escape decoding
+  assert.ok(scene.cadStyles?.some((s) => s.fontFile.toLowerCase().includes('romans.shx')));
+  assert.equal(normalizeShxFontKey('C:\\CAD\\Fonts\\Romans.SHX'), 'romans');
+  assert.equal(decodeCadTextEscapes('%%c200 @ 45%%d %%p2mm \\U+00B2'), 'Ø200 @ 45° ±2mm ²');
+});
+
+test('GPU block instancing compiles repeated INSERT blocks into templates and iterates transformed segments', () => {
+  const db = {
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LAYER: {
+        entries: [
+          { name: '0', colorIndex: 7, color: 0xffffff },
+          { name: 'DOORS', colorIndex: 3, color: 0x00ff00 },
+        ],
+      },
+      BLOCK_RECORD: {
+        entries: [
+          {
+            name: 'DOOR_900',
+            handle: 'B1',
+            basePoint: { x: 0, y: 0, z: 0 },
+            entities: [
+              {
+                type: 'LWPOLYLINE',
+                layer: '0',
+                colorIndex: 0, // ByBlock
+                flag: 0,
+                vertices: [
+                  { x: 0, y: 0 },
+                  { x: 0, y: 10 },
+                  { x: 10, y: 10 },
+                  { x: 10, y: 0 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    entities: [
+      { type: 'INSERT', name: 'DOOR_900', layer: 'DOORS', colorIndex: 256, insertionPoint: { x: 0, y: 0, z: 0 } },
+      { type: 'INSERT', name: 'DOOR_900', layer: 'DOORS', colorIndex: 256, insertionPoint: { x: 30, y: 0, z: 0 } },
+      { type: 'INSERT', name: 'DOOR_900', layer: 'DOORS', colorIndex: 256, insertionPoint: { x: 60, y: 0, z: 0 } },
+      { type: 'INSERT', name: 'DOOR_900', layer: 'DOORS', colorIndex: 256, insertionPoint: { x: 90, y: 0, z: 0 } },
+      { type: 'INSERT', name: 'DOOR_900', layer: 'DOORS', colorIndex: 256, insertionPoint: { x: 120, y: 0, z: 0 } },
+    ],
+  } as never;
+
+  const scene = buildDwgSceneFromDatabase(db);
+  assert.ok(scene.blockInstances, 'expected blockInstances for 5 repeated DOOR_900 INSERTs');
+  assert.equal(scene.blockInstances.instanceCount, 5);
+  assert.equal(scene.blockInstances.templates.length, 1);
+  assert.equal(scene.blockInstances.templates[0].name, 'DOOR_900');
+  assert.equal(scene.blockInstances.templates[0].lineSegCount, 3);
+
+  const iteratedSegs: number[] = [];
+  iterateDwgBlockInstanceSegments(scene.blockInstances, (x1, y1, x2, y2) => {
+    assert.ok(x1 >= -0.05 && x1 <= 1.05 && y1 >= -0.05 && y1 <= 1.05);
+    assert.ok(x2 >= -0.05 && x2 <= 1.05 && y2 >= -0.05 && y2 <= 1.05);
+    iteratedSegs.push(x1);
+  });
+  assert.equal(iteratedSegs.length, 15);
+  assert.ok(scene.vectorSegments.length >= 15, 'expected block instance segments in snap index');
+});
+
+test('computeDwgDiff classifies unchanged, removed, and added segments and builds cached diff GPU buffers', () => {
+  const makeDb = (extraRightWall: boolean, movedMiddle: boolean) =>
+    ({
+      header: { INSUNITS: 6, MEASUREMENT: 1 },
+      tables: {
+        LAYER: { entries: [{ name: '0', colorIndex: 7, color: 0xffffff }] },
+        BLOCK_RECORD: { entries: [] },
+      },
+      entities: [
+        { type: 'LINE', layer: '0', startPoint: { x: 0, y: 0, z: 0 }, endPoint: { x: 100, y: 0, z: 0 } },
+        { type: 'LINE', layer: '0', startPoint: { x: 0, y: 100, z: 0 }, endPoint: { x: 100, y: 100, z: 0 } },
+        !movedMiddle
+          ? { type: 'LINE', layer: '0', startPoint: { x: 50, y: 0, z: 0 }, endPoint: { x: 50, y: 100, z: 0 } }
+          : { type: 'LINE', layer: '0', startPoint: { x: 65, y: 0, z: 0 }, endPoint: { x: 65, y: 100, z: 0 } },
+        ...(extraRightWall
+          ? [{ type: 'LINE', layer: '0', startPoint: { x: 100, y: 0, z: 0 }, endPoint: { x: 100, y: 100, z: 0 } }]
+          : []),
+      ],
+    }) as never;
+
+  const baseScene = buildDwgSceneFromDatabase(makeDb(false, false));
+  const revScene = buildDwgSceneFromDatabase(makeDb(true, true));
+  const diff = computeDwgDiff(baseScene, revScene, 'WORLD', 'Rev A', 'Rev B');
+
+  assert.equal(diff.unchangedCount, 2);
+  assert.equal(diff.removedCount, 1);
+  assert.equal(diff.addedCount, 2);
+
+  const overlay = diff.buildBuffers('OVERLAY');
+  assert.equal(overlay.lineVertexCount, 10);
+  const baseOnly = diff.buildBuffers('BASE');
+  assert.equal(baseOnly.lineVertexCount, 6);
+  const revOnly = diff.buildBuffers('REVISION');
+  assert.equal(revOnly.lineVertexCount, 8);
+});
+
+test('exportDocumentToSvg emits semantic data-layer groups, stroke-dasharray, defs/use blocks, and ScaleMeter annotations', async () => {
+  const db = {
+    header: { INSUNITS: 6, MEASUREMENT: 1 },
+    tables: {
+      LTYPE: {
+        entries: [{ name: 'DASHED', pattern: [{ elementLength: 5 }, { elementLength: -3 }] }],
+      },
+      LAYER: {
+        entries: [
+          { name: '0', colorIndex: 7, color: 0xffffff },
+          { name: 'WALLS', colorIndex: 3, color: 0x00ff00, lineType: 'DASHED' },
+          { name: 'FURNITURE', colorIndex: 1, color: 0xff0000 },
+        ],
+      },
+      BLOCK_RECORD: {
+        entries: [
+          {
+            name: 'CHAIR',
+            handle: 'C1',
+            basePoint: { x: 0, y: 0, z: 0 },
+            entities: [
+              {
+                type: 'LWPOLYLINE',
+                layer: '0',
+                colorIndex: 0,
+                flag: 1,
+                vertices: [
+                  { x: 0, y: 0 },
+                  { x: 5, y: 0 },
+                  { x: 5, y: 5 },
+                  { x: 0, y: 5 },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    },
+    entities: [
+      { type: 'LINE', layer: 'WALLS', colorIndex: 256, lineType: 'ByLayer', startPoint: { x: 0, y: 0, z: 0 }, endPoint: { x: 100, y: 0, z: 0 } },
+      { type: 'INSERT', name: 'CHAIR', layer: 'FURNITURE', colorIndex: 256, insertionPoint: { x: 10, y: 10, z: 0 } },
+      { type: 'INSERT', name: 'CHAIR', layer: 'FURNITURE', colorIndex: 256, insertionPoint: { x: 25, y: 10, z: 0 } },
+      { type: 'INSERT', name: 'CHAIR', layer: 'FURNITURE', colorIndex: 256, insertionPoint: { x: 40, y: 10, z: 0 } },
+      { type: 'INSERT', name: 'CHAIR', layer: 'FURNITURE', colorIndex: 256, insertionPoint: { x: 55, y: 10, z: 0 } },
+      { type: 'TEXT', layer: 'WALLS', text: 'ROOM 101', height: 5, startPoint: { x: 20, y: 20, z: 0 } },
+    ],
+  } as never;
+
+  const scene = buildDwgSceneFromDatabase(db);
+  const doc = {
+    sourceType: 'DWG',
+    pageCount: 1,
+    pageLabels: ['Model'],
+    dwgScene: scene,
+    getPageViewport: async () => ({ width: 1000, height: 600, aspectRatio: 1000 / 600 }),
+    renderPage: async () => {
+      throw new Error('unused');
+    },
+    extractPageVectors: async () => [],
+    dispose: () => {},
+  } as unknown as LoadedDocument;
+
+  const svg = await exportDocumentToSvg(
+    doc,
+    0,
+    {
+      id: 'p1:0',
+      projectId: 'p1',
+      pageIndex: 0,
+      p1: { x: 0.1, y: 0.5 },
+      p2: { x: 0.9, y: 0.5 },
+      realLength: 10,
+      unit: 'm',
+      pageWidthPx: 1000,
+      pageHeightPx: 600,
+      updatedAt: 1,
+    },
+    [
+      {
+        id: 'm1',
+        projectId: 'p1',
+        pageIndex: 0,
+        type: 'DISTANCE',
+        points: [
+          { x: 0.2, y: 0.2 },
+          { x: 0.6, y: 0.2 },
+        ],
+        label: 'North Span',
+        color: '#00E5FF',
+        createdAt: 1,
+      },
+    ],
+    {
+      includeScaleBar: true,
+      includeNotes: true,
+      displayUnit: 'm',
+      language: 'en',
+    }
+  );
+
+  assert.ok(svg.startsWith('<?xml version="1.0" encoding="UTF-8"?>'));
+  assert.ok(svg.includes('<g data-layer="WALLS"'));
+  assert.ok(svg.includes('<g data-layer="FURNITURE"'));
+  assert.ok(svg.includes('stroke-dasharray="'));
+  assert.ok(svg.includes('<defs>') && svg.includes('data-block="CHAIR"'));
+  assert.ok(svg.includes('<use href="#blk_'));
+  assert.ok(svg.includes('ROOM 101'));
+  assert.ok(svg.includes('data-layer="SCALEMETER_ANNOTATIONS"'));
+  assert.ok(svg.includes('North Span'));
+});
 
 

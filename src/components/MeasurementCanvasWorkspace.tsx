@@ -9,9 +9,13 @@ import {
   Copy,
   Download,
   Eye,
+  Focus,
+  GitBranch,
+  GitCompareArrows,
   Globe,
   Hand,
   HelpCircle,
+  Info,
   Layers,
   Link2,
   Magnet,
@@ -38,13 +42,21 @@ import {
 import {
   AiBlueprintAnalysis,
   AiDetectedDimension,
+  AiSelectLineCandidate,
+  AiSelectLineResult,
   AiSuggestedScale,
   AppLanguage,
+  CadDetectedShape,
+  CadDiffAlignment,
+  CadDiffViewMode,
+  CadTraceHypothesis,
   EngineLoadProgress,
   HdViewportTile,
+  InspectedVectorTarget,
   MeasurementItem,
   MeasurementUnit,
   NormalizedPoint,
+  NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
   Project,
@@ -58,6 +70,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
   computePolygonMetrics,
+  computePolylineMetrics,
   findHitTarget,
   formatDistanceLabel,
   formatNumeric,
@@ -68,7 +81,10 @@ import {
   applyOrthoLock,
   findClosestPdfHint,
   findHoveredVectorSegment,
+  findHoveredVectorShape,
+  findLayerAtCanvasPoint,
   findMagneticSnap,
+  HoveredVectorShapeHit,
 } from '../utils/snapEngine';
 import {
   createCalibrationFromPdfRatio,
@@ -85,12 +101,31 @@ import {
   isDocumentCached,
   setCachedLoadedDocument,
 } from '../utils/docMemoryCache';
-import { renderDwgSceneToCanvas } from '../utils/dwgEngine';
+import {
+  DwgScene,
+  filterDwgGpuBuffersByLayers,
+  filterDwgGpuBuffersBySingleLayer,
+  getDwgLayoutScene,
+  hasRenderableDwgGeometry,
+  parseDwgBufferFast,
+  renderDwgSceneToCanvas,
+  subscribeDwgHydration,
+} from '../utils/dwgEngine';
+import { computeDwgDiff } from '../utils/dwgDiffEngine';
+import { subscribeShxRegistry } from '../utils/shxFontRegistry';
 import {
   createWebGLCadViewport,
   WebGLCadViewportController,
 } from '../utils/webglCadRenderer';
 import { computeViewportRoiPlan, getAdaptiveCanvasProfile } from '../utils/spatialIndex';
+import {
+  collectAiSelectionCandidates,
+  resolveAiSelectedCandidate,
+} from '../utils/aiLineSelection';
+import {
+  collectTraceSegments,
+  traceDisjointedPolyline,
+} from '../utils/tracePathEngine';
 import {
   getProjectData,
   getProjectFileBlob,
@@ -103,6 +138,9 @@ import { ExportModal } from './ExportModal';
 import { MagnifierLoupe } from './MagnifierLoupe';
 import { QuickScaleBar } from './QuickScaleBar';
 import { QuantitiesDrawer } from './QuantitiesDrawer';
+import { LayersDrawer } from './LayersDrawer';
+import { ShapeInfoPanel } from './ShapeInfoPanel';
+import { AiSelectLineBar } from './AiSelectLineBar';
 import { AiScanPanel } from './AiScanPanel';
 import { PageNavigatorModal } from './PageNavigatorModal';
 import { BlueprintMinimap } from './BlueprintMinimap';
@@ -241,6 +279,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     distPx: number;
     t: number;
   } | null>(null);
+  const [hoveredShape, setHoveredShape] = useState<HoveredVectorShapeHit | null>(null);
   const [hoverScreen, setHoverScreen] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPointerDownOnCanvas, setIsPointerDownOnCanvas] = useState(false);
   const [isDraggingAnyHandle, setIsDraggingAnyHandle] = useState(false);
@@ -255,7 +294,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     x: number;
     y: number;
     target: HitTarget | null;
-    mode: 'DRAWING' | 'PENDING_SCALE' | 'SCALE' | 'MEASUREMENT';
+    mode: 'DRAWING' | 'PENDING_SCALE' | 'SCALE' | 'MEASUREMENT' | 'VECTOR';
+    vectorTarget?: InspectedVectorTarget;
   } | null>(null);
 
   // Quick Scale Bar vs Custom Calibration Modal
@@ -269,17 +309,64 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     isEditExisting: boolean;
   } | null>(null);
 
-  // Quantities Drawer & Hybrid AI Recognition
+  // Quantities Drawer, DWG Layers Drawer, Shape Info & AI Line Selector
   const [isQuantitiesOpen, setIsQuantitiesOpen] = useState(false);
+  const [isLayersOpen, setIsLayersOpen] = useState(false);
+  const [hiddenLayerIndices, setHiddenLayerIndices] = useState<Set<number>>(() => new Set());
+  const [isolatedLayerIndex, setIsolatedLayerIndex] = useState<number | null>(null);
+  const isolatedSnapshotRef = useRef<number[] | null>(null);
+  const [isLayerPickerActive, setIsLayerPickerActive] = useState(false);
+  const [pickedLayerIndex, setPickedLayerIndex] = useState<number | null>(null);
+  const [hoveredLayerIndex, setHoveredLayerIndex] = useState<number | null>(null);
+  const layerSpotlightCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const spotlightBuffersRef = useRef<{
+    layerIndex: number;
+    gpuLineCoords: Float32Array;
+    gpuLineVertexCount: number;
+    gpuFillCoords: Float32Array;
+    gpuFillVertexCount: number;
+    fallbackSegments?: PdfVectorSegment[];
+  } | null>(null);
+  const [inspectedTarget, setInspectedTarget] = useState<InspectedVectorTarget | null>(null);
+  const [highlightedEdgeIndex, setHighlightedEdgeIndex] = useState<number | null>(null);
+
   const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
   const [isAiScanning, setIsAiScanning] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AiBlueprintAnalysis | null>(null);
 
-  // Export modal & toast
+  const [isAiSelectOpen, setIsAiSelectOpen] = useState(false);
+  const [aiSelectPrompt, setAiSelectPrompt] = useState('');
+  const [isAiTapMode, setIsAiTapMode] = useState(false);
+  const [isAiTraceMode, setIsAiTraceMode] = useState(false);
+  const [isAiSelecting, setIsAiSelecting] = useState(false);
+  const [aiSelectError, setAiSelectError] = useState<string | null>(null);
+  const [aiSelectResult, setAiSelectResult] = useState<AiSelectLineResult | null>(null);
+  const [aiSelectCandidates, setAiSelectCandidates] = useState<AiSelectLineCandidate[]>([]);
+  const [aiTraceHypotheses, setAiTraceHypotheses] = useState<CadTraceHypothesis[]>([]);
+  const [aiAltCursor, setAiAltCursor] = useState(0);
+  const traceSeqRef = useRef(0);
+
+  // Export modal, SHX updates, DWG revision diff & toast
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [cadHydrationRev, setCadHydrationRev] = useState(0);
+  const [shxRevision, setShxRevision] = useState(0);
+  const diffInputRef = useRef<HTMLInputElement | null>(null);
+  const [diffRevisionDoc, setDiffRevisionDoc] = useState<{
+    filename: string;
+    rootScene: DwgScene;
+  } | null>(null);
+  const [diffViewMode, setDiffViewMode] = useState<CadDiffViewMode>('OVERLAY');
+  const [diffAlignMode, setDiffAlignMode] = useState<CadDiffAlignment>('WORLD');
+  const [isDiffLoading, setIsDiffLoading] = useState(false);
+
+  useEffect(() => {
+    return subscribeShxRegistry(() => {
+      setShxRevision((v) => v + 1);
+    });
+  }, []);
 
   // Viewport Transform (pan & zoom)
   const viewportRef = useRef<HTMLDivElement | null>(null);
@@ -287,7 +374,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [viewportSize, setViewportSize] = useState({ width: 1000, height: 680 });
   const [zoom, setZoom] = useState(1);
   const [fitScale, setFitScale] = useState(1);
+  const [fullFitScale, setFullFitScale] = useState(1);
+  const [focusFitScale, setFocusFitScale] = useState(1);
+  const [cadViewMode, setCadViewMode] = useState<'FOCUS' | 'FULL'>('FULL');
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const focusBounds = renderedPage?.cadFocusBounds ?? null;
+  const minZoomScale = Math.max(0.02, Math.min(fullFitScale, fitScale) * 0.4);
+  const maxZoomScale = Math.max(fullFitScale, focusFitScale) * 48.0;
   const liveTransformRef = useRef({ zoom: 1, panX: 0, panY: 0 });
   const rafTransformRef = useRef<number | null>(null);
   const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -347,6 +440,90 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     });
   }, []);
 
+  const drawSpotlightFrame = useCallback(() => {
+    const canvas = layerSpotlightCanvasRef.current;
+    const stageSize = renderedSizeRef.current;
+    const vpEl = viewportRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const spot = spotlightBuffersRef.current;
+    if (!spot || !stageSize || !vpEl) {
+      if (canvas.width > 0 && canvas.height > 0) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
+    const targetW = Math.max(1, Math.round(vpEl.clientWidth * dpr));
+    const targetH = Math.max(1, Math.round(vpEl.clientHeight * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, vpEl.clientWidth, vpEl.clientHeight);
+
+    const cur = liveTransformRef.current;
+    const wPx = stageSize.width * cur.zoom;
+    const hPx = stageSize.height * cur.zoom;
+    if (wPx <= 0 || hPx <= 0) return;
+
+    const visMinX = (-cur.panX - 16) / wPx;
+    const visMaxX = (vpEl.clientWidth - cur.panX + 16) / wPx;
+    const visMinY = (-cur.panY - 16) / hPx;
+    const visMaxY = (vpEl.clientHeight - cur.panY + 16) / hPx;
+
+    if (spot.gpuFillVertexCount >= 3) {
+      ctx.fillStyle = 'rgba(0, 229, 255, 0.22)';
+      ctx.beginPath();
+      const fc = spot.gpuFillCoords;
+      for (let v = 0; v + 2 < spot.gpuFillVertexCount; v += 3) {
+        const o = v * 2;
+        ctx.moveTo(cur.panX + fc[o] * wPx, cur.panY + fc[o + 1] * hPx);
+        ctx.lineTo(cur.panX + fc[o + 2] * wPx, cur.panY + fc[o + 3] * hPx);
+        ctx.lineTo(cur.panX + fc[o + 4] * wPx, cur.panY + fc[o + 5] * hPx);
+        ctx.closePath();
+      }
+      ctx.fill();
+    }
+
+    ctx.strokeStyle = '#00E5FF';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+
+    if (spot.gpuLineVertexCount >= 2) {
+      const lc = spot.gpuLineCoords;
+      const segs = spot.gpuLineVertexCount >> 1;
+      for (let s = 0; s < segs; s++) {
+        const o = s * 4;
+        const x1 = lc[o];
+        const y1 = lc[o + 1];
+        const x2 = lc[o + 2];
+        const y2 = lc[o + 3];
+        if (
+          (x1 < visMinX && x2 < visMinX) ||
+          (x1 > visMaxX && x2 > visMaxX) ||
+          (y1 < visMinY && y2 < visMinY) ||
+          (y1 > visMaxY && y2 > visMaxY)
+        ) {
+          continue;
+        }
+        ctx.moveTo(cur.panX + x1 * wPx, cur.panY + y1 * hPx);
+        ctx.lineTo(cur.panX + x2 * wPx, cur.panY + y2 * hPx);
+      }
+    } else if (spot.fallbackSegments) {
+      for (const seg of spot.fallbackSegments) {
+        ctx.moveTo(cur.panX + seg.p1.x * wPx, cur.panY + seg.p1.y * hPx);
+        ctx.lineTo(cur.panX + seg.p2.x * wPx, cur.panY + seg.p2.y * hPx);
+      }
+    }
+    ctx.stroke();
+  }, []);
+
   const commitViewportTransform = useCallback(
     (nextZoom: number, nextPanX: number, nextPanY: number, rafCoalesce = true) => {
       liveTransformRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
@@ -354,6 +531,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         stageTransformRef.current.style.transform = `translate3d(${nextPanX}px, ${nextPanY}px, 0) scale(${nextZoom})`;
       }
       drawLiveWebGLFrame();
+      drawSpotlightFrame();
       if (!rafCoalesce) {
         if (rafTransformRef.current !== null) {
           cancelAnimationFrame(rafTransformRef.current);
@@ -372,7 +550,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         });
       }
     },
-    [drawLiveWebGLFrame]
+    [drawLiveWebGLFrame, drawSpotlightFrame]
   );
 
   useEffect(() => {
@@ -471,10 +649,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
         if (
           project.sourceType === 'DWG' &&
-          loadedDoc.dwgScene &&
-          loadedDoc.dwgScene.primitives.length > 0
+          hasRenderableDwgGeometry(loadedDoc.dwgScene)
         ) {
-          void saveProjectDwgSceneCache(project.id, loadedDoc.dwgScene);
+          subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
+            void saveProjectDwgSceneCache(project.id, hydratedScene);
+          });
         }
         setCachedLoadedDocument(project.id, loadedDoc);
         setDoc(loadedDoc);
@@ -511,6 +690,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const abortCtrl = new AbortController();
     const { signal } = abortCtrl;
     let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+    let unsubDwgHydration: (() => void) | null = null;
 
     const resetSelectionForPage = () => {
       setDraftPoints([]);
@@ -521,6 +701,40 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setAiAnalysis(null);
       setAiError(null);
       setHdTile(null);
+    };
+
+    const attachDwgHydration = () => {
+      if (doc.sourceType !== 'DWG' || !doc.dwgScene || doc.dwgScene.cadReady !== false) {
+        return;
+      }
+      setCadIndexProgress({ percent: 15, stage: 'INDEXING_SPATIAL_GRID' });
+      unsubDwgHydration = subscribeDwgHydration(
+        doc.dwgScene,
+        (p) => {
+          if (!signal.aborted) setCadIndexProgress(p);
+        },
+        (hydratedScene) => {
+          if (signal.aborted) return;
+          setCadIndexProgress(null);
+          setCadHydrationRev((v) => v + 1);
+          const activeHydrated = getDwgLayoutScene(hydratedScene, currentPageIndex);
+          const intel: Partial<RenderedPage> = {
+            cadReady: true,
+            vectorSegments: activeHydrated.vectorSegments,
+            vectorShapes: activeHydrated.vectorShapes,
+            intersections: activeHydrated.intersections,
+            spatialIndex: activeHydrated.spatialIndex,
+            layers: activeHydrated.layers,
+          };
+          const cachedPage = pageCacheRef.current.get(currentPageIndex);
+          if (cachedPage) {
+            pageCacheRef.current.set(currentPageIndex, { ...cachedPage, ...intel });
+          }
+          setRenderedPage((curr) =>
+            curr && curr.pageIndex === currentPageIndex ? { ...curr, ...intel } : curr
+          );
+        }
+      );
     };
 
     const scheduleNextPagePrefetch = () => {
@@ -563,6 +777,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           if (intel.pageTitle) {
             setPageTitles((prev) => ({ ...prev, [currentPageIndex]: intel.pageTitle! }));
           }
+        } else {
+          attachDwgHydration();
         }
         scheduleNextPagePrefetch();
         return;
@@ -593,6 +809,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         if (intel.pageTitle) {
           setPageTitles((prev) => ({ ...prev, [currentPageIndex]: intel.pageTitle! }));
         }
+      } else {
+        attachDwgHydration();
       }
 
       scheduleNextPagePrefetch();
@@ -608,10 +826,175 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     return () => {
       abortCtrl.abort();
+      unsubDwgHydration?.();
       setCadIndexProgress(null);
       if (prefetchTimer) clearTimeout(prefetchTimer);
     };
   }, [doc, currentPageIndex]);
+
+  const effectivePageCount = doc?.pageCount ?? project.pageCount;
+
+  const dwgLayouts = useMemo(
+    () => (doc?.sourceType === 'DWG' ? doc.dwgScene?.layouts ?? [] : []),
+    [doc, cadHydrationRev]
+  );
+
+  const activeDwgScene = useMemo(
+    () =>
+      doc?.sourceType === 'DWG' && doc.dwgScene
+        ? getDwgLayoutScene(doc.dwgScene, currentPageIndex)
+        : undefined,
+    [doc, currentPageIndex, cadHydrationRev]
+  );
+
+  const dwgLayers = useMemo(
+    () => (doc?.sourceType === 'DWG' ? activeDwgScene?.layers ?? [] : []),
+    [doc, activeDwgScene]
+  );
+
+  const visibleLayersCount = useMemo(
+    () => dwgLayers.reduce((acc, l) => acc + (hiddenLayerIndices.has(l.index) ? 0 : 1), 0),
+    [dwgLayers, hiddenLayerIndices]
+  );
+
+  const hiddenLayerKey = useMemo(
+    () =>
+      hiddenLayerIndices.size === 0
+        ? ''
+        : Array.from(hiddenLayerIndices)
+            .sort((a, b) => a - b)
+            .join(','),
+    [hiddenLayerIndices]
+  );
+
+  const diffResult = useMemo(() => {
+    if (!activeDwgScene || !diffRevisionDoc) return null;
+    const revRoot = diffRevisionDoc.rootScene;
+    const targetLayoutName = dwgLayouts[currentPageIndex]?.name?.toLowerCase();
+    const matchingLayout = targetLayoutName
+      ? revRoot.layouts?.find((l) => l.name.toLowerCase() === targetLayoutName)
+      : undefined;
+    const revScene = getDwgLayoutScene(revRoot, matchingLayout?.index ?? 0);
+    return computeDwgDiff(
+      activeDwgScene,
+      revScene,
+      diffAlignMode,
+      dwgLayouts[currentPageIndex]?.name ?? project.title,
+      diffRevisionDoc.filename,
+      hiddenLayerIndices
+    );
+  }, [activeDwgScene, diffRevisionDoc, diffAlignMode, dwgLayouts, currentPageIndex, project.title, hiddenLayerIndices]);
+
+  // Initialize hidden layer state from DWG layer defaults whenever a document or layout switches
+  useEffect(() => {
+    const layers = activeDwgScene?.layers ?? [];
+    const defHidden = new Set<number>();
+    for (const l of layers) {
+      if (!l.defaultVisible) defHidden.add(l.index);
+    }
+    setHiddenLayerIndices(defHidden);
+    setIsolatedLayerIndex(null);
+    isolatedSnapshotRef.current = null;
+    setIsLayerPickerActive(false);
+    setPickedLayerIndex(null);
+    setHoveredLayerIndex(null);
+    setHoveredShape(null);
+  }, [doc, activeDwgScene]);
+
+  useEffect(() => {
+    setIsLayersOpen(false);
+    setDiffRevisionDoc(null);
+  }, [doc]);
+
+  useEffect(() => {
+    setInspectedTarget(null);
+    setHighlightedEdgeIndex(null);
+    setAiSelectResult(null);
+    setAiSelectError(null);
+    setIsAiTapMode(false);
+  }, [doc, currentPageIndex]);
+
+  // Extract hovered layer GPU segments for live Canvas Layer Spotlight
+  useEffect(() => {
+    if (hoveredLayerIndex === null || !renderedPage) {
+      spotlightBuffersRef.current = null;
+      drawSpotlightFrame();
+      return;
+    }
+    if (doc?.sourceType === 'DWG' && activeDwgScene) {
+      const single = filterDwgGpuBuffersBySingleLayer(activeDwgScene, hoveredLayerIndex);
+      spotlightBuffersRef.current = {
+        layerIndex: hoveredLayerIndex,
+        ...single,
+      };
+    } else {
+      spotlightBuffersRef.current = {
+        layerIndex: hoveredLayerIndex,
+        gpuLineCoords: new Float32Array(0),
+        gpuLineVertexCount: 0,
+        gpuFillCoords: new Float32Array(0),
+        gpuFillVertexCount: 0,
+        fallbackSegments: renderedPage.vectorSegments.filter(
+          (s) => s.layerIndex === hoveredLayerIndex
+        ),
+      };
+    }
+    drawSpotlightFrame();
+  }, [hoveredLayerIndex, doc, activeDwgScene, renderedPage, drawSpotlightFrame]);
+
+  useEffect(() => {
+    if (hoveredLayerIndex !== null) {
+      drawSpotlightFrame();
+    }
+  }, [hoveredLayerIndex, viewportSize.width, viewportSize.height, pan.x, pan.y, zoom, drawSpotlightFrame]);
+
+  const handleToggleLayerVisibility = useCallback((layerIndex: number) => {
+    setIsolatedLayerIndex(null);
+    isolatedSnapshotRef.current = null;
+    setHiddenLayerIndices((prev) => {
+      const next = new Set(prev);
+      if (next.has(layerIndex)) next.delete(layerIndex);
+      else next.add(layerIndex);
+      return next;
+    });
+  }, []);
+
+  const handleIsolateLayer = useCallback(
+    (layerIndex: number) => {
+      if (isolatedLayerIndex === layerIndex) {
+        setHiddenLayerIndices(new Set(isolatedSnapshotRef.current ?? []));
+        setIsolatedLayerIndex(null);
+        isolatedSnapshotRef.current = null;
+        return;
+      }
+      if (isolatedLayerIndex === null) {
+        isolatedSnapshotRef.current = Array.from(hiddenLayerIndices);
+      }
+      const next = new Set<number>();
+      for (const l of dwgLayers) {
+        if (l.index !== layerIndex) next.add(l.index);
+      }
+      setHiddenLayerIndices(next);
+      setIsolatedLayerIndex(layerIndex);
+    },
+    [isolatedLayerIndex, hiddenLayerIndices, dwgLayers]
+  );
+
+  const handleShowAllLayers = useCallback(() => {
+    setHiddenLayerIndices(new Set());
+    setIsolatedLayerIndex(null);
+    isolatedSnapshotRef.current = null;
+  }, []);
+
+  const handleHideAllLayers = useCallback(() => {
+    const next = new Set<number>();
+    for (const l of dwgLayers) {
+      next.add(l.index);
+    }
+    setHiddenLayerIndices(next);
+    setIsolatedLayerIndex(null);
+    isolatedSnapshotRef.current = null;
+  }, [dwgLayers]);
 
   // Track rendered page dimensions & activate live WebGL2 CAD GPU shader viewport when available
   useEffect(() => {
@@ -622,8 +1005,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     if (
       !doc ||
       doc.sourceType !== 'DWG' ||
-      !doc.dwgScene ||
-      (doc.dwgScene.gpuLineVertexCount <= 0 && doc.dwgScene.gpuFillVertexCount <= 0) ||
+      !activeDwgScene ||
+      (activeDwgScene.gpuLineVertexCount <= 0 &&
+        activeDwgScene.gpuFillVertexCount <= 0 &&
+        (activeDwgScene.blockInstances?.instanceCount ?? 0) <= 0) ||
       !renderedPage ||
       !webglCanvasRef.current
     ) {
@@ -642,17 +1027,36 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
 
-    ctrl.uploadGeometry(
-      doc.dwgScene.gpuLineCoords,
-      doc.dwgScene.gpuLineColors,
-      doc.dwgScene.gpuLineVertexCount,
-      doc.dwgScene.gpuFillCoords,
-      doc.dwgScene.gpuFillColors,
-      doc.dwgScene.gpuFillVertexCount
-    );
+    if (diffResult) {
+      const diffBuf = diffResult.buildBuffers(diffViewMode);
+      ctrl.uploadGeometry(
+        diffBuf.lineCoords,
+        diffBuf.lineColors,
+        diffBuf.lineVertexCount,
+        diffBuf.fillCoords,
+        diffBuf.fillColors,
+        diffBuf.fillVertexCount,
+        diffBuf.lineDashes,
+        null,
+        undefined
+      );
+    } else {
+      const filteredGpu = filterDwgGpuBuffersByLayers(activeDwgScene, hiddenLayerIndices);
+      ctrl.uploadGeometry(
+        filteredGpu.gpuLineCoords,
+        filteredGpu.gpuLineColors,
+        filteredGpu.gpuLineVertexCount,
+        filteredGpu.gpuFillCoords,
+        filteredGpu.gpuFillColors,
+        filteredGpu.gpuFillVertexCount,
+        filteredGpu.gpuLineDashes,
+        activeDwgScene.blockInstances,
+        hiddenLayerIndices
+      );
+    }
     setIsWebGLCadActive(true);
     drawLiveWebGLFrame();
-  }, [doc, renderedPage, drawLiveWebGLFrame]);
+  }, [doc, activeDwgScene, renderedPage, hiddenLayerIndices, diffResult, diffViewMode, drawLiveWebGLFrame]);
 
   useEffect(() => {
     if (isWebGLCadActive) {
@@ -684,22 +1088,40 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     if (!ctx) return;
     ctx.clearRect(0, 0, target.width, target.height);
 
-    if (isWebGLCadActive && doc?.sourceType === 'DWG' && doc.dwgScene) {
-      const textOnlyCanvas = renderDwgSceneToCanvas(
-        doc.dwgScene,
-        renderedPage.width,
-        renderedPage.height,
-        undefined,
-        1,
-        {
-          skipLines: true,
-          transparentBg: true,
-          darkTheme: cadDarkMode,
-          lineWeight: cadLineWeight,
-        }
-      );
-      ctx.drawImage(textOnlyCanvas, 0, 0);
-      return;
+    if (doc?.sourceType === 'DWG' && activeDwgScene) {
+      if (isWebGLCadActive) {
+        const textOnlyCanvas = renderDwgSceneToCanvas(
+          activeDwgScene,
+          renderedPage.width,
+          renderedPage.height,
+          undefined,
+          1,
+          {
+            skipLines: true,
+            transparentBg: true,
+            darkTheme: cadDarkMode,
+            lineWeight: cadLineWeight,
+            hiddenLayerIndices,
+          }
+        );
+        ctx.drawImage(textOnlyCanvas, 0, 0);
+        return;
+      }
+      if (hiddenLayerIndices.size > 0 || dwgLayers.some((l) => !l.defaultVisible) || shxRevision > 0) {
+        const cpuDwgCanvas = renderDwgSceneToCanvas(
+          activeDwgScene,
+          renderedPage.width,
+          renderedPage.height,
+          undefined,
+          1,
+          {
+            lineWeight: cadLineWeight,
+            hiddenLayerIndices,
+          }
+        );
+        ctx.drawImage(cpuDwgCanvas, 0, 0);
+        return;
+      }
     }
 
     ctx.drawImage(renderedPage.canvas, 0, 0);
@@ -710,8 +1132,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     renderedPage?.canvas,
     isWebGLCadActive,
     doc,
+    activeDwgScene,
+    dwgLayers,
     cadDarkMode,
     cadLineWeight,
+    hiddenLayerIndices,
+    shxRevision,
   ]);
 
   // Debounced Hi-DPI Clipped ROI Vector PDF / CAD DWG Renderer for razor-sharp deep zooming
@@ -752,7 +1178,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
 
-    const desiredStyleKey = `${cadDarkMode}:${cadLineWeight}`;
+    const desiredStyleKey = `${cadDarkMode}:${cadLineWeight}:${hiddenLayerKey}`;
     // Reuse existing HD tile if it still covers the visible viewport at similar scale and theme
     const visLeft = Math.max(0, -pan.x / zoom);
     const visTop = Math.max(0, -pan.y / zoom);
@@ -784,8 +1210,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               transparentBg: true,
               darkTheme: cadDarkMode,
               lineWeight: cadLineWeight,
+              hiddenLayerIndices,
             }
-          : { darkTheme: cadDarkMode, lineWeight: cadLineWeight }
+          : {
+              darkTheme: cadDarkMode,
+              lineWeight: cadLineWeight,
+              hiddenLayerIndices,
+            }
       )
         .then((tile) => {
           if (!abortCtrl.signal.aborted && tile) {
@@ -814,7 +1245,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     isPanningGesture,
     cadDarkMode,
     cadLineWeight,
+    hiddenLayerKey,
+    hiddenLayerIndices,
     hdTileStyleKey,
+    shxRevision,
     adaptiveProfile.maxWebGlDpr,
     adaptiveProfile.roiMaxDim,
   ]);
@@ -886,24 +1320,79 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     return () => ro.disconnect();
   }, []);
 
-  const fitView = useCallback(() => {
-    if (!renderedPage || !viewportRef.current) return;
+  const computeFitMetrics = useCallback(() => {
+    if (!renderedPage || !viewportRef.current) return null;
     const vw = viewportRef.current.clientWidth;
     const vh = viewportRef.current.clientHeight;
     const padX = vw < 640 ? 24 : 56;
     const padY = vw < 640 ? 72 : 88;
-    const scaleX = Math.max(40, vw - padX) / renderedPage.width;
-    const scaleY = Math.max(40, vh - padY) / renderedPage.height;
-    const nextFit = Math.max(0.08, Math.min(scaleX, scaleY));
-    const nextPanX = (vw - renderedPage.width * nextFit) / 2;
-    const nextPanY = (vh - renderedPage.height * nextFit) / 2 - (vw < 640 ? 6 : 12);
-    setFitScale(nextFit);
-    commitViewportTransform(nextFit, nextPanX, nextPanY, false);
-  }, [renderedPage, commitViewportTransform]);
+    const availW = Math.max(40, vw - padX);
+    const availH = Math.max(40, vh - padY);
+    const fullFit = Math.max(
+      0.05,
+      Math.min(availW / renderedPage.width, availH / renderedPage.height)
+    );
+    const fb = renderedPage.cadFocusBounds;
+    const focusW = fb ? Math.max(1e-3, fb.w) * renderedPage.width : renderedPage.width;
+    const focusH = fb ? Math.max(1e-3, fb.h) * renderedPage.height : renderedPage.height;
+    const focusFit = fb
+      ? Math.max(0.05, Math.min(availW / focusW, availH / focusH))
+      : fullFit;
+    return { vw, vh, fullFit, focusFit, fb: fb ?? null };
+  }, [renderedPage]);
+
+  const fitFocusDrawing = useCallback(() => {
+    const metrics = computeFitMetrics();
+    if (!metrics || !renderedPage) return;
+    const { vw, vh, fullFit, focusFit, fb } = metrics;
+    setFullFitScale(fullFit);
+    setFocusFitScale(focusFit);
+    if (fb) {
+      const centerX = (fb.x + fb.w * 0.5) * renderedPage.width;
+      const centerY = (fb.y + fb.h * 0.5) * renderedPage.height;
+      const nextPanX = vw / 2 - centerX * focusFit;
+      const nextPanY = vh / 2 - centerY * focusFit - (vw < 640 ? 6 : 12);
+      setCadViewMode('FOCUS');
+      setFitScale(focusFit);
+      commitViewportTransform(focusFit, nextPanX, nextPanY, false);
+    } else {
+      const nextPanX = (vw - renderedPage.width * fullFit) / 2;
+      const nextPanY = (vh - renderedPage.height * fullFit) / 2 - (vw < 640 ? 6 : 12);
+      setCadViewMode('FULL');
+      setFitScale(fullFit);
+      commitViewportTransform(fullFit, nextPanX, nextPanY, false);
+    }
+  }, [computeFitMetrics, renderedPage, commitViewportTransform]);
+
+  const fitFullView = useCallback(() => {
+    const metrics = computeFitMetrics();
+    if (!metrics || !renderedPage) return;
+    const { vw, vh, fullFit, focusFit } = metrics;
+    const nextPanX = (vw - renderedPage.width * fullFit) / 2;
+    const nextPanY = (vh - renderedPage.height * fullFit) / 2 - (vw < 640 ? 6 : 12);
+    setFullFitScale(fullFit);
+    setFocusFitScale(focusFit);
+    setCadViewMode('FULL');
+    setFitScale(fullFit);
+    commitViewportTransform(fullFit, nextPanX, nextPanY, false);
+  }, [computeFitMetrics, renderedPage, commitViewportTransform]);
+
+  const fitView = useCallback(() => {
+    if (renderedPage?.cadFocusBounds && cadViewMode === 'FOCUS') {
+      fitFocusDrawing();
+    } else {
+      fitFullView();
+    }
+  }, [renderedPage, cadViewMode, fitFocusDrawing, fitFullView]);
 
   useEffect(() => {
-    fitView();
-  }, [fitView]);
+    if (!renderedPage) return;
+    if (renderedPage.cadFocusBounds) {
+      fitFocusDrawing();
+    } else {
+      fitFullView();
+    }
+  }, [renderedPage, fitFocusDrawing, fitFullView]);
 
   // Undo / Redo
   const pushUndoSnapshot = useCallback(
@@ -999,7 +1488,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           renderedPage.width * zoom,
           renderedPage.height * zoom,
           15,
-          renderedPage.spatialIndex
+          renderedPage.spatialIndex,
+          hiddenLayerIndices
         );
         if (snap) {
           working = snap.point;
@@ -1019,7 +1509,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       return { point: working, snap };
     },
-    [renderedPage, currentPageMeasurements, currentCalibration, zoom]
+    [renderedPage, currentPageMeasurements, currentCalibration, zoom, hiddenLayerIndices]
   );
 
   const commitDistance = useCallback(
@@ -1053,6 +1543,28 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       chainMode,
       activeTool,
     ]
+  );
+
+  const commitPolylineDistance = useCallback(
+    (pts: NormalizedPoint[], label = '') => {
+      if (pts.length < 2) return;
+      pushUndoSnapshot();
+      const newItem: MeasurementItem = {
+        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: 'DISTANCE',
+        points: pts.map((p) => ({ ...p })),
+        label,
+        color: preferredStrokeColor,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: Date.now(),
+      };
+      setMeasurements((prev) => [...prev, newItem]);
+      setSelectedId(newItem.id);
+      setDraftPoints([]);
+    },
+    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeColor, preferredStrokeWidth]
   );
 
   const commitAngle = useCallback(
@@ -1211,23 +1723,45 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         point: null as NormalizedPoint | null,
         snap: null as SnapResult | null,
         segmentHit: null as { segment: PdfVectorSegment; distPx: number; t: number } | null,
+        shapeHit: null as HoveredVectorShapeHit | null,
       };
     }
     const anchor = draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
     const useOrtho = orthoEnabled || shiftHeld;
     const { point, snap } = resolveSmartPoint(crosshairNorm, anchor, snapEnabled, useOrtho);
+    const pageW = renderedPage.width * zoom;
+    const pageH = renderedPage.height * zoom;
     const segmentHit =
       renderedPage.vectorSegments.length > 0
         ? findHoveredVectorSegment(
             crosshairNorm,
             renderedPage.vectorSegments,
-            renderedPage.width * zoom,
-            renderedPage.height * zoom,
+            pageW,
+            pageH,
             14,
-            renderedPage.spatialIndex
+            renderedPage.spatialIndex,
+            hiddenLayerIndices
           )
         : null;
-    return { point, snap, segmentHit };
+    const preferInterior = activeTool === 'AREA';
+    const shapeHit =
+      !isLayerPickerActive &&
+      !isAiTapMode &&
+      !isAiTraceMode &&
+      draftPoints.length === 0 &&
+      (activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+      (renderedPage.vectorShapes?.length ?? 0) > 0
+        ? findHoveredVectorShape(
+            crosshairNorm,
+            renderedPage.vectorShapes,
+            pageW,
+            pageH,
+            15,
+            hiddenLayerIndices,
+            preferInterior
+          )
+        : null;
+    return { point, snap, segmentHit, shapeHit };
   }, [
     crosshairNorm,
     renderedPage,
@@ -1236,6 +1770,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     shiftHeld,
     snapEnabled,
     zoom,
+    activeTool,
+    hiddenLayerIndices,
     resolveSmartPoint,
   ]);
 
@@ -1321,6 +1857,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
   }, [crosshairResolved.segmentHit, draftPoints.length, activeTool, commitDistance]);
 
+  const handleQuickCaptureCrosshairShape = useCallback(() => {
+    const shapeHit = crosshairResolved.shapeHit;
+    if (!shapeHit || draftPoints.length > 0) return;
+    if (shapeHit.shape.closed) {
+      commitArea(shapeHit.shape.points);
+      showToast(t.polygonCapturedNotice);
+    } else {
+      commitPolylineDistance(shapeHit.shape.points);
+      showToast(t.polylineCapturedNotice);
+    }
+  }, [
+    crosshairResolved.shapeHit,
+    draftPoints.length,
+    commitArea,
+    commitPolylineDistance,
+    showToast,
+    t.polygonCapturedNotice,
+    t.polylineCapturedNotice,
+  ]);
+
   const handleQuickDockUndo = useCallback(() => {
     if (draftPoints.length > 0) {
       setDraftPoints((prev) => prev.slice(0, -1));
@@ -1396,6 +1952,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setIsMobileAssistsOpen(false);
         setIsStyleMenuOpen(false);
         setIsQuantitiesOpen(false);
+        setIsLayersOpen(false);
         setIsAiPanelOpen(false);
         setIsPageNavOpen(false);
         setIsZoomPresetsOpen(false);
@@ -1496,9 +2053,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const cx = viewportRef.current.clientWidth / 2;
       const cy = viewportRef.current.clientHeight / 2;
       const cur = liveTransformRef.current;
-      const minZoom = fitScale * 0.4;
-      const maxZoom = fitScale * 48.0;
-      const nextZoom = Math.max(minZoom, Math.min(maxZoom, cur.zoom * factor));
+      const nextZoom = Math.max(minZoomScale, Math.min(maxZoomScale, cur.zoom * factor));
       const ratio = nextZoom / cur.zoom;
       commitViewportTransform(
         nextZoom,
@@ -1507,7 +2062,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         false
       );
     },
-    [fitScale, commitViewportTransform]
+    [minZoomScale, maxZoomScale, commitViewportTransform]
   );
 
   const setZoomPreset = useCallback(
@@ -1516,9 +2071,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const cx = viewportRef.current.clientWidth / 2;
       const cy = viewportRef.current.clientHeight / 2;
       const cur = liveTransformRef.current;
-      const minZoom = fitScale * 0.4;
-      const maxZoom = fitScale * 48.0;
-      const nextZoom = Math.max(minZoom, Math.min(maxZoom, fitScale * fitMultiplier));
+      const nextZoom = Math.max(minZoomScale, Math.min(maxZoomScale, fitScale * fitMultiplier));
       const ratio = nextZoom / cur.zoom;
       commitViewportTransform(
         nextZoom,
@@ -1528,7 +2081,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       );
       setIsZoomPresetsOpen(false);
     },
-    [fitScale, commitViewportTransform]
+    [fitScale, minZoomScale, maxZoomScale, commitViewportTransform]
   );
 
   const handlePanToNormalized = useCallback(
@@ -1547,8 +2100,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [renderedPage, commitViewportTransform]
   );
 
-  const fitScaleRef = useRef(fitScale);
-  fitScaleRef.current = fitScale;
+  const minZoomRef = useRef(minZoomScale);
+  minZoomRef.current = minZoomScale;
+  const maxZoomRef = useRef(maxZoomScale);
+  maxZoomRef.current = maxZoomScale;
 
   useEffect(() => {
     const el = viewportRef.current;
@@ -1561,10 +2116,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       const cur = liveTransformRef.current;
       const factor = Math.max(0.75, Math.min(1.35, Math.exp(-e.deltaY * 0.0018)));
-      const fs = fitScaleRef.current;
-      const minZoom = fs * 0.4;
-      const maxZoom = fs * 48.0;
-      const nextZoom = Math.max(minZoom, Math.min(maxZoom, cur.zoom * factor));
+      const nextZoom = Math.max(minZoomRef.current, Math.min(maxZoomRef.current, cur.zoom * factor));
       const scaleRatio = nextZoom / cur.zoom;
 
       setIsGesturingFast(true);
@@ -1753,11 +2305,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
       const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
       const start = pinchStartRef.current;
-      const minZoom = fitScale * 0.4;
-      const maxZoom = fitScale * 48.0;
       const nextZoom = Math.max(
-        minZoom,
-        Math.min(maxZoom, start.zoom * (dist / Math.max(10, start.dist)))
+        minZoomScale,
+        Math.min(maxZoomScale, start.zoom * (dist / Math.max(10, start.dist)))
       );
       const ratio = nextZoom / start.zoom;
       commitViewportTransform(
@@ -1777,6 +2327,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         pendingGestureRef.current.moved = true;
         setIsPanningGesture(true);
         setHoveredSegment(null);
+        setHoveredShape(null);
       }
       if (pendingGestureRef.current.moved) {
         commitViewportTransform(
@@ -1826,7 +2377,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       } else if (target.kind === 'MEASUREMENT_HANDLE') {
         const m = measurements.find((item) => item.id === target.itemId);
         if (m && m.type === 'DISTANCE' && m.points.length >= 2) {
-          dragAnchor = target.pointIndex === 0 ? m.points[1] : m.points[0];
+          const pIdx = target.pointIndex ?? 0;
+          dragAnchor = pIdx > 0 ? m.points[pIdx - 1] : m.points[1];
         }
       }
 
@@ -1884,7 +2436,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setHoverNorm(smartPt);
       setSnapInfo(snap);
 
-      // Live hover vector segment measurement & 1-tap line highlighting
+      // Live hover vector shape & segment measurement + 1-tap polyline/polygon highlighting
+      const pageScreenW = renderedPage.width * zoom;
+      const pageScreenH = renderedPage.height * zoom;
+      const hoverShapeAllowed =
+        !isLayerPickerActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        draftPoints.length === 0 &&
+        !pendingQuickScale &&
+        (renderedPage.vectorShapes?.length ?? 0) > 0 &&
+        ((hoverMeasureEnabled && activeTool === 'PAN') ||
+          activeTool === 'DISTANCE' ||
+          activeTool === 'AREA');
+      if (hoverShapeAllowed) {
+        const sHit = findHoveredVectorShape(
+          rawNorm,
+          renderedPage.vectorShapes,
+          pageScreenW,
+          pageScreenH,
+          isCoarsePointer ? 18 : 12,
+          hiddenLayerIndices,
+          activeTool === 'AREA' || activeTool === 'PAN'
+        );
+        setHoveredShape(sHit);
+      } else {
+        setHoveredShape(null);
+      }
+
       if (
         (hoverMeasureEnabled || activeTool === 'DISTANCE' || activeTool === 'SCALE') &&
         renderedPage.vectorSegments.length > 0
@@ -1892,10 +2471,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         const segHit = findHoveredVectorSegment(
           rawNorm,
           renderedPage.vectorSegments,
-          renderedPage.width * zoom,
-          renderedPage.height * zoom,
+          pageScreenW,
+          pageScreenH,
           12,
-          renderedPage.spatialIndex
+          renderedPage.spatialIndex,
+          hiddenLayerIndices
         );
         setHoveredSegment(segHit);
       } else {
@@ -1964,13 +2544,84 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         return;
       }
 
-      // Only PAN mode selects/deselects committed lines or double-taps to zoom on tap; drawing tools NEVER drop points on touch/tap!
+      const rawNorm = clientToNorm(e.clientX, e.clientY);
+      if (!rawNorm) return;
+      const pageScreenW = renderedPage ? renderedPage.width * zoom : 1;
+      const pageScreenH = renderedPage ? renderedPage.height * zoom : 1;
+      const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
+
+      // Canvas Layer Picker Mode: resolve clicked layer and focus it in LayersDrawer
+      if (isLayerPickerActive && renderedPage) {
+        const picked = findLayerAtCanvasPoint(rawNorm, pageScreenW, pageScreenH, {
+          vectorSegments: renderedPage.vectorSegments,
+          vectorShapes: renderedPage.vectorShapes,
+          spatialIndex: renderedPage.spatialIndex,
+          hiddenLayerIndices,
+          tolerancePx: isTouchOrPen ? 24 : 15,
+          gpuLineCoords: doc?.dwgScene?.gpuLineCoords,
+          gpuLineLayers: doc?.dwgScene?.gpuLineLayers,
+          gpuLineVertexCount: doc?.dwgScene?.gpuLineVertexCount,
+          gpuFillCoords: doc?.dwgScene?.gpuFillCoords,
+          gpuFillLayers: doc?.dwgScene?.gpuFillLayers,
+          gpuFillVertexCount: doc?.dwgScene?.gpuFillVertexCount,
+        });
+        if (picked) {
+          setPickedLayerIndex(picked.layerIndex);
+          setIsLayerPickerActive(false);
+          setIsLayersOpen(true);
+          const layerObj = dwgLayers.find((l) => l.index === picked.layerIndex);
+          showToast(t.layerPickedNotice(layerObj?.name ?? String(picked.layerIndex)));
+        } else {
+          showToast(t.layerNotFoundAtTap);
+        }
+        return;
+      }
+
+      // AI Trace Path Mode: instant disjointed polyline pathfinder + async Gemini verification
+      if (isAiTraceMode && renderedPage) {
+        void handleRunAiTracePath(rawNorm);
+        return;
+      }
+
+      // AI Tap Area Mode: send cropped area + nearest candidates to Gemini AI Line Selector
+      if (isAiTapMode && renderedPage) {
+        void handleRunAiLineSelection(rawNorm);
+        return;
+      }
+
+      // Direct tap/click capture on a highlighted CAD polyline or closed polygon
+      if (
+        (activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+        draftPoints.length === 0 &&
+        !pendingQuickScale &&
+        renderedPage?.vectorShapes &&
+        renderedPage.vectorShapes.length > 0
+      ) {
+        const shapeTapTol = isTouchOrPen ? 22 : 13;
+        const shapeHit = findHoveredVectorShape(
+          rawNorm,
+          renderedPage.vectorShapes,
+          pageScreenW,
+          pageScreenH,
+          shapeTapTol,
+          hiddenLayerIndices,
+          activeTool === 'AREA'
+        );
+        if (shapeHit && (activeTool === 'DISTANCE' || shapeHit.shape.closed)) {
+          lastTapRef.current = null;
+          if (shapeHit.shape.closed) {
+            commitArea(shapeHit.shape.points);
+            showToast(t.polygonCapturedNotice);
+          } else {
+            commitPolylineDistance(shapeHit.shape.points);
+            showToast(t.polylineCapturedNotice);
+          }
+          return;
+        }
+      }
+
+      // PAN mode selects/deselects committed lines, captures highlighted shapes on tap when idle, or double-taps to zoom
       if (activeTool === 'PAN') {
-        const rawNorm = clientToNorm(e.clientX, e.clientY);
-        if (!rawNorm) return;
-        const pageScreenW = renderedPage ? renderedPage.width * zoom : 1;
-        const pageScreenH = renderedPage ? renderedPage.height * zoom : 1;
-        const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
         const hit = findHitTarget(
           rawNorm,
           pageScreenW,
@@ -1988,8 +2639,37 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           setSelectedId(null);
           lastTapRef.current = null;
         } else {
+          const hadSelection = Boolean(selectedId || isScaleSelected);
           setSelectedId(null);
           setIsScaleSelected(false);
+
+          if (
+            !hadSelection &&
+            hoverMeasureEnabled &&
+            renderedPage?.vectorShapes &&
+            renderedPage.vectorShapes.length > 0
+          ) {
+            const shapeHit = findHoveredVectorShape(
+              rawNorm,
+              renderedPage.vectorShapes,
+              pageScreenW,
+              pageScreenH,
+              isTouchOrPen ? 22 : 12,
+              hiddenLayerIndices,
+              true
+            );
+            if (shapeHit) {
+              lastTapRef.current = null;
+              if (shapeHit.shape.closed) {
+                commitArea(shapeHit.shape.points);
+                showToast(t.polygonCapturedNotice);
+              } else {
+                commitPolylineDistance(shapeHit.shape.points);
+                showToast(t.polylineCapturedNotice);
+              }
+              return;
+            }
+          }
 
           const now = Date.now();
           const prevTap = lastTapRef.current;
@@ -2007,7 +2687,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               const rect = viewportRef.current.getBoundingClientRect();
               const cx = e.clientX - rect.left;
               const cy = e.clientY - rect.top;
-              const nextZoom = Math.min(fitScale * 48.0, cur.zoom * 2.35);
+              const nextZoom = Math.min(maxZoomScale, cur.zoom * 2.35);
               const ratio = nextZoom / cur.zoom;
               commitViewportTransform(
                 nextZoom,
@@ -2152,9 +2832,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const cad = renderedPage?.cadAutoScale;
     if (!renderedPage || !cad) return;
     pushUndoSnapshot();
-    const p1: NormalizedPoint = { x: 0.1, y: 0.9 };
-    const p2: NormalizedPoint = { x: 0.9, y: 0.9 };
-    const spanReal = Number((cad.realLength * 0.8).toFixed(4));
+    const fb = renderedPage.cadFocusBounds;
+    const p1: NormalizedPoint = fb
+      ? { x: fb.x + fb.w * 0.12, y: Math.min(0.98, fb.y + fb.h * 0.9) }
+      : { x: 0.1, y: 0.9 };
+    const p2: NormalizedPoint = fb
+      ? { x: fb.x + fb.w * 0.88, y: Math.min(0.98, fb.y + fb.h * 0.9) }
+      : { x: 0.9, y: 0.9 };
+    const normSpanX = Math.max(1e-4, p2.x - p1.x);
+    const spanReal = Number((cad.realLength * normSpanX).toFixed(4));
     setCalibrations((prev) => ({
       ...prev,
       [currentPageIndex]: {
@@ -2230,6 +2916,59 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setSelectedId(null);
       setContextMenu({ x: menuX, y: menuY, target: hit, mode: 'SCALE' });
     } else {
+      const pageScreenW = renderedPage.width * zoom;
+      const pageScreenH = renderedPage.height * zoom;
+      const shapeHit = findHoveredVectorShape(
+        rawNorm,
+        renderedPage.vectorShapes,
+        pageScreenW,
+        pageScreenH,
+        14,
+        hiddenLayerIndices,
+        true
+      );
+      if (shapeHit) {
+        setContextMenu({
+          x: menuX,
+          y: menuY,
+          target: null,
+          mode: 'VECTOR',
+          vectorTarget: {
+            id: shapeHit.shape.id,
+            sourceKind:
+              shapeHit.shape.sourceKind ?? (shapeHit.shape.closed ? 'POLYGON' : 'POLYLINE'),
+            closed: shapeHit.shape.closed,
+            points: shapeHit.shape.points,
+            layerIndex: shapeHit.shape.layerIndex,
+          },
+        });
+        return;
+      }
+      const segHit = findHoveredVectorSegment(
+        rawNorm,
+        renderedPage.vectorSegments,
+        pageScreenW,
+        pageScreenH,
+        14,
+        renderedPage.spatialIndex,
+        hiddenLayerIndices
+      );
+      if (segHit) {
+        setContextMenu({
+          x: menuX,
+          y: menuY,
+          target: null,
+          mode: 'VECTOR',
+          vectorTarget: {
+            id: `seg:${segHit.segment.p1.x.toFixed(4)},${segHit.segment.p1.y.toFixed(4)}`,
+            sourceKind: 'SEGMENT',
+            closed: false,
+            points: [segHit.segment.p1, segHit.segment.p2],
+            layerIndex: segHit.segment.layerIndex,
+          },
+        });
+        return;
+      }
       setContextMenu(null);
     }
   };
@@ -2336,6 +3075,587 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }));
     setMeasurements((prev) => [...prev, ...additions]);
   };
+
+  const handleInspectShape = useCallback((shape: CadDetectedShape) => {
+    setSelectedId(null);
+    setIsScaleSelected(false);
+    setHighlightedEdgeIndex(null);
+    setInspectedTarget({
+      id: shape.id,
+      sourceKind: shape.sourceKind ?? (shape.closed ? 'POLYGON' : 'POLYLINE'),
+      closed: shape.closed,
+      points: shape.points,
+      layerIndex: shape.layerIndex,
+    });
+  }, []);
+
+  const handleInspectSegment = useCallback((seg: PdfVectorSegment) => {
+    setSelectedId(null);
+    setIsScaleSelected(false);
+    setHighlightedEdgeIndex(null);
+    setInspectedTarget({
+      id: `seg:${seg.p1.x.toFixed(4)},${seg.p1.y.toFixed(4)}`,
+      sourceKind: 'SEGMENT',
+      closed: false,
+      points: [seg.p1, seg.p2],
+      layerIndex: seg.layerIndex,
+    });
+  }, []);
+
+  const handleRunAiLineSelection = async (tapNorm?: NormalizedPoint | null) => {
+    if (!renderedPage) return;
+    setIsAiSelectOpen(true);
+    setIsAiSelecting(true);
+    setAiSelectError(null);
+
+    try {
+      let roi: NormalizedRect;
+      if (tapNorm) {
+        const w = Math.min(
+          0.42,
+          Math.max(0.16, viewportSize.width / Math.max(1, renderedPage.width * zoom))
+        );
+        const h = Math.min(
+          0.42,
+          Math.max(0.16, viewportSize.height / Math.max(1, renderedPage.height * zoom))
+        );
+        const x = Math.max(0, Math.min(1 - w, tapNorm.x - w * 0.5));
+        const y = Math.max(0, Math.min(1 - h, tapNorm.y - h * 0.5));
+        roi = { x, y, w, h };
+      } else {
+        const cur = liveTransformRef.current;
+        const pageW = renderedPage.width * cur.zoom;
+        const pageH = renderedPage.height * cur.zoom;
+        const x0 = Math.max(0, Math.min(0.95, -cur.panX / Math.max(1, pageW)));
+        const y0 = Math.max(0, Math.min(0.95, -cur.panY / Math.max(1, pageH)));
+        const x1 = Math.max(x0 + 0.05, Math.min(1, (viewportSize.width - cur.panX) / Math.max(1, pageW)));
+        const y1 = Math.max(y0 + 0.05, Math.min(1, (viewportSize.height - cur.panY) / Math.max(1, pageH)));
+        roi = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+      }
+
+      const cropW = 1024;
+      const cropH = Math.max(
+        384,
+        Math.min(1280, Math.round((cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width)))
+      );
+
+      let snapCanvas: HTMLCanvasElement;
+      if (doc?.sourceType === 'DWG' && activeDwgScene) {
+        snapCanvas = renderDwgSceneToCanvas(
+          activeDwgScene,
+          cropW,
+          cropH,
+          { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
+          1.25,
+          {
+            darkTheme: cadDarkMode,
+            lineWeight: cadLineWeight,
+            hiddenLayerIndices,
+          }
+        );
+      } else {
+        snapCanvas = document.createElement('canvas');
+        snapCanvas.width = cropW;
+        snapCanvas.height = cropH;
+        const sctx = snapCanvas.getContext('2d');
+        if (!sctx) throw new Error('Canvas encoding unavailable');
+        sctx.drawImage(
+          renderedPage.canvas,
+          roi.x * renderedPage.width,
+          roi.y * renderedPage.height,
+          roi.w * renderedPage.width,
+          roi.h * renderedPage.height,
+          0,
+          0,
+          cropW,
+          cropH
+        );
+      }
+
+      if (tapNorm) {
+        const sctx = snapCanvas.getContext('2d');
+        if (sctx) {
+          const tx = ((tapNorm.x - roi.x) / Math.max(1e-6, roi.w)) * cropW;
+          const ty = ((tapNorm.y - roi.y) / Math.max(1e-6, roi.h)) * cropH;
+          sctx.save();
+          sctx.strokeStyle = '#00E5FF';
+          sctx.lineWidth = 2.5;
+          sctx.beginPath();
+          sctx.arc(tx, ty, 16, 0, Math.PI * 2);
+          sctx.moveTo(tx - 24, ty);
+          sctx.lineTo(tx + 24, ty);
+          sctx.moveTo(tx, ty - 24);
+          sctx.lineTo(tx, ty + 24);
+          sctx.stroke();
+          sctx.restore();
+        }
+      }
+
+      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
+      const imageBase64 = dataUrl.split(',')[1] || '';
+
+      const candidates = collectAiSelectionCandidates({
+        vectorShapes: renderedPage.vectorShapes,
+        vectorSegments: renderedPage.vectorSegments,
+        layers: dwgLayers,
+        hiddenLayerIndices,
+        spatialIndex: renderedPage.spatialIndex,
+        tapNorm,
+        cropRoi: roi,
+        maxCandidates: 32,
+      });
+
+      const nearbyHints = renderedPage.textHints
+        .filter(
+          (h) =>
+            h.x >= roi.x &&
+            h.x <= roi.x + roi.w &&
+            h.y >= roi.y &&
+            h.y <= roi.y + roi.h
+        )
+        .slice(0, 24);
+
+      const resp = await fetch('/api/ai/select-line', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType: 'image/jpeg',
+          prompt: aiSelectPrompt,
+          tapNorm: tapNorm ?? null,
+          cropRoi: roi,
+          candidates,
+          textHints: nearbyHints,
+          language,
+        }),
+      });
+
+      const payload = await resp.json();
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      const resolved = resolveAiSelectedCandidate(
+        payload,
+        candidates,
+        renderedPage.vectorShapes
+      );
+      if (!resolved) {
+        setAiSelectResult(null);
+        setAiSelectError(t.aiSelectNoMatch);
+        return;
+      }
+
+      setAiTraceHypotheses([]);
+      setAiSelectCandidates(candidates);
+      setAiAltCursor(0);
+      setAiSelectResult(resolved);
+      setIsAiTapMode(false);
+      setSelectedId(null);
+      setIsScaleSelected(false);
+      setHighlightedEdgeIndex(null);
+      setInspectedTarget({
+        id: resolved.matchedCandidateId,
+        sourceKind: resolved.sourceKind,
+        closed: resolved.closed,
+        points: resolved.points,
+        layerIndex: resolved.layerIndex,
+        aiReason: resolved.reason,
+        aiConfidence: resolved.confidence,
+      });
+    } catch (err) {
+      setAiSelectError(err instanceof Error ? err.message : 'AI selection failed');
+    } finally {
+      setIsAiSelecting(false);
+    }
+  };
+
+  const handleRunAiTracePath = async (tapNorm: NormalizedPoint) => {
+    if (!renderedPage) return;
+    setIsAiSelectOpen(true);
+    setAiSelectError(null);
+
+    const segs = collectTraceSegments({
+      vectorSegments: renderedPage.vectorSegments,
+      hiddenLayerIndices,
+      gpuLineCoords: activeDwgScene?.gpuLineCoords,
+      gpuLineLayers: activeDwgScene?.gpuLineLayers,
+      gpuLineVertexCount: activeDwgScene?.gpuLineVertexCount,
+      seedNorm: tapNorm,
+      localRadiusNorm: 0.45,
+    });
+
+    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+    const traceRes = traceDisjointedPolyline(tapNorm, aspect, segs);
+    if (!traceRes) {
+      setAiSelectResult(null);
+      setAiTraceHypotheses([]);
+      setAiSelectError(t.aiSelectNoMatch);
+      return;
+    }
+
+    const reqSeq = ++traceSeqRef.current;
+    const primary = traceRes.primaryHypothesis;
+    const others = traceRes.hypotheses.slice(1);
+    const sourceKind = primary.closed ? 'POLYGON' : 'POLYLINE';
+
+    setAiTraceHypotheses(traceRes.hypotheses);
+    setAiAltCursor(0);
+    setSelectedId(null);
+    setIsScaleSelected(false);
+    setHighlightedEdgeIndex(null);
+
+    const instantResult: AiSelectLineResult = {
+      matchedCandidateId: primary.id,
+      alternatives: others.map((h) => ({
+        candidateId: h.id,
+        reason: h.label,
+        confidence: h.score,
+      })),
+      points: primary.points,
+      closed: primary.closed,
+      sourceKind,
+      layerIndex: primary.layerIndex,
+      confidence: primary.score,
+      reason: t.aiTraceVerifying,
+      bridgedGaps: primary.bridgedGaps,
+      isTraceResult: true,
+      matchedSegmentsCount: primary.matchedSegmentsCount,
+      traceVerifying: true,
+      traceVerified: false,
+    };
+    setAiSelectResult(instantResult);
+    setInspectedTarget({
+      id: primary.id,
+      title: t.aiTracePathBtn,
+      sourceKind,
+      closed: primary.closed,
+      points: primary.points,
+      layerIndex: primary.layerIndex,
+      aiReason: t.aiTraceVerifying,
+      aiConfidence: primary.score,
+      bridgedGaps: primary.bridgedGaps,
+      isTraceResult: true,
+      matchedSegmentsCount: primary.matchedSegmentsCount,
+      traceVerifying: true,
+      traceVerified: false,
+    });
+
+    // Build bounding crop covering all hypotheses + tap point for async Gemini vision verification
+    try {
+      let minX = tapNorm.x;
+      let maxX = tapNorm.x;
+      let minY = tapNorm.y;
+      let maxY = tapNorm.y;
+      for (const h of traceRes.hypotheses) {
+        for (const p of h.points) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+      const padX = Math.max(0.06, (maxX - minX) * 0.28);
+      const padY = Math.max(0.06, (maxY - minY) * 0.28);
+      const rx0 = Math.max(0, minX - padX);
+      const ry0 = Math.max(0, minY - padY);
+      const rx1 = Math.min(1, maxX + padX);
+      const ry1 = Math.min(1, maxY + padY);
+      const roi: NormalizedRect = {
+        x: rx0,
+        y: ry0,
+        w: Math.max(0.12, rx1 - rx0),
+        h: Math.max(0.12, ry1 - ry0),
+      };
+
+      const cropW = 1024;
+      const cropH = Math.max(
+        384,
+        Math.min(
+          1280,
+          Math.round((cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width))
+        )
+      );
+
+      let snapCanvas: HTMLCanvasElement;
+      if (doc?.sourceType === 'DWG' && activeDwgScene) {
+        snapCanvas = renderDwgSceneToCanvas(
+          activeDwgScene,
+          cropW,
+          cropH,
+          { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
+          1.25,
+          {
+            darkTheme: cadDarkMode,
+            lineWeight: cadLineWeight,
+            hiddenLayerIndices,
+          }
+        );
+      } else {
+        snapCanvas = document.createElement('canvas');
+        snapCanvas.width = cropW;
+        snapCanvas.height = cropH;
+        const sctx = snapCanvas.getContext('2d');
+        if (!sctx) throw new Error('Canvas encoding unavailable');
+        sctx.drawImage(
+          renderedPage.canvas,
+          roi.x * renderedPage.width,
+          roi.y * renderedPage.height,
+          roi.w * renderedPage.width,
+          roi.h * renderedPage.height,
+          0,
+          0,
+          cropW,
+          cropH
+        );
+      }
+
+      // Draw color-coded pathfinder hypotheses & bridged gaps directly on crop so AI can visually verify
+      const sctx = snapCanvas.getContext('2d');
+      if (sctx) {
+        const toCx = (nx: number) => ((nx - roi.x) / Math.max(1e-6, roi.w)) * cropW;
+        const toCy = (ny: number) => ((ny - roi.y) / Math.max(1e-6, roi.h)) * cropH;
+        const palette = ['#00E5FF', '#A78BFA', '#34D399'];
+
+        traceRes.hypotheses.slice(0, 3).forEach((hyp, idx) => {
+          if (hyp.points.length < 2) return;
+          sctx.save();
+          sctx.strokeStyle = palette[idx % palette.length];
+          sctx.lineWidth = idx === 0 ? 3.2 : 2;
+          if (idx > 0) sctx.setLineDash([7, 5]);
+          sctx.beginPath();
+          sctx.moveTo(toCx(hyp.points[0].x), toCy(hyp.points[0].y));
+          for (let k = 1; k < hyp.points.length; k++) {
+            sctx.lineTo(toCx(hyp.points[k].x), toCy(hyp.points[k].y));
+          }
+          if (hyp.closed) sctx.closePath();
+          sctx.stroke();
+          sctx.restore();
+        });
+
+        for (const gap of primary.bridgedGaps) {
+          sctx.save();
+          sctx.strokeStyle = '#F59E0B';
+          sctx.lineWidth = 3;
+          sctx.setLineDash([5, 4]);
+          sctx.beginPath();
+          sctx.moveTo(toCx(gap.p1.x), toCy(gap.p1.y));
+          sctx.lineTo(toCx(gap.p2.x), toCy(gap.p2.y));
+          sctx.stroke();
+          sctx.restore();
+        }
+
+        const tx = toCx(tapNorm.x);
+        const ty = toCy(tapNorm.y);
+        sctx.save();
+        sctx.strokeStyle = '#00E5FF';
+        sctx.lineWidth = 2.5;
+        sctx.beginPath();
+        sctx.arc(tx, ty, 14, 0, Math.PI * 2);
+        sctx.moveTo(tx - 20, ty);
+        sctx.lineTo(tx + 20, ty);
+        sctx.moveTo(tx, ty - 20);
+        sctx.lineTo(tx, ty + 20);
+        sctx.stroke();
+        sctx.restore();
+      }
+
+      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
+      const imageBase64 = dataUrl.split(',')[1] || '';
+
+      const nearbyHints = renderedPage.textHints
+        .filter(
+          (h) =>
+            h.x >= roi.x &&
+            h.x <= roi.x + roi.w &&
+            h.y >= roi.y &&
+            h.y <= roi.y + roi.h
+        )
+        .slice(0, 18);
+
+      const resp = await fetch('/api/ai/verify-trace-path', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType: 'image/jpeg',
+          tapNorm,
+          cropRoi: roi,
+          seedSegment: traceRes.seedSegment,
+          hypotheses: traceRes.hypotheses,
+          textHints: nearbyHints,
+          language,
+        }),
+      });
+      const payload = await resp.json();
+      if (traceSeqRef.current !== reqSeq) return;
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      const verifiedId =
+        typeof payload?.verifiedHypothesisId === 'string'
+          ? payload.verifiedHypothesisId
+          : primary.id;
+      const chosenHyp =
+        traceRes.hypotheses.find((h) => h.id === verifiedId) ?? primary;
+      const finalClosed =
+        typeof payload?.preferClosed === 'boolean' && chosenHyp.points.length >= 3
+          ? payload.preferClosed
+          : chosenHyp.closed;
+      const finalSourceKind = finalClosed ? 'POLYGON' : 'POLYLINE';
+      const finalConf =
+        typeof payload?.confidence === 'number'
+          ? Math.max(0.05, Math.min(1, payload.confidence))
+          : chosenHyp.score;
+      const finalReason =
+        typeof payload?.reason === 'string' && payload.reason.trim()
+          ? payload.reason.trim()
+          : t.aiTraceVerified;
+      const remainingAlts = traceRes.hypotheses
+        .filter((h) => h.id !== chosenHyp.id)
+        .map((h) => ({ candidateId: h.id, reason: h.label, confidence: h.score }));
+
+      setAiAltCursor(0);
+      setAiSelectResult({
+        matchedCandidateId: chosenHyp.id,
+        alternatives: remainingAlts,
+        points: chosenHyp.points,
+        closed: finalClosed,
+        sourceKind: finalSourceKind,
+        layerIndex: chosenHyp.layerIndex,
+        confidence: finalConf,
+        reason: finalReason,
+        bridgedGaps: chosenHyp.bridgedGaps,
+        isTraceResult: true,
+        matchedSegmentsCount: chosenHyp.matchedSegmentsCount,
+        traceVerifying: false,
+        traceVerified: true,
+      });
+      setInspectedTarget((prev) =>
+        prev && prev.isTraceResult
+          ? {
+              ...prev,
+              id: chosenHyp.id,
+              sourceKind: finalSourceKind,
+              closed: finalClosed,
+              points: chosenHyp.points,
+              layerIndex: chosenHyp.layerIndex,
+              aiReason: finalReason,
+              aiConfidence: finalConf,
+              bridgedGaps: chosenHyp.bridgedGaps,
+              matchedSegmentsCount: chosenHyp.matchedSegmentsCount,
+              traceVerifying: false,
+              traceVerified: true,
+            }
+          : prev
+      );
+    } catch (err) {
+      if (traceSeqRef.current !== reqSeq) return;
+      setAiSelectError(err instanceof Error ? err.message : 'AI verification unavailable');
+      setAiSelectResult((prev) =>
+        prev && prev.isTraceResult
+          ? { ...prev, traceVerifying: false, traceVerified: false, reason: t.aiTraceLocalOnly }
+          : prev
+      );
+      setInspectedTarget((prev) =>
+        prev && prev.isTraceResult
+          ? { ...prev, traceVerifying: false, traceVerified: false, aiReason: t.aiTraceLocalOnly }
+          : prev
+      );
+    }
+  };
+
+  const handleCycleAiAlternative = useCallback(() => {
+    if (!aiSelectResult || aiSelectResult.alternatives.length === 0 || !renderedPage) return;
+
+    if (aiSelectResult.isTraceResult && aiTraceHypotheses.length > 1) {
+      const nextIdx = (aiAltCursor + 1) % aiTraceHypotheses.length;
+      const hyp = aiTraceHypotheses[nextIdx];
+      if (!hyp) return;
+      const kind = hyp.closed ? 'POLYGON' : 'POLYLINE';
+      setAiAltCursor(nextIdx);
+      setAiSelectResult((prev) =>
+        prev
+          ? {
+              ...prev,
+              matchedCandidateId: hyp.id,
+              points: hyp.points,
+              closed: hyp.closed,
+              sourceKind: kind,
+              layerIndex: hyp.layerIndex,
+              bridgedGaps: hyp.bridgedGaps,
+              matchedSegmentsCount: hyp.matchedSegmentsCount,
+              confidence: hyp.score,
+              reason: hyp.label,
+            }
+          : null
+      );
+      setInspectedTarget({
+        id: hyp.id,
+        title: t.aiTracePathBtn,
+        sourceKind: kind,
+        closed: hyp.closed,
+        points: hyp.points,
+        layerIndex: hyp.layerIndex,
+        aiReason: hyp.label,
+        aiConfidence: hyp.score,
+        bridgedGaps: hyp.bridgedGaps,
+        isTraceResult: true,
+        matchedSegmentsCount: hyp.matchedSegmentsCount,
+        traceVerifying: false,
+        traceVerified: aiSelectResult.traceVerified,
+      });
+      return;
+    }
+
+    const allIds = [
+      aiSelectResult.matchedCandidateId,
+      ...aiSelectResult.alternatives.map((a) => a.candidateId),
+    ];
+    const nextIdx = (aiAltCursor + 1) % allIds.length;
+    const nextId = allIds[nextIdx];
+    const cand = aiSelectCandidates.find((c) => c.candidateId === nextId);
+    if (!cand) return;
+    const fullShape = renderedPage.vectorShapes?.find((s) => `shape:${s.id}` === cand.candidateId);
+    const pts = fullShape ? fullShape.points : cand.points;
+    setAiAltCursor(nextIdx);
+    const updated: AiSelectLineResult = {
+      ...aiSelectResult,
+      points: pts,
+      closed: cand.closed,
+      sourceKind: cand.sourceKind,
+      layerIndex: cand.layerIndex,
+    };
+    setAiSelectResult(updated);
+    setInspectedTarget({
+      id: cand.candidateId,
+      sourceKind: cand.sourceKind,
+      closed: cand.closed,
+      points: pts,
+      layerIndex: cand.layerIndex,
+      aiReason: aiSelectResult.reason,
+      aiConfidence: aiSelectResult.confidence,
+    });
+  }, [aiSelectResult, aiAltCursor, aiSelectCandidates, aiTraceHypotheses, renderedPage, t.aiTracePathBtn]);
+
+  const handleToggleInspectedClosed = useCallback(() => {
+    setInspectedTarget((prev) => {
+      if (!prev || prev.points.length < 3) return prev;
+      const nextClosed = !prev.closed;
+      const nextKind = nextClosed ? 'POLYGON' : 'POLYLINE';
+      setAiSelectResult((currRes) =>
+        currRes && currRes.matchedCandidateId === prev.id
+          ? { ...currRes, closed: nextClosed, sourceKind: nextKind }
+          : currRes
+      );
+      return {
+        ...prev,
+        closed: nextClosed,
+        sourceKind: nextKind,
+      };
+    });
+  }, []);
 
   const handleExport = async (options: ExportOptions, share: boolean) => {
     if (!doc) return;
@@ -2541,7 +3861,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             {project.title}
           </h1>
 
-          {project.pageCount > 1 && (
+          {effectivePageCount > 1 && (
             <div className="hidden items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 shrink-0 sm:flex">
               <button
                 type="button"
@@ -2564,13 +3884,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 className="font-mono-tabular flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[11px] font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] hover:text-[#00E5FF] whitespace-nowrap"
               >
                 <Layers className="h-3 w-3 text-[#00E5FF]" aria-hidden="true" />
-                <span>{t.pageCounter(currentPageIndex + 1, project.pageCount)}</span>
+                <span>{t.pageCounter(currentPageIndex + 1, effectivePageCount)}</span>
               </button>
               <button
                 type="button"
-                disabled={currentPageIndex >= project.pageCount - 1}
+                disabled={currentPageIndex >= effectivePageCount - 1}
                 onClick={() =>
-                  setCurrentPageIndex((p) => Math.min(project.pageCount - 1, p + 1))
+                  setCurrentPageIndex((p) => Math.min(effectivePageCount - 1, p + 1))
                 }
                 className="rounded-md p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] disabled:opacity-30"
                 aria-label="Next page"
@@ -2581,6 +3901,35 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   <ChevronRight className="h-3.5 w-3.5" />
                 )}
               </button>
+            </div>
+          )}
+
+          {/* Model Space & Paper Space Layout Tabs */}
+          {project.sourceType === 'DWG' && dwgLayouts.length > 1 && (
+            <div
+              role="tablist"
+              aria-label={t.layoutsTabHint}
+              className="hidden max-w-[320px] items-center gap-1 overflow-x-auto rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 lg:flex"
+            >
+              {dwgLayouts.map((layout) => {
+                const active = layout.index === currentPageIndex;
+                return (
+                  <button
+                    key={layout.index}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setCurrentPageIndex(layout.index)}
+                    className={`rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {layout.name}
+                  </button>
+                );
+              })}
             </div>
           )}
         </div>
@@ -2750,6 +4099,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
         {/* Zone 3: Mobile Compact Actions + Desktop Full Toolbar */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Desktop AI Line Selector */}
+          <button
+            type="button"
+            data-testid="ai-select-line-btn"
+            disabled={!renderedPage || isAiSelecting}
+            onClick={() => {
+              setIsAiSelectOpen((o) => {
+                const next = !o;
+                if (!next) {
+                  setIsAiTapMode(false);
+                  setIsAiTraceMode(false);
+                }
+                return next;
+              });
+            }}
+            className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:flex ${
+              isAiSelectOpen
+                ? 'border-[#A78BFA] bg-[#A78BFA]/20 text-[#A78BFA]'
+                : 'border-[#A78BFA]/50 bg-[#A78BFA]/10 text-[#A78BFA] hover:bg-[#A78BFA]/20'
+            } disabled:opacity-40`}
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.aiSelectLineBtn}</span>
+          </button>
+
           {/* Desktop AI Scan */}
           <button
             type="button"
@@ -2765,10 +4139,95 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             <span>{isAiScanning ? t.aiScanning : t.aiScanBtn}</span>
           </button>
 
+          {/* DWG Revision Comparison Trigger */}
+          {project.sourceType === 'DWG' && activeDwgScene && (
+            <>
+              <button
+                type="button"
+                disabled={isDiffLoading}
+                onClick={() => diffInputRef.current?.click()}
+                title={t.compareRevisionBtn}
+                className={`hidden items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:flex ${
+                  diffRevisionDoc
+                    ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
+                    : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9] hover:border-[#00E5FF]/60'
+                } disabled:opacity-50`}
+              >
+                <GitCompareArrows className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden xl:inline">
+                  {isDiffLoading ? t.diffLoading : t.compareRevisionBtn}
+                </span>
+              </button>
+              <input
+                ref={diffInputRef}
+                type="file"
+                accept=".dwg,.dxf"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  setIsDiffLoading(true);
+                  try {
+                    const buf = await file.arrayBuffer();
+                    const revScene = await parseDwgBufferFast(buf, file.name);
+                    setDiffRevisionDoc({ filename: file.name, rootScene: revScene });
+                    setDiffViewMode('OVERLAY');
+                    subscribeDwgHydration(revScene, undefined, (hydrated) => {
+                      setDiffRevisionDoc((curr) =>
+                        curr && curr.filename === file.name
+                          ? { filename: file.name, rootScene: hydrated }
+                          : curr
+                      );
+                    });
+                  } catch {
+                    showToast(t.diffError);
+                  } finally {
+                    setIsDiffLoading(false);
+                  }
+                }}
+                className="hidden"
+              />
+            </>
+          )}
+
+          {/* DWG Layers Toggle (both Mobile & Desktop when DWG has layers) */}
+          {dwgLayers.length > 0 && (
+            <button
+              type="button"
+              data-testid="layers-toggle-btn"
+              onClick={() => {
+                setIsLayersOpen((o) => {
+                  const next = !o;
+                  if (next && viewportSize.width < 640) setIsQuantitiesOpen(false);
+                  return next;
+                });
+              }}
+              aria-label={t.layersBtn}
+              aria-expanded={isLayersOpen}
+              className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                isLayersOpen
+                  ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                  : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9] hover:border-[#00E5FF]/60'
+              }`}
+            >
+              <Layers className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              <span className="hidden md:inline">{t.layersBtn}</span>
+              <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
+                ({visibleLayersCount}/{dwgLayers.length})
+              </span>
+            </button>
+          )}
+
           {/* Quantities Toggle (both Mobile & Desktop) */}
           <button
             type="button"
-            onClick={() => setIsQuantitiesOpen((o) => !o)}
+            onClick={() => {
+              setIsQuantitiesOpen((o) => {
+                const next = !o;
+                if (next && viewportSize.width < 640) setIsLayersOpen(false);
+                return next;
+              });
+            }}
             aria-label={t.quantitiesBtn}
             aria-expanded={isQuantitiesOpen}
             className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
@@ -2892,42 +4351,86 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               </button>
             </div>
 
-            {project.pageCount > 1 && (
-              <div className="flex items-center justify-between rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1">
-                <button
-                  type="button"
-                  disabled={currentPageIndex === 0}
-                  onClick={() => setCurrentPageIndex((p) => Math.max(0, p - 1))}
-                  className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#1B2430] disabled:opacity-30"
-                  aria-label="Previous page"
-                >
-                  {isRtl ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsMobileMoreOpen(false);
-                    setIsPageNavOpen(true);
-                  }}
-                  aria-label={t.pagesNavigatorTitle}
-                  className="font-mono-tabular flex min-h-[38px] items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#F1F5F9] hover:bg-[#1B2430] hover:text-[#00E5FF]"
-                >
-                  <Layers className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
-                  <span>{t.pageCounter(currentPageIndex + 1, project.pageCount)}</span>
-                </button>
-                <button
-                  type="button"
-                  disabled={currentPageIndex >= project.pageCount - 1}
-                  onClick={() => setCurrentPageIndex((p) => Math.min(project.pageCount - 1, p + 1))}
-                  className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#1B2430] disabled:opacity-30"
-                  aria-label="Next page"
-                >
-                  {isRtl ? <ChevronLeft className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                </button>
+            {effectivePageCount > 1 && (
+              <div className="space-y-1.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-1.5">
+                <div className="flex items-center justify-between">
+                  <button
+                    type="button"
+                    disabled={currentPageIndex === 0}
+                    onClick={() => setCurrentPageIndex((p) => Math.max(0, p - 1))}
+                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#1B2430] disabled:opacity-30"
+                    aria-label="Previous page"
+                  >
+                    {isRtl ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsMobileMoreOpen(false);
+                      setIsPageNavOpen(true);
+                    }}
+                    aria-label={t.pagesNavigatorTitle}
+                    className="font-mono-tabular flex min-h-[38px] items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[#F1F5F9] hover:bg-[#1B2430] hover:text-[#00E5FF]"
+                  >
+                    <Layers className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
+                    <span>
+                      {dwgLayouts[currentPageIndex]?.name ||
+                        t.pageCounter(currentPageIndex + 1, effectivePageCount)}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={currentPageIndex >= effectivePageCount - 1}
+                    onClick={() =>
+                      setCurrentPageIndex((p) => Math.min(effectivePageCount - 1, p + 1))
+                    }
+                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#94A3B8] hover:bg-[#1B2430] disabled:opacity-30"
+                    aria-label="Next page"
+                  >
+                    {isRtl ? <ChevronLeft className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  </button>
+                </div>
+                {project.sourceType === 'DWG' && dwgLayouts.length > 1 && (
+                  <div className="flex items-center gap-1 overflow-x-auto pt-0.5">
+                    {dwgLayouts.map((layout) => {
+                      const active = layout.index === currentPageIndex;
+                      return (
+                        <button
+                          key={layout.index}
+                          type="button"
+                          onClick={() => {
+                            setCurrentPageIndex(layout.index);
+                            setIsMobileMoreOpen(false);
+                          }}
+                          className={`min-h-[32px] rounded-md px-2 text-[11px] font-medium whitespace-nowrap shrink-0 ${
+                            active
+                              ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {layout.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
             <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={!renderedPage || isAiSelecting}
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setIsAiSelectOpen(true);
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/15 px-2.5 text-xs font-semibold text-[#A78BFA] disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.aiSelectLineBtn}</span>
+              </button>
+
               <button
                 type="button"
                 disabled={!renderedPage || isAiScanning}
@@ -2972,6 +4475,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t.redo}</span>
               </button>
+
+              {project.sourceType === 'DWG' && activeDwgScene && (
+                <button
+                  type="button"
+                  disabled={isDiffLoading}
+                  onClick={() => {
+                    setIsMobileMoreOpen(false);
+                    diffInputRef.current?.click();
+                  }}
+                  className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold ${
+                    diffRevisionDoc
+                      ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
+                      : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9]'
+                  } disabled:opacity-45`}
+                >
+                  <GitCompareArrows className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{t.compareRevisionBtn}</span>
+                </button>
+              )}
             </div>
 
             <div className="flex items-center justify-between gap-2">
@@ -3085,11 +4607,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             setHoverNorm(null);
             setSnapInfo(null);
             setHoveredSegment(null);
+            setHoveredShape(null);
             setIsPointerDownOnCanvas(false);
             setIsPanningGesture(false);
             setIsGesturingFast(false);
           }}
-          className="cad-grid-bg no-select relative flex-1 touch-none overflow-hidden cursor-grab active:cursor-grabbing"
+          className={`cad-grid-bg no-select relative flex-1 touch-none overflow-hidden ${
+            isLayerPickerActive || isAiTapMode || isAiTraceMode
+              ? 'cursor-crosshair'
+              : 'cursor-grab active:cursor-grabbing'
+          }`}
         >
           {isLoadingDoc ? (
             <div className="flex h-full items-center justify-center p-4 sm:p-6">
@@ -3124,6 +4651,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   }`}
                 />
               )}
+              <canvas
+                ref={layerSpotlightCanvasRef}
+                data-testid="layer-spotlight-canvas"
+                data-spotlight-layer={hoveredLayerIndex ?? ''}
+                className="pointer-events-none absolute inset-0 z-10 h-full w-full"
+              />
               <div
                 ref={stageTransformRef}
                 className="absolute left-0 top-0 origin-top-left will-change-transform"
@@ -3202,6 +4735,141 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     ))}
                   </g>
                 )}
+
+                {/* AI-Selected Line / Trace Path Preview & Inspected Target Overlay */}
+                {aiSelectResult && aiSelectResult.points.length >= 2 && (() => {
+                  const W = renderedPage.width;
+                  const H = renderedPage.height;
+                  const ptsStr = aiSelectResult.points
+                    .map((p) => `${p.x * W},${p.y * H}`)
+                    .join(' ');
+                  const strokeCol = aiSelectResult.isTraceResult ? '#34D399' : '#A78BFA';
+                  return (
+                    <g data-testid="ai-selected-geometry-overlay" className="pointer-events-none">
+                      {aiSelectResult.closed ? (
+                        <polygon
+                          points={ptsStr}
+                          fill={strokeCol}
+                          fillOpacity={0.16}
+                          stroke={strokeCol}
+                          strokeWidth={4 * inv}
+                          strokeLinejoin="round"
+                        />
+                      ) : (
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke={strokeCol}
+                          strokeWidth={4 * inv}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {aiSelectResult.bridgedGaps?.map((gap, gi) => (
+                        <g key={`ai-gap-${gi}`} data-testid={`traced-gap-${gi}`}>
+                          <line
+                            x1={gap.p1.x * W}
+                            y1={gap.p1.y * H}
+                            x2={gap.p2.x * W}
+                            y2={gap.p2.y * H}
+                            stroke="#F59E0B"
+                            strokeWidth={3.2 * inv}
+                            strokeDasharray={`${5 * inv} ${4 * inv}`}
+                            strokeLinecap="round"
+                          />
+                          <circle
+                            cx={gap.p1.x * W}
+                            cy={gap.p1.y * H}
+                            r={3.5 * inv}
+                            fill="#0B0F14"
+                            stroke="#F59E0B"
+                            strokeWidth={1.6 * inv}
+                          />
+                          <circle
+                            cx={gap.p2.x * W}
+                            cy={gap.p2.y * H}
+                            r={3.5 * inv}
+                            fill="#0B0F14"
+                            stroke="#F59E0B"
+                            strokeWidth={1.6 * inv}
+                          />
+                        </g>
+                      ))}
+                      {aiSelectResult.points.map((p, idx) => (
+                        <circle
+                          key={`ai-pt-${idx}`}
+                          cx={p.x * W}
+                          cy={p.y * H}
+                          r={4.2 * inv}
+                          fill={strokeCol}
+                          stroke="#0B0F14"
+                          strokeWidth={1.3 * inv}
+                        />
+                      ))}
+                    </g>
+                  );
+                })()}
+
+                {inspectedTarget && inspectedTarget.points.length >= 2 && (() => {
+                  const W = renderedPage.width;
+                  const H = renderedPage.height;
+                  const pts = inspectedTarget.points;
+                  const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                  const edgeIdx = highlightedEdgeIndex;
+                  const edgeP1 = edgeIdx !== null ? pts[edgeIdx] : undefined;
+                  const edgeP2 =
+                    edgeIdx !== null ? pts[(edgeIdx + 1) % pts.length] : undefined;
+                  return (
+                    <g data-testid="inspected-shape-overlay" className="pointer-events-none">
+                      {inspectedTarget.closed ? (
+                        <polygon
+                          points={ptsStr}
+                          fill="#00E5FF"
+                          fillOpacity={0.1}
+                          stroke="#00E5FF"
+                          strokeWidth={2.8 * inv}
+                          strokeDasharray={`${6 * inv} ${4 * inv}`}
+                          strokeLinejoin="round"
+                        />
+                      ) : (
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke="#00E5FF"
+                          strokeWidth={2.8 * inv}
+                          strokeDasharray={`${6 * inv} ${4 * inv}`}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      {inspectedTarget.bridgedGaps?.map((gap, gi) => (
+                        <line
+                          key={`insp-gap-${gi}`}
+                          x1={gap.p1.x * W}
+                          y1={gap.p1.y * H}
+                          x2={gap.p2.x * W}
+                          y2={gap.p2.y * H}
+                          stroke="#F59E0B"
+                          strokeWidth={3.2 * inv}
+                          strokeDasharray={`${4.5 * inv} ${3.5 * inv}`}
+                          strokeLinecap="round"
+                        />
+                      ))}
+                      {edgeP1 && edgeP2 && (
+                        <line
+                          data-testid="inspected-edge-highlight"
+                          x1={edgeP1.x * W}
+                          y1={edgeP1.y * H}
+                          x2={edgeP2.x * W}
+                          y2={edgeP2.y * H}
+                          stroke="#FFB300"
+                          strokeWidth={4.5 * inv}
+                          strokeLinecap="round"
+                        />
+                      )}
+                    </g>
+                  );
+                })()}
 
                 {/* Active Confirmed Scale Reference Line with Grab Handles */}
                 {currentCalibration && (() => {
@@ -3363,19 +5031,106 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   }
 
                   if (item.type === 'DISTANCE' && item.points.length >= 2) {
-                    const x1 = item.points[0].x * W;
-                    const y1 = item.points[0].y * H;
-                    const x2 = item.points[1].x * W;
-                    const y2 = item.points[1].y * H;
-                    const dist = formatDistanceLabel(
-                      item.points[0],
-                      item.points[1],
+                    const polyMetrics = computePolylineMetrics(
+                      item.points,
                       W,
                       H,
                       currentCalibration,
                       displayUnit,
                       language
                     );
+                    if (item.points.length > 2) {
+                      const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                      const firstP = item.points[0];
+                      const secondP = item.points[1];
+                      const prevLastP = item.points[item.points.length - 2];
+                      const lastP = item.points[item.points.length - 1];
+                      const segCountLabel = `${item.points.length - 1} ${
+                        language === 'ar' ? 'أضلاع' : 'segs'
+                      }`;
+                      const lines = item.label.trim()
+                        ? [item.label.trim(), `${polyMetrics.text} (${segCountLabel})`]
+                        : [`${polyMetrics.text} · ${segCountLabel}`];
+                      return (
+                        <g key={item.id}>
+                          <polyline
+                            points={ptsStr}
+                            fill="none"
+                            stroke={strokeColor}
+                            strokeWidth={strokeW}
+                            strokeLinejoin="round"
+                            strokeLinecap="round"
+                          />
+                          {renderEndTicksSvg(
+                            firstP.x * W,
+                            firstP.y * H,
+                            secondP.x * W,
+                            secondP.y * H,
+                            strokeColor
+                          )}
+                          {renderEndTicksSvg(
+                            prevLastP.x * W,
+                            prevLastP.y * H,
+                            lastP.x * W,
+                            lastP.y * H,
+                            strokeColor
+                          )}
+                          {showSegmentLengths &&
+                            polyMetrics.segmentDistances.map((segDist, idx) => {
+                              const a = item.points[idx];
+                              const b = item.points[idx + 1];
+                              const ax = a.x * W;
+                              const ay = a.y * H;
+                              const bx = b.x * W;
+                              const by = b.y * H;
+                              const sdx = bx - ax;
+                              const sdy = by - ay;
+                              const sLen = Math.hypot(sdx, sdy) || 1;
+                              let nx = -sdy / sLen;
+                              let ny = sdx / sLen;
+                              if (ny > 0) {
+                                nx = -nx;
+                                ny = -ny;
+                              }
+                              return (
+                                <React.Fragment key={`pl-seg-${idx}`}>
+                                  {renderCalloutSvg(
+                                    (ax + bx) / 2 + nx * 14 * inv,
+                                    (ay + by) / 2 + ny * 14 * inv,
+                                    [segDist.text],
+                                    strokeColor,
+                                    false,
+                                    0.85
+                                  )}
+                                </React.Fragment>
+                              );
+                            })}
+                          {item.points.map((p, idx) => (
+                            <circle
+                              key={idx}
+                              cx={p.x * W}
+                              cy={p.y * H}
+                              r={(selected ? 6.2 : 4.2) * inv}
+                              fill={strokeColor}
+                              stroke="#0B0F14"
+                              strokeWidth={1.5 * inv}
+                            />
+                          ))}
+                          {renderCalloutSvg(
+                            polyMetrics.labelAnchor.x * W,
+                            polyMetrics.labelAnchor.y * H - 20 * inv,
+                            lines,
+                            strokeColor,
+                            selected
+                          )}
+                        </g>
+                      );
+                    }
+
+                    const x1 = item.points[0].x * W;
+                    const y1 = item.points[0].y * H;
+                    const x2 = item.points[1].x * W;
+                    const y2 = item.points[1].y * H;
                     const dx = x2 - x1;
                     const dy = y2 - y1;
                     const segLen = Math.hypot(dx, dy) || 1;
@@ -3388,7 +5143,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     const offsetPx = 18 * inv;
                     const lx = (x1 + x2) / 2 + nx * offsetPx;
                     const ly = (y1 + y2) / 2 + ny * offsetPx;
-                    const lines = item.label.trim() ? [item.label.trim(), dist.text] : [dist.text];
+                    const lines = item.label.trim()
+                      ? [item.label.trim(), polyMetrics.text]
+                      : [polyMetrics.text];
                     return (
                       <g key={item.id}>
                         <line
@@ -3645,8 +5402,121 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   return null;
                 })()}
 
-                {/* Live PDF Vector Line Preview (under crosshair or pointer hover in PAN mode) */}
+                {/* Live CAD/PDF Polyline & Closed Polygon Detection Highlight (crosshair or pointer hover) */}
                 {(() => {
+                  const activeShapeHit = isCrosshairActive
+                    ? crosshairResolved.shapeHit
+                    : !isPanningGesture
+                      ? hoveredShape
+                      : null;
+                  const shapeAllowed =
+                    activeShapeHit &&
+                    !isDraggingAnyHandle &&
+                    !pendingQuickScale &&
+                    draftPoints.length === 0 &&
+                    (isCrosshairActive ||
+                      hoverMeasureEnabled ||
+                      activeTool === 'DISTANCE' ||
+                      activeTool === 'AREA');
+
+                  if (shapeAllowed && activeShapeHit) {
+                    const W = renderedPage.width;
+                    const H = renderedPage.height;
+                    const pts = activeShapeHit.shape.points;
+                    const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+
+                    if (activeShapeHit.shape.closed) {
+                      const m = computePolygonMetrics(
+                        pts,
+                        W,
+                        H,
+                        currentCalibration,
+                        displayUnit,
+                        language
+                      );
+                      const accent = '#10B981';
+                      return (
+                        <g data-testid="detected-polygon-highlight" className="pointer-events-none">
+                          <polygon
+                            points={ptsStr}
+                            fill={accent}
+                            fillOpacity={0.18}
+                            stroke={accent}
+                            strokeWidth={3.2 * inv}
+                            strokeLinejoin="round"
+                          />
+                          {pts.map((p, idx) => (
+                            <circle
+                              key={idx}
+                              cx={p.x * W}
+                              cy={p.y * H}
+                              r={4.2 * inv}
+                              fill={accent}
+                              stroke="#0B0F14"
+                              strokeWidth={1.4 * inv}
+                            />
+                          ))}
+                          {renderCalloutSvg(
+                            m.centroid.x * W,
+                            m.centroid.y * H,
+                            [
+                              t.polygonTag,
+                              `${m.areaText} · ${t.perimeterShort} ${m.perimeterText}`,
+                              t.hoverTapToMeasurePolygon,
+                            ],
+                            accent,
+                            true
+                          )}
+                        </g>
+                      );
+                    }
+
+                    const pm = computePolylineMetrics(
+                      pts,
+                      W,
+                      H,
+                      currentCalibration,
+                      displayUnit,
+                      language
+                    );
+                    const accent = '#38BDF8';
+                    return (
+                      <g data-testid="detected-polyline-highlight" className="pointer-events-none">
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke={accent}
+                          strokeWidth={3.8 * inv}
+                          strokeOpacity={0.9}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                        {pts.map((p, idx) => (
+                          <circle
+                            key={idx}
+                            cx={p.x * W}
+                            cy={p.y * H}
+                            r={4.2 * inv}
+                            fill={accent}
+                            stroke="#0B0F14"
+                            strokeWidth={1.4 * inv}
+                          />
+                        ))}
+                        {renderCalloutSvg(
+                          pm.labelAnchor.x * W,
+                          pm.labelAnchor.y * H - 24 * inv,
+                          [
+                            `${t.polylineTag} (${pts.length - 1})`,
+                            pm.text,
+                            t.hoverTapToMeasurePolyline,
+                          ],
+                          accent,
+                          true
+                        )}
+                      </g>
+                    );
+                  }
+
                   const activeSegHit = isCrosshairActive
                     ? crosshairResolved.segmentHit
                     : !isPanningGesture
@@ -3820,6 +5690,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               </button>
 
               {draftPoints.length === 0 &&
+                crosshairResolved.shapeHit &&
+                (activeTool === 'DISTANCE' ||
+                  (activeTool === 'AREA' && crosshairResolved.shapeHit.shape.closed)) && (
+                  <button
+                    type="button"
+                    data-testid="crosshair-capture-shape-btn"
+                    onClick={handleQuickCaptureCrosshairShape}
+                    className={`flex min-h-[44px] items-center gap-1 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      crosshairResolved.shapeHit.shape.closed
+                        ? 'border-[#10B981]/60 bg-[#10B981]/15 text-[#10B981] hover:bg-[#10B981]/25'
+                        : 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#38BDF8] hover:bg-[#38BDF8]/25'
+                    }`}
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>
+                      {crosshairResolved.shapeHit.shape.closed
+                        ? t.plusCapturePolygon
+                        : t.plusCapturePolyline}
+                    </span>
+                  </button>
+                )}
+
+              {draftPoints.length === 0 &&
+                !crosshairResolved.shapeHit &&
                 crosshairResolved.segmentHit &&
                 (activeTool === 'DISTANCE' || activeTool === 'SCALE') && (
                   <button
@@ -3829,6 +5723,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   >
                     <Check className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t.plusCaptureLine}</span>
+                  </button>
+                )}
+
+              {draftPoints.length === 0 &&
+                (crosshairResolved.shapeHit || crosshairResolved.segmentHit) && (
+                  <button
+                    type="button"
+                    data-testid="crosshair-inspect-shape-btn"
+                    onClick={() => {
+                      if (crosshairResolved.shapeHit) {
+                        handleInspectShape(crosshairResolved.shapeHit.shape);
+                      } else if (crosshairResolved.segmentHit) {
+                        handleInspectSegment(crosshairResolved.segmentHit.segment);
+                      }
+                    }}
+                    className="flex min-h-[44px] items-center gap-1 rounded-xl border border-[#00E5FF]/55 bg-[#00E5FF]/15 px-3 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/25 whitespace-nowrap shrink-0"
+                  >
+                    <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.shapeInfoBtn}</span>
                   </button>
                 )}
 
@@ -3999,20 +5912,65 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 >
                   <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
                 </button>
-                <button
-                  type="button"
-                  data-testid="fit-view-btn"
-                  onClick={() => {
-                    fitView();
-                    setIsZoomPresetsOpen(false);
-                    setIsDisplayMenuOpen(false);
-                  }}
-                  aria-label={t.fitView}
-                  className="flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] whitespace-nowrap sm:min-h-0"
-                >
-                  <Maximize2 className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
-                  <span className="hidden sm:inline">{t.fitView}</span>
-                </button>
+                {focusBounds ? (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="focus-drawing-btn"
+                      aria-pressed={cadViewMode === 'FOCUS'}
+                      onClick={() => {
+                        fitFocusDrawing();
+                        setIsZoomPresetsOpen(false);
+                        setIsDisplayMenuOpen(false);
+                      }}
+                      aria-label={t.focusDrawing}
+                      title={t.focusDrawing}
+                      className={`flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[28px] ${
+                        cadViewMode === 'FOCUS'
+                          ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'text-[#F1F5F9] hover:bg-[#1B2430]'
+                      }`}
+                    >
+                      <Focus className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                      <span className="hidden sm:inline">{t.focusDrawing}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="full-view-btn"
+                      aria-pressed={cadViewMode === 'FULL'}
+                      onClick={() => {
+                        fitFullView();
+                        setIsZoomPresetsOpen(false);
+                        setIsDisplayMenuOpen(false);
+                      }}
+                      aria-label={t.fullView}
+                      title={t.fullView}
+                      className={`flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[28px] ${
+                        cadViewMode === 'FULL'
+                          ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'text-[#F1F5F9] hover:bg-[#1B2430]'
+                      }`}
+                    >
+                      <Maximize2 className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                      <span className="hidden sm:inline">{t.fullView}</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    data-testid="fit-view-btn"
+                    onClick={() => {
+                      fitView();
+                      setIsZoomPresetsOpen(false);
+                      setIsDisplayMenuOpen(false);
+                    }}
+                    aria-label={t.fitView}
+                    className="flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] whitespace-nowrap sm:min-h-0"
+                  >
+                    <Maximize2 className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t.fitView}</span>
+                  </button>
+                )}
               </div>
 
             {isDisplayMenuOpen && (
@@ -4147,7 +6105,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             >
               <div className="pointer-events-auto">
                 <BlueprintMinimap
-                  visible={zoom > fitScale * 1.35}
+                  visible={
+                    focusBounds && cadViewMode === 'FOCUS'
+                      ? zoom >= focusFitScale * 0.92
+                      : zoom > fullFitScale * 1.35
+                  }
                   sourceCanvas={renderedPage.canvas}
                   pageWidth={renderedPage.width}
                   pageHeight={renderedPage.height}
@@ -4157,37 +6119,157 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   panY={pan.y}
                   zoom={zoom}
                   language={language}
+                  focusBounds={cadViewMode === 'FOCUS' ? focusBounds : null}
                   onPanToNormalized={handlePanToNormalized}
                 />
               </div>
-              {doc?.sourceType === 'PDF' && !renderedPage.cadReady && cadIndexProgress && (
-                <div
-                  data-testid="pdf-indexing-pill"
-                  role="status"
-                  aria-live="polite"
-                  className="pointer-events-auto flex w-60 flex-col gap-1.5 rounded-lg border border-[#00E5FF]/35 bg-[#131A22]/94 px-3 py-2 text-xs text-[#F1F5F9] shadow-xl backdrop-blur-sm"
-                >
-                  <div className="font-mono-tabular flex items-center justify-between gap-2 text-[11px] font-medium text-[#00E5FF]">
-                    <span className="truncate">
-                      {t.enginePdfIndexing(Math.round(cadIndexProgress.percent))}
-                    </span>
+              {(doc?.sourceType === 'PDF' || doc?.sourceType === 'DWG') &&
+                !renderedPage.cadReady &&
+                cadIndexProgress && (
+                  <div
+                    data-testid={
+                      doc.sourceType === 'DWG' ? 'dwg-indexing-pill' : 'pdf-indexing-pill'
+                    }
+                    role="status"
+                    aria-live="polite"
+                    className="pointer-events-auto flex w-60 flex-col gap-1.5 rounded-lg border border-[#00E5FF]/35 bg-[#131A22]/94 px-3 py-2 text-xs text-[#F1F5F9] shadow-xl backdrop-blur-sm"
+                  >
+                    <div className="font-mono-tabular flex items-center justify-between gap-2 text-[11px] font-medium text-[#00E5FF]">
+                      <span className="truncate">
+                        {doc.sourceType === 'DWG'
+                          ? t.engineCadIndexing(Math.round(cadIndexProgress.percent))
+                          : t.enginePdfIndexing(Math.round(cadIndexProgress.percent))}
+                      </span>
+                    </div>
+                    <div className="h-1 w-full overflow-hidden rounded-full bg-[#0B0F14]">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] to-[#34D399] transition-[width] duration-150"
+                        style={{
+                          width: `${Math.max(4, Math.min(100, Math.round(cadIndexProgress.percent)))}%`,
+                        }}
+                      />
+                    </div>
                   </div>
-                  <div className="h-1 w-full overflow-hidden rounded-full bg-[#0B0F14]">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-[#00E5FF] to-[#34D399] transition-[width] duration-150"
-                      style={{
-                        width: `${Math.max(4, Math.min(100, Math.round(cadIndexProgress.percent)))}%`,
-                      }}
-                    />
-                  </div>
-                </div>
-              )}
+                )}
               <DynamicScaleBar
                 pxPerDisplayUnit={pxPerDisplayUnit}
                 zoom={zoom}
                 displayUnit={displayUnit}
                 language={language}
               />
+            </div>
+          )}
+
+          {/* Floating AI Prompt, Tap-Area & Disjointed Trace Path Selector Bar */}
+          <AiSelectLineBar
+            isOpen={isAiSelectOpen}
+            language={language}
+            prompt={aiSelectPrompt}
+            isTapMode={isAiTapMode}
+            isTraceMode={isAiTraceMode}
+            isRunning={isAiSelecting}
+            error={aiSelectError}
+            result={aiSelectResult}
+            onChangePrompt={setAiSelectPrompt}
+            onToggleTapMode={() => {
+              setIsAiTraceMode(false);
+              setIsAiTapMode((v) => !v);
+            }}
+            onToggleTraceMode={() => {
+              setIsAiTapMode(false);
+              setIsAiTraceMode((v) => !v);
+            }}
+            onRunPrompt={() => {
+              void handleRunAiLineSelection(null);
+            }}
+            onNextAlternative={handleCycleAiAlternative}
+            onInspectResult={() => {
+              if (!aiSelectResult) return;
+              setInspectedTarget({
+                id: aiSelectResult.matchedCandidateId,
+                title: aiSelectResult.isTraceResult ? t.aiTracePathBtn : undefined,
+                sourceKind: aiSelectResult.sourceKind,
+                closed: aiSelectResult.closed,
+                points: aiSelectResult.points,
+                layerIndex: aiSelectResult.layerIndex,
+                aiReason: aiSelectResult.reason,
+                aiConfidence: aiSelectResult.confidence,
+                bridgedGaps: aiSelectResult.bridgedGaps,
+                isTraceResult: aiSelectResult.isTraceResult,
+                matchedSegmentsCount: aiSelectResult.matchedSegmentsCount,
+                traceVerifying: aiSelectResult.traceVerifying,
+                traceVerified: aiSelectResult.traceVerified,
+              });
+            }}
+            onClose={() => {
+              traceSeqRef.current++;
+              setIsAiSelectOpen(false);
+              setIsAiTapMode(false);
+              setIsAiTraceMode(false);
+              setAiSelectResult(null);
+              setAiTraceHypotheses([]);
+              setAiSelectError(null);
+            }}
+          />
+
+          {/* Compact Single-Line DWG Revision Comparison Diff Bar */}
+          {diffResult && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute top-3 left-1/2 z-30 flex max-w-[95vw] -translate-x-1/2 items-center gap-2 overflow-x-auto rounded-xl border border-[#243040] bg-[#131A22]/96 px-2.5 py-1.5 text-xs shadow-2xl backdrop-blur-sm"
+            >
+              <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+                {(
+                  [
+                    { id: 'OVERLAY', label: t.diffOverlayMode },
+                    { id: 'BASE', label: t.diffBaseMode },
+                    { id: 'REVISION', label: t.diffRevMode },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    onClick={() => setDiffViewMode(mode.id)}
+                    className={`min-h-[30px] rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                      diffViewMode === mode.id
+                        ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="font-mono-tabular flex shrink-0 items-center gap-2 text-[11px] font-semibold whitespace-nowrap">
+                <span className="text-[#34D399]">{t.diffAddedLabel(diffResult.addedCount)}</span>
+                <span className="text-[#64748B]">·</span>
+                <span className="text-[#FB7185]">{t.diffRemovedLabel(diffResult.removedCount)}</span>
+                <span className="hidden text-[#64748B] md:inline">·</span>
+                <span className="hidden text-[#94A3B8] md:inline">
+                  {t.diffUnchangedLabel(diffResult.unchangedCount)}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setDiffAlignMode((m) => (m === 'WORLD' ? 'BOUNDS' : 'WORLD'))
+                }
+                className="min-h-[30px] shrink-0 rounded-lg border border-[#243040] bg-[#0B0F14] px-2 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF]/60 hover:text-[#00E5FF] whitespace-nowrap"
+              >
+                {diffAlignMode === 'WORLD' ? t.diffAlignWorld : t.diffAlignBounds}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDiffRevisionDoc(null)}
+                aria-label={t.diffCloseBtn}
+                title={t.diffCloseBtn}
+                className="flex min-h-[30px] min-w-[30px] shrink-0 items-center justify-center rounded-lg border border-[#243040] bg-[#1B2430] text-[#94A3B8] hover:text-[#FB7185]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
           )}
 
@@ -4204,6 +6286,58 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onAddAllDimensions={handleAddAllAiDimensions}
             onClose={() => setIsAiPanelOpen(false)}
           />
+
+          {/* Polyline / Shape / Layer Info Inspector */}
+          {inspectedTarget &&
+            renderedPage &&
+            !selectedMeasurement &&
+            !isScaleSelected &&
+            !pendingQuickScale && (
+              <ShapeInfoPanel
+                target={inspectedTarget}
+                language={language}
+                pageWidthPx={renderedPage.width}
+                pageHeightPx={renderedPage.height}
+                calibration={currentCalibration}
+                displayUnit={displayUnit}
+                layers={dwgLayers}
+                hiddenLayerIndices={hiddenLayerIndices}
+                isolatedLayerIndex={isolatedLayerIndex}
+                onHighlightEdge={setHighlightedEdgeIndex}
+                onToggleClosed={handleToggleInspectedClosed}
+                onMeasureDistance={(pts, lbl) => {
+                  if (pts.length >= 2) {
+                    if (pts.length === 2) {
+                      commitDistance(pts[0], pts[1], lbl ?? '');
+                    } else {
+                      commitPolylineDistance(pts, lbl ?? '');
+                    }
+                    setInspectedTarget(null);
+                    showToast(t.polylineCapturedNotice);
+                  }
+                }}
+                onMeasureArea={(pts, lbl) => {
+                  if (pts.length >= 3) {
+                    commitArea(pts);
+                    if (lbl) {
+                      // optional label already captured cleanly via commitArea; leave toast consistent
+                    }
+                    setInspectedTarget(null);
+                    showToast(t.polygonCapturedNotice);
+                  }
+                }}
+                onSetAsScale={(p1, p2) => {
+                  setInspectedTarget(null);
+                  setPendingQuickScale({ p1, p2 });
+                }}
+                onIsolateLayer={handleIsolateLayer}
+                onToggleLayer={handleToggleLayerVisibility}
+                onClose={() => {
+                  setInspectedTarget(null);
+                  setHighlightedEdgeIndex(null);
+                }}
+              />
+            )}
 
           {/* Selected Measurement Inspector (Bottom Sheet on Mobile, Floating Inspector on Desktop) */}
           {selectedMeasurement && renderedPage && !pendingQuickScale && (
@@ -4255,9 +6389,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         style={{ color: selectedMeasurement.color || '#00E5FF' }}
                       >
                         {
-                          formatDistanceLabel(
-                            selectedMeasurement.points[0],
-                            selectedMeasurement.points[1],
+                          computePolylineMetrics(
+                            selectedMeasurement.points,
                             renderedPage.width,
                             renderedPage.height,
                             currentCalibration,
@@ -4669,6 +6802,83 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   </button>
                 </>
               )}
+
+              {contextMenu.mode === 'VECTOR' && contextMenu.vectorTarget && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="context-inspect-vector-btn"
+                    onClick={() => {
+                      setSelectedId(null);
+                      setIsScaleSelected(false);
+                      setInspectedTarget(contextMenu.vectorTarget!);
+                      setContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-semibold text-[#00E5FF] hover:bg-[#1B2430]"
+                  >
+                    <Info className="h-3.5 w-3.5" />
+                    <span>{t.shapeInfoTitle}</span>
+                  </button>
+                  {contextMenu.vectorTarget.points.length >= 1 && (
+                    <button
+                      type="button"
+                      data-testid="context-trace-path-btn"
+                      onClick={() => {
+                        const vt = contextMenu.vectorTarget!;
+                        const mid =
+                          vt.points.length >= 2
+                            ? {
+                                x: (vt.points[0].x + vt.points[1].x) * 0.5,
+                                y: (vt.points[0].y + vt.points[1].y) * 0.5,
+                              }
+                            : vt.points[0];
+                        setContextMenu(null);
+                        setIsAiTraceMode(true);
+                        void handleRunAiTracePath(mid);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-semibold text-[#A78BFA] hover:bg-[#1B2430]"
+                    >
+                      <GitBranch className="h-3.5 w-3.5" />
+                      <span>{t.aiTracePathBtn}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const vt = contextMenu.vectorTarget!;
+                      if (vt.points.length === 2) {
+                        commitDistance(vt.points[0], vt.points[1]);
+                      } else if (vt.closed && vt.points.length >= 3) {
+                        commitArea(vt.points);
+                      } else if (vt.points.length >= 2) {
+                        commitPolylineDistance(vt.points);
+                      }
+                      setContextMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium text-[#34D399] hover:bg-[#1B2430]"
+                  >
+                    <Ruler className="h-3.5 w-3.5" />
+                    <span>
+                      {contextMenu.vectorTarget.closed
+                        ? t.shapeActionArea
+                        : t.shapeActionDistance}
+                    </span>
+                  </button>
+                  {contextMenu.vectorTarget.layerIndex !== undefined && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleIsolateLayer(contextMenu.vectorTarget!.layerIndex!);
+                        setContextMenu(null);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-start text-xs font-medium text-[#FFB300] hover:bg-[#1B2430]"
+                    >
+                      <Focus className="h-3.5 w-3.5" />
+                      <span>{t.shapeIsolateLayer}</span>
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           )}
 
@@ -4744,6 +6954,32 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           )}
         </div>
+
+        {/* DWG Layers Side Drawer */}
+        {renderedPage && (dwgLayers.length > 0 || (activeDwgScene?.cadStyles?.length ?? 0) > 0) && (
+          <LayersDrawer
+            isOpen={isLayersOpen}
+            language={language}
+            layers={dwgLayers}
+            cadStyles={activeDwgScene?.cadStyles}
+            hiddenLayerIndices={hiddenLayerIndices}
+            isolatedLayerIndex={isolatedLayerIndex}
+            isLayerPickerActive={isLayerPickerActive}
+            pickedLayerIndex={pickedLayerIndex}
+            hoveredLayerIndex={hoveredLayerIndex}
+            onToggleLayer={handleToggleLayerVisibility}
+            onIsolateLayer={handleIsolateLayer}
+            onShowAll={handleShowAllLayers}
+            onHideAll={handleHideAllLayers}
+            onToggleLayerPicker={() => setIsLayerPickerActive((v) => !v)}
+            onHoverLayer={setHoveredLayerIndex}
+            onClose={() => {
+              setIsLayersOpen(false);
+              setIsLayerPickerActive(false);
+              setHoveredLayerIndex(null);
+            }}
+          />
+        )}
 
         {/* Quantities Summary Side Drawer */}
         {renderedPage && (
@@ -5185,9 +7421,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       <ExportModal
         isOpen={isExportOpen}
         language={language}
-        project={project}
+        project={{ ...project, pageCount: effectivePageCount }}
         currentPageIndex={currentPageIndex}
         displayUnit={displayUnit}
+        hiddenLayerIndices={hiddenLayerIndices}
+        darkTheme={cadDarkMode}
         isExporting={isExporting}
         onExport={handleExport}
         onClose={() => setIsExportOpen(false)}
@@ -5197,7 +7435,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       <PageNavigatorModal
         isOpen={isPageNavOpen}
         doc={doc}
-        pageCount={project.pageCount}
+        pageCount={effectivePageCount}
         currentPageIndex={currentPageIndex}
         language={language}
         calibrations={calibrations}

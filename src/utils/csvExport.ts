@@ -9,7 +9,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
   computePolygonMetrics,
-  formatDistanceLabel,
+  computePolylineMetrics,
   formatNumeric,
 } from './geometry';
 
@@ -66,9 +66,8 @@ export function buildMeasurementsCsv(
     const calState = cal ? t.calibratedStatus : t.uncalibratedStatus;
 
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
-      const dist = formatDistanceLabel(
-        item.points[0],
-        item.points[1],
+      const dist = computePolylineMetrics(
+        item.points,
         dims.width,
         dims.height,
         cal,
@@ -76,8 +75,11 @@ export function buildMeasurementsCsv(
         language
       );
       primary = dist.text;
+      if (item.points.length > 2) {
+        secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
+      }
       if (dist.calibrated) {
-        totalLength += dist.value;
+        totalLength += dist.totalValue;
         calibratedDistCount++;
       }
     } else if (item.type === 'AREA' && item.points.length >= 3) {

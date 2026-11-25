@@ -10,20 +10,24 @@ import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
   computePolygonMetrics,
+  computePolylineMetrics,
   formatDistanceLabel,
   formatNumeric,
   getPixelsPerDisplayUnit,
 } from './geometry';
 import { LoadedDocument, renderDocumentPage } from './pdfEngine';
+import { exportDocumentToSvg } from './svgExport';
 
 export interface ExportOptions {
-  format: 'PDF' | 'PNG';
+  format: 'PDF' | 'PNG' | 'SVG';
   scope: 'CURRENT' | 'ALL';
   currentPageIndex: number;
   includeScaleBar: boolean;
   includeNotes: boolean;
   displayUnit: MeasurementUnit;
   language: AppLanguage;
+  hiddenLayerIndices?: number[];
+  darkTheme?: boolean;
 }
 
 function drawRoundedRect(
@@ -256,57 +260,90 @@ export async function renderAnnotatedPageCanvas(
       );
       ctx.restore();
     } else if (item.type === 'DISTANCE' && item.points.length >= 2) {
-      const x1 = item.points[0].x * W;
-      const y1 = item.points[0].y * H;
-      const x2 = item.points[1].x * W;
-      const y2 = item.points[1].y * H;
-
       ctx.save();
       ctx.strokeStyle = itemColor;
       ctx.lineWidth = strokeW;
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      ctx.lineTo(x2, y2);
+      item.points.forEach((pt, idx) => {
+        const px = pt.x * W;
+        const py = pt.y * H;
+        if (idx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
       ctx.stroke();
-      drawEndTicks(ctx, x1, y1, x2, y2, 8 * sf);
 
-      for (const [px, py] of [
-        [x1, y1],
-        [x2, y2],
-      ]) {
+      // End ticks at start and end legs
+      const firstA = item.points[0];
+      const firstB = item.points[1];
+      drawEndTicks(ctx, firstA.x * W, firstA.y * H, firstB.x * W, firstB.y * H, 8 * sf);
+      if (item.points.length > 2) {
+        const lastA = item.points[item.points.length - 2];
+        const lastB = item.points[item.points.length - 1];
+        drawEndTicks(ctx, lastA.x * W, lastA.y * H, lastB.x * W, lastB.y * H, 8 * sf);
+      }
+
+      for (const pt of item.points) {
         ctx.beginPath();
-        ctx.arc(px, py, 4.2 * sf, 0, Math.PI * 2);
+        ctx.arc(pt.x * W, pt.y * H, 4.2 * sf, 0, Math.PI * 2);
         ctx.fillStyle = itemColor;
         ctx.fill();
       }
 
-      const dist = formatDistanceLabel(
-        item.points[0],
-        item.points[1],
+      const polyMetrics = computePolylineMetrics(
+        item.points,
         W,
         H,
         calibration,
         options.displayUnit,
         options.language
       );
-      const dx = x2 - x1;
-      const dy = y2 - y1;
-      const segLen = Math.hypot(dx, dy) || 1;
-      let nx = -dy / segLen;
-      let ny = dx / segLen;
-      if (ny > 0) {
-        nx = -nx;
-        ny = -ny;
+
+      if (item.points.length === 2) {
+        const x1 = item.points[0].x * W;
+        const y1 = item.points[0].y * H;
+        const x2 = item.points[1].x * W;
+        const y2 = item.points[1].y * H;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const segLen = Math.hypot(dx, dy) || 1;
+        let nx = -dy / segLen;
+        let ny = dx / segLen;
+        if (ny > 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+        const distLines = item.label.trim() ? [item.label.trim(), polyMetrics.text] : [polyMetrics.text];
+        drawCalloutLabel(
+          ctx,
+          (x1 + x2) / 2 + nx * 18 * sf,
+          (y1 + y2) / 2 + ny * 18 * sf,
+          distLines,
+          itemColor,
+          sf
+        );
+      } else {
+        for (const seg of polyMetrics.segmentDistances) {
+          drawCalloutLabel(
+            ctx,
+            seg.mid.x * W,
+            seg.mid.y * H,
+            [seg.text],
+            itemColor,
+            sf * 0.82
+          );
+        }
+        const totalLines = item.label.trim()
+          ? [item.label.trim(), `Σ ${polyMetrics.text}`]
+          : [`Σ ${polyMetrics.text}`];
+        drawCalloutLabel(
+          ctx,
+          polyMetrics.labelAnchor.x * W,
+          polyMetrics.labelAnchor.y * H - 18 * sf,
+          totalLines,
+          itemColor,
+          sf
+        );
       }
-      const distLines = item.label.trim() ? [item.label.trim(), dist.text] : [dist.text];
-      drawCalloutLabel(
-        ctx,
-        (x1 + x2) / 2 + nx * 18 * sf,
-        (y1 + y2) / 2 + ny * 18 * sf,
-        distLines,
-        itemColor,
-        sf
-      );
       ctx.restore();
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
       const [p1, vertex, p2] = item.points;
@@ -390,6 +427,34 @@ export async function buildExportFile(
 ): Promise<{ blob: Blob; filename: string; mimeType: string }> {
   const safeBase = project.title.replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '') || 'ScaleMeter';
 
+  if (options.format === 'SVG') {
+    const hiddenSet =
+      options.hiddenLayerIndices && options.hiddenLayerIndices.length > 0
+        ? new Set<number>(options.hiddenLayerIndices)
+        : undefined;
+    const svgText = await exportDocumentToSvg(
+      doc,
+      options.currentPageIndex,
+      calibrations[options.currentPageIndex],
+      measurements,
+      {
+        hiddenLayerIndices: hiddenSet,
+        includeScaleBar: options.includeScaleBar,
+        includeNotes: options.includeNotes,
+        displayUnit: options.displayUnit,
+        language: options.language,
+        darkTheme: options.darkTheme,
+      }
+    );
+    const blob = new Blob([svgText], { type: 'image/svg+xml;charset=utf-8' });
+    const pageSuffix = doc.pageCount > 1 ? `_p${options.currentPageIndex + 1}` : '';
+    return {
+      blob,
+      filename: `${safeBase}${pageSuffix}_cad.svg`,
+      mimeType: 'image/svg+xml',
+    };
+  }
+
   if (options.format === 'PNG') {
     const canvas = await renderAnnotatedPageCanvas(
       doc,
@@ -401,7 +466,7 @@ export async function buildExportFile(
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
     });
-    const pageSuffix = project.pageCount > 1 ? `_p${options.currentPageIndex + 1}` : '';
+    const pageSuffix = doc.pageCount > 1 ? `_p${options.currentPageIndex + 1}` : '';
     return {
       blob,
       filename: `${safeBase}${pageSuffix}_annotated.png`,

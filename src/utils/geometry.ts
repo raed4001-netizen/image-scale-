@@ -130,6 +130,104 @@ export function formatDistanceLabel(
   };
 }
 
+export interface PolylineMetrics {
+  totalValue: number;
+  text: string;
+  calibrated: boolean;
+  labelAnchor: NormalizedPoint;
+  segmentDistances: { value: number; text: string; mid: NormalizedPoint }[];
+}
+
+/**
+ * Computes cumulative distance across a multi-vertex open polyline (`DISTANCE`)
+ * plus individual segment lengths and an arc-length midpoint label anchor.
+ */
+export function computePolylineMetrics(
+  points: NormalizedPoint[],
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage
+): PolylineMetrics {
+  if (points.length < 2) {
+    return {
+      totalValue: 0,
+      text: '0',
+      calibrated: Boolean(calibration),
+      labelAnchor: points[0] ?? { x: 0.5, y: 0.5 },
+      segmentDistances: [],
+    };
+  }
+
+  let totalValue = 0;
+  let allCalibrated = Boolean(calibration);
+  const segLengthsIso: number[] = [];
+  let totalIso = 0;
+  const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+  const segmentDistances: { value: number; text: string; mid: NormalizedPoint }[] = [];
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const segLabel = formatDistanceLabel(
+      a,
+      b,
+      pageWidthPx,
+      pageHeightPx,
+      calibration,
+      displayUnit,
+      language
+    );
+    if (!segLabel.calibrated) allCalibrated = false;
+    totalValue += segLabel.value;
+    const iso = isotropicDistance(a, b, aspect);
+    segLengthsIso.push(iso);
+    totalIso += iso;
+    segmentDistances.push({
+      value: segLabel.value,
+      text: segLabel.text,
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    });
+  }
+
+  // Arc-length midpoint anchor along the polyline
+  let labelAnchor: NormalizedPoint = {
+    x: (points[0].x + points[points.length - 1].x) / 2,
+    y: (points[0].y + points[points.length - 1].y) / 2,
+  };
+  if (totalIso > 1e-9) {
+    const halfIso = totalIso * 0.5;
+    let accum = 0;
+    for (let i = 0; i < segLengthsIso.length; i++) {
+      const segIso = segLengthsIso[i];
+      if (accum + segIso >= halfIso && segIso > 1e-9) {
+        const t = (halfIso - accum) / segIso;
+        const a = points[i];
+        const b = points[i + 1];
+        labelAnchor = {
+          x: a.x + (b.x - a.x) * t,
+          y: a.y + (b.y - a.y) * t,
+        };
+        break;
+      }
+      accum += segIso;
+    }
+  }
+
+  const text = allCalibrated
+    ? `${formatNumeric(totalValue)} ${TRANSLATIONS[language].units[displayUnit].short}`
+    : `${Math.round(totalValue)} px`;
+
+  return {
+    totalValue,
+    text,
+    calibrated: allCalibrated,
+    labelAnchor,
+    segmentDistances,
+  };
+}
+
 /**
  * Angle at vertex (points[1]) between rays vertex->p1 and vertex->p2 in degrees [0..180].
  */
@@ -315,16 +413,18 @@ export function findHitTarget(
   for (let mIdx = measurements.length - 1; mIdx >= 0; mIdx--) {
     const item = measurements[mIdx];
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
-      const d = pointToSegmentDistancePx(
-        sx,
-        sy,
-        item.points[0].x * pageWidthScreenPx,
-        item.points[0].y * pageHeightScreenPx,
-        item.points[1].x * pageWidthScreenPx,
-        item.points[1].y * pageHeightScreenPx
-      );
-      if (d <= tolerancePx) {
-        return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+      for (let i = 0; i < item.points.length - 1; i++) {
+        const d = pointToSegmentDistancePx(
+          sx,
+          sy,
+          item.points[i].x * pageWidthScreenPx,
+          item.points[i].y * pageHeightScreenPx,
+          item.points[i + 1].x * pageWidthScreenPx,
+          item.points[i + 1].y * pageHeightScreenPx
+        );
+        if (d <= tolerancePx) {
+          return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+        }
       }
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
       const d1 = pointToSegmentDistancePx(

@@ -13,8 +13,10 @@ import type {
   DwgImageEntity,
   DwgInsertEntity,
   DwgLayerTableEntry,
+  DwgLayoutObject,
   DwgLeaderEntity,
   DwgLineEntity,
+  DwgLTypeTableEntry,
   DwgLWPolylineEntity,
   DwgMLineEntity,
   DwgMTextEntity,
@@ -27,10 +29,12 @@ import type {
   DwgSectionEntity,
   DwgSolidEntity,
   DwgSplineEntity,
+  DwgStyleTableEntry,
   DwgTableEntity,
   DwgTextBase,
   DwgTextEntity,
   DwgToleranceEntity,
+  DwgViewportEntity,
   DwgWipeoutEntity,
   DwgXlineEntity,
   LibreDwg as LibreDwgClass,
@@ -38,9 +42,18 @@ import type {
 import { isDxfBuffer } from './fileDetection';
 import {
   CadAutoScaleInfo,
+  CadDetectedShape,
+  CadGpuBlockInstances,
+  CadGpuBlockTemplate,
+  CadLayerInfo,
+  CadLayoutMeta,
+  CadShapeSourceKind,
+  CadStyleFontInfo,
   EngineLoadProgress,
   HdViewportTile,
   MeasurementUnit,
+  NormalizedPoint,
+  NormalizedRect,
   PdfDimensionTextHint,
   PdfVectorSegment,
   RenderedPage,
@@ -48,14 +61,17 @@ import {
 import {
   aciToDisplayHex,
   bridgePolygonHoles,
+  buildDetectedShapeFromNormPoints,
   bulgeToArcPoints,
   CadWorldBounds,
   cleanCadText,
   clipLineToBounds2D,
+  computeNormalizedFocusBounds,
   computeRobustBoundsFromSamples,
   computeSegmentIntersectionsFast,
   decodeMLeaderRawColor,
   evaluateBSpline,
+  extractConnectedVectorShapes,
   generateHatchPatternSegments,
   getOcsBasis,
   interpolateCatmullRom,
@@ -66,7 +82,6 @@ import {
   ocsToWcs2D,
   Point2D,
   Point3D,
-  rgbToDisplayHex,
   signedPolygonArea2D,
   transformPoint2D,
   triangulateSimplePolygon,
@@ -77,12 +92,16 @@ import {
   renderDwgLinesWithWebGLOffscreen,
   transformCadHexForTheme,
 } from './webglCadRenderer';
+import { buildShxTextVectorStrokes, getRegisteredShxFont } from './shxFontRegistry';
 
 export interface DwgPolylinePrimitive {
   kind: 'POLYLINE';
   coords: number[]; // flat [x0, y0, x1, y1, ...] in CAD WCS
   closed: boolean;
   color: string;
+  layerIndex?: number;
+  dashCycleWorld?: number;
+  dashRatio?: number;
   minX: number;
   minY: number;
   maxX: number;
@@ -94,6 +113,7 @@ export interface DwgFillPrimitive {
   coords: number[]; // flat triangle vertices [x0, y0, x1, y1, x2, y2, ...] in CAD WCS
   color: string;
   alpha?: number;
+  layerIndex?: number;
   minX: number;
   minY: number;
   maxX: number;
@@ -108,6 +128,9 @@ export interface DwgCirclePrimitive {
   startAngle: number;
   endAngle: number;
   color: string;
+  layerIndex?: number;
+  dashCycleWorld?: number;
+  dashRatio?: number;
   minX: number;
   minY: number;
   maxX: number;
@@ -122,6 +145,9 @@ export interface DwgTextPrimitive {
   height: number;
   rotation: number;
   color: string;
+  layerIndex?: number;
+  fontName?: string;
+  widthFactor?: number;
   align?: CanvasTextAlign;
   baseline?: CanvasTextBaseline;
 }
@@ -135,8 +161,15 @@ export type DwgPrimitive =
 export interface DwgScene {
   primitives: DwgPrimitive[];
   texts?: DwgTextPrimitive[];
+  layers?: CadLayerInfo[];
+  layouts?: CadLayoutMeta[];
+  activeLayoutIndex?: number;
+  secondaryLayouts?: Record<number, DwgScene>;
+  cadStyles?: CadStyleFontInfo[];
+  vectorShapes?: CadDetectedShape[];
   bounds: CadWorldBounds;
   paddedBounds: CadWorldBounds;
+  focusNormBounds?: NormalizedRect | null;
   aspectRatio: number;
   insUnitsCode: number;
   cadAutoScale: CadAutoScaleInfo | null;
@@ -146,10 +179,32 @@ export interface DwgScene {
   spatialIndex: SpatialGridIndex;
   gpuLineCoords: Float32Array;
   gpuLineColors: Uint8Array;
+  gpuLineLayers?: Uint16Array;
+  gpuLineDashes?: Float32Array;
   gpuLineVertexCount: number;
   gpuFillCoords: Float32Array;
   gpuFillColors: Uint8Array;
+  gpuFillLayers?: Uint16Array;
   gpuFillVertexCount: number;
+  blockInstances?: CadGpuBlockInstances;
+  cadReady?: boolean;
+}
+
+export interface DwgNativeShapeInput {
+  pts: Point2D[];
+  closed: boolean;
+  layerIndex: number;
+  sourceKind?: CadShapeSourceKind;
+}
+
+export interface DwgDeferredSnapInputs {
+  primitives: DwgPrimitive[];
+  rawNativeShapes: DwgNativeShapeInput[];
+  paddedBounds: CadWorldBounds;
+  blockInstances?: CadGpuBlockInstances;
+  db?: DwgDatabase;
+  layouts?: CadLayoutMeta[];
+  activeLayoutIndex?: number;
 }
 
 const DIM_REGEX = /(\d+(?:[.,]\d+)?)\s*(mm|cm|m|in|ft|مم|سم|م|بوصة|قدم)?/i;
@@ -182,6 +237,9 @@ interface FlattenContext {
   blockColorName?: string;
   blockResolvedColor?: string;
   blockLayerName?: string;
+  blockLineType?: string;
+  clipBox?: CadWorldBounds;
+  frozenLayerKeys?: ReadonlySet<string>;
   depth: number;
 }
 
@@ -199,6 +257,7 @@ function composeTransform(
     hasTrueColor?: boolean;
     colorName?: string;
     resolvedColor?: string;
+    lineType?: string;
   }
 ): FlattenContext {
   const origin = transformPoint2D(
@@ -227,6 +286,9 @@ function composeTransform(
     blockColorName: blockColorMeta?.colorName ?? parent.blockColorName,
     blockResolvedColor: blockColorMeta?.resolvedColor ?? parent.blockResolvedColor,
     blockLayerName: blockLayerName ?? parent.blockLayerName,
+    blockLineType: blockColorMeta?.lineType ?? parent.blockLineType,
+    clipBox: parent.clipBox,
+    frozenLayerKeys: parent.frozenLayerKeys,
     depth: parent.depth + 1,
   };
 }
@@ -250,8 +312,134 @@ function normalizeHandleFast(h: unknown): string {
 }
 
 /**
+ * Iterates every normalized [0..1] line segment across hardware-instanced CAD blocks.
+ */
+export function iterateDwgBlockInstanceSegments(
+  blockInstances: CadGpuBlockInstances | undefined,
+  callback: (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    layerIndex: number,
+    colorHex: string,
+    dashCycleNorm: number,
+    dashRatio: number
+  ) => void
+): void {
+  if (!blockInstances || blockInstances.instanceCount <= 0) return;
+  const {
+    templates,
+    templateLineCoords,
+    templateLineColors,
+    templateLineDashes,
+    instanceMatrices,
+    instanceTemplateIdx,
+    instanceLayerIdx,
+    instanceColors,
+    instanceCount,
+  } = blockInstances;
+
+  const toHex = (r: number, g: number, b: number) =>
+    `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+
+  for (let i = 0; i < instanceCount; i++) {
+    const tmpl = templates[instanceTemplateIdx[i]];
+    if (!tmpl || tmpl.lineSegCount <= 0) continue;
+
+    const mOff = i * 6;
+    const a = instanceMatrices[mOff];
+    const b = instanceMatrices[mOff + 1];
+    const c = instanceMatrices[mOff + 2];
+    const d = instanceMatrices[mOff + 3];
+    const tx = instanceMatrices[mOff + 4];
+    const ty = instanceMatrices[mOff + 5];
+    const layerIdx = instanceLayerIdx[i] ?? 0;
+
+    const icOff = i * 4;
+    const hasOverride = instanceColors[icOff + 3] > 0;
+    const overrideHex = hasOverride
+      ? toHex(instanceColors[icOff], instanceColors[icOff + 1], instanceColors[icOff + 2])
+      : '';
+
+    const endSeg = tmpl.lineStartSeg + tmpl.lineSegCount;
+    for (let s = tmpl.lineStartSeg; s < endSeg; s++) {
+      const pOff = s * 4;
+      const lx0 = templateLineCoords[pOff];
+      const ly0 = templateLineCoords[pOff + 1];
+      const lx1 = templateLineCoords[pOff + 2];
+      const ly1 = templateLineCoords[pOff + 3];
+
+      const x1 = a * lx0 + c * ly0 + tx;
+      const y1 = b * lx0 + d * ly0 + ty;
+      const x2 = a * lx1 + c * ly1 + tx;
+      const y2 = b * lx1 + d * ly1 + ty;
+
+      let colorHex = overrideHex;
+      if (!colorHex) {
+        const cOff = s * 8;
+        colorHex = toHex(
+          templateLineColors[cOff],
+          templateLineColors[cOff + 1],
+          templateLineColors[cOff + 2]
+        );
+      }
+      const dashCycleNorm = templateLineDashes ? templateLineDashes[s * 2] : 0;
+      const dashRatio = templateLineDashes ? templateLineDashes[s * 2 + 1] : 1;
+      callback(x1, y1, x2, y2, layerIdx, colorHex, dashCycleNorm, dashRatio);
+    }
+  }
+}
+
+export function getDwgLayoutScene(rootScene: DwgScene, layoutIndex: number): DwgScene {
+  if (layoutIndex === (rootScene.activeLayoutIndex ?? 0)) return rootScene;
+  return rootScene.secondaryLayouts?.[layoutIndex] ?? rootScene;
+}
+
+/**
+ * Liang-Barsky 2D segment clipping against an axis-aligned world box.
+ */
+function clipSegmentToWorldBox(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  box: CadWorldBounds
+): [Point2D, Point2D] | null {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  let t0 = 0;
+  let t1 = 1;
+  const checks: [number, number][] = [
+    [-dx, x1 - box.minX],
+    [dx, box.maxX - x1],
+    [-dy, y1 - box.minY],
+    [dy, box.maxY - y1],
+  ];
+  for (const [p, q] of checks) {
+    if (Math.abs(p) <= 1e-12) {
+      if (q < 0) return null;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return null;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return null;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  if (t0 > t1) return null;
+  return [
+    { x: x1 + t0 * dx, y: y1 + t0 * dy },
+    { x: x1 + t1 * dx, y: y1 + t1 * dy },
+  ];
+}
+
+/**
  * Packs CAD vector primitives into normalized [0..1] GPU line-pair & fill-triangle buffers
- * (Float32Array positions + Uint8Array RGBA colors) for single-draw-call WebGL rendering.
+ * (Float32Array positions + Uint8Array RGBA colors + Float32Array dash metadata) for WebGL2 rendering.
  */
 export function packDwgSceneGpuBuffers(
   primitives: DwgPrimitive[],
@@ -260,13 +448,17 @@ export function packDwgSceneGpuBuffers(
 ): {
   gpuLineCoords: Float32Array;
   gpuLineColors: Uint8Array;
+  gpuLineLayers: Uint16Array;
+  gpuLineDashes: Float32Array;
   gpuLineVertexCount: number;
   gpuFillCoords: Float32Array;
   gpuFillColors: Uint8Array;
+  gpuFillLayers: Uint16Array;
   gpuFillVertexCount: number;
 } {
   const pbW = Math.max(1e-9, paddedBounds.width);
   const pbH = Math.max(1e-9, paddedBounds.height);
+  const pbMaxSpan = Math.max(pbW, pbH);
   const pbMinX = paddedBounds.minX;
   const pbMaxY = paddedBounds.maxY;
   const invW = 1 / pbW;
@@ -296,10 +488,14 @@ export function packDwgSceneGpuBuffers(
     }
   }
 
+  const segTotal = Math.floor(totalVerts / 2);
   const gpuLineCoords = new Float32Array(totalVerts * 2);
   const gpuLineColors = new Uint8Array(totalVerts * 4);
+  const gpuLineLayers = new Uint16Array(segTotal);
+  const gpuLineDashes = new Float32Array(segTotal * 2);
   const gpuFillCoords = new Float32Array(totalFillVerts * 2);
   const gpuFillColors = new Uint8Array(totalFillVerts * 4);
+  const gpuFillLayers = new Uint16Array(Math.floor(totalFillVerts / 3));
   const colorCache = new Map<string, [number, number, number, number]>();
 
   const getColor = (hex: string): [number, number, number, number] => {
@@ -318,7 +514,10 @@ export function packDwgSceneGpuBuffers(
     y1: number,
     x2: number,
     y2: number,
-    rgba: [number, number, number, number]
+    rgba: [number, number, number, number],
+    layerIdx: number,
+    dashCycleNorm: number,
+    dashRatio: number
   ) => {
     const pOff = vIdx * 2;
     gpuLineCoords[pOff] = x1;
@@ -336,6 +535,11 @@ export function packDwgSceneGpuBuffers(
     gpuLineColors[cOff + 6] = rgba[2];
     gpuLineColors[cOff + 7] = rgba[3];
 
+    const segIdx = vIdx >> 1;
+    gpuLineLayers[segIdx] = layerIdx;
+    const dOff = segIdx * 2;
+    gpuLineDashes[dOff] = dashCycleNorm;
+    gpuLineDashes[dOff + 1] = dashRatio;
     vIdx += 2;
   };
 
@@ -348,6 +552,7 @@ export function packDwgSceneGpuBuffers(
     const prim = primitives[i];
     if (prim.kind === 'TEXT') continue;
     const rgba = getColor(prim.color);
+    const layerIdx = prim.layerIndex ?? 0;
 
     if (prim.kind === 'FILL') {
       const coords = prim.coords;
@@ -371,9 +576,17 @@ export function packDwgSceneGpuBuffers(
           gpuFillColors[vk + 2] = rgba[2];
           gpuFillColors[vk + 3] = alphaByte;
         }
+        gpuFillLayers[Math.floor(fIdx / 3)] = layerIdx;
         fIdx += 3;
       }
-    } else if (prim.kind === 'POLYLINE') {
+      continue;
+    }
+
+    const dashCycleNorm =
+      prim.dashCycleWorld && prim.dashCycleWorld > 0 ? prim.dashCycleWorld / pbMaxSpan : 0;
+    const dashRatio = prim.dashRatio ?? 1;
+
+    if (prim.kind === 'POLYLINE') {
       const coords = prim.coords;
       const nPts = coords.length >> 1;
       if (nPts < 2) continue;
@@ -385,7 +598,10 @@ export function packDwgSceneGpuBuffers(
           (pbMaxY - coords[k * 2 + 1]) * invH,
           (coords[nextK * 2] - pbMinX) * invW,
           (pbMaxY - coords[nextK * 2 + 1]) * invH,
-          rgba
+          rgba,
+          layerIdx,
+          dashCycleNorm,
+          dashRatio
         );
       }
     } else if (prim.kind === 'CIRCLE') {
@@ -395,7 +611,7 @@ export function packDwgSceneGpuBuffers(
         const ang = (s / circleSteps) * Math.PI * 2;
         const nx = (prim.cx + Math.cos(ang) * prim.r - pbMinX) * invW;
         const ny = (pbMaxY - (prim.cy + Math.sin(ang) * prim.r)) * invH;
-        pushSeg(prevX, prevY, nx, ny, rgba);
+        pushSeg(prevX, prevY, nx, ny, rgba, layerIdx, dashCycleNorm, dashRatio);
         prevX = nx;
         prevY = ny;
       }
@@ -407,7 +623,7 @@ export function packDwgSceneGpuBuffers(
         const ang = prim.startAngle + (span * s) / arcSteps;
         const nx = (prim.cx + Math.cos(ang) * prim.r - pbMinX) * invW;
         const ny = (pbMaxY - (prim.cy + Math.sin(ang) * prim.r)) * invH;
-        pushSeg(prevX, prevY, nx, ny, rgba);
+        pushSeg(prevX, prevY, nx, ny, rgba, layerIdx, dashCycleNorm, dashRatio);
         prevX = nx;
         prevY = ny;
       }
@@ -417,11 +633,434 @@ export function packDwgSceneGpuBuffers(
   return {
     gpuLineCoords,
     gpuLineColors,
+    gpuLineLayers,
+    gpuLineDashes,
     gpuLineVertexCount: vIdx,
     gpuFillCoords,
     gpuFillColors,
+    gpuFillLayers,
     gpuFillVertexCount: fIdx,
   };
+}
+
+/**
+ * Filters packed WebGL2 line and fill buffers by visible DWG layers.
+ * Zero-copy passthrough when no layers are hidden.
+ */
+export function filterDwgGpuBuffersByLayers(
+  scene: DwgScene,
+  hiddenLayers?: ReadonlySet<number>
+): {
+  gpuLineCoords: Float32Array;
+  gpuLineColors: Uint8Array;
+  gpuLineDashes?: Float32Array;
+  gpuLineVertexCount: number;
+  gpuFillCoords: Float32Array;
+  gpuFillColors: Uint8Array;
+  gpuFillVertexCount: number;
+} {
+  if (!hiddenLayers || hiddenLayers.size === 0 || (!scene.gpuLineLayers && !scene.gpuFillLayers)) {
+    return {
+      gpuLineCoords: scene.gpuLineCoords,
+      gpuLineColors: scene.gpuLineColors,
+      gpuLineDashes: scene.gpuLineDashes,
+      gpuLineVertexCount: scene.gpuLineVertexCount,
+      gpuFillCoords: scene.gpuFillCoords,
+      gpuFillColors: scene.gpuFillColors,
+      gpuFillVertexCount: scene.gpuFillVertexCount,
+    };
+  }
+
+  let outLineCoords = scene.gpuLineCoords;
+  let outLineColors = scene.gpuLineColors;
+  let outLineDashes = scene.gpuLineDashes;
+  let outLineVerts = scene.gpuLineVertexCount;
+
+  if (scene.gpuLineLayers && scene.gpuLineVertexCount >= 2) {
+    const segCount = Math.min(scene.gpuLineLayers.length, scene.gpuLineVertexCount >> 1);
+    let keptSegs = 0;
+    for (let s = 0; s < segCount; s++) {
+      if (!hiddenLayers.has(scene.gpuLineLayers[s])) keptSegs++;
+    }
+    if (keptSegs < segCount) {
+      outLineCoords = new Float32Array(keptSegs * 4);
+      outLineColors = new Uint8Array(keptSegs * 8);
+      const srcDashes = scene.gpuLineDashes;
+      const hasDashes = Boolean(srcDashes && srcDashes.length >= segCount * 2);
+      outLineDashes = hasDashes ? new Float32Array(keptSegs * 2) : undefined;
+      let w = 0;
+      for (let s = 0; s < segCount; s++) {
+        if (hiddenLayers.has(scene.gpuLineLayers[s])) continue;
+        const srcP = s * 4;
+        const dstP = w * 4;
+        outLineCoords[dstP] = scene.gpuLineCoords[srcP];
+        outLineCoords[dstP + 1] = scene.gpuLineCoords[srcP + 1];
+        outLineCoords[dstP + 2] = scene.gpuLineCoords[srcP + 2];
+        outLineCoords[dstP + 3] = scene.gpuLineCoords[srcP + 3];
+
+        const srcC = s * 8;
+        const dstC = w * 8;
+        for (let k = 0; k < 8; k++) {
+          outLineColors[dstC + k] = scene.gpuLineColors[srcC + k];
+        }
+        if (outLineDashes && srcDashes) {
+          const srcD = s * 2;
+          const dstD = w * 2;
+          outLineDashes[dstD] = srcDashes[srcD];
+          outLineDashes[dstD + 1] = srcDashes[srcD + 1];
+        }
+        w++;
+      }
+      outLineVerts = keptSegs * 2;
+    }
+  }
+
+  let outFillCoords = scene.gpuFillCoords;
+  let outFillColors = scene.gpuFillColors;
+  let outFillVerts = scene.gpuFillVertexCount;
+
+  if (scene.gpuFillLayers && scene.gpuFillVertexCount >= 3) {
+    const triCount = Math.min(scene.gpuFillLayers.length, Math.floor(scene.gpuFillVertexCount / 3));
+    let keptTris = 0;
+    for (let t = 0; t < triCount; t++) {
+      if (!hiddenLayers.has(scene.gpuFillLayers[t])) keptTris++;
+    }
+    if (keptTris < triCount) {
+      outFillCoords = new Float32Array(keptTris * 6);
+      outFillColors = new Uint8Array(keptTris * 12);
+      let w = 0;
+      for (let t = 0; t < triCount; t++) {
+        if (hiddenLayers.has(scene.gpuFillLayers[t])) continue;
+        const srcP = t * 6;
+        const dstP = w * 6;
+        for (let k = 0; k < 6; k++) {
+          outFillCoords[dstP + k] = scene.gpuFillCoords[srcP + k];
+        }
+        const srcC = t * 12;
+        const dstC = w * 12;
+        for (let k = 0; k < 12; k++) {
+          outFillColors[dstC + k] = scene.gpuFillColors[srcC + k];
+        }
+        w++;
+      }
+      outFillVerts = keptTris * 3;
+    }
+  }
+
+  return {
+    gpuLineCoords: outLineCoords,
+    gpuLineColors: outLineColors,
+    gpuLineDashes: outLineDashes,
+    gpuLineVertexCount: outLineVerts,
+    gpuFillCoords: outFillCoords,
+    gpuFillColors: outFillColors,
+    gpuFillVertexCount: outFillVerts,
+  };
+}
+
+/**
+ * Extracts only the line and fill coordinates belonging to `targetLayerIndex` for fast
+ * live canvas layer hover spotlighting without rebuilding full WebGL geometry.
+ */
+export function filterDwgGpuBuffersBySingleLayer(
+  scene: DwgScene,
+  targetLayerIndex: number
+): {
+  gpuLineCoords: Float32Array;
+  gpuLineVertexCount: number;
+  gpuFillCoords: Float32Array;
+  gpuFillVertexCount: number;
+} {
+  let keptLineSegs = 0;
+  if (scene.gpuLineLayers && scene.gpuLineVertexCount >= 2) {
+    const segCount = Math.min(scene.gpuLineLayers.length, scene.gpuLineVertexCount >> 1);
+    for (let s = 0; s < segCount; s++) {
+      if (scene.gpuLineLayers[s] === targetLayerIndex) keptLineSegs++;
+    }
+  }
+
+  let keptBlockSegs = 0;
+  const blk = scene.blockInstances;
+  if (blk && blk.instanceCount > 0) {
+    for (let i = 0; i < blk.instanceCount; i++) {
+      if (blk.instanceLayerIdx[i] === targetLayerIndex) {
+        const tmpl = blk.templates[blk.instanceTemplateIdx[i]];
+        if (tmpl) keptBlockSegs += tmpl.lineSegCount;
+      }
+    }
+  }
+
+  const totalSegs = keptLineSegs + keptBlockSegs;
+  const outLineCoords = new Float32Array(totalSegs * 4);
+  let wLine = 0;
+  if (keptLineSegs > 0 && scene.gpuLineLayers && scene.gpuLineVertexCount >= 2) {
+    const segCount = Math.min(scene.gpuLineLayers.length, scene.gpuLineVertexCount >> 1);
+    for (let s = 0; s < segCount; s++) {
+      if (scene.gpuLineLayers[s] !== targetLayerIndex) continue;
+      const srcP = s * 4;
+      const dstP = wLine * 4;
+      outLineCoords[dstP] = scene.gpuLineCoords[srcP];
+      outLineCoords[dstP + 1] = scene.gpuLineCoords[srcP + 1];
+      outLineCoords[dstP + 2] = scene.gpuLineCoords[srcP + 2];
+      outLineCoords[dstP + 3] = scene.gpuLineCoords[srcP + 3];
+      wLine++;
+    }
+  }
+  if (keptBlockSegs > 0 && blk) {
+    for (let i = 0; i < blk.instanceCount; i++) {
+      if (blk.instanceLayerIdx[i] !== targetLayerIndex) continue;
+      const tmpl = blk.templates[blk.instanceTemplateIdx[i]];
+      if (!tmpl || tmpl.lineSegCount <= 0) continue;
+      const mOff = i * 6;
+      const a = blk.instanceMatrices[mOff];
+      const b = blk.instanceMatrices[mOff + 1];
+      const c = blk.instanceMatrices[mOff + 2];
+      const d = blk.instanceMatrices[mOff + 3];
+      const tx = blk.instanceMatrices[mOff + 4];
+      const ty = blk.instanceMatrices[mOff + 5];
+      const endSeg = tmpl.lineStartSeg + tmpl.lineSegCount;
+      for (let s = tmpl.lineStartSeg; s < endSeg; s++) {
+        const srcP = s * 4;
+        const lx0 = blk.templateLineCoords[srcP];
+        const ly0 = blk.templateLineCoords[srcP + 1];
+        const lx1 = blk.templateLineCoords[srcP + 2];
+        const ly1 = blk.templateLineCoords[srcP + 3];
+        const dstP = wLine * 4;
+        outLineCoords[dstP] = a * lx0 + c * ly0 + tx;
+        outLineCoords[dstP + 1] = b * lx0 + d * ly0 + ty;
+        outLineCoords[dstP + 2] = a * lx1 + c * ly1 + tx;
+        outLineCoords[dstP + 3] = b * lx1 + d * ly1 + ty;
+        wLine++;
+      }
+    }
+  }
+  const outLineVerts = wLine * 2;
+
+  let keptTris = 0;
+  if (scene.gpuFillLayers && scene.gpuFillVertexCount >= 3) {
+    const triCount = Math.min(scene.gpuFillLayers.length, Math.floor(scene.gpuFillVertexCount / 3));
+    for (let t = 0; t < triCount; t++) {
+      if (scene.gpuFillLayers[t] === targetLayerIndex) keptTris++;
+    }
+  }
+  let keptBlockTris = 0;
+  if (blk && blk.instanceCount > 0) {
+    for (let i = 0; i < blk.instanceCount; i++) {
+      if (blk.instanceLayerIdx[i] === targetLayerIndex) {
+        const tmpl = blk.templates[blk.instanceTemplateIdx[i]];
+        if (tmpl) keptBlockTris += tmpl.fillTriCount;
+      }
+    }
+  }
+  const outFillCoords = new Float32Array((keptTris + keptBlockTris) * 6);
+  let wFill = 0;
+  if (keptTris > 0 && scene.gpuFillLayers && scene.gpuFillVertexCount >= 3) {
+    const triCount = Math.min(scene.gpuFillLayers.length, Math.floor(scene.gpuFillVertexCount / 3));
+    for (let t = 0; t < triCount; t++) {
+      if (scene.gpuFillLayers[t] !== targetLayerIndex) continue;
+      const srcP = t * 6;
+      const dstP = wFill * 6;
+      for (let k = 0; k < 6; k++) {
+        outFillCoords[dstP + k] = scene.gpuFillCoords[srcP + k];
+      }
+      wFill++;
+    }
+  }
+  if (keptBlockTris > 0 && blk) {
+    for (let i = 0; i < blk.instanceCount; i++) {
+      if (blk.instanceLayerIdx[i] !== targetLayerIndex) continue;
+      const tmpl = blk.templates[blk.instanceTemplateIdx[i]];
+      if (!tmpl || tmpl.fillTriCount <= 0) continue;
+      const mOff = i * 6;
+      const a = blk.instanceMatrices[mOff];
+      const b = blk.instanceMatrices[mOff + 1];
+      const c = blk.instanceMatrices[mOff + 2];
+      const d = blk.instanceMatrices[mOff + 3];
+      const tx = blk.instanceMatrices[mOff + 4];
+      const ty = blk.instanceMatrices[mOff + 5];
+      const endTri = tmpl.fillStartTri + tmpl.fillTriCount;
+      for (let t = tmpl.fillStartTri; t < endTri; t++) {
+        const srcP = t * 6;
+        const dstP = wFill * 6;
+        for (let k = 0; k < 3; k++) {
+          const lx = blk.templateFillCoords[srcP + k * 2];
+          const ly = blk.templateFillCoords[srcP + k * 2 + 1];
+          outFillCoords[dstP + k * 2] = a * lx + c * ly + tx;
+          outFillCoords[dstP + k * 2 + 1] = b * lx + d * ly + ty;
+        }
+        wFill++;
+      }
+    }
+  }
+  const outFillVerts = wFill * 3;
+
+  return {
+    gpuLineCoords: outLineCoords,
+    gpuLineVertexCount: outLineVerts,
+    gpuFillCoords: outFillCoords,
+    gpuFillVertexCount: outFillVerts,
+  };
+}
+
+export function hasRenderableDwgGeometry(scene: DwgScene | null | undefined): boolean {
+  if (!scene) return false;
+  return (
+    scene.primitives.length > 0 ||
+    scene.gpuLineVertexCount > 0 ||
+    scene.gpuFillVertexCount > 0 ||
+    (scene.blockInstances?.instanceCount ?? 0) > 0 ||
+    (scene.texts?.length ?? 0) > 0
+  );
+}
+
+interface DiscoveredLayoutTarget {
+  meta: CadLayoutMeta;
+  blockRecord: DwgBlockRecordTableEntry | null;
+}
+
+export function collectDwgLayouts(db: DwgDatabase): DiscoveredLayoutTarget[] {
+  const modelSpaceBlocks: DwgBlockRecordTableEntry[] = [];
+  const blockByHandle = new Map<string, DwgBlockRecordTableEntry>();
+  const paperBlocks: DwgBlockRecordTableEntry[] = [];
+
+  for (const blk of db.tables?.BLOCK_RECORD?.entries ?? []) {
+    if (!blk) continue;
+    const nh = normalizeHandleFast(blk.handle);
+    if (nh) blockByHandle.set(nh, blk);
+    const low = blk.name?.trim().toLowerCase() ?? '';
+    if (low === '*model_space') {
+      modelSpaceBlocks.push(blk);
+    } else if (low.startsWith('*paper_space')) {
+      paperBlocks.push(blk);
+    }
+  }
+
+  const modelEntityCount =
+    modelSpaceBlocks.reduce((acc, b) => acc + (b.entities?.length ?? 0), 0) ||
+    (Array.isArray(db.entities) ? db.entities.length : 0);
+
+  const rawLayouts = Array.isArray(db.objects?.LAYOUT) ? db.objects.LAYOUT : [];
+  const paperDescriptors: Array<{
+    name: string;
+    blockName: string;
+    tabOrder: number;
+    blockRecord: DwgBlockRecordTableEntry;
+    entityCount: number;
+    viewportCount: number;
+  }> = [];
+  const seenBlockKeys = new Set<string>();
+
+  const countDrawableAndViewports = (entities: DwgEntity[] | undefined) => {
+    let entityCount = 0;
+    let viewportCount = 0;
+    for (const e of entities ?? []) {
+      if (!e) continue;
+      if (e.type === 'VIEWPORT') {
+        const vp = e as DwgViewportEntity;
+        if ((vp.viewportId ?? 0) >= 2 && ((vp.statusBitFlags ?? 0) & 131072) === 0) {
+          viewportCount++;
+        }
+      } else {
+        entityCount++;
+      }
+    }
+    return { entityCount, viewportCount };
+  };
+
+  let modelTabName = 'Model';
+  for (const lay of rawLayouts) {
+    if (!lay) continue;
+    const blk = lay.paperSpaceTableId
+      ? blockByHandle.get(normalizeHandleFast(lay.paperSpaceTableId))
+      : undefined;
+    const blkLow = blk?.name?.trim().toLowerCase() ?? '';
+    const layName = lay.layoutName?.trim() || '';
+    if (blkLow === '*model_space' || layName.toLowerCase() === 'model') {
+      if (layName) modelTabName = layName;
+      continue;
+    }
+    if (!blk || !blk.entities?.length) continue;
+    const bKey = blkLow || normalizeHandleFast(blk.handle);
+    if (seenBlockKeys.has(bKey)) continue;
+    seenBlockKeys.add(bKey);
+    const counts = countDrawableAndViewports(blk.entities);
+    if (counts.entityCount === 0 && counts.viewportCount === 0) continue;
+    paperDescriptors.push({
+      name: layName || blk.name || `Layout${paperDescriptors.length + 1}`,
+      blockName: blk.name || '*Paper_Space',
+      tabOrder: lay.tabOrder ?? 999,
+      blockRecord: blk,
+      entityCount: counts.entityCount,
+      viewportCount: counts.viewportCount,
+    });
+  }
+
+  // Fallback for DXFs/DWGs where BLOCK_RECORD has *Paper_Space* entries without LAYOUT object links
+  for (const blk of paperBlocks) {
+    const bKey = blk.name?.trim().toLowerCase() || normalizeHandleFast(blk.handle);
+    if (seenBlockKeys.has(bKey)) continue;
+    const counts = countDrawableAndViewports(blk.entities);
+    if (counts.entityCount === 0 && counts.viewportCount === 0) continue;
+    seenBlockKeys.add(bKey);
+    const suffixMatch = /\*paper_space(\d*)/i.exec(blk.name || '');
+    const layoutNum = suffixMatch && suffixMatch[1] ? Number.parseInt(suffixMatch[1], 10) + 2 : 1;
+    paperDescriptors.push({
+      name: `Layout${layoutNum}`,
+      blockName: blk.name || '*Paper_Space',
+      tabOrder: 100 + paperDescriptors.length,
+      blockRecord: blk,
+      entityCount: counts.entityCount,
+      viewportCount: counts.viewportCount,
+    });
+  }
+
+  paperDescriptors.sort((a, b) => a.tabOrder - b.tabOrder);
+
+  const targets: DiscoveredLayoutTarget[] = [];
+  const modelIsSparse = modelEntityCount <= 2 && paperDescriptors.length > 0;
+  if (!modelIsSparse) {
+    targets.push({
+      meta: {
+        index: 0,
+        name: modelTabName,
+        blockName: '*Model_Space',
+        isModelSpace: true,
+        entityCount: modelEntityCount,
+        viewportCount: 0,
+      },
+      blockRecord: null,
+    });
+  }
+
+  for (const pd of paperDescriptors) {
+    targets.push({
+      meta: {
+        index: targets.length,
+        name: pd.name,
+        blockName: pd.blockName,
+        isModelSpace: false,
+        entityCount: pd.entityCount,
+        viewportCount: pd.viewportCount,
+      },
+      blockRecord: pd.blockRecord,
+    });
+  }
+
+  if (targets.length === 0) {
+    targets.push({
+      meta: {
+        index: 0,
+        name: modelTabName,
+        blockName: '*Model_Space',
+        isModelSpace: true,
+        entityCount: modelEntityCount,
+        viewportCount: 0,
+      },
+      blockRecord: null,
+    });
+  }
+
+  return targets;
 }
 
 /**
@@ -433,12 +1072,32 @@ export function buildDwgSceneFromDatabase(
   options?: {
     skipSpatialIndex?: boolean;
     fileSizeBytes?: number;
+    layoutIndex?: number;
+    buildSecondaryLayouts?: boolean;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): DwgScene {
+  return buildDwgSceneFromDatabaseProgressive(db, {
+    ...options,
+    deferSnapAndShapes: false,
+  }).scene;
+}
+
+export function buildDwgSceneFromDatabaseProgressive(
+  db: DwgDatabase,
+  options?: {
+    skipSpatialIndex?: boolean;
+    deferSnapAndShapes?: boolean;
+    fileSizeBytes?: number;
+    layoutIndex?: number;
+    buildSecondaryLayouts?: boolean;
+    onProgress?: (p: EngineLoadProgress) => void;
+  }
+): { scene: DwgScene; deferredSnapInputs?: DwgDeferredSnapInputs } {
   const normalizeHandle = normalizeHandleFast;
   const onProgress = options?.onProgress;
   const fileSizeBytes = options?.fileSizeBytes;
+  const deferSnapAndShapes = Boolean(options?.deferSnapAndShapes);
   onProgress?.({
     percent: 75,
     stage: 'FLATTENING_BLOCKS',
@@ -455,11 +1114,183 @@ export function buildDwgSceneFromDatabase(
   };
 
   const layerMap = new Map<string, DwgLayerTableEntry>();
+  const layerHandleMap = new Map<string, string>();
+  const layerList: CadLayerInfo[] = [];
+  const layerIndexByKey = new Map<string, number>();
+
+  const ensureLayerEntry = (
+    rawName: string | undefined,
+    entry?: DwgLayerTableEntry
+  ): { index: number; defaultVisible: boolean } => {
+    const trimmed = (rawName ?? '').trim() || '0';
+    const key = toLowerTrim(trimmed);
+    const existing = layerIndexByKey.get(key);
+    if (existing !== undefined) {
+      return { index: existing, defaultVisible: layerList[existing].defaultVisible };
+    }
+    const resolvedEntry = entry ?? layerMap.get(key);
+    const extLayer = resolvedEntry as
+      | (DwgLayerTableEntry & { __hasTrueColor?: boolean; colorName?: string })
+      | undefined;
+    const defaultVisible = resolvedEntry ? !(resolvedEntry.off || resolvedEntry.frozen) : true;
+    const color = resolvedEntry
+      ? aciToDisplayHex(
+          256,
+          undefined,
+          resolvedEntry.colorIndex,
+          resolvedEntry.color,
+          extLayer?.colorName,
+          Boolean(extLayer?.__hasTrueColor)
+        )
+      : '#111827';
+    const index = layerList.length;
+    layerList.push({
+      index,
+      name: resolvedEntry?.name?.trim() || trimmed,
+      color,
+      defaultVisible,
+      entityCount: 0,
+    });
+    layerIndexByKey.set(key, index);
+    return { index, defaultVisible };
+  };
+
   for (const layer of db.tables?.LAYER?.entries ?? []) {
     if (layer?.name) {
-      layerMap.set(layer.name.trim().toLowerCase(), layer);
+      const k = layer.name.trim().toLowerCase();
+      layerMap.set(k, layer);
+      const lh = normalizeHandle(layer.handle);
+      if (lh) layerHandleMap.set(lh, k);
     }
   }
+  ensureLayerEntry('0', layerMap.get('0'));
+  for (const layer of db.tables?.LAYER?.entries ?? []) {
+    if (layer?.name) {
+      ensureLayerEntry(layer.name, layer);
+    }
+  }
+
+  // Parse LTYPE table + global LTSCALE for dashed/centerline CAD linetypes
+  interface ResolvedLTypePattern {
+    cycleLength: number;
+    dashRatio: number; // <0 encodes dash-dot-dash
+  }
+  const ltypeMap = new Map<string, ResolvedLTypePattern>();
+  const globalLtScale =
+    db.header?.LTSCALE && Number.isFinite(db.header.LTSCALE) && db.header.LTSCALE > 0
+      ? db.header.LTSCALE
+      : 1;
+  for (const lt of (db.tables?.LTYPE?.entries ?? []) as DwgLTypeTableEntry[]) {
+    if (!lt?.name) continue;
+    const k = toLowerTrim(lt.name);
+    if (!k || k === 'continuous' || k === 'bylayer' || k === 'byblock') continue;
+    const pattern = Array.isArray(lt.pattern) ? lt.pattern : [];
+    if (pattern.length > 0) {
+      let totalLen = 0;
+      let firstDash = 0;
+      let dashCount = 0;
+      let gapCount = 0;
+      let solidLen = 0;
+      for (const el of pattern) {
+        const seg = Number(el?.elementLength ?? 0);
+        if (!Number.isFinite(seg)) continue;
+        const absLen = Math.abs(seg);
+        if (seg > 1e-6) {
+          if (dashCount === 0) firstDash = seg;
+          dashCount++;
+          solidLen += seg;
+          totalLen += seg;
+        } else if (seg < -1e-6) {
+          gapCount++;
+          totalLen += absLen;
+        } else {
+          // Dot (0-length)
+          dashCount++;
+          solidLen += 0.04;
+          totalLen += 0.04;
+        }
+      }
+      const cycle =
+        lt.totalPatternLength && lt.totalPatternLength > 1e-6 ? lt.totalPatternLength : totalLen;
+      if (cycle > 1e-6 && gapCount > 0 && solidLen > 0) {
+        const totalRatio = Math.max(0.1, Math.min(0.92, solidLen / cycle));
+        const isDashDot = dashCount >= 2 && firstDash > 0;
+        const encodedRatio = isDashDot
+          ? -Math.max(0.35, Math.min(0.72, firstDash / cycle))
+          : totalRatio;
+        ltypeMap.set(k, { cycleLength: cycle, dashRatio: encodedRatio });
+        continue;
+      }
+    }
+    // Name-based fallback for DXFs/DWGs referencing standard linetype names without element arrays
+    if (k.includes('center') || k.includes('dashdot') || k.includes('phantom')) {
+      ltypeMap.set(k, { cycleLength: 18, dashRatio: -0.58 });
+    } else if (k.includes('hidden') || k.includes('dash')) {
+      ltypeMap.set(k, { cycleLength: 10, dashRatio: 0.62 });
+    } else if (k.includes('dot')) {
+      ltypeMap.set(k, { cycleLength: 4.5, dashRatio: 0.28 });
+    }
+  }
+
+  const resolveDash = (
+    entity: DwgEntity,
+    ctx: FlattenContext,
+    effectiveLayerName: string
+  ): { dashCycleWorld?: number; dashRatio?: number } => {
+    const rawLt = (entity.lineType ?? '').trim();
+    const rawLow = rawLt ? toLowerTrim(rawLt) : '';
+    let ltKey = rawLow;
+    if (!ltKey || ltKey === 'bylayer') {
+      const layerEntry = layerMap.get(toLowerTrim(effectiveLayerName));
+      ltKey = layerEntry?.lineType ? toLowerTrim(layerEntry.lineType) : '';
+    } else if (ltKey === 'byblock') {
+      ltKey = ctx.blockLineType ? toLowerTrim(ctx.blockLineType) : '';
+    }
+    if (!ltKey || ltKey === 'continuous' || ltKey === 'bylayer' || ltKey === 'byblock') {
+      return {};
+    }
+    const pat = ltypeMap.get(ltKey);
+    if (!pat) return {};
+    const entScale =
+      entity.lineTypeScale && Number.isFinite(entity.lineTypeScale) && entity.lineTypeScale > 0
+        ? entity.lineTypeScale
+        : 1;
+    const worldScale = Math.max(1e-4, Math.max(Math.abs(ctx.sx), Math.abs(ctx.sy)));
+    return {
+      dashCycleWorld: pat.cycleLength * globalLtScale * entScale * worldScale,
+      dashRatio: pat.dashRatio,
+    };
+  };
+
+  // Parse STYLE table for SHX / font metadata and width factors
+  const styleMap = new Map<string, { fontName: string; widthFactor: number }>();
+  const cadStyles: CadStyleFontInfo[] = [];
+  for (const st of (db.tables?.STYLE?.entries ?? []) as DwgStyleTableEntry[]) {
+    if (!st?.name) continue;
+    const fontName = (st.font || st.bigFont || '').trim();
+    const widthFactor =
+      Number.isFinite(st.widthFactor) && st.widthFactor > 0.05 && st.widthFactor < 20
+        ? st.widthFactor
+        : 1;
+    styleMap.set(toLowerTrim(st.name), { fontName, widthFactor });
+    if (fontName) {
+      cadStyles.push({
+        styleName: st.name.trim(),
+        fontFile: fontName,
+        bigFontFile: st.bigFont?.trim() || undefined,
+        widthFactor: widthFactor !== 1 ? widthFactor : undefined,
+      });
+    }
+  }
+  const resolveTextStyle = (styleName?: string): { fontName?: string; widthFactor?: number } => {
+    if (!styleName) return {};
+    const found = styleMap.get(toLowerTrim(styleName));
+    if (!found) return {};
+    return {
+      fontName: found.fontName || undefined,
+      widthFactor: found.widthFactor !== 1 ? found.widthFactor : undefined,
+    };
+  };
 
   const blockMap = new Map<string, DwgBlockRecordTableEntry>();
   const blockHandleMap = new Map<string, DwgBlockRecordTableEntry>();
@@ -482,10 +1313,53 @@ export function buildDwgSceneFromDatabase(
 
   const primitives: DwgPrimitive[] = [];
   const rawTexts: DwgTextPrimitive[] = [];
-  const deferredRays: { origin: Point2D; dir: Point2D; color: string; isRay: boolean }[] = [];
-  const deferredPoints: { x: number; y: number; color: string }[] = [];
+  const rawNativeShapes: {
+    pts: Point2D[];
+    closed: boolean;
+    layerIndex: number;
+    sourceKind?: CadShapeSourceKind;
+  }[] = [];
+  const deferredRays: {
+    origin: Point2D;
+    dir: Point2D;
+    color: string;
+    isRay: boolean;
+    layerIndex: number;
+    defaultVisible: boolean;
+  }[] = [];
+  const deferredPoints: {
+    x: number;
+    y: number;
+    color: string;
+    layerIndex: number;
+    defaultVisible: boolean;
+  }[] = [];
+
+  let currentLayerIndex = 0;
+  let currentLayerDefaultVisible = true;
+  let currentEntityCounted = false;
+  const markCurrentEntityEmitted = () => {
+    if (!currentEntityCounted) {
+      currentEntityCounted = true;
+      if (layerList[currentLayerIndex]) {
+        layerList[currentLayerIndex].entityCount++;
+      }
+    }
+  };
+  const recordNativeShape = (
+    pts: Point2D[],
+    closed: boolean,
+    layerIndex: number,
+    sourceKind?: CadShapeSourceKind
+  ) => {
+    const minPts =
+      sourceKind === 'ARC' || sourceKind === 'ELLIPSE' || sourceKind === 'SPLINE' ? 2 : 3;
+    if (rawNativeShapes.length >= 4500 || pts.length < minPts) return;
+    rawNativeShapes.push({ pts, closed, layerIndex, sourceKind });
+  };
 
   // Incremental exact bounds + bounded quantile reservoir/stride sample (O(1) memory, zero sort stall)
+  // Track BOTH defaultVisible geometry bounds (primary) and all-layers bounds (fallback when all layers are off).
   const SAMPLE_CAP = 8192;
   let totalRecordedPts = 0;
   let sampleStride = 1;
@@ -496,8 +1370,41 @@ export function buildDwgSceneFromDatabase(
   const sampleXs: number[] = [];
   const sampleYs: number[] = [];
 
+  let allTotalRecordedPts = 0;
+  let allSampleStride = 1;
+  let allMinX = Infinity;
+  let allMaxX = -Infinity;
+  let allMinY = Infinity;
+  let allMaxY = -Infinity;
+  const allSampleXs: number[] = [];
+  const allSampleYs: number[] = [];
+
   const recordPoint = (x: number, y: number) => {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+
+    if (x < allMinX) allMinX = x;
+    if (x > allMaxX) allMaxX = x;
+    if (y < allMinY) allMinY = y;
+    if (y > allMaxY) allMaxY = y;
+    if (allTotalRecordedPts % allSampleStride === 0) {
+      if (allSampleXs.length >= SAMPLE_CAP) {
+        let writeIdx = 0;
+        for (let i = 0; i < allSampleXs.length; i += 2) {
+          allSampleXs[writeIdx] = allSampleXs[i];
+          allSampleYs[writeIdx] = allSampleYs[i];
+          writeIdx++;
+        }
+        allSampleXs.length = writeIdx;
+        allSampleYs.length = writeIdx;
+        allSampleStride *= 2;
+      }
+      allSampleXs.push(x);
+      allSampleYs.push(y);
+    }
+    allTotalRecordedPts++;
+
+    if (!currentLayerDefaultVisible) return;
+
     if (x < rawMinX) rawMinX = x;
     if (x > rawMaxX) rawMaxX = x;
     if (y < rawMinY) rawMinY = y;
@@ -534,6 +1441,18 @@ export function buildDwgSceneFromDatabase(
     return transformPoint2D(wcs.x, wcs.y, ctx.tx, ctx.ty, ctx.sx, ctx.sy, ctx.rot);
   };
 
+  let activeClipBox: CadWorldBounds | undefined;
+
+  const isInsideClip = (x: number, y: number): boolean => {
+    if (!activeClipBox) return true;
+    return (
+      x >= activeClipBox.minX - 1e-6 &&
+      x <= activeClipBox.maxX + 1e-6 &&
+      y >= activeClipBox.minY - 1e-6 &&
+      y <= activeClipBox.maxY + 1e-6
+    );
+  };
+
   const pushTextPrimitive = (
     x: number,
     y: number,
@@ -542,10 +1461,14 @@ export function buildDwgSceneFromDatabase(
     rotation: number,
     color: string,
     align?: CanvasTextAlign,
-    baseline?: CanvasTextBaseline
+    baseline?: CanvasTextBaseline,
+    fontName?: string,
+    widthFactor?: number
   ) => {
     if (!text || !Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (!isInsideClip(x, y)) return;
     recordPoint(x, y);
+    markCurrentEntityEmitted();
     const item: DwgTextPrimitive = {
       kind: 'TEXT',
       x,
@@ -554,6 +1477,9 @@ export function buildDwgSceneFromDatabase(
       height: Math.max(1e-4, height),
       rotation: Number.isFinite(rotation) ? rotation : 0,
       color,
+      layerIndex: currentLayerIndex,
+      fontName,
+      widthFactor,
       align,
       baseline,
     };
@@ -588,8 +1514,44 @@ export function buildDwgSceneFromDatabase(
     }
   };
 
-  const pushPolyline = (pts: Point2D[], closed: boolean, color: string) => {
+  const pushPolyline = (
+    pts: Point2D[],
+    closed: boolean,
+    color: string,
+    dash?: { dashCycleWorld?: number; dashRatio?: number }
+  ) => {
     if (pts.length < 2) return;
+    if (activeClipBox) {
+      const box = activeClipBox;
+      const limit = closed ? pts.length : pts.length - 1;
+      for (let i = 0; i < limit; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % pts.length];
+        if (!Number.isFinite(a.x) || !Number.isFinite(a.y) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) {
+          continue;
+        }
+        const clipped = clipSegmentToWorldBox(a.x, a.y, b.x, b.y, box);
+        if (!clipped) continue;
+        recordPoint(clipped[0].x, clipped[0].y);
+        recordPoint(clipped[1].x, clipped[1].y);
+        markCurrentEntityEmitted();
+        primitives.push({
+          kind: 'POLYLINE',
+          coords: [clipped[0].x, clipped[0].y, clipped[1].x, clipped[1].y],
+          closed: false,
+          color,
+          layerIndex: currentLayerIndex,
+          dashCycleWorld: dash?.dashCycleWorld,
+          dashRatio: dash?.dashRatio,
+          minX: Math.min(clipped[0].x, clipped[1].x),
+          minY: Math.min(clipped[0].y, clipped[1].y),
+          maxX: Math.max(clipped[0].x, clipped[1].x),
+          maxY: Math.max(clipped[0].y, clipped[1].y),
+        });
+      }
+      return;
+    }
+
     const coords: number[] = [];
     let minX = Infinity;
     let minY = Infinity;
@@ -607,11 +1569,15 @@ export function buildDwgSceneFromDatabase(
     }
 
     if (coords.length >= 4) {
+      markCurrentEntityEmitted();
       primitives.push({
         kind: 'POLYLINE',
         coords,
         closed,
         color,
+        layerIndex: currentLayerIndex,
+        dashCycleWorld: dash?.dashCycleWorld,
+        dashRatio: dash?.dashRatio,
         minX,
         minY,
         maxX,
@@ -635,11 +1601,23 @@ export function buildDwgSceneFromDatabase(
       if (x > maxX) maxX = x;
       if (y > maxY) maxY = y;
     }
+    if (activeClipBox) {
+      if (
+        maxX < activeClipBox.minX ||
+        minX > activeClipBox.maxX ||
+        maxY < activeClipBox.minY ||
+        minY > activeClipBox.maxY
+      ) {
+        return;
+      }
+    }
+    markCurrentEntityEmitted();
     primitives.push({
       kind: 'FILL',
       coords: triCoords,
       color,
       alpha,
+      layerIndex: currentLayerIndex,
       minX,
       minY,
       maxX,
@@ -715,16 +1693,10 @@ export function buildDwgSceneFromDatabase(
     return fallbackColor;
   };
 
-  let includeHiddenLayers = false;
-
   const isEntityHidden = (entity: DwgEntity): boolean => {
-    if (includeHiddenLayers) return false;
-    if (entity.isVisible === false) return true;
-    if (entity.layer) {
-      const layer = layerMap.get(entity.layer.trim().toLowerCase());
-      if (layer && (layer.off || layer.frozen)) return true;
-    }
-    return false;
+    // Only skip entities with explicit entity-level DXF invisible flag (group 60);
+    // off/frozen layers are still flattened and tagged with defaultVisible=false for the Layers panel.
+    return entity.isVisible === false;
   };
 
   const MAX_PRIMITIVES = 1_200_000;
@@ -769,7 +1741,10 @@ export function buildDwgSceneFromDatabase(
 
   const visitEntities = (entities: DwgEntity[], ctx: FlattenContext) => {
     if (!Array.isArray(entities) || ctx.depth > 16) return;
+    const prevClipBox = activeClipBox;
+    if (ctx.clipBox !== undefined) activeClipBox = ctx.clipBox;
 
+    try {
     for (let i = 0; i < entities.length; i++) {
       if (primitives.length >= MAX_PRIMITIVES) return;
       if (onProgress && primitives.length >= nextFlattenReportAt) {
@@ -788,8 +1763,22 @@ export function buildDwgSceneFromDatabase(
       const ent = entities[i];
       if (!ent || isEntityHidden(ent)) continue;
 
+      const entLayerRaw = ent.layer?.trim() ?? '';
+      const effectiveLayerName =
+        (!entLayerRaw || entLayerRaw === '0') && ctx.blockLayerName
+          ? ctx.blockLayerName
+          : entLayerRaw || '0';
+      if (ctx.frozenLayerKeys && ctx.frozenLayerKeys.has(toLowerTrim(effectiveLayerName))) {
+        continue;
+      }
+      const resolvedLayer = ensureLayerEntry(effectiveLayerName);
+      currentLayerIndex = resolvedLayer.index;
+      currentLayerDefaultVisible = resolvedLayer.defaultVisible;
+      currentEntityCounted = false;
+
       const tp = ent.type;
       const color = resolveColor(ent, ctx);
+      const dash = resolveDash(ent, ctx, effectiveLayerName);
 
       if (tp === 'LINE') {
         const line = ent as DwgLineEntity;
@@ -812,7 +1801,7 @@ export function buildDwgSceneFromDatabase(
           ctx.sy,
           ctx.rot
         );
-        pushPolyline([p1, p2], false, color);
+        pushPolyline([p1, p2], false, color, dash);
       } else if (tp === 'RAY' || tp === 'XLINE') {
         const ray = ent as DwgRayEntity | DwgXlineEntity;
         if (!ray.firstPoint || !ray.unitDirection) continue;
@@ -839,6 +1828,8 @@ export function buildDwgSceneFromDatabase(
           dir: { x: p1.x - p0.x, y: p1.y - p0.y },
           color,
           isRay: tp === 'RAY',
+          layerIndex: currentLayerIndex,
+          defaultVisible: currentLayerDefaultVisible,
         });
       } else if (tp === 'LWPOLYLINE' || tp === 'POLYLINE2D' || tp === 'POLYLINE3D' || tp === 'POLYLINE') {
         const emitMiteredRibbon = (
@@ -974,7 +1965,10 @@ export function buildDwgSceneFromDatabase(
             }
           }
           emitMiteredRibbon(ribbonSamples, closed, color);
-          pushPolyline(polyPts, false, color);
+          pushPolyline(polyPts, false, color, dash);
+          if ((closed && polyPts.length >= 4) || (!closed && polyPts.length >= 3)) {
+            recordNativeShape(polyPts, closed, currentLayerIndex, closed ? 'POLYGON' : 'POLYLINE');
+          }
         } else {
           const pl = ent as DwgPolyline2dEntity | DwgPolyline3dEntity;
           const verts = pl.vertices;
@@ -1046,7 +2040,10 @@ export function buildDwgSceneFromDatabase(
           }
           if (!isSmoothed) emitMiteredRibbon(ribbonSamples, closed, color);
           const finalPts = isSmoothed && pts.length >= 3 ? interpolateCatmullRom(pts, closed, 6) : pts;
-          pushPolyline(finalPts, closed && isSmoothed, color);
+          pushPolyline(finalPts, closed && isSmoothed, color, dash);
+          if ((closed && finalPts.length >= 4) || (!closed && finalPts.length >= 3)) {
+            recordNativeShape(finalPts, closed, currentLayerIndex, closed ? 'POLYGON' : 'POLYLINE');
+          }
         }
       } else if (tp === 'POLYLINE_MESH') {
         const mesh = ent as DwgEntity & {
@@ -1139,12 +2136,14 @@ export function buildDwgSceneFromDatabase(
         const scaleAbs = Math.max(Math.abs(ctx.sx), Math.abs(ctx.sy));
         const r = c.radius * scaleAbs;
         if (
+          !activeClipBox &&
           (basis.isIdentity || basis.isSimpleZMirror) &&
           Math.abs(Math.abs(ctx.sx) - Math.abs(ctx.sy)) < 1e-3
         ) {
           const center = toWorldPt(c.center.x, c.center.y, basis, ctx, z);
           recordPoint(center.x - r, center.y - r);
           recordPoint(center.x + r, center.y + r);
+          markCurrentEntityEmitted();
           primitives.push({
             kind: 'CIRCLE',
             cx: center.x,
@@ -1153,11 +2152,23 @@ export function buildDwgSceneFromDatabase(
             startAngle: 0,
             endAngle: Math.PI * 2,
             color,
+            layerIndex: currentLayerIndex,
+            dashCycleWorld: dash.dashCycleWorld,
+            dashRatio: dash.dashRatio,
             minX: center.x - r,
             minY: center.y - r,
             maxX: center.x + r,
             maxY: center.y + r,
           });
+          const circleRing: Point2D[] = [];
+          for (let s = 0; s < 32; s++) {
+            const a = (s / 32) * Math.PI * 2;
+            circleRing.push({
+              x: center.x + Math.cos(a) * r,
+              y: center.y + Math.sin(a) * r,
+            });
+          }
+          recordNativeShape(circleRing, true, currentLayerIndex, 'CIRCLE');
         } else {
           const pts: Point2D[] = [];
           for (let s = 0; s <= 32; s++) {
@@ -1172,7 +2183,8 @@ export function buildDwgSceneFromDatabase(
               )
             );
           }
-          pushPolyline(pts, true, color);
+          pushPolyline(pts, true, color, dash);
+          recordNativeShape(pts.slice(0, -1), true, currentLayerIndex, 'CIRCLE');
         }
       } else if (tp === 'ARC') {
         const a = ent as DwgArcEntity;
@@ -1181,17 +2193,24 @@ export function buildDwgSceneFromDatabase(
         const z = a.center.z ?? 0;
         const uniformPositive =
           basis.isIdentity && Math.abs(ctx.sx - ctx.sy) < 1e-3 && ctx.sx > 0;
-        if (uniformPositive) {
+        if (!activeClipBox && uniformPositive) {
           const center = toWorldPt(a.center.x, a.center.y, basis, ctx, z);
           const r = a.radius * ctx.sx;
           const sa = a.startAngle + ctx.rot;
           let ea = a.endAngle + ctx.rot;
           while (ea <= sa) ea += Math.PI * 2;
-          const steps = 16;
+          const steps = 24;
+          const arcPts: Point2D[] = [];
           for (let s = 0; s <= steps; s++) {
             const ang = sa + ((ea - sa) * s) / steps;
-            recordPoint(center.x + Math.cos(ang) * r, center.y + Math.sin(ang) * r);
+            const ap = {
+              x: center.x + Math.cos(ang) * r,
+              y: center.y + Math.sin(ang) * r,
+            };
+            recordPoint(ap.x, ap.y);
+            arcPts.push(ap);
           }
+          markCurrentEntityEmitted();
           primitives.push({
             kind: 'ARC',
             cx: center.x,
@@ -1200,11 +2219,15 @@ export function buildDwgSceneFromDatabase(
             startAngle: sa,
             endAngle: ea,
             color,
+            layerIndex: currentLayerIndex,
+            dashCycleWorld: dash.dashCycleWorld,
+            dashRatio: dash.dashRatio,
             minX: center.x - r,
             minY: center.y - r,
             maxX: center.x + r,
             maxY: center.y + r,
           });
+          recordNativeShape(arcPts, false, currentLayerIndex, 'ARC');
         } else {
           const sa = a.startAngle;
           let ea = a.endAngle;
@@ -1222,7 +2245,8 @@ export function buildDwgSceneFromDatabase(
               )
             );
           }
-          pushPolyline(pts, false, color);
+          pushPolyline(pts, false, color, dash);
+          recordNativeShape(pts, false, currentLayerIndex, 'ARC');
         }
       } else if (tp === 'ELLIPSE') {
         const el = ent as DwgEllipseEntity;
@@ -1251,7 +2275,10 @@ export function buildDwgSceneFromDatabase(
           const wy = el.center.y + my * Math.cos(t) + minVecY * Math.sin(t);
           pts.push(transformPoint2D(wx, wy, ctx.tx, ctx.ty, ctx.sx, ctx.sy, ctx.rot));
         }
-        pushPolyline(pts, closed, color);
+        pushPolyline(pts, closed, color, dash);
+        if (pts.length >= 3) {
+          recordNativeShape(closed ? pts.slice(0, -1) : pts, closed, currentLayerIndex, 'ELLIPSE');
+        }
       } else if (tp === 'SPLINE') {
         const sp = ent as DwgSplineEntity & { normal?: Point3D; extrusionDirection?: Point3D };
         const hasCtrl = Array.isArray(sp.controlPoints) && sp.controlPoints.length >= 2;
@@ -1263,7 +2290,10 @@ export function buildDwgSceneFromDatabase(
         const evaluated = hasCtrl
           ? evaluateBSpline(sp.degree || 3, sp.knots || [], ctrl2d, sp.weights, 36)
           : interpolateCatmullRom(ctrl2d, closed, 8);
-        pushPolyline(evaluated, closed, color);
+        pushPolyline(evaluated, closed, color, dash);
+        if (evaluated.length >= 3) {
+          recordNativeShape(evaluated, closed, currentLayerIndex, 'SPLINE');
+        }
       } else if (tp === 'SOLID' || tp === '3DFACE' || tp === 'TRACE') {
         const solid = ent as DwgSolidEntity;
         if (solid.corner1 && solid.corner2 && solid.corner3) {
@@ -1284,6 +2314,7 @@ export function buildDwgSceneFromDatabase(
             pushFillTriangles(triangulateSimplePolygon(polyPts), color, 0.72);
           }
           pushPolyline(polyPts, true, color);
+          recordNativeShape(polyPts, true, currentLayerIndex, 'POLYGON');
         }
       } else if (tp === 'LEADER') {
         const leader = ent as DwgLeaderEntity & { byBlockColor?: number };
@@ -1524,6 +2555,12 @@ export function buildDwgSceneFromDatabase(
           }
         }
 
+        for (const bLoop of boundaryLoops) {
+          if (bLoop.length >= 3) {
+            recordNativeShape(bLoop, true, currentLayerIndex, 'POLYGON');
+          }
+        }
+
         if (isSolidFill && boundaryLoops.length > 0 && primitives.length < MAX_PRIMITIVES) {
           if (boundaryLoops.length === 1) {
             const tris = triangulateSimplePolygon(boundaryLoops[0]);
@@ -1647,7 +2684,13 @@ export function buildDwgSceneFromDatabase(
           const p = transformPoint2D(pt.position.x, pt.position.y, ctx.tx, ctx.ty, ctx.sx, ctx.sy, ctx.rot);
           recordPoint(p.x, p.y);
           if (deferredPoints.length < 600) {
-            deferredPoints.push({ x: p.x, y: p.y, color });
+            deferredPoints.push({
+              x: p.x,
+              y: p.y,
+              color,
+              layerIndex: currentLayerIndex,
+              defaultVisible: currentLayerDefaultVisible,
+            });
           }
         }
       } else if (tp === 'SHAPE') {
@@ -1745,7 +2788,8 @@ export function buildDwgSceneFromDatabase(
           else if (valign === 2 || halign === 4) baseline = 'middle';
           else if (valign === 1) baseline = 'bottom';
         }
-        pushTextPrimitive(pos.x, pos.y, cleaned, h, effRot, color, align, baseline);
+        const { fontName, widthFactor } = resolveTextStyle(txt.styleName);
+        pushTextPrimitive(pos.x, pos.y, cleaned, h, effRot, color, align, baseline, fontName, widthFactor);
       } else if (tp === 'MTEXT') {
         const mt = ent as DwgMTextEntity;
         const cleaned = cleanCadText(mt.text ?? '');
@@ -1769,7 +2813,8 @@ export function buildDwgSceneFromDatabase(
             ? -baseRot + ctx.rot
             : ocsAngleToWcsAngle(baseRot, basis) + ctx.rot;
         const { align, baseline } = mapAttachmentToCanvasAlign(mt.attachmentPoint);
-        pushTextPrimitive(pos.x, pos.y, cleaned, h, effRot, color, align, baseline);
+        const { fontName, widthFactor } = resolveTextStyle(mt.styleName);
+        pushTextPrimitive(pos.x, pos.y, cleaned, h, effRot, color, align, baseline, fontName, widthFactor);
       } else if (tp === 'ARCALIGNEDTEXT') {
         const arcTxt = ent as DwgArcAlignedTextEntity;
         const cleaned = cleanCadText(arcTxt.text ?? '');
@@ -1791,6 +2836,77 @@ export function buildDwgSceneFromDatabase(
           (basis.isSimpleZMirror ? -(midAng - Math.PI / 2) : midAng - Math.PI / 2) + ctx.rot;
         const h = Math.max(1e-4, (arcTxt.textSize || 2.5) * Math.abs(ctx.sy));
         pushTextPrimitive(pos.x, pos.y, cleaned, h, tangentRot, color, 'center', 'middle');
+      } else if (tp === 'VIEWPORT') {
+        const vp = ent as DwgViewportEntity;
+        // viewportId === 1 is the paper outer sheet border; viewports >= 2 render Model Space views
+        if (
+          ctx.depth === 0 &&
+          (vp.viewportId ?? 0) >= 2 &&
+          ((vp.statusBitFlags ?? 0) & 131072) === 0 &&
+          vp.viewportCenter &&
+          Number.isFinite(vp.width) &&
+          Number.isFinite(vp.height) &&
+          vp.width > 1e-6 &&
+          vp.height > 1e-6 &&
+          Number.isFinite(vp.viewHeight) &&
+          vp.viewHeight > 1e-6
+        ) {
+          const vHalfW = vp.width * 0.5;
+          const vHalfH = vp.height * 0.5;
+          const vCx = vp.viewportCenter.x;
+          const vCy = vp.viewportCenter.y;
+          const box: CadWorldBounds = {
+            minX: vCx - vHalfW,
+            minY: vCy - vHalfH,
+            maxX: vCx + vHalfW,
+            maxY: vCy + vHalfH,
+            width: vp.width,
+            height: vp.height,
+          };
+          // Subtle paper viewport frame
+          pushPolyline(
+            [
+              { x: box.minX, y: box.minY },
+              { x: box.maxX, y: box.minY },
+              { x: box.maxX, y: box.maxY },
+              { x: box.minX, y: box.maxY },
+            ],
+            true,
+            color === '#111827' ? '#94A3B8' : color
+          );
+          const vpScale = vp.height / vp.viewHeight;
+          const twist = vp.viewTwistAngle || 0;
+          const modelCenterX = (vp.targetPoint?.x ?? 0) + (vp.displayCenter?.x ?? 0);
+          const modelCenterY = (vp.targetPoint?.y ?? 0) + (vp.displayCenter?.y ?? 0);
+          const originShift = transformPoint2D(
+            -modelCenterX,
+            -modelCenterY,
+            vCx,
+            vCy,
+            vpScale,
+            vpScale,
+            twist
+          );
+          let frozenSet: Set<string> | undefined;
+          if (Array.isArray(vp.frozenLayerIds) && vp.frozenLayerIds.length > 0) {
+            frozenSet = new Set<string>();
+            for (const fid of vp.frozenLayerIds) {
+              const lKey = layerHandleMap.get(normalizeHandle(fid));
+              if (lKey) frozenSet.add(lKey);
+            }
+          }
+          const vpCtx: FlattenContext = {
+            tx: originShift.x,
+            ty: originShift.y,
+            sx: vpScale,
+            sy: vpScale,
+            rot: twist,
+            clipBox: box,
+            frozenLayerKeys: frozenSet,
+            depth: ctx.depth + 1,
+          };
+          visitModelSpace(vpCtx);
+        }
       } else if (tp === 'INSERT' || tp === 'MINSERT') {
         const ins = ent as DwgInsertEntity & { __blockHeaderHandle?: string };
         if (!ins.insertionPoint) continue;
@@ -1815,6 +2931,14 @@ export function buildDwgSceneFromDatabase(
           const cosR = Math.cos(rot);
           const sinR = Math.sin(rot);
           const blkLayer = ins.layer || ctx.blockLayerName;
+          const tmplEntry =
+            !activeClipBox && !ctx.frozenLayerKeys ? compiledBlockTemplates.get(blk) : undefined;
+          const insHasTrue = Boolean((ins as DwgEntity & { __hasTrueColor?: boolean }).__hasTrueColor);
+          const hasExplicitInsColor =
+            (ins.colorIndex !== undefined && ins.colorIndex !== 0 && ins.colorIndex !== 256) ||
+            insHasTrue ||
+            (typeof ins.color === 'number' && ins.color > 0) ||
+            Boolean((ins as DwgEntity & { colorName?: string }).colorName);
 
           for (let r = 0; r < rows; r++) {
             for (let c = 0; c < cols; c++) {
@@ -1863,11 +2987,65 @@ export function buildDwgSceneFromDatabase(
                 blkLayer,
                 {
                   trueColor: ins.color,
-                  hasTrueColor: Boolean((ins as DwgEntity & { __hasTrueColor?: boolean }).__hasTrueColor),
+                  hasTrueColor: insHasTrue,
                   colorName: (ins as DwgEntity & { colorName?: string }).colorName,
                   resolvedColor: color,
+                  lineType: ins.lineType,
                 }
               );
+
+              if (tmplEntry && !tmplEntry.usesByLayer) {
+                // Hardware GPU block instancing fast path: record 2D affine matrix + bounds
+                const cosT = Math.cos(nextCtx.rot);
+                const sinT = Math.sin(nextCtx.rot);
+                const ma = nextCtx.sx * cosT;
+                const mb = nextCtx.sx * sinT;
+                const mc = -nextCtx.sy * sinT;
+                const md = nextCtx.sy * cosT;
+                const mtx = nextCtx.tx;
+                const mty = nextCtx.ty;
+                const b = tmplEntry.localBounds;
+                const corners = [
+                  [b.minX, b.minY],
+                  [b.maxX, b.minY],
+                  [b.maxX, b.maxY],
+                  [b.minX, b.maxY],
+                ];
+                for (const [lx, ly] of corners) {
+                  recordPoint(ma * lx + mc * ly + mtx, mb * lx + md * ly + mty);
+                }
+                const instLayerName =
+                  tmplEntry.uniformLayerName && tmplEntry.uniformLayerName !== '0'
+                    ? tmplEntry.uniformLayerName
+                    : nextCtx.blockLayerName || '0';
+                const instLayer = ensureLayerEntry(instLayerName);
+                const prevLayerIdx = currentLayerIndex;
+                currentLayerIndex = instLayer.index;
+                currentLayerDefaultVisible = instLayer.defaultVisible;
+                currentEntityCounted = false;
+                markCurrentEntityEmitted();
+                currentLayerIndex = prevLayerIdx;
+
+                const overrideHex =
+                  tmplEntry.hasByBlock
+                    ? hasExplicitInsColor
+                      ? color
+                      : ctx.blockResolvedColor ?? color
+                    : undefined;
+                pendingBlockInstances.push({
+                  tmplIdx: tmplEntry.tmplIdx,
+                  ma,
+                  mb,
+                  mc,
+                  md,
+                  mtx,
+                  mty,
+                  layerIndex: instLayer.index,
+                  overrideHex,
+                });
+                continue;
+              }
+
               visitEntities(blk.entities, nextCtx);
             }
           }
@@ -1907,6 +3085,9 @@ export function buildDwgSceneFromDatabase(
               pts.push(transformPoint2D(wx, wy, ctx.tx, ctx.ty, ctx.sx, ctx.sy, ctx.rot));
             }
             pushPolyline(pts, closed, color);
+            if (pts.length >= 3) {
+              recordNativeShape(pts, closed, currentLayerIndex);
+            }
           }
         }
       } else if (tp === 'MULTILEADER') {
@@ -2212,6 +3393,9 @@ export function buildDwgSceneFromDatabase(
             transformPoint2D(pt.x, pt.y, ctx.tx, ctx.ty, ctx.sx, ctx.sy, ctx.rot)
           );
           pushPolyline(pts, false, color);
+          if (pts.length >= 3) {
+            recordNativeShape(pts, false, currentLayerIndex);
+          }
           const secName = cleanCadText(sec.name ?? '');
           if (secName) {
             const firstPt = pts[0];
@@ -2250,6 +3434,7 @@ export function buildDwgSceneFromDatabase(
               return transformPoint2D(wx, wy, ctx.tx, ctx.ty, ctx.sx, ctx.sy, ctx.rot);
             });
             pushPolyline(poly, true, color);
+            recordNativeShape(poly, true, currentLayerIndex);
           } else {
             const p1 = transformPoint2D(
               img.position.x + ux,
@@ -2516,7 +3701,303 @@ export function buildDwgSceneFromDatabase(
         }
       }
     }
+    } finally {
+      activeClipBox = prevClipBox;
+    }
   };
+
+  // GPU Block Instancing pre-pass: count INSERT/MINSERT usage and compile eligible leaf blocks once
+  interface CompiledBlockTemplateInfo {
+    tmplIdx: number;
+    localBounds: CadWorldBounds;
+    hasByBlock: boolean;
+    usesByLayer: boolean;
+    uniformLayerName: string;
+  }
+  interface PendingBlockInstance {
+    tmplIdx: number;
+    ma: number;
+    mb: number;
+    mc: number;
+    md: number;
+    mtx: number;
+    mty: number;
+    layerIndex: number;
+    overrideHex?: string;
+  }
+  const compiledBlockTemplates = new Map<DwgBlockRecordTableEntry, CompiledBlockTemplateInfo>();
+  const templateMetaList: CadGpuBlockTemplate[] = [];
+  const templateLineCoordsChunks: number[] = [];
+  const templateLineColorsChunks: number[] = [];
+  const templateLineDashesChunks: number[] = [];
+  const templateFillCoordsChunks: number[] = [];
+  const templateFillColorsChunks: number[] = [];
+  const pendingBlockInstances: PendingBlockInstance[] = [];
+
+  const blockUseCounts = new Map<DwgBlockRecordTableEntry, number>();
+  const countBlockUses = (arr: DwgEntity[] | undefined, depth = 0) => {
+    if (!Array.isArray(arr) || depth > 8) return;
+    for (const e of arr) {
+      if (!e || (e.type !== 'INSERT' && e.type !== 'MINSERT')) continue;
+      const ins = e as DwgInsertEntity & { __blockHeaderHandle?: string };
+      const blk =
+        (ins.name ? blockMap.get(ins.name.trim().toLowerCase()) : undefined) ??
+        (ins.__blockHeaderHandle
+          ? blockHandleMap.get(normalizeHandle(ins.__blockHeaderHandle))
+          : undefined);
+      if (!blk || !blk.entities?.length) continue;
+      const mult = Math.max(1, Math.min(20, ins.columnCount || 1)) * Math.max(1, Math.min(20, ins.rowCount || 1));
+      blockUseCounts.set(blk, (blockUseCounts.get(blk) ?? 0) + mult);
+    }
+  };
+
+  const isLeafBlockEligible = (blk: DwgBlockRecordTableEntry, count: number): {
+    eligible: boolean;
+    uniformLayerName: string;
+    usesByLayer: boolean;
+    hasByBlock: boolean;
+  } => {
+    const lowName = blk.name?.trim().toLowerCase() ?? '';
+    if (!lowName || lowName.startsWith('*') || count < 4) {
+      return { eligible: false, uniformLayerName: '0', usesByLayer: false, hasByBlock: false };
+    }
+    const ents = blk.entities ?? [];
+    if (ents.length < 1 || ents.length > 450) {
+      return { eligible: false, uniformLayerName: '0', usesByLayer: false, hasByBlock: false };
+    }
+    let uniformLayer = '';
+    let usesByLayer = false;
+    let hasByBlock = false;
+    for (const e of ents) {
+      if (!e) continue;
+      const t = e.type;
+      if (
+        t === 'INSERT' ||
+        t === 'MINSERT' ||
+        t === 'VIEWPORT' ||
+        t === 'TEXT' ||
+        t === 'MTEXT' ||
+        t === 'ATTRIB' ||
+        t === 'ATTDEF' ||
+        t === 'DIMENSION' ||
+        t === 'MULTILEADER' ||
+        t === 'ACAD_TABLE' ||
+        t === 'RAY' ||
+        t === 'XLINE' ||
+        t === 'POINT'
+      ) {
+        return { eligible: false, uniformLayerName: '0', usesByLayer: false, hasByBlock: false };
+      }
+      const rawLay = (e.layer ?? '').trim() || '0';
+      if (!uniformLayer) uniformLayer = rawLay;
+      else if (toLowerTrim(rawLay) !== toLowerTrim(uniformLayer)) {
+        return { eligible: false, uniformLayerName: '0', usesByLayer: false, hasByBlock: false };
+      }
+      const extE = e as DwgEntity & { __hasTrueColor?: boolean; colorName?: string };
+      if (e.colorIndex === 256 && !extE.__hasTrueColor && !(typeof e.color === 'number' && e.color > 0)) {
+        usesByLayer = true;
+      }
+      if (e.colorIndex === 0 && !extE.__hasTrueColor && !(typeof e.color === 'number' && e.color > 0)) {
+        hasByBlock = true;
+      }
+    }
+    return {
+      eligible: Boolean(uniformLayer),
+      uniformLayerName: uniformLayer || '0',
+      usesByLayer,
+      hasByBlock,
+    };
+  };
+
+  // Discover layouts first so we only compile blocks if we are not inside a VIEWPORT-only paper space
+  const layoutTargets = collectDwgLayouts(db);
+  const layoutsMeta = layoutTargets.map((t) => t.meta);
+  const requestedLayoutIndex = Math.max(
+    0,
+    Math.min(layoutTargets.length - 1, options?.layoutIndex ?? 0)
+  );
+  const activeLayoutTarget = layoutTargets[requestedLayoutIndex];
+
+  for (const blk of blockMap.values()) {
+    if (blk.entities?.length) countBlockUses(blk.entities, 1);
+  }
+  for (const b of db.tables?.BLOCK_RECORD?.entries ?? []) {
+    if (b?.entities?.length) countBlockUses(b.entities, 0);
+  }
+  if (Array.isArray(db.entities)) {
+    countBlockUses(db.entities, 0);
+  }
+
+  for (const [blk, count] of blockUseCounts.entries()) {
+    const check = isLeafBlockEligible(blk, count);
+    if (!check.eligible || check.usesByLayer) continue;
+
+    // Flatten the block once in local coordinates (origin 0,0) into temporary slice of primitives
+    const startPrimIdx = primitives.length;
+    const savedTotal = totalRecordedPts;
+    const savedStride = sampleStride;
+    const savedRMinX = rawMinX;
+    const savedRMaxX = rawMaxX;
+    const savedRMinY = rawMinY;
+    const savedRMaxY = rawMaxY;
+    const savedSXLen = sampleXs.length;
+    const savedAllTotal = allTotalRecordedPts;
+    const savedAllStride = allSampleStride;
+    const savedAMinX = allMinX;
+    const savedAMaxX = allMaxX;
+    const savedAMinY = allMinY;
+    const savedAMaxY = allMaxY;
+    const savedASXLen = allSampleXs.length;
+    const savedLayerCounts = layerList.map((l) => l.entityCount);
+
+    visitEntities(blk.entities ?? [], {
+      tx: 0,
+      ty: 0,
+      sx: 1,
+      sy: 1,
+      rot: 0,
+      blockLayerName: check.uniformLayerName,
+      depth: 1,
+    });
+
+    const compiledPrims = primitives.splice(startPrimIdx, primitives.length - startPrimIdx);
+    // Restore entity counts & sample bounds since template pass is purely for geometry capture
+    totalRecordedPts = savedTotal;
+    sampleStride = savedStride;
+    rawMinX = savedRMinX;
+    rawMaxX = savedRMaxX;
+    rawMinY = savedRMinY;
+    rawMaxY = savedRMaxY;
+    sampleXs.length = savedSXLen;
+    sampleYs.length = savedSXLen;
+    allTotalRecordedPts = savedAllTotal;
+    allSampleStride = savedAllStride;
+    allMinX = savedAMinX;
+    allMaxX = savedAMaxX;
+    allMinY = savedAMinY;
+    allMaxY = savedAMaxY;
+    allSampleXs.length = savedASXLen;
+    allSampleYs.length = savedASXLen;
+    for (let li = 0; li < savedLayerCounts.length; li++) {
+      layerList[li].entityCount = savedLayerCounts[li];
+    }
+
+    if (compiledPrims.length === 0) continue;
+
+    let minBx = Infinity;
+    let minBy = Infinity;
+    let maxBx = -Infinity;
+    let maxBy = -Infinity;
+    const expandBox = (x: number, y: number) => {
+      if (x < minBx) minBx = x;
+      if (x > maxBx) maxBx = x;
+      if (y < minBy) minBy = y;
+      if (y > maxBy) maxBy = y;
+    };
+
+    const lineStartSeg = templateLineCoordsChunks.length >> 2;
+    const fillStartTri = Math.floor(templateFillCoordsChunks.length / 6);
+
+    for (const p of compiledPrims) {
+      if (p.kind === 'TEXT') continue;
+      const rgba = colorHexToRgbaBytes(p.color);
+      if (p.kind === 'FILL') {
+        const triCount = Math.floor(p.coords.length / 6);
+        const alphaByte = Math.round(Math.max(0.08, Math.min(1, p.alpha ?? 0.55)) * 255);
+        for (let t = 0; t < triCount; t++) {
+          const base = t * 6;
+          for (let k = 0; k < 3; k++) {
+            const x = p.coords[base + k * 2];
+            const y = p.coords[base + k * 2 + 1];
+            expandBox(x, y);
+            templateFillCoordsChunks.push(x, y);
+            templateFillColorsChunks.push(rgba[0], rgba[1], rgba[2], alphaByte);
+          }
+        }
+        continue;
+      }
+
+      const dCycle = p.dashCycleWorld ?? 0;
+      const dRatio = p.dashRatio ?? 1;
+      const pushTmplSeg = (x1: number, y1: number, x2: number, y2: number) => {
+        expandBox(x1, y1);
+        expandBox(x2, y2);
+        templateLineCoordsChunks.push(x1, y1, x2, y2);
+        templateLineColorsChunks.push(
+          rgba[0],
+          rgba[1],
+          rgba[2],
+          rgba[3],
+          rgba[0],
+          rgba[1],
+          rgba[2],
+          rgba[3]
+        );
+        templateLineDashesChunks.push(dCycle, dRatio);
+      };
+
+      if (p.kind === 'POLYLINE') {
+        const nPts = p.coords.length >> 1;
+        const limit = p.closed ? nPts : nPts - 1;
+        for (let k = 0; k < limit; k++) {
+          const nk = (k + 1) % nPts;
+          pushTmplSeg(p.coords[k * 2], p.coords[k * 2 + 1], p.coords[nk * 2], p.coords[nk * 2 + 1]);
+        }
+      } else if (p.kind === 'CIRCLE') {
+        const steps = 20;
+        let px = p.cx + p.r;
+        let py = p.cy;
+        for (let s = 1; s <= steps; s++) {
+          const a = (s / steps) * Math.PI * 2;
+          const nx = p.cx + Math.cos(a) * p.r;
+          const ny = p.cy + Math.sin(a) * p.r;
+          pushTmplSeg(px, py, nx, ny);
+          px = nx;
+          py = ny;
+        }
+      } else if (p.kind === 'ARC') {
+        const steps = 12;
+        const span = p.endAngle - p.startAngle;
+        let px = p.cx + Math.cos(p.startAngle) * p.r;
+        let py = p.cy + Math.sin(p.startAngle) * p.r;
+        for (let s = 1; s <= steps; s++) {
+          const a = p.startAngle + (span * s) / steps;
+          const nx = p.cx + Math.cos(a) * p.r;
+          const ny = p.cy + Math.sin(a) * p.r;
+          pushTmplSeg(px, py, nx, ny);
+          px = nx;
+          py = ny;
+        }
+      }
+    }
+
+    const lineSegCount = (templateLineCoordsChunks.length >> 2) - lineStartSeg;
+    const fillTriCount = Math.floor(templateFillCoordsChunks.length / 6) - fillStartTri;
+    if ((lineSegCount >= 2 || fillTriCount >= 1) && Number.isFinite(minBx)) {
+      const tmplIdx = templateMetaList.length;
+      templateMetaList.push({
+        name: blk.name?.trim() || String(tmplIdx),
+        lineStartSeg,
+        lineSegCount,
+        fillStartTri,
+        fillTriCount,
+      });
+      compiledBlockTemplates.set(blk, {
+        tmplIdx,
+        localBounds: {
+          minX: minBx,
+          minY: minBy,
+          maxX: maxBx,
+          maxY: maxBy,
+          width: Math.max(1e-6, maxBx - minBx),
+          height: Math.max(1e-6, maxBy - minBy),
+        },
+        hasByBlock: check.hasByBlock,
+        usesByLayer: check.usesByLayer,
+        uniformLayerName: check.uniformLayerName,
+      });
+    }
+  }
 
   // Collect ALL *Model_Space & *Paper_Space block headers (duplicate *Model_Space records occur in some DXFs/DWGs)
   const identityCtx: FlattenContext = { tx: 0, ty: 0, sx: 1, sy: 1, rot: 0, depth: 0 };
@@ -2546,8 +4027,13 @@ export function buildDwgSceneFromDatabase(
   const resetCollection = () => {
     primitives.length = 0;
     rawTexts.length = 0;
+    rawNativeShapes.length = 0;
     deferredRays.length = 0;
     deferredPoints.length = 0;
+    pendingBlockInstances.length = 0;
+    for (const l of layerList) {
+      l.entityCount = 0;
+    }
     totalRecordedPts = 0;
     sampleStride = 1;
     rawMinX = Infinity;
@@ -2556,9 +4042,17 @@ export function buildDwgSceneFromDatabase(
     rawMaxY = -Infinity;
     sampleXs.length = 0;
     sampleYs.length = 0;
+    allTotalRecordedPts = 0;
+    allSampleStride = 1;
+    allMinX = Infinity;
+    allMaxX = -Infinity;
+    allMinY = Infinity;
+    allMaxY = -Infinity;
+    allSampleXs.length = 0;
+    allSampleYs.length = 0;
   };
 
-  const visitModelSpace = () => {
+  const visitModelSpace = (baseCtx: FlattenContext = identityCtx) => {
     const seenHandles = new Set<string>();
     const seenObjs = new Set<object>();
     let visitedModelEntities = 0;
@@ -2575,13 +4069,13 @@ export function buildDwgSceneFromDatabase(
       }
       if (batch.length > 0) {
         visitedModelEntities += batch.length;
-        visitEntities(batch, identityCtx);
+        visitEntities(batch, baseCtx);
       }
     }
     // Also merge any unvisited entities belonging to *Model_Space (or top-level recovered entities with valid handle)
     if (Array.isArray(db.entities) && db.entities.length > 0) {
       if (visitedModelEntities === 0) {
-        visitEntities(db.entities, identityCtx);
+        visitEntities(db.entities, baseCtx);
       } else {
         const extras: DwgEntity[] = [];
         for (const e of db.entities) {
@@ -2597,36 +4091,25 @@ export function buildDwgSceneFromDatabase(
           if (nh) seenHandles.add(nh);
           extras.push(e);
         }
-        if (extras.length > 0) visitEntities(extras, identityCtx);
+        if (extras.length > 0) visitEntities(extras, baseCtx);
       }
-    }
-  };
-
-  const visitPaperSpace = () => {
-    for (const psEntities of paperSpaceBlocks) {
-      visitEntities(psEntities, identityCtx);
-      if (primitives.length > 0 || deferredRays.length > 0) break;
     }
   };
 
   const runPass = () => {
-    visitModelSpace();
-
-    // Smart Paper Space fallback when Model Space is empty or holds only 1-2 viewport placeholders while Paper Space is populated
-    if (primitives.length <= 2 && deferredRays.length === 0 && paperSpaceBlocks.length > 0) {
-      const savedLen = primitives.length;
-      if (savedLen === 0) {
-        visitPaperSpace();
-      } else {
-        const firstPaper = paperSpaceBlocks.find((arr) => arr.filter((e) => e.type !== 'VIEWPORT').length >= 3);
-        if (firstPaper) {
-          resetCollection();
-          visitEntities(firstPaper, identityCtx);
-        }
-      }
+    if (activeLayoutTarget && !activeLayoutTarget.meta.isModelSpace && activeLayoutTarget.blockRecord?.entities) {
+      visitEntities(activeLayoutTarget.blockRecord.entities, identityCtx);
+      return;
     }
 
-    if (primitives.length === 0 && deferredRays.length === 0) {
+    visitModelSpace(identityCtx);
+
+    if (
+      primitives.length === 0 &&
+      deferredRays.length === 0 &&
+      pendingBlockInstances.length === 0 &&
+      options?.layoutIndex === undefined
+    ) {
       for (const blk of blockMap.values()) {
         if (blk.entities?.length) {
           visitEntities(blk.entities, identityCtx);
@@ -2636,14 +4119,12 @@ export function buildDwgSceneFromDatabase(
   };
 
   runPass();
-  if (primitives.length === 0 && deferredRays.length === 0) {
-    includeHiddenLayers = true;
-    runPass();
-  }
 
   // Fallback anchor points when drawing consists strictly of construction RAY/XLINE entities
-  if (totalRecordedPts === 0 && deferredRays.length > 0) {
+  if (totalRecordedPts === 0 && allTotalRecordedPts === 0 && deferredRays.length > 0) {
     for (const r of deferredRays) {
+      currentLayerIndex = r.layerIndex;
+      currentLayerDefaultVisible = r.defaultVisible;
       recordPoint(r.origin.x, r.origin.y);
       const stepLen = 50;
       const dLen = Math.hypot(r.dir.x, r.dir.y) || 1;
@@ -2651,15 +4132,16 @@ export function buildDwgSceneFromDatabase(
     }
   }
 
-  // Compute robust bounding box (fallback to header EXTMIN/EXTMAX if empty)
+  // Compute robust bounding box prioritizing defaultVisible layers (fallback to all layers or header EXTMIN/EXTMAX)
+  const useVisBounds = totalRecordedPts > 0;
   let bounds = computeRobustBoundsFromSamples(
-    rawMinX,
-    rawMaxX,
-    rawMinY,
-    rawMaxY,
-    sampleXs,
-    sampleYs,
-    totalRecordedPts
+    useVisBounds ? rawMinX : allMinX,
+    useVisBounds ? rawMaxX : allMaxX,
+    useVisBounds ? rawMinY : allMinY,
+    useVisBounds ? rawMaxY : allMaxY,
+    useVisBounds ? sampleXs : allSampleXs,
+    useVisBounds ? sampleYs : allSampleYs,
+    useVisBounds ? totalRecordedPts : allTotalRecordedPts
   );
   if (!bounds) {
     const extMin = db.header?.EXTMIN;
@@ -2701,6 +4183,9 @@ export function buildDwgSceneFromDatabase(
     const ptArm = Math.max(bounds.width, bounds.height) * 0.004;
     for (const pt of deferredPoints) {
       if (primitives.length >= MAX_PRIMITIVES) break;
+      currentLayerIndex = pt.layerIndex;
+      currentLayerDefaultVisible = pt.defaultVisible;
+      currentEntityCounted = false;
       pushPolyline([{ x: pt.x - ptArm, y: pt.y }, { x: pt.x + ptArm, y: pt.y }], false, pt.color);
       pushPolyline([{ x: pt.x, y: pt.y - ptArm }, { x: pt.x, y: pt.y + ptArm }], false, pt.color);
     }
@@ -2709,6 +4194,9 @@ export function buildDwgSceneFromDatabase(
   // Clip infinite/half-infinite XLINE & RAY construction lines cleanly to finalized paddedBounds
   for (const r of deferredRays) {
     if (primitives.length >= MAX_PRIMITIVES) break;
+    currentLayerIndex = r.layerIndex;
+    currentLayerDefaultVisible = r.defaultVisible;
+    currentEntityCounted = false;
     const clipped = clipLineToBounds2D(r.origin.x, r.origin.y, r.dir.x, r.dir.y, paddedBounds, r.isRay);
     if (clipped) {
       pushPolyline([clipped[0], clipped[1]], false, r.color);
@@ -2722,125 +4210,75 @@ export function buildDwgSceneFromDatabase(
   const invPbH = 1 / Math.max(1e-9, paddedBounds.height);
   const pbMinX = paddedBounds.minX;
   const pbMaxY = paddedBounds.maxY;
+  const pbMaxSpan = Math.max(paddedBounds.width, paddedBounds.height, 1e-9);
   const toNormX = (wx: number) => (wx - pbMinX) * invPbW;
   const toNormY = (wy: number) => (pbMaxY - wy) * invPbH;
 
-  // Build dense normalized snap vector segments (including POLYLINE, CIRCLE octant chords, and ARC chords)
-  // Pass 1 counts strictly eligible segments (>= 0.0012 normalized span) so dense hatch micro-chords never dilute sampling!
-  const vectorSegments: PdfVectorSegment[] = [];
-  const MAX_SNAP_SEGMENTS = 24000;
-  const MIN_SNAP_NORM = 0.0012;
-  const CIRCLE_SNAP_STEPS = 8;
-  const ARC_SNAP_STEPS = 6;
-  let eligibleSnapSegs = 0;
-
-  for (let i = 0; i < primitives.length; i++) {
-    const prim = primitives[i];
-    if (prim.kind === 'POLYLINE') {
-      const coords = prim.coords;
-      const numPts = coords.length >> 1;
-      if (numPts < 2) continue;
-      // Quick bbox rejection for tiny detail polylines
-      const bboxSpan = Math.hypot((prim.maxX - prim.minX) * invPbW, (prim.maxY - prim.minY) * invPbH);
-      if (bboxSpan < MIN_SNAP_NORM) continue;
-      const limit = prim.closed ? numPts : numPts - 1;
-      for (let k = 0; k < limit; k++) {
-        const nextIdx = (k + 1) % numPts;
-        const dx = (coords[nextIdx * 2] - coords[k * 2]) * invPbW;
-        const dy = (coords[k * 2 + 1] - coords[nextIdx * 2 + 1]) * invPbH;
-        if (Math.hypot(dx, dy) >= MIN_SNAP_NORM) eligibleSnapSegs++;
-      }
-    } else if (prim.kind === 'CIRCLE') {
-      const chordW = 2 * prim.r * Math.sin(Math.PI / CIRCLE_SNAP_STEPS);
-      if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
-        eligibleSnapSegs += CIRCLE_SNAP_STEPS;
-      }
-    } else if (prim.kind === 'ARC') {
-      const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
-      const stepAng = span / ARC_SNAP_STEPS;
-      const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
-      if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
-        eligibleSnapSegs += ARC_SNAP_STEPS;
+  // Pack hardware-instanced CAD block templates & normalized [0..1] Y-down instance matrices
+  let blockInstances: CadGpuBlockInstances | undefined;
+  if (pendingBlockInstances.length > 0 && templateMetaList.length > 0) {
+    const instCount = pendingBlockInstances.length;
+    const tDashes = new Float32Array(templateLineDashesChunks.length);
+    for (let i = 0; i < templateLineDashesChunks.length; i += 2) {
+      const cycW = templateLineDashesChunks[i];
+      tDashes[i] = cycW > 0 ? cycW / pbMaxSpan : 0;
+      tDashes[i + 1] = templateLineDashesChunks[i + 1];
+    }
+    const instMats = new Float32Array(instCount * 6);
+    const instTmplIdx = new Uint16Array(instCount);
+    const instLayerIdx = new Uint16Array(instCount);
+    const instColors = new Uint8Array(instCount * 4);
+    for (let i = 0; i < instCount; i++) {
+      const pi = pendingBlockInstances[i];
+      const mOff = i * 6;
+      // N * M_world: x_norm = (ma * x + mc * y + mtx - pbMinX) * invPbW; y_norm = (pbMaxY - (mb * x + md * y + mty)) * invPbH
+      instMats[mOff] = pi.ma * invPbW;
+      instMats[mOff + 1] = -pi.mb * invPbH;
+      instMats[mOff + 2] = pi.mc * invPbW;
+      instMats[mOff + 3] = -pi.md * invPbH;
+      instMats[mOff + 4] = (pi.mtx - pbMinX) * invPbW;
+      instMats[mOff + 5] = (pbMaxY - pi.mty) * invPbH;
+      instTmplIdx[i] = pi.tmplIdx;
+      instLayerIdx[i] = pi.layerIndex;
+      if (pi.overrideHex) {
+        const rgba = colorHexToRgbaBytes(pi.overrideHex);
+        const cOff = i * 4;
+        instColors[cOff] = rgba[0];
+        instColors[cOff + 1] = rgba[1];
+        instColors[cOff + 2] = rgba[2];
+        instColors[cOff + 3] = 255;
       }
     }
+    blockInstances = {
+      templates: templateMetaList,
+      templateLineCoords: new Float32Array(templateLineCoordsChunks),
+      templateLineColors: new Uint8Array(templateLineColorsChunks),
+      templateLineDashes: tDashes,
+      templateFillCoords: new Float32Array(templateFillCoordsChunks),
+      templateFillColors: new Uint8Array(templateFillColorsChunks),
+      instanceMatrices: instMats,
+      instanceTemplateIdx: instTmplIdx,
+      instanceLayerIdx: instLayerIdx,
+      instanceColors: instColors,
+      instanceCount: instCount,
+    };
   }
 
-  const sampleAccStep = eligibleSnapSegs > MAX_SNAP_SEGMENTS ? MAX_SNAP_SEGMENTS : 1;
-  const sampleDenom = eligibleSnapSegs > MAX_SNAP_SEGMENTS ? eligibleSnapSegs : 1;
-  let sampleAcc = sampleDenom;
+  let vectorSegments: PdfVectorSegment[] = [];
+  let vectorShapes: CadDetectedShape[] = [];
+  let intersections: { x: number; y: number }[] = [];
 
-  const tryPushSnapSeg = (x1: number, y1: number, x2: number, y2: number, lenNorm: number) => {
-    sampleAcc += sampleAccStep;
-    if (sampleAcc < sampleDenom) return;
-    sampleAcc -= sampleDenom;
-    if (x1 < -0.02 || x1 > 1.02 || x2 < -0.02 || x2 > 1.02 || y1 < -0.02 || y1 > 1.02 || y2 < -0.02 || y2 > 1.02) {
-      return;
-    }
-    vectorSegments.push({
-      p1: { x: Math.max(0, Math.min(1, x1)), y: Math.max(0, Math.min(1, y1)) },
-      p2: { x: Math.max(0, Math.min(1, x2)), y: Math.max(0, Math.min(1, y2)) },
-      lengthNorm: lenNorm,
-    });
-  };
-
-  for (let i = 0; i < primitives.length; i++) {
-    if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
-    const prim = primitives[i];
-    if (prim.kind === 'POLYLINE') {
-      const bboxSpan = Math.hypot((prim.maxX - prim.minX) * invPbW, (prim.maxY - prim.minY) * invPbH);
-      if (bboxSpan < MIN_SNAP_NORM) continue;
-      const coords = prim.coords;
-      const numPts = coords.length >> 1;
-      if (numPts < 2) continue;
-      const limit = prim.closed ? numPts : numPts - 1;
-      for (let k = 0; k < limit; k++) {
-        const nextIdx = (k + 1) % numPts;
-        const x1 = toNormX(coords[k * 2]);
-        const y1 = toNormY(coords[k * 2 + 1]);
-        const x2 = toNormX(coords[nextIdx * 2]);
-        const y2 = toNormY(coords[nextIdx * 2 + 1]);
-        const lenNorm = Math.hypot(x2 - x1, y2 - y1);
-        if (lenNorm < MIN_SNAP_NORM) continue;
-        tryPushSnapSeg(x1, y1, x2, y2, lenNorm);
-        if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
-      }
-    } else if (prim.kind === 'CIRCLE') {
-      const chordW = 2 * prim.r * Math.sin(Math.PI / CIRCLE_SNAP_STEPS);
-      if (chordW * Math.max(invPbW, invPbH) < MIN_SNAP_NORM) continue;
-      let prevX = toNormX(prim.cx + prim.r);
-      let prevY = toNormY(prim.cy);
-      for (let s = 1; s <= CIRCLE_SNAP_STEPS; s++) {
-        const ang = (s / CIRCLE_SNAP_STEPS) * Math.PI * 2;
-        const nx = toNormX(prim.cx + Math.cos(ang) * prim.r);
-        const ny = toNormY(prim.cy + Math.sin(ang) * prim.r);
-        const lenNorm = Math.hypot(nx - prevX, ny - prevY);
-        if (lenNorm >= MIN_SNAP_NORM) {
-          tryPushSnapSeg(prevX, prevY, nx, ny, lenNorm);
-          if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
-        }
-        prevX = nx;
-        prevY = ny;
-      }
-    } else if (prim.kind === 'ARC') {
-      const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
-      const stepAng = span / ARC_SNAP_STEPS;
-      const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
-      if (chordW * Math.max(invPbW, invPbH) < MIN_SNAP_NORM) continue;
-      let prevX = toNormX(prim.cx + Math.cos(prim.startAngle) * prim.r);
-      let prevY = toNormY(prim.cy + Math.sin(prim.startAngle) * prim.r);
-      for (let s = 1; s <= ARC_SNAP_STEPS; s++) {
-        const ang = prim.startAngle + stepAng * s;
-        const nx = toNormX(prim.cx + Math.cos(ang) * prim.r);
-        const ny = toNormY(prim.cy + Math.sin(ang) * prim.r);
-        const lenNorm = Math.hypot(nx - prevX, ny - prevY);
-        if (lenNorm >= MIN_SNAP_NORM) {
-          tryPushSnapSeg(prevX, prevY, nx, ny, lenNorm);
-          if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
-        }
-        prevX = nx;
-        prevY = ny;
-      }
-    }
+  if (!deferSnapAndShapes) {
+    const snapResult = extractDwgSnapAndShapesPhase(
+      primitives,
+      rawNativeShapes,
+      paddedBounds,
+      undefined,
+      blockInstances
+    );
+    vectorSegments = snapResult.vectorSegments;
+    vectorShapes = snapResult.vectorShapes;
+    intersections = snapResult.intersections;
   }
 
   onProgress?.({
@@ -2854,22 +4292,25 @@ export function buildDwgSceneFromDatabase(
     },
   });
 
-  const intersections = computeSegmentIntersectionsFast(vectorSegments, 8000, 4000);
-  const spatialIndex = options?.skipSpatialIndex
-    ? (null as unknown as SpatialGridIndex)
-    : new SpatialGridIndex(vectorSegments, intersections, { gridSize: 64 });
+  const spatialIndex =
+    deferSnapAndShapes || options?.skipSpatialIndex
+      ? new SpatialGridIndex([], [], { gridSize: 64 })
+      : new SpatialGridIndex(vectorSegments, intersections, { gridSize: 64 });
 
   const {
     gpuLineCoords,
     gpuLineColors,
+    gpuLineLayers,
+    gpuLineDashes,
     gpuLineVertexCount,
     gpuFillCoords,
     gpuFillColors,
+    gpuFillLayers,
     gpuFillVertexCount,
   } = packDwgSceneGpuBuffers(primitives, paddedBounds, (packed, total) => {
     const ratio = total > 0 ? packed / total : 0;
     onProgress?.({
-      percent: 90 + Math.round(ratio * 7),
+      percent: 90 + Math.round(ratio * 8),
       stage: 'PACKING_GPU_BUFFERS',
       metrics: {
         fileSizeBytes,
@@ -2881,20 +4322,22 @@ export function buildDwgSceneFromDatabase(
     });
   });
 
-  onProgress?.({
-    percent: 98,
-    stage: 'INDEXING_SPATIAL_GRID',
-    metrics: {
-      fileSizeBytes,
-      primitiveCount: primitives.length,
-      textCount: rawTexts.length,
-      gpuVertexCount: gpuLineVertexCount + gpuFillVertexCount,
-      snapSegmentCount: vectorSegments.length,
-      intersectionCount: intersections.length,
-    },
-  });
+  if (!deferSnapAndShapes) {
+    onProgress?.({
+      percent: 98,
+      stage: 'INDEXING_SPATIAL_GRID',
+      metrics: {
+        fileSizeBytes,
+        primitiveCount: primitives.length,
+        textCount: rawTexts.length,
+        gpuVertexCount: gpuLineVertexCount + gpuFillVertexCount,
+        snapSegmentCount: vectorSegments.length,
+        intersectionCount: intersections.length,
+      },
+    });
+  }
 
-  if (!options?.skipSpatialIndex) {
+  if (deferSnapAndShapes || !options?.skipSpatialIndex) {
     onProgress?.({
       percent: 100,
       stage: 'READY',
@@ -2921,16 +4364,20 @@ export function buildDwgSceneFromDatabase(
       }
     : null;
 
-  // Build dimension text hints from CAD text entities
+  // Build dimension text hints & normalized text coords for smart inner-drawing focus detection
   const textHints: PdfDimensionTextHint[] = [];
+  const normTexts: { x: number; y: number }[] = [];
   const defaultUnit: MeasurementUnit = unitInfo?.unit ?? 'm';
   for (const rt of rawTexts) {
+    const nx = Math.max(0, Math.min(1, toNormX(rt.x)));
+    const ny = Math.max(0, Math.min(1, toNormY(rt.y)));
+    if (useVisBounds ? layerList[rt.layerIndex ?? 0]?.defaultVisible !== false : true) {
+      normTexts.push({ x: nx, y: ny });
+    }
     const m = DIM_REGEX.exec(rt.text);
     if (!m) continue;
     const val = Number.parseFloat(m[1].replace(',', '.'));
     if (!Number.isFinite(val) || val <= 0) continue;
-    const nx = Math.max(0, Math.min(1, toNormX(rt.x)));
-    const ny = Math.max(0, Math.min(1, toNormY(rt.y)));
     let u = defaultUnit;
     const rawU = (m[2] ?? '').toLowerCase();
     if (rawU === 'mm' || rawU === 'مم') u = 'mm';
@@ -2947,11 +4394,73 @@ export function buildDwgSceneFromDatabase(
     });
   }
 
-  return {
-    primitives,
+  // Keep layers ordered with active/populated layers first, preserving index identity
+  const populatedLayers = layerList.filter((l) => l.entityCount > 0 || !l.defaultVisible || l.name === '0');
+  const defaultHiddenLayers = new Set<number>();
+  if (useVisBounds) {
+    for (const l of layerList) {
+      if (!l.defaultVisible) defaultHiddenLayers.add(l.index);
+    }
+  }
+  const focusGpu = filterDwgGpuBuffersByLayers(
+    {
+      primitives: [],
+      bounds,
+      paddedBounds,
+      aspectRatio,
+      insUnitsCode,
+      cadAutoScale,
+      textHints,
+      vectorSegments,
+      intersections,
+      spatialIndex,
+      gpuLineCoords,
+      gpuLineColors,
+      gpuLineLayers,
+      gpuLineDashes,
+      gpuLineVertexCount,
+      gpuFillCoords,
+      gpuFillColors,
+      gpuFillLayers,
+      gpuFillVertexCount,
+    },
+    defaultHiddenLayers
+  );
+
+  const focusNormBounds = computeNormalizedFocusBounds(
+    focusGpu.gpuLineCoords,
+    focusGpu.gpuLineVertexCount,
+    focusGpu.gpuFillCoords,
+    focusGpu.gpuFillVertexCount,
+    normTexts
+  );
+
+  let secondaryLayouts: Record<number, DwgScene> | undefined;
+  if (options?.buildSecondaryLayouts && layoutsMeta.length > 1) {
+    secondaryLayouts = {};
+    for (const lay of layoutsMeta) {
+      if (lay.index === requestedLayoutIndex) continue;
+      secondaryLayouts[lay.index] = buildDwgSceneFromDatabaseProgressive(db, {
+        skipSpatialIndex: options?.skipSpatialIndex,
+        deferSnapAndShapes: false,
+        layoutIndex: lay.index,
+        buildSecondaryLayouts: false,
+      }).scene;
+    }
+  }
+
+  const scene: DwgScene = {
+    primitives: deferSnapAndShapes ? [] : primitives,
     texts: rawTexts,
+    layers: populatedLayers,
+    layouts: layoutsMeta,
+    activeLayoutIndex: requestedLayoutIndex,
+    secondaryLayouts,
+    cadStyles: cadStyles.length > 0 ? cadStyles : undefined,
+    vectorShapes,
     bounds,
     paddedBounds,
+    focusNormBounds,
     aspectRatio,
     insUnitsCode,
     cadAutoScale,
@@ -2961,10 +4470,255 @@ export function buildDwgSceneFromDatabase(
     spatialIndex,
     gpuLineCoords,
     gpuLineColors,
+    gpuLineLayers,
+    gpuLineDashes,
     gpuLineVertexCount,
     gpuFillCoords,
     gpuFillColors,
+    gpuFillLayers,
     gpuFillVertexCount,
+    blockInstances,
+    cadReady: !deferSnapAndShapes,
+  };
+
+  return deferSnapAndShapes
+    ? {
+        scene,
+        deferredSnapInputs: {
+          primitives,
+          rawNativeShapes,
+          paddedBounds,
+          blockInstances,
+          db: layoutsMeta.length > 1 ? db : undefined,
+          layouts: layoutsMeta,
+          activeLayoutIndex: requestedLayoutIndex,
+        },
+      }
+    : { scene };
+}
+
+export function buildDwgSecondaryLayouts(
+  db: DwgDatabase,
+  layouts: CadLayoutMeta[],
+  primaryLayoutIndex: number
+): Record<number, DwgScene> {
+  const out: Record<number, DwgScene> = {};
+  for (const lay of layouts) {
+    if (lay.index === primaryLayoutIndex) continue;
+    out[lay.index] = buildDwgSceneFromDatabaseProgressive(db, {
+      skipSpatialIndex: false,
+      deferSnapAndShapes: false,
+      layoutIndex: lay.index,
+      buildSecondaryLayouts: false,
+    }).scene;
+  }
+  return out;
+}
+
+/**
+ * Extracts normalized CAD snap segments, merged connected polyline/polygon shapes,
+ * and line intersections from flattened primitives. Can execute synchronously or in a
+ * post-paint background worker pass for near-instant GPU opening on huge DWGs.
+ */
+export function extractDwgSnapAndShapesPhase(
+  primitives: DwgPrimitive[],
+  rawNativeShapes: DwgNativeShapeInput[],
+  paddedBounds: CadWorldBounds,
+  onProgress?: (percent: number, snapSegmentCount: number, intersectionCount: number) => void,
+  blockInstances?: CadGpuBlockInstances
+): {
+  vectorSegments: PdfVectorSegment[];
+  vectorShapes: CadDetectedShape[];
+  intersections: { x: number; y: number }[];
+} {
+  const invPbW = 1 / Math.max(1e-9, paddedBounds.width);
+  const invPbH = 1 / Math.max(1e-9, paddedBounds.height);
+  const pbMinX = paddedBounds.minX;
+  const pbMaxY = paddedBounds.maxY;
+  const toNormX = (wx: number) => (wx - pbMinX) * invPbW;
+  const toNormY = (wy: number) => (pbMaxY - wy) * invPbH;
+
+  onProgress?.(18, 0, 0);
+
+  const vectorSegments: PdfVectorSegment[] = [];
+  const MAX_SNAP_SEGMENTS = 24000;
+  const MIN_SNAP_NORM = 0.0012;
+  const CIRCLE_SNAP_STEPS = 8;
+  const ARC_SNAP_STEPS = 6;
+  let eligibleSnapSegs = 0;
+
+  for (let i = 0; i < primitives.length; i++) {
+    const prim = primitives[i];
+    if (prim.kind === 'POLYLINE') {
+      const coords = prim.coords;
+      const numPts = coords.length >> 1;
+      if (numPts < 2) continue;
+      const bboxSpan = Math.hypot((prim.maxX - prim.minX) * invPbW, (prim.maxY - prim.minY) * invPbH);
+      if (bboxSpan < MIN_SNAP_NORM) continue;
+      const limit = prim.closed ? numPts : numPts - 1;
+      for (let k = 0; k < limit; k++) {
+        const nextIdx = (k + 1) % numPts;
+        const dx = (coords[nextIdx * 2] - coords[k * 2]) * invPbW;
+        const dy = (coords[k * 2 + 1] - coords[nextIdx * 2 + 1]) * invPbH;
+        if (Math.hypot(dx, dy) >= MIN_SNAP_NORM) eligibleSnapSegs++;
+      }
+    } else if (prim.kind === 'CIRCLE') {
+      const chordW = 2 * prim.r * Math.sin(Math.PI / CIRCLE_SNAP_STEPS);
+      if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
+        eligibleSnapSegs += CIRCLE_SNAP_STEPS;
+      }
+    } else if (prim.kind === 'ARC') {
+      const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
+      const stepAng = span / ARC_SNAP_STEPS;
+      const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
+      if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
+        eligibleSnapSegs += ARC_SNAP_STEPS;
+      }
+    }
+  }
+  if (blockInstances && blockInstances.instanceCount > 0) {
+    iterateDwgBlockInstanceSegments(blockInstances, (x1, y1, x2, y2) => {
+      if (Math.hypot(x2 - x1, y2 - y1) >= MIN_SNAP_NORM) eligibleSnapSegs++;
+    });
+  }
+
+  const sampleAccStep = eligibleSnapSegs > MAX_SNAP_SEGMENTS ? MAX_SNAP_SEGMENTS : 1;
+  const sampleDenom = eligibleSnapSegs > MAX_SNAP_SEGMENTS ? eligibleSnapSegs : 1;
+  let sampleAcc = sampleDenom;
+
+  const tryPushSnapSeg = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    lenNorm: number,
+    layerIndex?: number
+  ) => {
+    sampleAcc += sampleAccStep;
+    if (sampleAcc < sampleDenom) return;
+    sampleAcc -= sampleDenom;
+    if (x1 < -0.02 || x1 > 1.02 || x2 < -0.02 || x2 > 1.02 || y1 < -0.02 || y1 > 1.02 || y2 < -0.02 || y2 > 1.02) {
+      return;
+    }
+    vectorSegments.push({
+      p1: { x: Math.max(0, Math.min(1, x1)), y: Math.max(0, Math.min(1, y1)) },
+      p2: { x: Math.max(0, Math.min(1, x2)), y: Math.max(0, Math.min(1, y2)) },
+      lengthNorm: lenNorm,
+      layerIndex,
+    });
+  };
+
+  for (let i = 0; i < primitives.length; i++) {
+    if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+    const prim = primitives[i];
+    if (prim.kind === 'POLYLINE') {
+      const bboxSpan = Math.hypot((prim.maxX - prim.minX) * invPbW, (prim.maxY - prim.minY) * invPbH);
+      if (bboxSpan < MIN_SNAP_NORM) continue;
+      const coords = prim.coords;
+      const numPts = coords.length >> 1;
+      if (numPts < 2) continue;
+      const limit = prim.closed ? numPts : numPts - 1;
+      for (let k = 0; k < limit; k++) {
+        const nextIdx = (k + 1) % numPts;
+        const x1 = toNormX(coords[k * 2]);
+        const y1 = toNormY(coords[k * 2 + 1]);
+        const x2 = toNormX(coords[nextIdx * 2]);
+        const y2 = toNormY(coords[nextIdx * 2 + 1]);
+        const lenNorm = Math.hypot(x2 - x1, y2 - y1);
+        if (lenNorm < MIN_SNAP_NORM) continue;
+        tryPushSnapSeg(x1, y1, x2, y2, lenNorm, prim.layerIndex);
+        if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+      }
+    } else if (prim.kind === 'CIRCLE') {
+      const chordW = 2 * prim.r * Math.sin(Math.PI / CIRCLE_SNAP_STEPS);
+      if (chordW * Math.max(invPbW, invPbH) < MIN_SNAP_NORM) continue;
+      let prevX = toNormX(prim.cx + prim.r);
+      let prevY = toNormY(prim.cy);
+      for (let s = 1; s <= CIRCLE_SNAP_STEPS; s++) {
+        const ang = (s / CIRCLE_SNAP_STEPS) * Math.PI * 2;
+        const nx = toNormX(prim.cx + Math.cos(ang) * prim.r);
+        const ny = toNormY(prim.cy + Math.sin(ang) * prim.r);
+        const lenNorm = Math.hypot(nx - prevX, ny - prevY);
+        if (lenNorm >= MIN_SNAP_NORM) {
+          tryPushSnapSeg(prevX, prevY, nx, ny, lenNorm, prim.layerIndex);
+          if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+        }
+        prevX = nx;
+        prevY = ny;
+      }
+    } else if (prim.kind === 'ARC') {
+      const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
+      const stepAng = span / ARC_SNAP_STEPS;
+      const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
+      if (chordW * Math.max(invPbW, invPbH) < MIN_SNAP_NORM) continue;
+      let prevX = toNormX(prim.cx + Math.cos(prim.startAngle) * prim.r);
+      let prevY = toNormY(prim.cy + Math.sin(prim.startAngle) * prim.r);
+      for (let s = 1; s <= ARC_SNAP_STEPS; s++) {
+        const ang = prim.startAngle + stepAng * s;
+        const nx = toNormX(prim.cx + Math.cos(ang) * prim.r);
+        const ny = toNormY(prim.cy + Math.sin(ang) * prim.r);
+        const lenNorm = Math.hypot(nx - prevX, ny - prevY);
+        if (lenNorm >= MIN_SNAP_NORM) {
+          tryPushSnapSeg(prevX, prevY, nx, ny, lenNorm, prim.layerIndex);
+          if (vectorSegments.length >= MAX_SNAP_SEGMENTS) break;
+        }
+        prevX = nx;
+        prevY = ny;
+      }
+    }
+  }
+  if (blockInstances && blockInstances.instanceCount > 0 && vectorSegments.length < MAX_SNAP_SEGMENTS) {
+    iterateDwgBlockInstanceSegments(blockInstances, (x1, y1, x2, y2, layerIdx) => {
+      if (vectorSegments.length >= MAX_SNAP_SEGMENTS) return;
+      const lenNorm = Math.hypot(x2 - x1, y2 - y1);
+      if (lenNorm >= MIN_SNAP_NORM) {
+        tryPushSnapSeg(x1, y1, x2, y2, lenNorm, layerIdx);
+      }
+    });
+  }
+
+  onProgress?.(48, vectorSegments.length, 0);
+
+  const nativeShapes: CadDetectedShape[] = [];
+  let nativeShapeSeq = 0;
+  for (const rs of rawNativeShapes) {
+    const normPts: NormalizedPoint[] = [];
+    let valid = true;
+    for (const pt of rs.pts) {
+      const nx = toNormX(pt.x);
+      const ny = toNormY(pt.y);
+      if (nx < -0.02 || nx > 1.02 || ny < -0.02 || ny > 1.02) {
+        valid = false;
+        break;
+      }
+      normPts.push({ x: Math.max(0, Math.min(1, nx)), y: Math.max(0, Math.min(1, ny)) });
+    }
+    if (!valid) continue;
+    const built = buildDetectedShapeFromNormPoints(
+      `dwg_native_${++nativeShapeSeq}`,
+      normPts,
+      rs.closed,
+      rs.layerIndex,
+      rs.sourceKind
+    );
+    if (built) nativeShapes.push(built);
+  }
+
+  const vectorShapes = extractConnectedVectorShapes(vectorSegments, {
+    existingShapes: nativeShapes,
+    maxShapes: 6000,
+    maxScanSegments: 90000,
+  });
+
+  onProgress?.(76, vectorSegments.length, 0);
+
+  const intersections = computeSegmentIntersectionsFast(vectorSegments, 8000, 4000);
+  onProgress?.(94, vectorSegments.length, intersections.length);
+
+  return {
+    vectorSegments,
+    vectorShapes,
+    intersections,
   };
 }
 
@@ -3491,9 +5245,24 @@ export async function executeDwgPipelineWithProgress(
   wasmBasePath: string,
   options?: {
     skipSpatialIndex?: boolean;
+    deferSnapAndShapes?: boolean;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): Promise<DwgScene> {
+  const res = await executeDwgPipelineProgressive(buffer, filename, wasmBasePath, options);
+  return res.scene;
+}
+
+export async function executeDwgPipelineProgressive(
+  buffer: ArrayBuffer,
+  filename: string | undefined,
+  wasmBasePath: string,
+  options?: {
+    skipSpatialIndex?: boolean;
+    deferSnapAndShapes?: boolean;
+    onProgress?: (p: EngineLoadProgress) => void;
+  }
+): Promise<{ scene: DwgScene; deferredSnapInputs?: DwgDeferredSnapInputs }> {
   const fileSizeBytes = buffer.byteLength;
   const rawOnProgress = options?.onProgress;
   let maxPercentEmitted = 0;
@@ -3567,7 +5336,6 @@ export async function executeDwgPipelineWithProgress(
       },
     });
 
-    // Track convert(dwgPtr) object visits monotonically without depending on internal pass order
     let db;
     const wasmInst = wAny.wasmInstance;
     const origGetObj = wasmInst?.dwg_get_object;
@@ -3634,18 +5402,19 @@ export async function executeDwgPipelineWithProgress(
       metrics: { fileSizeBytes },
     });
 
-    const scene = buildDwgSceneFromDatabase(db, {
+    const built = buildDwgSceneFromDatabaseProgressive(db, {
       skipSpatialIndex: options?.skipSpatialIndex,
+      deferSnapAndShapes: options?.deferSnapAndShapes,
       fileSizeBytes,
       onProgress,
     });
 
-    if (scene.primitives.length === 0) {
+    if (!hasRenderableDwgGeometry(built.scene) && (built.deferredSnapInputs?.primitives.length ?? 0) === 0) {
       throw new Error(
         'This AutoCAD file contains no renderable 2D vector entities (for example, it may contain only 3D ACIS solids or empty layouts).'
       );
     }
-    return scene;
+    return built;
   } finally {
     try {
       libredwg.dwg_free(dwgPtr);
@@ -3666,6 +5435,7 @@ export async function parseDwgBufferToScene(
 ): Promise<DwgScene> {
   const scene = await executeDwgPipelineWithProgress(buffer, filename, wasmBasePath, {
     skipSpatialIndex: false,
+    deferSnapAndShapes: false,
     onProgress,
   });
   onProgress?.({
@@ -3685,11 +5455,46 @@ export async function parseDwgBufferToScene(
 
 interface WorkerResponse {
   id: number;
-  type?: 'progress' | 'result';
+  type?: 'progress' | 'paint' | 'hydrate-progress' | 'hydrate' | 'result';
   progress?: EngineLoadProgress;
   ok?: boolean;
   error?: string;
-  payload?: Omit<DwgScene, 'spatialIndex'>;
+  payload?: Omit<DwgScene, 'spatialIndex' | 'secondaryLayouts'> & {
+    secondaryLayouts?: Record<number, Omit<DwgScene, 'spatialIndex' | 'secondaryLayouts'>>;
+  };
+  vectorSegments?: PdfVectorSegment[];
+  vectorShapes?: CadDetectedShape[];
+  intersections?: { x: number; y: number }[];
+  secondaryLayouts?: Record<number, Omit<DwgScene, 'spatialIndex' | 'secondaryLayouts'>>;
+}
+
+interface DwgHydrationListener {
+  onProgress?: (p: EngineLoadProgress) => void;
+  onComplete?: (scene: DwgScene) => void;
+}
+
+const dwgHydrationListeners = new WeakMap<DwgScene, Set<DwgHydrationListener>>();
+
+export function subscribeDwgHydration(
+  scene: DwgScene | undefined,
+  onProgress?: (p: EngineLoadProgress) => void,
+  onComplete?: (scene: DwgScene) => void
+): () => void {
+  if (!scene) return () => {};
+  if (scene.cadReady !== false) {
+    onComplete?.(scene);
+    return () => {};
+  }
+  let set = dwgHydrationListeners.get(scene);
+  if (!set) {
+    set = new Set();
+    dwgHydrationListeners.set(scene, set);
+  }
+  const listener: DwgHydrationListener = { onProgress, onComplete };
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+  };
 }
 
 let dwgWorkerInstance: Worker | null = null;
@@ -3700,6 +5505,7 @@ const dwgWorkerPending = new Map<
     resolve: (scene: DwgScene) => void;
     reject: (err: Error) => void;
     onProgress?: (p: EngineLoadProgress) => void;
+    paintedScene?: DwgScene;
   }
 >();
 
@@ -3721,49 +5527,122 @@ function getOrCreateDwgWorker(): Worker | null {
         return;
       }
 
-      dwgWorkerPending.delete(msg.id);
-
-      if (!msg.ok || !msg.payload) {
-        entry.reject(new Error(msg.error || 'Failed to parse AutoCAD DWG/DXF file.'));
+      if (msg.type === 'hydrate-progress' && msg.progress && entry.paintedScene) {
+        const listeners = dwgHydrationListeners.get(entry.paintedScene);
+        listeners?.forEach((l) => l.onProgress?.(msg.progress!));
         return;
       }
 
-      const p = msg.payload;
-      entry.onProgress?.({
-        percent: 98,
-        stage: 'INDEXING_SPATIAL_GRID',
-        metrics: {
-          primitiveCount: p.primitives.length,
-          textCount: p.texts?.length ?? 0,
-          gpuVertexCount: p.gpuLineVertexCount + p.gpuFillVertexCount,
-          snapSegmentCount: p.vectorSegments.length,
-          intersectionCount: p.intersections.length,
-        },
-      });
-      const spatialIndex = new SpatialGridIndex(p.vectorSegments, p.intersections, {
-        gridSize: 64,
-      });
-      entry.onProgress?.({
-        percent: 100,
-        stage: 'READY',
-        metrics: {
-          primitiveCount: p.primitives.length,
-          textCount: p.texts?.length ?? 0,
-          gpuVertexCount: p.gpuLineVertexCount + p.gpuFillVertexCount,
-          snapSegmentCount: p.vectorSegments.length,
-          intersectionCount: p.intersections.length,
-        },
-      });
-      entry.resolve({
-        ...p,
-        spatialIndex,
-      });
+      if (msg.type === 'hydrate' && entry.paintedScene) {
+        dwgWorkerPending.delete(msg.id);
+        const scene = entry.paintedScene;
+        if (msg.ok) {
+          const vectorSegments = msg.vectorSegments ?? [];
+          const vectorShapes = msg.vectorShapes ?? [];
+          const intersections = msg.intersections ?? [];
+          const spatialIndex = new SpatialGridIndex(vectorSegments, intersections, {
+            gridSize: 64,
+          });
+          scene.vectorSegments = vectorSegments;
+          scene.vectorShapes = vectorShapes;
+          scene.intersections = intersections;
+          scene.spatialIndex = spatialIndex;
+          if (msg.secondaryLayouts) {
+            const hydratedSecondary: Record<number, DwgScene> = {};
+            for (const [k, rawSec] of Object.entries(msg.secondaryLayouts)) {
+              const idx = Number(k);
+              hydratedSecondary[idx] = {
+                ...rawSec,
+                spatialIndex: new SpatialGridIndex(rawSec.vectorSegments, rawSec.intersections, {
+                  gridSize: 64,
+                }),
+                cadReady: true,
+              };
+            }
+            scene.secondaryLayouts = hydratedSecondary;
+          }
+        }
+        scene.cadReady = true;
+        const listeners = dwgHydrationListeners.get(scene);
+        if (listeners) {
+          for (const l of Array.from(listeners)) {
+            l.onComplete?.(scene);
+          }
+          dwgHydrationListeners.delete(scene);
+        }
+        return;
+      }
+
+      if (msg.type === 'paint' || msg.type === 'result') {
+        if (!msg.ok || !msg.payload) {
+          dwgWorkerPending.delete(msg.id);
+          entry.reject(new Error(msg.error || 'Failed to parse AutoCAD DWG/DXF file.'));
+          return;
+        }
+
+        const p = msg.payload;
+        const isLazyPaint = msg.type === 'paint' && p.cadReady === false;
+        const spatialIndex = isLazyPaint
+          ? new SpatialGridIndex([], [], { gridSize: 64 })
+          : new SpatialGridIndex(p.vectorSegments, p.intersections, { gridSize: 64 });
+
+        let hydratedSecondary: Record<number, DwgScene> | undefined;
+        if (p.secondaryLayouts) {
+          hydratedSecondary = {};
+          for (const [k, rawSec] of Object.entries(p.secondaryLayouts)) {
+            const idx = Number(k);
+            hydratedSecondary[idx] = {
+              ...rawSec,
+              spatialIndex: new SpatialGridIndex(rawSec.vectorSegments, rawSec.intersections, {
+                gridSize: 64,
+              }),
+              cadReady: true,
+            };
+          }
+        }
+
+        const scene: DwgScene = {
+          ...p,
+          secondaryLayouts: hydratedSecondary,
+          spatialIndex,
+          cadReady: isLazyPaint ? false : true,
+        };
+
+        entry.onProgress?.({
+          percent: 100,
+          stage: 'READY',
+          metrics: {
+            primitiveCount: p.primitives.length,
+            textCount: p.texts?.length ?? 0,
+            gpuVertexCount: p.gpuLineVertexCount + p.gpuFillVertexCount,
+            snapSegmentCount: p.vectorSegments.length,
+            intersectionCount: p.intersections.length,
+          },
+        });
+
+        if (isLazyPaint) {
+          entry.paintedScene = scene;
+        } else {
+          dwgWorkerPending.delete(msg.id);
+        }
+        entry.resolve(scene);
+      }
     };
     worker.onerror = () => {
-      // Fail all active jobs cleanly and allow clean fallback
       for (const [id, pending] of dwgWorkerPending.entries()) {
         dwgWorkerPending.delete(id);
-        pending.reject(new Error('DWG worker error'));
+        if (!pending.paintedScene) {
+          pending.reject(new Error('DWG worker error'));
+        } else {
+          pending.paintedScene.cadReady = true;
+          const listeners = dwgHydrationListeners.get(pending.paintedScene);
+          if (listeners) {
+            for (const l of Array.from(listeners)) {
+              l.onComplete?.(pending.paintedScene);
+            }
+            dwgHydrationListeners.delete(pending.paintedScene);
+          }
+        }
       }
       dwgWorkerInstance = null;
     };
@@ -3787,7 +5666,7 @@ export function prewarmDwgParser(wasmBasePath = '/wasm'): void {
 
 /**
  * Parses a DWG/DXF ArrayBuffer on a dedicated background Web Worker with zero-copy GPU buffer
- * transfer, falling back cleanly to main-thread WASM parsing when Workers are unavailable.
+ * transfer and lazy post-paint snap/shape hydration, falling back cleanly to main-thread parsing.
  */
 export async function parseDwgBufferFast(
   buffer: ArrayBuffer,
@@ -3843,6 +5722,7 @@ export function renderDwgSceneToCanvas(
     transparentBg?: boolean;
     darkTheme?: boolean;
     lineWeight?: number;
+    hiddenLayerIndices?: ReadonlySet<number>;
   }
 ): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
@@ -3855,6 +5735,10 @@ export function renderDwgSceneToCanvas(
   const transparentBg = Boolean(options?.transparentBg);
   const darkTheme = Boolean(options?.darkTheme);
   const effectiveLineWeight = (options?.lineWeight ?? 1.0) * strokeMultiplier;
+  const hiddenLayers = options?.hiddenLayerIndices;
+  const hasHiddenLayers = Boolean(hiddenLayers && hiddenLayers.size > 0);
+  const isLayerHidden = (layerIndex?: number) =>
+    hasHiddenLayers && layerIndex !== undefined && hiddenLayers!.has(layerIndex);
 
   if (transparentBg) {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -3881,27 +5765,47 @@ export function renderDwgSceneToCanvas(
   const toCanvasX = (wx: number) => (wx - visMinX) * scaleX;
   const toCanvasY = (wy: number) => (visMaxY - wy) * scaleY;
 
-  // Fast GPU path: render fills + all lines in WebGL2 AA shader passes
+  const filteredGpu =
+    !skipLines && !transparentBg
+      ? filterDwgGpuBuffersByLayers(scene, hiddenLayers)
+      : {
+          gpuLineCoords: scene.gpuLineCoords,
+          gpuLineColors: scene.gpuLineColors,
+          gpuLineDashes: scene.gpuLineDashes,
+          gpuLineVertexCount: scene.gpuLineVertexCount,
+          gpuFillCoords: scene.gpuFillCoords,
+          gpuFillColors: scene.gpuFillColors,
+          gpuFillVertexCount: scene.gpuFillVertexCount,
+        };
+
+  // Fast GPU path: render fills + all lines + instanced blocks in WebGL2 AA shader passes
+  const hasBlocks = Boolean(scene.blockInstances && scene.blockInstances.instanceCount > 0);
   const linesDrawnByGpu =
     !skipLines &&
     !transparentBg &&
-    (scene.gpuLineVertexCount > 0 || scene.gpuFillVertexCount > 0) &&
+    (filteredGpu.gpuLineVertexCount > 0 || filteredGpu.gpuFillVertexCount > 0 || hasBlocks) &&
     renderDwgLinesWithWebGLOffscreen(
       ctx,
-      scene.gpuLineCoords,
-      scene.gpuLineColors,
-      scene.gpuLineVertexCount,
+      filteredGpu.gpuLineCoords,
+      filteredGpu.gpuLineColors,
+      filteredGpu.gpuLineVertexCount,
       canvas.width,
       canvas.height,
       roi,
-      scene.gpuFillVertexCount > 0
+      filteredGpu.gpuFillVertexCount > 0
         ? {
-            coords: scene.gpuFillCoords,
-            colors: scene.gpuFillColors,
-            vertexCount: scene.gpuFillVertexCount,
+            coords: filteredGpu.gpuFillCoords,
+            colors: filteredGpu.gpuFillColors,
+            vertexCount: filteredGpu.gpuFillVertexCount,
           }
         : undefined,
-      { darkMode: darkTheme, lineWidth: effectiveLineWeight }
+      {
+        darkMode: darkTheme,
+        lineWidth: effectiveLineWeight,
+        lineDashes: filteredGpu.gpuLineDashes,
+        blockInstances: scene.blockInstances,
+        hiddenLayerIndices: hiddenLayers,
+      }
     );
 
   ctx.lineCap = 'round';
@@ -3916,6 +5820,7 @@ export function renderDwgSceneToCanvas(
     for (let i = 0; i < scene.primitives.length; i++) {
       const prim = scene.primitives[i];
       if (prim.kind !== 'FILL') continue;
+      if (isLayerHidden(prim.layerIndex)) continue;
       if (prim.maxX < visMinX || prim.minX > visMaxX || prim.maxY < visMinY || prim.minY > visMaxY) {
         continue;
       }
@@ -3954,6 +5859,7 @@ export function renderDwgSceneToCanvas(
   const haloColor = darkTheme ? 'rgba(14, 21, 32, 0.88)' : 'rgba(255, 255, 255, 0.86)';
 
   const drawTextPrim = (prim: DwgTextPrimitive) => {
+    if (isLayerHidden(prim.layerIndex)) return;
     if (prim.x < visMinX - textMarginX || prim.x > visMaxX + textMarginX) return;
     if (prim.y < visMinY - textMarginY || prim.y > visMaxY + textMarginY) return;
     const fontPx = prim.height * scaleY;
@@ -3967,6 +5873,39 @@ export function renderDwgSceneToCanvas(
     if (fontPx < drawPx) {
       const ratio = fontPx / drawPx;
       ctx.scale(ratio, ratio);
+    }
+    const wf = prim.widthFactor && prim.widthFactor > 0.05 ? prim.widthFactor : 1;
+
+    // Attempt exact AutoCAD .shx vector glyph rendering when a matching .shx font is registered
+    const shxStrokes = prim.fontName
+      ? buildShxTextVectorStrokes(prim.text, prim.fontName, drawPx, wf)
+      : null;
+    if (shxStrokes) {
+      let alignOffX = 0;
+      if (prim.align === 'center') alignOffX = -shxStrokes.totalWidth * 0.5;
+      else if (prim.align === 'right') alignOffX = -shxStrokes.totalWidth;
+      let alignOffY = 0;
+      if (prim.baseline === 'top') alignOffY = shxStrokes.height;
+      else if (prim.baseline === 'middle') alignOffY = shxStrokes.height * 0.45;
+      ctx.strokeStyle = resolveTextColor(prim.color);
+      ctx.lineWidth = Math.max(0.85, drawPx * 0.08 * effectiveLineWeight);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (const poly of shxStrokes.polylines) {
+        if (poly.length < 2) continue;
+        ctx.moveTo(alignOffX + poly[0].x, alignOffY - poly[0].y);
+        for (let k = 1; k < poly.length; k++) {
+          ctx.lineTo(alignOffX + poly[k].x, alignOffY - poly[k].y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
+
+    if (Math.abs(wf - 1) > 0.04) {
+      ctx.scale(wf, 1);
     }
     const fontWeight = effectiveLineWeight > 1.2 || drawPx < 11 ? 600 : 500;
     ctx.font = `${fontWeight} ${drawPx}px "JetBrains Mono", "Cairo", "Plus Jakarta Sans", sans-serif`;
@@ -3999,12 +5938,12 @@ export function renderDwgSceneToCanvas(
   }
 
   // Fallback for cached GPU-only scenes when WebGL is unavailable in CPU mode
-  if (scene.primitives.length === 0 && (scene.gpuLineVertexCount > 0 || scene.gpuFillVertexCount > 0)) {
+  if (scene.primitives.length === 0 && (filteredGpu.gpuLineVertexCount > 0 || filteredGpu.gpuFillVertexCount > 0)) {
     const normToCx = (nx: number) => ((nx - normX) / normW) * canvas.width;
     const normToCy = (ny: number) => ((ny - normY) / normH) * canvas.height;
-    const fc = scene.gpuFillCoords;
-    const fcol = scene.gpuFillColors;
-    for (let v = 0; v + 2 < scene.gpuFillVertexCount; v += 3) {
+    const fc = filteredGpu.gpuFillCoords;
+    const fcol = filteredGpu.gpuFillColors;
+    for (let v = 0; v + 2 < filteredGpu.gpuFillVertexCount; v += 3) {
       const o = v * 2;
       const c = v * 4;
       ctx.fillStyle = `rgba(${fcol[c]},${fcol[c + 1]},${fcol[c + 2]},${(fcol[c + 3] / 255).toFixed(2)})`;
@@ -4015,10 +5954,14 @@ export function renderDwgSceneToCanvas(
       ctx.closePath();
       ctx.fill();
     }
-    const lc = scene.gpuLineCoords;
-    const lcol = scene.gpuLineColors;
+    const lc = filteredGpu.gpuLineCoords;
+    const lcol = filteredGpu.gpuLineColors;
+    const ld = filteredGpu.gpuLineDashes;
     let lastRgba = -1;
-    for (let v = 0; v + 1 < scene.gpuLineVertexCount; v += 2) {
+    const fullW = canvas.width / normW;
+    const fullH = canvas.height / normH;
+    const maxDimPx = Math.max(fullW, fullH);
+    for (let v = 0; v + 1 < filteredGpu.gpuLineVertexCount; v += 2) {
       const o = v * 2;
       const x1 = lc[o];
       const y1 = lc[o + 1];
@@ -4039,10 +5982,41 @@ export function renderDwgSceneToCanvas(
         const hex = `#${((1 << 24) | key).toString(16).slice(1)}`;
         ctx.strokeStyle = darkTheme ? transformCadHexForTheme(hex, true) : hex;
       }
+      if (ld && ld.length > v + 1 && ld[v] > 1e-5) {
+        const cyc = Math.max(5, Math.min(96, ld[v] * maxDimPx));
+        const r = ld[v + 1];
+        if (r < 0) {
+          const d1 = cyc * Math.min(0.68, Math.max(0.35, -r));
+          ctx.setLineDash([d1, cyc * 0.14, cyc * 0.12, Math.max(2, cyc * 0.14)]);
+        } else {
+          ctx.setLineDash([cyc * r, cyc * (1 - r)]);
+        }
+      } else {
+        ctx.setLineDash([]);
+      }
       ctx.beginPath();
       ctx.moveTo(normToCx(x1), normToCy(y1));
       ctx.lineTo(normToCx(x2), normToCy(y2));
       ctx.stroke();
+    }
+    ctx.setLineDash([]);
+    if (scene.blockInstances && scene.blockInstances.instanceCount > 0) {
+      iterateDwgBlockInstanceSegments(scene.blockInstances, (x1, y1, x2, y2, layerIdx, hex) => {
+        if (isLayerHidden(layerIdx)) return;
+        if (
+          (x1 < normX && x2 < normX) ||
+          (x1 > normX + normW && x2 > normX + normW) ||
+          (y1 < normY && y2 < normY) ||
+          (y1 > normY + normH && y2 > normY + normH)
+        ) {
+          return;
+        }
+        ctx.strokeStyle = darkTheme ? transformCadHexForTheme(hex, true) : hex;
+        ctx.beginPath();
+        ctx.moveTo(normToCx(x1), normToCy(y1));
+        ctx.lineTo(normToCx(x2), normToCy(y2));
+        ctx.stroke();
+      });
     }
     if (Array.isArray(scene.texts)) {
       for (let i = 0; i < scene.texts.length; i++) {
@@ -4055,6 +6029,7 @@ export function renderDwgSceneToCanvas(
   for (let i = 0; i < scene.primitives.length; i++) {
     const prim = scene.primitives[i];
     if (prim.kind === 'FILL') continue;
+    if (isLayerHidden(prim.layerIndex)) continue;
     if (prim.kind === 'TEXT') {
       drawTextPrim(prim);
       continue;
@@ -4103,23 +6078,61 @@ export function renderDwgSceneToCanvas(
     }
   }
 
+  if (scene.blockInstances && scene.blockInstances.instanceCount > 0) {
+    const normToCx = (nx: number) => ((nx - normX) / normW) * canvas.width;
+    const normToCy = (ny: number) => ((ny - normY) / normH) * canvas.height;
+    iterateDwgBlockInstanceSegments(scene.blockInstances, (x1, y1, x2, y2, layerIdx, hex) => {
+      if (isLayerHidden(layerIdx)) return;
+      if (
+        (x1 < normX && x2 < normX) ||
+        (x1 > normX + normW && x2 > normX + normW) ||
+        (y1 < normY && y2 < normY) ||
+        (y1 > normY + normH && y2 > normY + normH)
+      ) {
+        return;
+      }
+      ctx.strokeStyle = darkTheme ? transformCadHexForTheme(hex, true) : hex;
+      ctx.beginPath();
+      ctx.moveTo(normToCx(x1), normToCy(y1));
+      ctx.lineTo(normToCx(x2), normToCy(y2));
+      ctx.stroke();
+    });
+  }
+
   return canvas;
 }
 
-export function buildRenderedDwgPage(scene: DwgScene, maxDim = 2200): RenderedPage {
+export function buildRenderedDwgPage(
+  rootScene: DwgScene,
+  maxDim = 2200,
+  pageIndex = 0
+): RenderedPage {
+  const scene = getDwgLayoutScene(rootScene, pageIndex);
   const { width, height } = computeDwgCanvasSize(scene.aspectRatio, maxDim);
-  const canvas = renderDwgSceneToCanvas(scene, width, height);
+  const defaultHidden = new Set<number>();
+  for (const l of scene.layers ?? []) {
+    if (!l.defaultVisible) defaultHidden.add(l.index);
+  }
+  const canvas = renderDwgSceneToCanvas(scene, width, height, undefined, 1, {
+    hiddenLayerIndices: defaultHidden.size > 0 ? defaultHidden : undefined,
+  });
   return {
-    pageIndex: 0,
+    pageIndex,
+    pageTitle: rootScene.layouts?.[pageIndex]?.name,
     width,
     height,
     baseScale: 1,
     detectedPdfScale: null,
     cadAutoScale: scene.cadAutoScale,
+    cadFocusBounds: scene.focusNormBounds ?? null,
     canvas,
-    cadReady: true,
+    cadReady: scene.cadReady !== false,
     textHints: scene.textHints,
     vectorSegments: scene.vectorSegments,
+    vectorShapes: scene.vectorShapes,
+    layers: scene.layers,
+    layouts: rootScene.layouts,
+    cadStyles: rootScene.cadStyles,
     intersections: scene.intersections,
     spatialIndex: scene.spatialIndex,
   };
@@ -4134,6 +6147,7 @@ export function renderDwgRegionRoi(
     transparentBg?: boolean;
     darkTheme?: boolean;
     lineWeight?: number;
+    hiddenLayerIndices?: ReadonlySet<number>;
   }
 ): HdViewportTile {
   const canvas = renderDwgSceneToCanvas(

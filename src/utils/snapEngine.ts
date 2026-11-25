@@ -1,4 +1,5 @@
 import {
+  CadDetectedShape,
   MeasurementItem,
   NormalizedPoint,
   PageCalibration,
@@ -7,6 +8,7 @@ import {
   SnapResult,
   SpatialIndexLike,
 } from '../types/scalemeter';
+import { isPointInPolygonNorm, pointToSegmentDistancePx } from './geometry';
 
 /**
  * Snaps `raw` relative to `anchor` to the nearest 45-degree increment (0°, 45°, 90°, 135°, 180°...)
@@ -77,10 +79,12 @@ export function findMagneticSnap(
   pageWidthScreenPx: number,
   pageHeightScreenPx: number,
   screenTolerancePx = 15,
-  spatialIndex?: SpatialIndexLike
+  spatialIndex?: SpatialIndexLike,
+  hiddenLayerIndices?: ReadonlySet<number>
 ): SnapResult | null {
   const rawScreenX = rawNorm.x * pageWidthScreenPx;
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
+  const hasHiddenLayers = Boolean(hiddenLayerIndices && hiddenLayerIndices.size > 0);
 
   // 1. Existing measurement & calibration vertices
   let bestVertex: NormalizedPoint | null = null;
@@ -119,32 +123,54 @@ export function findMagneticSnap(
   const radNormX = (screenTolerancePx * 1.35) / Math.max(1, pageWidthScreenPx);
   const radNormY = (screenTolerancePx * 1.35) / Math.max(1, pageHeightScreenPx);
 
+  const rawCandidateSegments = spatialIndex
+    ? spatialIndex.querySegmentsNear(rawNorm, radNormX, radNormY)
+    : vectorSegments;
+
+  const candidateSegments = hasHiddenLayers
+    ? rawCandidateSegments.filter(
+        (seg) => seg.layerIndex === undefined || !hiddenLayerIndices!.has(seg.layerIndex)
+      )
+    : rawCandidateSegments;
+
   const candidateIntersections = spatialIndex
     ? spatialIndex.queryIntersectionsNear(rawNorm, radNormX, radNormY)
     : intersections;
 
-  // 2. PDF Vector Intersections
-  if (candidateIntersections.length > 0) {
+  // 2. PDF Vector Intersections (skip intersections belonging solely to hidden layers)
+  if (candidateIntersections.length > 0 && (!hasHiddenLayers || candidateSegments.length > 0)) {
     let bestInter: NormalizedPoint | null = null;
     let bestInterDist = screenTolerancePx;
     for (const pt of candidateIntersections) {
-      const d = Math.hypot(
-        rawScreenX - pt.x * pageWidthScreenPx,
-        rawScreenY - pt.y * pageHeightScreenPx
-      );
-      if (d < bestInterDist) {
-        bestInterDist = d;
-        bestInter = pt;
+      const px = pt.x * pageWidthScreenPx;
+      const py = pt.y * pageHeightScreenPx;
+      const d = Math.hypot(rawScreenX - px, rawScreenY - py);
+      if (d >= bestInterDist) continue;
+      if (hasHiddenLayers) {
+        let onVisibleSeg = false;
+        for (const seg of candidateSegments) {
+          const distToSeg = pointToSegmentDistancePx(
+            px,
+            py,
+            seg.p1.x * pageWidthScreenPx,
+            seg.p1.y * pageHeightScreenPx,
+            seg.p2.x * pageWidthScreenPx,
+            seg.p2.y * pageHeightScreenPx
+          );
+          if (distToSeg <= 3) {
+            onVisibleSeg = true;
+            break;
+          }
+        }
+        if (!onVisibleSeg) continue;
       }
+      bestInterDist = d;
+      bestInter = pt;
     }
     if (bestInter) {
       return { point: bestInter, kind: 'INTERSECTION' };
     }
   }
-
-  const candidateSegments = spatialIndex
-    ? spatialIndex.querySegmentsNear(rawNorm, radNormX, radNormY)
-    : vectorSegments;
 
   // 3. PDF Vector Endpoints (Corners) & Midpoints
   if (candidateSegments.length > 0) {
@@ -379,11 +405,13 @@ export function findHoveredVectorSegment(
   pageWidthScreenPx: number,
   pageHeightScreenPx: number,
   tolerancePx = 12,
-  spatialIndex?: SpatialIndexLike
+  spatialIndex?: SpatialIndexLike,
+  hiddenLayerIndices?: ReadonlySet<number>
 ): { segment: PdfVectorSegment; distPx: number; t: number } | null {
   if (!vectorSegments || vectorSegments.length === 0) return null;
   const sx = rawNorm.x * pageWidthScreenPx;
   const sy = rawNorm.y * pageHeightScreenPx;
+  const hasHiddenLayers = Boolean(hiddenLayerIndices && hiddenLayerIndices.size > 0);
 
   const radNormX = (tolerancePx * 1.35) / Math.max(1, pageWidthScreenPx);
   const radNormY = (tolerancePx * 1.35) / Math.max(1, pageHeightScreenPx);
@@ -396,6 +424,9 @@ export function findHoveredVectorSegment(
   let bestT = 0.5;
 
   for (const seg of candidates) {
+    if (hasHiddenLayers && seg.layerIndex !== undefined && hiddenLayerIndices!.has(seg.layerIndex)) {
+      continue;
+    }
     const ax = seg.p1.x * pageWidthScreenPx;
     const ay = seg.p1.y * pageHeightScreenPx;
     const bx = seg.p2.x * pageWidthScreenPx;
@@ -412,3 +443,309 @@ export function findHoveredVectorSegment(
 
   return bestSeg ? { segment: bestSeg, distPx: bestDist, t: bestT } : null;
 }
+
+export interface HoveredVectorShapeHit {
+  shape: CadDetectedShape;
+  distPx: number;
+  hitKind: 'EDGE' | 'INTERIOR';
+}
+
+/**
+ * Finds the best detected multi-segment polyline or closed polygon under the pointer/crosshair.
+ * Edge hits within `tolerancePx` take precedence over interior containment; among interior hits,
+ * the tightest enclosing polygon wins.
+ */
+export function findHoveredVectorShape(
+  rawNorm: NormalizedPoint,
+  vectorShapes: CadDetectedShape[] | undefined,
+  pageWidthScreenPx: number,
+  pageHeightScreenPx: number,
+  tolerancePx = 12,
+  hiddenLayerIndices?: ReadonlySet<number>,
+  preferInterior = true
+): HoveredVectorShapeHit | null {
+  if (!vectorShapes || vectorShapes.length === 0) return null;
+
+  const sx = rawNorm.x * pageWidthScreenPx;
+  const sy = rawNorm.y * pageHeightScreenPx;
+  const marginX = (tolerancePx + 4) / Math.max(1, pageWidthScreenPx);
+  const marginY = (tolerancePx + 4) / Math.max(1, pageHeightScreenPx);
+  const hasHiddenLayers = Boolean(hiddenLayerIndices && hiddenLayerIndices.size > 0);
+
+  let bestEdgeShape: CadDetectedShape | null = null;
+  let bestEdgeDist = tolerancePx;
+  let bestEdgeBBoxArea = Infinity;
+
+  let bestInteriorShape: CadDetectedShape | null = null;
+  let bestInteriorArea = Infinity;
+
+  for (const shape of vectorShapes) {
+    if (
+      hasHiddenLayers &&
+      shape.layerIndex !== undefined &&
+      hiddenLayerIndices!.has(shape.layerIndex)
+    ) {
+      continue;
+    }
+
+    if (
+      rawNorm.x < shape.minX - marginX ||
+      rawNorm.x > shape.maxX + marginX ||
+      rawNorm.y < shape.minY - marginY ||
+      rawNorm.y > shape.maxY + marginY
+    ) {
+      continue;
+    }
+
+    const pts = shape.points;
+    const segCount = shape.closed ? pts.length : pts.length - 1;
+    let minDist = Infinity;
+    let minXScreen = Infinity;
+    let maxXScreen = -Infinity;
+    let minYScreen = Infinity;
+    let maxYScreen = -Infinity;
+
+    for (let i = 0; i < pts.length; i++) {
+      const px = pts[i].x * pageWidthScreenPx;
+      const py = pts[i].y * pageHeightScreenPx;
+      if (px < minXScreen) minXScreen = px;
+      if (px > maxXScreen) maxXScreen = px;
+      if (py < minYScreen) minYScreen = py;
+      if (py > maxYScreen) maxYScreen = py;
+    }
+
+    // Skip sub-pixel shapes when zoomed far out
+    if (Math.hypot(maxXScreen - minXScreen, maxYScreen - minYScreen) < 18) {
+      continue;
+    }
+
+    for (let i = 0; i < segCount; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const d = pointToSegmentDistancePx(
+        sx,
+        sy,
+        a.x * pageWidthScreenPx,
+        a.y * pageHeightScreenPx,
+        b.x * pageWidthScreenPx,
+        b.y * pageHeightScreenPx
+      );
+      if (d < minDist) minDist = d;
+    }
+
+    const bboxArea = Math.max(1e-8, (shape.maxX - shape.minX) * (shape.maxY - shape.minY));
+
+    if (minDist <= tolerancePx) {
+      const significantlyCloser = minDist + 1.5 < bestEdgeDist;
+      const comparable = Math.abs(minDist - bestEdgeDist) <= 1.5;
+      if (
+        !bestEdgeShape ||
+        significantlyCloser ||
+        (comparable &&
+          ((shape.closed && !bestEdgeShape.closed) ||
+            (shape.closed === bestEdgeShape.closed && bboxArea < bestEdgeBBoxArea)))
+      ) {
+        bestEdgeShape = shape;
+        bestEdgeDist = minDist;
+        bestEdgeBBoxArea = bboxArea;
+      }
+      continue;
+    }
+
+    if (
+      preferInterior &&
+      shape.closed &&
+      pts.length >= 3 &&
+      rawNorm.x >= shape.minX &&
+      rawNorm.x <= shape.maxX &&
+      rawNorm.y >= shape.minY &&
+      rawNorm.y <= shape.maxY &&
+      bboxArea < 0.88 &&
+      isPointInPolygonNorm(rawNorm, pts)
+    ) {
+      if (bboxArea < bestInteriorArea) {
+        bestInteriorArea = bboxArea;
+        bestInteriorShape = shape;
+      }
+    }
+  }
+
+  if (bestEdgeShape) {
+    return { shape: bestEdgeShape, distPx: bestEdgeDist, hitKind: 'EDGE' };
+  }
+  if (bestInteriorShape) {
+    return { shape: bestInteriorShape, distPx: 0, hitKind: 'INTERIOR' };
+  }
+  return null;
+}
+
+export interface CanvasLayerPickResult {
+  layerIndex: number;
+  distPx: number;
+  source: 'SHAPE' | 'SEGMENT' | 'GPU_LINE' | 'GPU_FILL';
+}
+
+/**
+ * Resolves the closest visible CAD layer under a tapped normalized canvas point.
+ * Checks detected shapes first, then vector segments (including short lines >= 2px),
+ * and optionally scans DWG GPU line/fill buffers so every entity type can be picked.
+ */
+export function findLayerAtCanvasPoint(
+  rawNorm: NormalizedPoint,
+  pageWidthScreenPx: number,
+  pageHeightScreenPx: number,
+  options: {
+    vectorSegments?: PdfVectorSegment[];
+    vectorShapes?: CadDetectedShape[];
+    spatialIndex?: SpatialIndexLike;
+    hiddenLayerIndices?: ReadonlySet<number>;
+    tolerancePx?: number;
+    gpuLineCoords?: Float32Array;
+    gpuLineLayers?: Uint16Array;
+    gpuLineVertexCount?: number;
+    gpuFillCoords?: Float32Array;
+    gpuFillLayers?: Uint16Array;
+    gpuFillVertexCount?: number;
+  }
+): CanvasLayerPickResult | null {
+  const tol = options.tolerancePx ?? 16;
+  const hidden = options.hiddenLayerIndices;
+  const hasHidden = Boolean(hidden && hidden.size > 0);
+  const safeW = Math.max(1, pageWidthScreenPx);
+  const safeH = Math.max(1, pageHeightScreenPx);
+  const sx = rawNorm.x * safeW;
+  const sy = rawNorm.y * safeH;
+
+  let bestSegLayer: number | undefined;
+  let bestSegDist = tol;
+
+  if (options.vectorSegments && options.vectorSegments.length > 0) {
+    const radNormX = (tol * 1.4) / safeW;
+    const radNormY = (tol * 1.4) / safeH;
+    const candidates = options.spatialIndex
+      ? options.spatialIndex.querySegmentsNear(rawNorm, radNormX, radNormY)
+      : options.vectorSegments;
+
+    for (const seg of candidates) {
+      if (seg.layerIndex === undefined) continue;
+      if (hasHidden && hidden!.has(seg.layerIndex)) continue;
+      const ax = seg.p1.x * safeW;
+      const ay = seg.p1.y * safeH;
+      const bx = seg.p2.x * safeW;
+      const by = seg.p2.y * safeH;
+      if (Math.hypot(bx - ax, by - ay) < 2) continue;
+      const res = closestPointOnSegment(sx, sy, ax, ay, bx, by);
+      if (res.dist < bestSegDist) {
+        bestSegDist = res.dist;
+        bestSegLayer = seg.layerIndex;
+      }
+    }
+  }
+
+  // Also check GPU line buffer when available (captures short hatches, text frames, blocks missed by snap sampling)
+  if (
+    options.gpuLineCoords &&
+    options.gpuLineLayers &&
+    (options.gpuLineVertexCount ?? 0) >= 2
+  ) {
+    const segCount = Math.min(options.gpuLineLayers.length, (options.gpuLineVertexCount ?? 0) >> 1);
+    const padX = (tol + 2) / safeW;
+    const padY = (tol + 2) / safeH;
+    const lc = options.gpuLineCoords;
+    const ll = options.gpuLineLayers;
+    for (let s = 0; s < segCount; s++) {
+      const layerIdx = ll[s];
+      if (hasHidden && hidden!.has(layerIdx)) continue;
+      const o = s * 4;
+      const x1 = lc[o];
+      const y1 = lc[o + 1];
+      const x2 = lc[o + 2];
+      const y2 = lc[o + 3];
+      const minX = x1 < x2 ? x1 : x2;
+      const maxX = x1 > x2 ? x1 : x2;
+      const minY = y1 < y2 ? y1 : y2;
+      const maxY = y1 > y2 ? y1 : y2;
+      if (
+        rawNorm.x < minX - padX ||
+        rawNorm.x > maxX + padX ||
+        rawNorm.y < minY - padY ||
+        rawNorm.y > maxY + padY
+      ) {
+        continue;
+      }
+      const d = pointToSegmentDistancePx(sx, sy, x1 * safeW, y1 * safeH, x2 * safeW, y2 * safeH);
+      if (d < bestSegDist) {
+        bestSegDist = d;
+        bestSegLayer = layerIdx;
+      }
+    }
+  }
+
+  const shapeHit = findHoveredVectorShape(
+    rawNorm,
+    options.vectorShapes,
+    safeW,
+    safeH,
+    tol,
+    hidden,
+    true
+  );
+
+  if (bestSegLayer !== undefined && (!shapeHit || bestSegDist <= shapeHit.distPx + 2)) {
+    return {
+      layerIndex: bestSegLayer,
+      distPx: bestSegDist,
+      source: options.vectorSegments?.some((s) => s.layerIndex === bestSegLayer) ? 'SEGMENT' : 'GPU_LINE',
+    };
+  }
+
+  if (shapeHit && shapeHit.shape.layerIndex !== undefined) {
+    return {
+      layerIndex: shapeHit.shape.layerIndex,
+      distPx: shapeHit.distPx,
+      source: 'SHAPE',
+    };
+  }
+
+  // Fallback: solid fills (SOLID/HATCH triangles)
+  if (
+    options.gpuFillCoords &&
+    options.gpuFillLayers &&
+    (options.gpuFillVertexCount ?? 0) >= 3
+  ) {
+    const triCount = Math.min(options.gpuFillLayers.length, Math.floor((options.gpuFillVertexCount ?? 0) / 3));
+    const fc = options.gpuFillCoords;
+    const fl = options.gpuFillLayers;
+    for (let t = 0; t < triCount; t++) {
+      const layerIdx = fl[t];
+      if (hasHidden && hidden!.has(layerIdx)) continue;
+      const o = t * 6;
+      const ax = fc[o];
+      const ay = fc[o + 1];
+      const bx = fc[o + 2];
+      const by = fc[o + 3];
+      const cx = fc[o + 4];
+      const cy = fc[o + 5];
+      if (
+        rawNorm.x < Math.min(ax, bx, cx) ||
+        rawNorm.x > Math.max(ax, bx, cx) ||
+        rawNorm.y < Math.min(ay, by, cy) ||
+        rawNorm.y > Math.max(ay, by, cy)
+      ) {
+        continue;
+      }
+      const c1 = (bx - ax) * (rawNorm.y - ay) - (by - ay) * (rawNorm.x - ax);
+      const c2 = (cx - bx) * (rawNorm.y - by) - (cy - by) * (rawNorm.x - bx);
+      const c3 = (ax - cx) * (rawNorm.y - cy) - (ay - cy) * (rawNorm.x - cx);
+      if ((c1 >= 0 && c2 >= 0 && c3 >= 0) || (c1 <= 0 && c2 <= 0 && c3 <= 0)) {
+        return { layerIndex: layerIdx, distPx: 0, source: 'GPU_FILL' };
+      }
+    }
+  }
+
+  return bestSegLayer !== undefined
+    ? { layerIndex: bestSegLayer, distPx: bestSegDist, source: 'SEGMENT' }
+    : null;
+}
+
+

@@ -45,6 +45,8 @@ export interface TranslationDict {
   redo: string;
   exportBtn: string;
   fitView: string;
+  focusDrawing: string;
+  fullView: string;
   zoomLabel: string;
   toolPan: string;
   toolScale: string;
@@ -225,6 +227,89 @@ export interface TranslationDict {
   crispStandard: string;
   crispMedium: string;
   crispBold: string;
+  layersBtn: string;
+  layersTitle: string;
+  layersSearchPlaceholder: string;
+  layersShowAll: string;
+  layersHideAll: string;
+  layersIsolate: string;
+  layersIsolated: string;
+  layersEmpty: string;
+  layersVisibleCount: (visible: number, total: number) => string;
+  plusCapturePolyline: string;
+  plusCapturePolygon: string;
+  polylineTag: string;
+  polygonTag: string;
+  perimeterShort: string;
+  hoverTapToMeasurePolyline: string;
+  hoverTapToMeasurePolygon: string;
+  polylineCapturedNotice: string;
+  polygonCapturedNotice: string;
+  layersFilterAll: string;
+  layersFilterVisible: string;
+  layersFilterHidden: string;
+  layersFilterNonEmpty: string;
+  pickLayerFromCanvas: string;
+  pickLayerActiveHint: string;
+  layerPickedNotice: (name: string) => string;
+  layerNotFoundAtTap: string;
+  shapeInfoBtn: string;
+  shapeInfoTitle: string;
+  shapeKinds: Record<'POLYLINE' | 'POLYGON' | 'CIRCLE' | 'ARC' | 'ELLIPSE' | 'SPLINE' | 'SEGMENT', string>;
+  shapeVerticesLabel: string;
+  shapeSegmentsLabel: string;
+  shapeBoundsLabel: string;
+  shapeLayerLabel: string;
+  shapeEdgesTitle: string;
+  shapeEdgeCol: string;
+  shapeLengthCol: string;
+  shapeAngleCol: string;
+  shapeActionDistance: string;
+  shapeActionArea: string;
+  shapeActionScale: string;
+  shapeIsolateLayer: string;
+  shapeHideLayer: string;
+  shapeShowLayer: string;
+  aiSelectLineBtn: string;
+  aiSelectLineTitle: string;
+  aiSelectPromptPlaceholder: string;
+  aiSelectTapAreaBtn: string;
+  aiSelectTapAreaHint: string;
+  aiSelectRunBtn: string;
+  aiSelectNextAltBtn: string;
+  aiSelectConfidence: (pct: number) => string;
+  aiSelectNoMatch: string;
+  aiTracePathBtn: string;
+  aiTracePathHint: string;
+  aiTraceVerifying: string;
+  aiTraceVerified: string;
+  aiTraceLocalOnly: string;
+  shapeBridgedGaps: (count: number) => string;
+  shapeToggleCloseLoop: string;
+  shapeToggleOpenPath: string;
+  engineCadIndexing: (percent: number) => string;
+  formatSvg: string;
+  formatSvgDesc: string;
+  shxFontsTitle: string;
+  shxUploadBtn: string;
+  shxMissingHint: string;
+  shxLoadedLabel: string;
+  shxDeleteFont: string;
+  shxUploadSuccess: (name: string) => string;
+  shxUploadError: string;
+  layoutsTabHint: string;
+  compareRevisionBtn: string;
+  diffOverlayMode: string;
+  diffBaseMode: string;
+  diffRevMode: string;
+  diffAddedLabel: (count: number) => string;
+  diffRemovedLabel: (count: number) => string;
+  diffUnchangedLabel: (count: number) => string;
+  diffAlignWorld: string;
+  diffAlignBounds: string;
+  diffCloseBtn: string;
+  diffLoading: string;
+  diffError: string;
   colorNames: Record<string, string>;
   units: Record<MeasurementUnit, { short: string; name: string }>;
   areaUnits: Record<MeasurementUnit, string>;
@@ -287,6 +372,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     redo: 'Redo',
     exportBtn: 'Export',
     fitView: 'Fit',
+    focusDrawing: 'Focus Drawing',
+    fullView: 'Full View',
     zoomLabel: 'Zoom',
     toolPan: 'Pan & Select',
     toolScale: 'Scale Ref',
@@ -495,6 +582,97 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     crispStandard: '1.0x',
     crispMedium: '1.5x',
     crispBold: '2.0x',
+    layersBtn: 'Layers',
+    layersTitle: 'DWG Layers',
+    layersSearchPlaceholder: 'Search layers...',
+    layersShowAll: 'Show All',
+    layersHideAll: 'Hide All',
+    layersIsolate: 'Isolate',
+    layersIsolated: 'Isolated',
+    layersEmpty: 'No matching layers found.',
+    layersVisibleCount: (visible, total) => `${visible} / ${total}`,
+    plusCapturePolyline: 'Pick Polyline',
+    plusCapturePolygon: 'Pick Polygon',
+    polylineTag: 'POLYLINE',
+    polygonTag: 'POLYGON',
+    perimeterShort: 'P',
+    hoverTapToMeasurePolyline: 'Tap polyline to measure',
+    hoverTapToMeasurePolygon: 'Tap polygon for Area',
+    polylineCapturedNotice: 'Polyline measured',
+    polygonCapturedNotice: 'Polygon area captured',
+    layersFilterAll: 'All',
+    layersFilterVisible: 'Visible',
+    layersFilterHidden: 'Hidden',
+    layersFilterNonEmpty: 'Non-Empty',
+    pickLayerFromCanvas: 'Pick from Canvas',
+    pickLayerActiveHint: 'Tap any line or shape on the drawing to pick its layer',
+    layerPickedNotice: (name) => `Picked layer: ${name}`,
+    layerNotFoundAtTap: 'No CAD geometry at that spot — zoom in or tap directly on a line',
+    shapeInfoBtn: 'Info',
+    shapeInfoTitle: 'Shape & Polyline Info',
+    shapeKinds: {
+      POLYLINE: 'Polyline',
+      POLYGON: 'Polygon',
+      CIRCLE: 'Circle',
+      ARC: 'Arc',
+      ELLIPSE: 'Ellipse',
+      SPLINE: 'Spline',
+      SEGMENT: 'Segment',
+    },
+    shapeVerticesLabel: 'Vertices',
+    shapeSegmentsLabel: 'Segments',
+    shapeBoundsLabel: 'Bounds',
+    shapeLayerLabel: 'Layer',
+    shapeEdgesTitle: 'Edge Breakdown',
+    shapeEdgeCol: '#',
+    shapeLengthCol: 'Length',
+    shapeAngleCol: 'Angle',
+    shapeActionDistance: 'Measure Distance',
+    shapeActionArea: 'Measure Area',
+    shapeActionScale: 'Set as Scale',
+    shapeIsolateLayer: 'Isolate',
+    shapeHideLayer: 'Hide Layer',
+    shapeShowLayer: 'Show Layer',
+    aiSelectLineBtn: 'AI Pick',
+    aiSelectLineTitle: 'AI Line & Polyline Selector',
+    aiSelectPromptPlaceholder: 'Describe line, wall, duct, or room...',
+    aiSelectTapAreaBtn: 'Tap Area',
+    aiSelectTapAreaHint: 'Tap any crowded area on the canvas so AI picks the exact line',
+    aiSelectRunBtn: 'Find',
+    aiSelectNextAltBtn: 'Next Match',
+    aiSelectConfidence: (pct) => `${pct}% confidence`,
+    aiSelectNoMatch: 'No matching CAD line or polyline found nearby.',
+    aiTracePathBtn: 'Trace Path',
+    aiTracePathHint: 'Tap any segment of a broken polyline or room perimeter to trace & verify',
+    aiTraceVerifying: 'AI verifying traced path...',
+    aiTraceVerified: 'AI verified',
+    aiTraceLocalOnly: 'Local pathfinder',
+    shapeBridgedGaps: (count) => (count === 1 ? '1 bridged gap' : `${count} bridged gaps`),
+    shapeToggleCloseLoop: 'Close Loop',
+    shapeToggleOpenPath: 'Open Path',
+    engineCadIndexing: (percent) => `Indexing CAD snap & shapes (${percent}%)...`,
+    formatSvg: 'Vector SVG',
+    formatSvgDesc: 'Layered CAD vector SVG with linetypes, reusable block definitions, and SHX glyph paths.',
+    shxFontsTitle: 'SHX CAD Fonts',
+    shxUploadBtn: 'Upload .shx',
+    shxMissingHint: 'Missing .shx',
+    shxLoadedLabel: 'SHX loaded',
+    shxDeleteFont: 'Remove font',
+    shxUploadSuccess: (name) => `SHX font loaded: ${name}`,
+    shxUploadError: 'Could not read that .shx font file.',
+    layoutsTabHint: 'Model & Paper Space layouts',
+    compareRevisionBtn: 'Compare DWG',
+    diffOverlayMode: 'Diff Overlay',
+    diffBaseMode: 'Base Only',
+    diffRevMode: 'Revision Only',
+    diffAddedLabel: (count) => `+${count} Added`,
+    diffRemovedLabel: (count) => `-${count} Removed`,
+    diffUnchangedLabel: (count) => `${count} Unchanged`,
+    diffAlignWorld: 'World Coords',
+    diffAlignBounds: 'Fit Bounds',
+    diffCloseBtn: 'Exit Diff',
+    diffLoading: 'Comparing revision DWG...',
+    diffError: 'Could not compare that revision file.',
     colorNames: {
       '#00E5FF': 'Cyan',
       '#34D399': 'Emerald',
@@ -574,6 +752,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     redo: 'إعادة',
     exportBtn: 'تصدير',
     fitView: 'ملاءمة',
+    focusDrawing: 'تركيز الرسم',
+    fullView: 'عرض كامل',
     zoomLabel: 'تكبير',
     toolPan: 'تحريك وتحديد',
     toolScale: 'ضبط السكال',
@@ -782,6 +962,98 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     crispStandard: '1.0x',
     crispMedium: '1.5x',
     crispBold: '2.0x',
+    layersBtn: 'الطبقات',
+    layersTitle: 'طبقات DWG',
+    layersSearchPlaceholder: 'ابحث في الطبقات...',
+    layersShowAll: 'إظهار الكل',
+    layersHideAll: 'إخفاء الكل',
+    layersIsolate: 'عزل',
+    layersIsolated: 'معزولة',
+    layersEmpty: 'لا توجد طبقات مطابقة.',
+    layersVisibleCount: (visible, total) => `\u2066${visible} / ${total}\u2069`,
+    plusCapturePolyline: 'التقاط خط متعدد',
+    plusCapturePolygon: 'التقاط مضلع مغلق',
+    polylineTag: 'خط متعدد',
+    polygonTag: 'مضلع مغلق',
+    perimeterShort: 'المحيط',
+    hoverTapToMeasurePolyline: 'انقر لقياس الخط المتعدد',
+    hoverTapToMeasurePolygon: 'انقر لقياس المضلع',
+    polylineCapturedNotice: 'تم قياس الخط المتعدد',
+    polygonCapturedNotice: 'تم قياس مساحة المضلع',
+    layersFilterAll: 'الكل',
+    layersFilterVisible: 'الظاهرة',
+    layersFilterHidden: 'المخفية',
+    layersFilterNonEmpty: 'غير الفارغة',
+    pickLayerFromCanvas: 'التقاط من الرسم',
+    pickLayerActiveHint: 'انقر على أي خط أو شكل في المخطط لتحديد طبقته',
+    layerPickedNotice: (name) => `تم تحديد الطبقة: ${name}`,
+    layerNotFoundAtTap: 'لا يوجد عنصر CAD في هذه النقطة — قرّب العرض أو انقر على الخط مباشرة',
+    shapeInfoBtn: 'معلومات',
+    shapeInfoTitle: 'تفاصيل الشكل والخط المتعدد',
+    shapeKinds: {
+      POLYLINE: 'خط متعدد',
+      POLYGON: 'مضلع مغلق',
+      CIRCLE: 'دائرة',
+      ARC: 'قوس',
+      ELLIPSE: 'قطع ناقص',
+      SPLINE: 'منحنى مرن',
+      SEGMENT: 'قطعة مستقيمة',
+    },
+    shapeVerticesLabel: 'النقاط',
+    shapeSegmentsLabel: 'الأضلاع',
+    shapeBoundsLabel: 'الأبعاد',
+    shapeLayerLabel: 'الطبقة',
+    shapeEdgesTitle: 'تفاصيل الأضلاع والزوايا',
+    shapeEdgeCol: '#',
+    shapeLengthCol: 'الطول',
+    shapeAngleCol: 'الزاوية',
+    shapeActionDistance: 'قياس كمسافة',
+    shapeActionArea: 'قياس كمساحة',
+    shapeActionScale: 'اعتماد كسكال',
+    shapeIsolateLayer: 'عزل الطبقة',
+    shapeHideLayer: 'إخفاء الطبقة',
+    shapeShowLayer: 'إظهار الطبقة',
+    aiSelectLineBtn: 'اختيار AI',
+    aiSelectLineTitle: 'تحديد الخط بالذكاء الاصطناعي',
+    aiSelectPromptPlaceholder: 'صف الخط أو الجدار أو المجرى أو الغرفة...',
+    aiSelectTapAreaBtn: 'نقر على منطقة',
+    aiSelectTapAreaHint: 'انقر فوق منطقة مزدحمة في الرسم ليختار AI الخط الأدق',
+    aiSelectRunBtn: 'تحديد',
+    aiSelectNextAltBtn: 'البديل التالي',
+    aiSelectConfidence: (pct) => `دقة \u2066${pct}%\u2069`,
+    aiSelectNoMatch: 'لم يتم العثور على خط أو شكل مطابق بالقرب من هذا الموضع.',
+    aiTracePathBtn: 'تتبع المسار',
+    aiTracePathHint: 'انقر فوق أي قطعة من خط متقطع أو محيط غرفة لتتبع المسار والتحقق منه',
+    aiTraceVerifying: 'جارٍ التحقق من المسار بالذكاء الاصطناعي...',
+    aiTraceVerified: 'تم التحقق بـ AI',
+    aiTraceLocalOnly: 'التتبع الهندسي المحلي',
+    shapeBridgedGaps: (count) =>
+      count === 1 ? 'فجوة موصولة واحدة' : `${count} فجوات موصولة`,
+    shapeToggleCloseLoop: 'إغلاق المسار',
+    shapeToggleOpenPath: 'فتح المسار',
+    engineCadIndexing: (percent) => `فهرسة نقاط الالتقاط والأشكال (${percent}%)...`,
+    formatSvg: 'متجهات SVG',
+    formatSvgDesc: 'تصدير متجهات CAD نظيفة مع الطبقات وأنواع الخطوط والبلوكات ونصوص SHX.',
+    shxFontsTitle: 'خطوط أوتوكاد SHX',
+    shxUploadBtn: 'رفع خط .shx',
+    shxMissingHint: 'غير مرفوع',
+    shxLoadedLabel: 'محمّل',
+    shxDeleteFont: 'حذف الخط',
+    shxUploadSuccess: (name) => `تم تحميل خط SHX: ${name}`,
+    shxUploadError: 'تعذر قراءة ملف خط .shx المحدد.',
+    layoutsTabHint: 'تخطيطات Model و Paper Space',
+    compareRevisionBtn: 'مقارنة نسخة DWG',
+    diffOverlayMode: 'تطابق الفروقات',
+    diffBaseMode: 'الأصلي فقط',
+    diffRevMode: 'النسخة الجديدة',
+    diffAddedLabel: (count) => `+\u2066${count}\u2069 مضاف`,
+    diffRemovedLabel: (count) => `-\u2066${count}\u2069 محذوف`,
+    diffUnchangedLabel: (count) => `\u2066${count}\u2069 متطابق`,
+    diffAlignWorld: 'إحداثيات حقيقية',
+    diffAlignBounds: 'تطابق الحدود',
+    diffCloseBtn: 'إغلاق المقارنة',
+    diffLoading: 'جارٍ مقارنة نسخة DWG...',
+    diffError: 'تعذر قراءة ومقارنة ملف النسخة الجديدة.',
     colorNames: {
       '#00E5FF': 'سماوي',
       '#34D399': 'أخضر زمردي',

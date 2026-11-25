@@ -194,6 +194,260 @@ Tasks:
     }
   });
 
+  app.post('/api/ai/select-line', async (req, res) => {
+    try {
+      const {
+        imageBase64,
+        mimeType,
+        prompt,
+        tapNorm,
+        cropRoi,
+        candidates,
+        textHints,
+        language,
+      } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        prompt?: string;
+        tapNorm?: { x: number; y: number } | null;
+        cropRoi?: { x: number; y: number; w: number; h: number } | null;
+        candidates?: Array<{
+          candidateId: string;
+          kind: string;
+          sourceKind: string;
+          points: Array<{ x: number; y: number }>;
+          closed: boolean;
+          layerName?: string;
+          lengthNorm: number;
+        }>;
+        textHints?: Array<{ text: string; x: number; y: number }>;
+        language?: 'ar' | 'en';
+      };
+
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'Missing blueprint crop imageBase64 payload.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const targetLang = language === 'ar' ? 'Arabic' : 'English';
+      const candSnippet =
+        Array.isArray(candidates) && candidates.length > 0
+          ? JSON.stringify(candidates.slice(0, 32))
+          : '[]';
+      const hintsSnippet =
+        Array.isArray(textHints) && textHints.length > 0
+          ? `\nNearby text labels (full-sheet normalized 0..1): ${JSON.stringify(
+              textHints.slice(0, 24)
+            )}`
+          : '';
+      const tapInfo = tapNorm
+        ? `User tapped at full-sheet normalized point (${tapNorm.x.toFixed(4)}, ${tapNorm.y.toFixed(4)}) marked with a cyan crosshair reticle inside the cropped image.`
+        : 'User did not tap a single point; select across the full visible view based on the prompt.';
+      const roiInfo = cropRoi
+        ? `The provided image is a zoomed crop covering normalized box x=[${cropRoi.x.toFixed(4)}..${(cropRoi.x + cropRoi.w).toFixed(4)}], y=[${cropRoi.y.toFixed(4)}..${(cropRoi.y + cropRoi.h).toFixed(4)}].`
+        : 'The provided image covers normalized coordinates [0..1] x [0..1].';
+      const userIntent = prompt?.trim()
+        ? `Engineer prompt: "${prompt.trim()}"`
+        : 'Engineer wants the primary architectural/MEP line, wall edge, polyline, or closed room boundary right under or closest to the tapped area.';
+
+      const instruction = `You are a precision CAD & architectural blueprint selection assistant.
+${roiInfo}
+${tapInfo}
+${userIntent}
+
+Below are exact vector candidates extracted from the blueprint (coordinates in full-sheet normalized [0..1], with layer names if DWG):
+${candSnippet}${hintsSnippet}
+
+Instructions:
+1. Pick the single best matching candidate from the candidates list and return its exact "candidateId" as "matchedCandidateId".
+2. Return up to 3 runner-up candidate IDs in "alternativeCandidateIds" (ordered best to worst) in case the user wants to cycle matches.
+3. Only if NO candidate matches what is visually drawn in the image (e.g. raster-only PDF/image without vector candidates), return "matchedCandidateId": "" and specify exact full-sheet normalized endpoints "fallbackP1" and "fallbackP2" in [0..1].
+4. Explain briefly why you chose this line/polyline/polygon in ${targetLang} ("reason"), and set "confidence" in [0..1].`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: mimeType || 'image/jpeg',
+                data: imageBase64,
+              },
+            },
+            { text: instruction },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              matchedCandidateId: { type: Type.STRING },
+              reason: { type: Type.STRING },
+              confidence: { type: Type.NUMBER },
+              alternativeCandidateIds: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              fallbackP1: {
+                type: Type.OBJECT,
+                properties: {
+                  x: { type: Type.NUMBER },
+                  y: { type: Type.NUMBER },
+                },
+                required: ['x', 'y'],
+              },
+              fallbackP2: {
+                type: Type.OBJECT,
+                properties: {
+                  x: { type: Type.NUMBER },
+                  y: { type: Type.NUMBER },
+                },
+                required: ['x', 'y'],
+              },
+            },
+            required: ['matchedCandidateId', 'reason', 'confidence', 'alternativeCandidateIds'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText);
+      res.json(parsed);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Unexpected server error selecting line with AI.';
+      const statusCode =
+        message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/ai/verify-trace-path', async (req, res) => {
+    try {
+      const {
+        imageBase64,
+        mimeType,
+        tapNorm,
+        cropRoi,
+        seedSegment,
+        hypotheses,
+        textHints,
+        language,
+      } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        tapNorm?: { x: number; y: number } | null;
+        cropRoi?: { x: number; y: number; w: number; h: number } | null;
+        seedSegment?: {
+          p1: { x: number; y: number };
+          p2: { x: number; y: number };
+        };
+        hypotheses?: Array<{
+          id: string;
+          label: string;
+          closed: boolean;
+          points: Array<{ x: number; y: number }>;
+          bridgedGaps: Array<{
+            p1: { x: number; y: number };
+            p2: { x: number; y: number };
+          }>;
+          matchedSegmentsCount: number;
+          score: number;
+        }>;
+        textHints?: Array<{ text: string; x: number; y: number }>;
+        language?: 'ar' | 'en';
+      };
+
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'Missing blueprint crop imageBase64 payload.' });
+        return;
+      }
+
+      if (!Array.isArray(hypotheses) || hypotheses.length === 0) {
+        res.status(400).json({ error: 'Missing trace path hypotheses to verify.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const targetLang = language === 'ar' ? 'Arabic' : 'English';
+      const roiInfo = cropRoi
+        ? `This image is a zoomed crop covering normalized box x=[${cropRoi.x.toFixed(4)}..${(cropRoi.x + cropRoi.w).toFixed(4)}], y=[${cropRoi.y.toFixed(4)}..${(cropRoi.y + cropRoi.h).toFixed(4)}].`
+        : 'This image covers normalized sheet coordinates [0..1] x [0..1].';
+      const tapInfo = tapNorm
+        ? `The user tapped at normalized (${tapNorm.x.toFixed(4)}, ${tapNorm.y.toFixed(4)}) marked with a cyan crosshair reticle.`
+        : '';
+      const compactHypotheses = hypotheses.slice(0, 3).map((h) => ({
+        id: h.id,
+        label: h.label,
+        closed: h.closed,
+        vertexCount: h.points.length,
+        matchedSegmentsCount: h.matchedSegmentsCount,
+        bridgedGapCount: h.bridgedGaps.length,
+        bridgedGaps: h.bridgedGaps.slice(0, 8),
+        samplePoints: h.points.slice(0, 28),
+      }));
+      const hintsSnippet =
+        Array.isArray(textHints) && textHints.length > 0
+          ? `\nNearby blueprint labels: ${JSON.stringify(textHints.slice(0, 18))}`
+          : '';
+
+      const prompt = `You are a senior architectural & MEP CAD geometry reviewer verifying a local disjointed polyline pathfinder result.
+${roiInfo}
+${tapInfo}
+Seed segment tapped: ${JSON.stringify(seedSegment ?? null)}
+Top pathfinder hypotheses rendered on the cropped blueprint (color-coded & labeled):
+${JSON.stringify(compactHypotheses)}${hintsSnippet}
+
+Instructions:
+1. Inspect the underlying drawing geometry around the tapped segment, including door swings, dashed breaks, gap bridges (shown in amber dashed segments), and corners.
+2. Choose the single best hypothesis ID from [${hypotheses.map((h) => `"${h.id}"`).join(', ')}] as "verifiedHypothesisId".
+3. Decide whether the inferred feature is truly a closed polygon loop (room, slab, duct section, boundary) or an open wall/polyline chain via "preferClosed" (boolean).
+4. Set "confidence" in [0..1] and write a short 1-sentence justification in ${targetLang} ("reason").`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: mimeType || 'image/jpeg',
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              verifiedHypothesisId: { type: Type.STRING },
+              preferClosed: { type: Type.BOOLEAN },
+              confidence: { type: Type.NUMBER },
+              reason: { type: Type.STRING },
+            },
+            required: ['verifiedHypothesisId', 'preferClosed', 'confidence', 'reason'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText);
+      res.json(parsed);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Unexpected server error verifying traced path.';
+      const statusCode =
+        message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

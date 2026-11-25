@@ -13,13 +13,16 @@ import {
   deleteProject,
   getPreferences,
   listProjectsWithStats,
+  listShxFontFiles,
   ProjectSummary,
   renameProject,
   saveNewProject,
   savePreferences,
   saveProjectDwgSceneCache,
 } from './utils/storage';
+import { registerShxFontBuffer } from './utils/shxFontRegistry';
 import { loadDocumentFromBlob, renderPageThumbnail } from './utils/pdfEngine';
+import { hasRenderableDwgGeometry, subscribeDwgHydration } from './utils/dwgEngine';
 import { evictCachedLoadedDocument, setCachedLoadedDocument } from './utils/docMemoryCache';
 import { detectBlueprintSourceType, isDxfBuffer } from './utils/fileDetection';
 import { createSampleBlueprintProject } from './utils/sampleBlueprint';
@@ -55,10 +58,18 @@ export default function App() {
     async function bootstrap() {
       setIsLoading(true);
       try {
-        const [prefs, list] = await Promise.all([
+        const [prefs, list, shxFiles] = await Promise.all([
           getPreferences(),
           listProjectsWithStats(),
+          listShxFontFiles(),
         ]);
+        for (const sf of shxFiles) {
+          try {
+            registerShxFontBuffer(sf.filename, sf.buffer);
+          } catch {
+            // Skip malformed cached SHX buffer
+          }
+        }
         setPreferences(prefs);
         setProjects(list);
       } finally {
@@ -210,9 +221,11 @@ export default function App() {
           throw saveErr;
         }
 
-        if (sourceType === 'DWG' && loadedDoc.dwgScene) {
-          // Persist GPU buffers + spatial snap vectors in background so re-opening skips 15s WASM re-parse
-          void saveProjectDwgSceneCache(project.id, loadedDoc.dwgScene);
+        if (sourceType === 'DWG' && hasRenderableDwgGeometry(loadedDoc.dwgScene)) {
+          // Persist GPU buffers + spatial snap vectors once post-paint hydration completes
+          subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
+            void saveProjectDwgSceneCache(project.id, hydratedScene);
+          });
         }
 
         setImportProgress((prev) => ({

@@ -79,7 +79,7 @@ export const PageNavigatorModal: React.FC<PageNavigatorModalProps> = ({
       const primaryTitle =
         outlineTitle ||
         extractedTitle ||
-        (pdfLabel && pdfLabel !== String(i + 1) ? pdfLabel : '');
+        (pdfLabel && (doc?.sourceType === 'DWG' || pdfLabel !== String(i + 1)) ? pdfLabel : '');
       const label = `${i + 1}`;
       const subtitle = primaryTitle;
 

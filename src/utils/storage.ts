@@ -1,35 +1,78 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
 import {
+  CadDetectedShape,
+  CadGpuBlockInstances,
+  CadGpuBlockTemplate,
+  CadLayerInfo,
+  CadLayoutMeta,
+  CadStyleFontInfo,
   EngineLoadProgress,
   MeasurementItem,
+  NormalizedRect,
   PageCalibration,
   Project,
   UserPreferences,
 } from '../types/scalemeter';
 import type { DwgScene } from './dwgEngine';
+import { computeNormalizedFocusBounds } from './cadGeometry';
 import { SpatialGridIndex } from './spatialIndex';
 
-const SCENE_CACHE_SCHEMA_VERSION = 2;
+const SCENE_CACHE_SCHEMA_VERSION = 4;
 
-export interface CachedDwgSceneRecord {
-  projectId: string;
-  schemaVersion: number;
-  savedAt: number;
+export interface CachedBlockInstancesPayload {
+  templates: CadGpuBlockTemplate[];
+  templateLineCoords: ArrayBuffer;
+  templateLineColors: ArrayBuffer;
+  templateLineDashes?: ArrayBuffer;
+  templateFillCoords: ArrayBuffer;
+  templateFillColors: ArrayBuffer;
+  instanceMatrices: ArrayBuffer;
+  instanceTemplateIdx: ArrayBuffer;
+  instanceLayerIdx: ArrayBuffer;
+  instanceColors: ArrayBuffer;
+  instanceCount: number;
+}
+
+export interface CachedSceneDataPayload {
   bounds: DwgScene['bounds'];
   paddedBounds: DwgScene['paddedBounds'];
+  focusNormBounds?: NormalizedRect | null;
   aspectRatio: number;
   insUnitsCode: number;
   cadAutoScale: DwgScene['cadAutoScale'];
   textHints: DwgScene['textHints'];
   texts: NonNullable<DwgScene['texts']>;
+  layers?: CadLayerInfo[];
+  layouts?: CadLayoutMeta[];
+  activeLayoutIndex?: number;
+  cadStyles?: CadStyleFontInfo[];
+  vectorShapes?: CadDetectedShape[];
   vectorSegments: DwgScene['vectorSegments'];
   intersections: DwgScene['intersections'];
   gpuLineVertexCount: number;
   gpuFillVertexCount: number;
   gpuLineCoords: ArrayBuffer;
   gpuLineColors: ArrayBuffer;
+  gpuLineLayers?: ArrayBuffer;
+  gpuLineDashes?: ArrayBuffer;
   gpuFillCoords: ArrayBuffer;
   gpuFillColors: ArrayBuffer;
+  gpuFillLayers?: ArrayBuffer;
+  blockInstances?: CachedBlockInstancesPayload;
+}
+
+export interface CachedDwgSceneRecord extends CachedSceneDataPayload {
+  projectId: string;
+  schemaVersion: number;
+  savedAt: number;
+  secondaryLayouts?: Record<number, CachedSceneDataPayload>;
+}
+
+export interface StoredShxFontRecord {
+  key: string;
+  filename: string;
+  buffer: ArrayBuffer;
+  savedAt: number;
 }
 
 interface ScaleMeterDB extends DBSchema {
@@ -60,10 +103,14 @@ interface ScaleMeterDB extends DBSchema {
     key: string;
     value: CachedDwgSceneRecord;
   };
+  shxFonts: {
+    key: string;
+    value: StoredShxFontRecord;
+  };
 }
 
 const DB_NAME = 'scalemeter-local-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBPDatabase<ScaleMeterDB>> | null = null;
 
@@ -92,10 +139,36 @@ function getDb(): Promise<IDBPDatabase<ScaleMeterDB>> {
         if (!db.objectStoreNames.contains('sceneCache')) {
           db.createObjectStore('sceneCache', { keyPath: 'projectId' });
         }
+        if (!db.objectStoreNames.contains('shxFonts')) {
+          db.createObjectStore('shxFonts', { keyPath: 'key' });
+        }
       },
     });
   }
   return dbPromise;
+}
+
+export async function saveShxFontFile(
+  key: string,
+  filename: string,
+  buffer: ArrayBuffer
+): Promise<void> {
+  const db = await getDb();
+  await db.put('shxFonts', { key, filename, buffer, savedAt: Date.now() });
+}
+
+export async function listShxFontFiles(): Promise<StoredShxFontRecord[]> {
+  try {
+    const db = await getDb();
+    return await db.getAll('shxFonts');
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteShxFontFile(key: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('shxFonts', key);
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -242,31 +315,154 @@ function sliceTypedArrayBuffer(view: ArrayBufferView): ArrayBuffer {
   return copy.buffer;
 }
 
+function serializeScenePayload(scene: DwgScene): CachedSceneDataPayload {
+  let blockInstances: CachedBlockInstancesPayload | undefined;
+  if (scene.blockInstances && scene.blockInstances.instanceCount > 0) {
+    const b = scene.blockInstances;
+    blockInstances = {
+      templates: b.templates,
+      templateLineCoords: sliceTypedArrayBuffer(b.templateLineCoords),
+      templateLineColors: sliceTypedArrayBuffer(b.templateLineColors),
+      templateLineDashes: b.templateLineDashes
+        ? sliceTypedArrayBuffer(b.templateLineDashes)
+        : undefined,
+      templateFillCoords: sliceTypedArrayBuffer(b.templateFillCoords),
+      templateFillColors: sliceTypedArrayBuffer(b.templateFillColors),
+      instanceMatrices: sliceTypedArrayBuffer(b.instanceMatrices),
+      instanceTemplateIdx: sliceTypedArrayBuffer(b.instanceTemplateIdx),
+      instanceLayerIdx: sliceTypedArrayBuffer(b.instanceLayerIdx),
+      instanceColors: sliceTypedArrayBuffer(b.instanceColors),
+      instanceCount: b.instanceCount,
+    };
+  }
+  return {
+    bounds: scene.bounds,
+    paddedBounds: scene.paddedBounds,
+    focusNormBounds: scene.focusNormBounds ?? null,
+    aspectRatio: scene.aspectRatio,
+    insUnitsCode: scene.insUnitsCode,
+    cadAutoScale: scene.cadAutoScale,
+    textHints: scene.textHints,
+    texts: scene.texts ?? [],
+    layers: scene.layers ?? [],
+    layouts: scene.layouts,
+    activeLayoutIndex: scene.activeLayoutIndex,
+    cadStyles: scene.cadStyles,
+    vectorShapes: scene.vectorShapes ?? [],
+    vectorSegments: scene.vectorSegments,
+    intersections: scene.intersections,
+    gpuLineVertexCount: scene.gpuLineVertexCount,
+    gpuFillVertexCount: scene.gpuFillVertexCount,
+    gpuLineCoords: sliceTypedArrayBuffer(scene.gpuLineCoords),
+    gpuLineColors: sliceTypedArrayBuffer(scene.gpuLineColors),
+    gpuLineLayers: scene.gpuLineLayers ? sliceTypedArrayBuffer(scene.gpuLineLayers) : undefined,
+    gpuLineDashes: scene.gpuLineDashes ? sliceTypedArrayBuffer(scene.gpuLineDashes) : undefined,
+    gpuFillCoords: sliceTypedArrayBuffer(scene.gpuFillCoords),
+    gpuFillColors: sliceTypedArrayBuffer(scene.gpuFillColors),
+    gpuFillLayers: scene.gpuFillLayers ? sliceTypedArrayBuffer(scene.gpuFillLayers) : undefined,
+    blockInstances,
+  };
+}
+
+function restoreScenePayload(rec: CachedSceneDataPayload): DwgScene {
+  const gpuLineCoords = new Float32Array(rec.gpuLineCoords);
+  const gpuLineColors = new Uint8Array(rec.gpuLineColors);
+  const gpuLineLayers = rec.gpuLineLayers ? new Uint16Array(rec.gpuLineLayers) : undefined;
+  const gpuLineDashes = rec.gpuLineDashes ? new Float32Array(rec.gpuLineDashes) : undefined;
+  const gpuFillCoords = new Float32Array(rec.gpuFillCoords);
+  const gpuFillColors = new Uint8Array(rec.gpuFillColors);
+  const gpuFillLayers = rec.gpuFillLayers ? new Uint16Array(rec.gpuFillLayers) : undefined;
+  let blockInstances: CadGpuBlockInstances | undefined;
+  if (rec.blockInstances && rec.blockInstances.instanceCount > 0) {
+    const b = rec.blockInstances;
+    blockInstances = {
+      templates: b.templates,
+      templateLineCoords: new Float32Array(b.templateLineCoords),
+      templateLineColors: new Uint8Array(b.templateLineColors),
+      templateLineDashes: b.templateLineDashes ? new Float32Array(b.templateLineDashes) : undefined,
+      templateFillCoords: new Float32Array(b.templateFillCoords),
+      templateFillColors: new Uint8Array(b.templateFillColors),
+      instanceMatrices: new Float32Array(b.instanceMatrices),
+      instanceTemplateIdx: new Uint16Array(b.instanceTemplateIdx),
+      instanceLayerIdx: new Uint16Array(b.instanceLayerIdx),
+      instanceColors: new Uint8Array(b.instanceColors),
+      instanceCount: b.instanceCount,
+    };
+  }
+
+  const spatialIndex = new SpatialGridIndex(rec.vectorSegments, rec.intersections, {
+    gridSize: 64,
+  });
+
+  let focusNormBounds = rec.focusNormBounds;
+  if (focusNormBounds === undefined) {
+    const pb = rec.paddedBounds;
+    const invW = 1 / Math.max(1e-9, pb.width);
+    const invH = 1 / Math.max(1e-9, pb.height);
+    const normTexts = rec.texts.map((rt) => ({
+      x: Math.max(0, Math.min(1, (rt.x - pb.minX) * invW)),
+      y: Math.max(0, Math.min(1, (pb.maxY - rt.y) * invH)),
+    }));
+    focusNormBounds = computeNormalizedFocusBounds(
+      gpuLineCoords,
+      rec.gpuLineVertexCount,
+      gpuFillCoords,
+      rec.gpuFillVertexCount,
+      normTexts
+    );
+  }
+
+  return {
+    primitives: [],
+    texts: rec.texts,
+    layers: rec.layers,
+    layouts: rec.layouts,
+    activeLayoutIndex: rec.activeLayoutIndex,
+    cadStyles: rec.cadStyles,
+    vectorShapes: rec.vectorShapes,
+    bounds: rec.bounds,
+    paddedBounds: rec.paddedBounds,
+    focusNormBounds,
+    aspectRatio: rec.aspectRatio,
+    insUnitsCode: rec.insUnitsCode,
+    cadAutoScale: rec.cadAutoScale,
+    textHints: rec.textHints,
+    vectorSegments: rec.vectorSegments,
+    intersections: rec.intersections,
+    spatialIndex,
+    gpuLineCoords,
+    gpuLineColors,
+    gpuLineLayers,
+    gpuLineDashes,
+    gpuLineVertexCount: rec.gpuLineVertexCount,
+    gpuFillCoords,
+    gpuFillColors,
+    gpuFillLayers,
+    gpuFillVertexCount: rec.gpuFillVertexCount,
+    blockInstances,
+    cadReady: true,
+  };
+}
+
 export async function saveProjectDwgSceneCache(
   projectId: string,
   scene: DwgScene
 ): Promise<void> {
   try {
     const db = await getDb();
+    let secondaryLayouts: Record<number, CachedSceneDataPayload> | undefined;
+    if (scene.secondaryLayouts) {
+      secondaryLayouts = {};
+      for (const [k, sec] of Object.entries(scene.secondaryLayouts)) {
+        secondaryLayouts[Number(k)] = serializeScenePayload(sec);
+      }
+    }
     const record: CachedDwgSceneRecord = {
       projectId,
       schemaVersion: SCENE_CACHE_SCHEMA_VERSION,
       savedAt: Date.now(),
-      bounds: scene.bounds,
-      paddedBounds: scene.paddedBounds,
-      aspectRatio: scene.aspectRatio,
-      insUnitsCode: scene.insUnitsCode,
-      cadAutoScale: scene.cadAutoScale,
-      textHints: scene.textHints,
-      texts: scene.texts ?? [],
-      vectorSegments: scene.vectorSegments,
-      intersections: scene.intersections,
-      gpuLineVertexCount: scene.gpuLineVertexCount,
-      gpuFillVertexCount: scene.gpuFillVertexCount,
-      gpuLineCoords: sliceTypedArrayBuffer(scene.gpuLineCoords),
-      gpuLineColors: sliceTypedArrayBuffer(scene.gpuLineColors),
-      gpuFillCoords: sliceTypedArrayBuffer(scene.gpuFillCoords),
-      gpuFillColors: sliceTypedArrayBuffer(scene.gpuFillColors),
+      ...serializeScenePayload(scene),
+      secondaryLayouts,
     };
     await db.put('sceneCache', record);
   } catch {
@@ -295,11 +491,6 @@ export async function getProjectDwgSceneCache(
       },
     });
 
-    const gpuLineCoords = new Float32Array(rec.gpuLineCoords);
-    const gpuLineColors = new Uint8Array(rec.gpuLineColors);
-    const gpuFillCoords = new Float32Array(rec.gpuFillCoords);
-    const gpuFillColors = new Uint8Array(rec.gpuFillColors);
-
     onProgress?.({
       percent: 82,
       stage: 'INDEXING_SPATIAL_GRID',
@@ -311,9 +502,14 @@ export async function getProjectDwgSceneCache(
       },
     });
 
-    const spatialIndex = new SpatialGridIndex(rec.vectorSegments, rec.intersections, {
-      gridSize: 64,
-    });
+    const rootScene = restoreScenePayload(rec);
+    if (rec.secondaryLayouts) {
+      const restoredSec: Record<number, DwgScene> = {};
+      for (const [k, subRec] of Object.entries(rec.secondaryLayouts)) {
+        restoredSec[Number(k)] = restoreScenePayload(subRec);
+      }
+      rootScene.secondaryLayouts = restoredSec;
+    }
 
     onProgress?.({
       percent: 100,
@@ -326,25 +522,7 @@ export async function getProjectDwgSceneCache(
       },
     });
 
-    return {
-      primitives: [],
-      texts: rec.texts,
-      bounds: rec.bounds,
-      paddedBounds: rec.paddedBounds,
-      aspectRatio: rec.aspectRatio,
-      insUnitsCode: rec.insUnitsCode,
-      cadAutoScale: rec.cadAutoScale,
-      textHints: rec.textHints,
-      vectorSegments: rec.vectorSegments,
-      intersections: rec.intersections,
-      spatialIndex,
-      gpuLineCoords,
-      gpuLineColors,
-      gpuLineVertexCount: rec.gpuLineVertexCount,
-      gpuFillCoords,
-      gpuFillColors,
-      gpuFillVertexCount: rec.gpuFillVertexCount,
-    };
+    return rootScene;
   } catch {
     return null;
   }

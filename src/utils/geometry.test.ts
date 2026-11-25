@@ -5,11 +5,15 @@ import {
   convertLength,
   computeAngleDegrees,
   computePolygonMetrics,
+  computePolylineMetrics,
+  findHitTarget,
   formatDistanceLabel,
   getPixelsPerDisplayUnit,
   getScaleFactorPerHeight,
 } from './geometry';
-import { PageCalibration } from '../types/scalemeter';
+import { buildShapeBreakdown, filterLayersByCriteria } from './cadGeometry';
+import { findLayerAtCanvasPoint } from './snapEngine';
+import { CadLayerInfo, MeasurementItem, PageCalibration } from '../types/scalemeter';
 
 test('convertLength and convertArea handle metric and imperial conversions accurately', () => {
   assert.ok(Math.abs(convertLength(2.5, 'm', 'cm') - 250) < 1e-9);
@@ -93,3 +97,159 @@ test('computeAngleDegrees and computePolygonMetrics compute exact 90-degree corn
   assert.ok(Math.abs(poly.areaValue - 20) < 1e-6);
   assert.ok(Math.abs(poly.perimeterValue - 18) < 1e-6);
 });
+
+test('computePolylineMetrics and findHitTarget support multi-segment DISTANCE polylines', () => {
+  const calibration: PageCalibration = {
+    id: 'proj:0',
+    projectId: 'proj',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10,
+    unit: 'm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+
+  // L-shaped polyline: (0.1,0.1) -> (0.4,0.1) [3m] -> (0.4,0.5) [4m] => total 7m, midpoint at arc 3.5m
+  const pts = [
+    { x: 0.1, y: 0.1 },
+    { x: 0.4, y: 0.1 },
+    { x: 0.4, y: 0.5 },
+  ];
+  const calibratedPoly = computePolylineMetrics(pts, 1000, 1000, calibration, 'm', 'en');
+  assert.equal(calibratedPoly.calibrated, true);
+  assert.equal(calibratedPoly.segmentDistances.length, 2);
+  assert.ok(Math.abs(calibratedPoly.totalValue - 7) < 1e-6);
+  assert.ok(Math.abs(calibratedPoly.labelAnchor.x - 0.4) < 1e-6);
+  assert.ok(Math.abs(calibratedPoly.labelAnchor.y - 0.15) < 1e-6);
+
+  // Uncalibrated pixel mode: 300px + 400px = 700 px
+  const pixelPoly = computePolylineMetrics(pts, 1000, 1000, undefined, 'm', 'en');
+  assert.equal(pixelPoly.calibrated, false);
+  assert.ok(Math.abs(pixelPoly.totalValue - 700) < 1e-6);
+
+  const item: MeasurementItem = {
+    id: 'poly-1',
+    projectId: 'proj',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: pts,
+    label: '',
+    color: '#00E5FF',
+    strokeWidth: 2,
+    createdAt: 1,
+  };
+
+  // Hitting the 2nd leg body selects MEASUREMENT_BODY
+  const hitBody = findHitTarget({ x: 0.402, y: 0.35 }, 1000, 1000, calibration, [item], 12);
+  assert.deepEqual(hitBody, { kind: 'MEASUREMENT_BODY', itemId: 'poly-1' });
+
+  // Hitting the middle vertex selects MEASUREMENT_HANDLE index 1
+  const hitHandle = findHitTarget({ x: 0.4, y: 0.1 }, 1000, 1000, calibration, [item], 12);
+  assert.deepEqual(hitHandle, { kind: 'MEASUREMENT_HANDLE', itemId: 'poly-1', pointIndex: 1 });
+});
+
+test('buildShapeBreakdown computes calibrated edges, turn angles, longestEdgeIndex, BBox, and resolves layer', () => {
+  const calibration: PageCalibration = {
+    id: 'proj:0',
+    projectId: 'proj',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10,
+    unit: 'm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+  const layers: CadLayerInfo[] = [
+    { index: 0, name: '0', color: '#111827', defaultVisible: true, entityCount: 0 },
+    { index: 1, name: 'A-WALL', color: '#ef4444', defaultVisible: true, entityCount: 12 },
+  ];
+
+  // Open L-shape: 3m right, then 5m down (longest edge index = 1)
+  const openBreakdown = buildShapeBreakdown(
+    [
+      { x: 0.1, y: 0.1 },
+      { x: 0.4, y: 0.1 },
+      { x: 0.4, y: 0.6 },
+    ],
+    false,
+    'POLYLINE',
+    1000,
+    1000,
+    calibration,
+    'm',
+    'en',
+    1,
+    layers
+  );
+  assert.equal(openBreakdown.segmentCount, 2);
+  assert.equal(openBreakdown.vertexCount, 3);
+  assert.equal(openBreakdown.longestEdgeIndex, 1);
+  assert.equal(openBreakdown.layer?.name, 'A-WALL');
+  assert.ok(openBreakdown.totalCalibratedLength !== null && Math.abs(openBreakdown.totalCalibratedLength - 8) < 1e-6);
+  assert.equal(openBreakdown.areaText, null);
+  assert.ok(Math.abs(openBreakdown.edges[0].bearingDeg - 0) < 1e-3);
+  assert.ok(Math.abs(openBreakdown.edges[1].bearingDeg - 270) < 1e-3);
+  assert.ok(openBreakdown.edges[1].turnAngleDeg !== undefined && Math.abs(openBreakdown.edges[1].turnAngleDeg - -90) < 1e-3);
+
+  // Closed rectangle 4m x 3m => area 12 m², perimeter 14 m
+  const closedBreakdown = buildShapeBreakdown(
+    [
+      { x: 0.1, y: 0.1 },
+      { x: 0.5, y: 0.1 },
+      { x: 0.5, y: 0.4 },
+      { x: 0.1, y: 0.4 },
+    ],
+    true,
+    'POLYGON',
+    1000,
+    1000,
+    calibration,
+    'm',
+    'en',
+    1,
+    layers
+  );
+  assert.ok(closedBreakdown.areaText !== null && closedBreakdown.areaText.includes('12'));
+  assert.ok(closedBreakdown.perimeterText !== null && closedBreakdown.perimeterText.includes('14'));
+  assert.equal(closedBreakdown.edges.length, 4);
+});
+
+test('filterLayersByCriteria and findLayerAtCanvasPoint filter accurately and pick visible geometry on canvas', () => {
+  const layers: CadLayerInfo[] = [
+    { index: 0, name: '0', color: '#111827', defaultVisible: true, entityCount: 0 },
+    { index: 1, name: 'WALLS', color: '#ef4444', defaultVisible: true, entityCount: 15 },
+    { index: 2, name: 'DUCTS', color: '#06b6d4', defaultVisible: false, entityCount: 8 },
+  ];
+  const hidden = new Set<number>([2]);
+
+  assert.equal(filterLayersByCriteria(layers, hidden, 'ALL', '').length, 3);
+  assert.deepEqual(filterLayersByCriteria(layers, hidden, 'VISIBLE', '').map((l) => l.name), ['0', 'WALLS']);
+  assert.deepEqual(filterLayersByCriteria(layers, hidden, 'HIDDEN', '').map((l) => l.name), ['DUCTS']);
+  assert.deepEqual(filterLayersByCriteria(layers, hidden, 'NON_EMPTY', '').map((l) => l.name), ['WALLS', 'DUCTS']);
+  assert.deepEqual(filterLayersByCriteria(layers, hidden, 'ALL', 'duc').map((l) => l.name), ['DUCTS']);
+
+  const pickSeg = findLayerAtCanvasPoint({ x: 0.5, y: 0.2 }, 1000, 1000, {
+    vectorSegments: [
+      { p1: { x: 0.2, y: 0.2 }, p2: { x: 0.8, y: 0.2 }, lengthNorm: 0.6, layerIndex: 2 },
+      { p1: { x: 0.2, y: 0.205 }, p2: { x: 0.8, y: 0.205 }, lengthNorm: 0.6, layerIndex: 1 },
+    ],
+    hiddenLayerIndices: hidden,
+    tolerancePx: 14,
+  });
+  assert.equal(pickSeg?.layerIndex, 1, 'hidden layer 2 skipped in favor of visible layer 1');
+
+  const pickFill = findLayerAtCanvasPoint({ x: 0.75, y: 0.75 }, 1000, 1000, {
+    gpuFillCoords: new Float32Array([0.7, 0.7, 0.9, 0.7, 0.8, 0.9]),
+    gpuFillLayers: new Uint16Array([3]),
+    gpuFillVertexCount: 3,
+    hiddenLayerIndices: hidden,
+  });
+  assert.equal(pickFill?.layerIndex, 3);
+  assert.equal(pickFill?.source, 'GPU_FILL');
+});
+

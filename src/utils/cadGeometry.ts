@@ -1,4 +1,25 @@
-import { MeasurementUnit, NormalizedPoint, PdfVectorSegment } from '../types/scalemeter';
+import {
+  AppLanguage,
+  CadDetectedShape,
+  CadLayerFilterTab,
+  CadLayerInfo,
+  CadShapeSourceKind,
+  MeasurementUnit,
+  NormalizedPoint,
+  NormalizedRect,
+  PageCalibration,
+  PdfVectorSegment,
+  ShapeBreakdownSummary,
+  ShapeEdgeBreakdown,
+} from '../types/scalemeter';
+import {
+  computePolygonMetrics,
+  computePolylineMetrics,
+  formatDistanceLabel,
+  formatNumeric,
+  pixelDistance,
+} from './geometry';
+import { TRANSLATIONS } from '../i18n/translations';
 
 /**
  * Standard AutoCAD ACI (0..255) color table (RGB packed ints) for crisp vector display.
@@ -1199,6 +1220,8 @@ export function cleanCadText(raw: string): string {
     .replace(/%%d/gi, '°')
     .replace(/%%c/gi, 'Ø')
     .replace(/%%p/gi, '±')
+    .replace(/%%[uon]/gi, '')
+    .replace(/%%%/g, '%')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -1314,3 +1337,985 @@ export function computeSegmentIntersectionsFast(
 
   return results;
 }
+
+/**
+ * Analyzes normalized GPU line/fill geometry and CAD text locations in `[0..1]` space
+ * to isolate the primary dense inner drawing whenever a huge outer border square or sparse
+ * peripheral legends leave large empty margins around the actual blueprint.
+ * Returns `null` when the drawing already fills >= 72% of the sheet or cannot be isolated.
+ */
+export function computeNormalizedFocusBounds(
+  gpuLineCoords: Float32Array,
+  gpuLineVertexCount: number,
+  gpuFillCoords?: Float32Array,
+  gpuFillVertexCount = 0,
+  normTexts?: ReadonlyArray<{ x: number; y: number }>
+): NormalizedRect | null {
+  const totalSegs = Math.floor(Math.min(gpuLineVertexCount, gpuLineCoords.length / 2) / 2);
+  const totalTris = gpuFillCoords
+    ? Math.floor(Math.min(gpuFillVertexCount, gpuFillCoords.length / 2) / 3)
+    : 0;
+  const totalTexts = normTexts?.length ?? 0;
+
+  if (totalSegs < 2 && totalTris < 2 && totalTexts < 4) {
+    return null;
+  }
+
+  const G = 64;
+  const grid = new Float64Array(G * G);
+  const clampCell = (v: number) => Math.max(0, Math.min(G - 1, Math.floor(Math.max(0, Math.min(0.999999, v)) * G)));
+
+  const lineStep = totalSegs > 60000 ? Math.ceil(totalSegs / 60000) : 1;
+  const skipLongBorder = totalSegs >= 6;
+  let keptGridSegs = 0;
+
+  for (let s = 0; s < totalSegs; s += lineStep) {
+    const o = s * 4;
+    const x1 = gpuLineCoords[o];
+    const y1 = gpuLineCoords[o + 1];
+    const x2 = gpuLineCoords[o + 2];
+    const y2 = gpuLineCoords[o + 3];
+    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+      continue;
+    }
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    if (skipLongBorder && len > 0.6) {
+      continue;
+    }
+    keptGridSegs++;
+    const c1 = clampCell(y1) * G + clampCell(x1);
+    const c2 = clampCell(y2) * G + clampCell(x2);
+    grid[c1] += 1;
+    grid[c2] += 1;
+    if (len > 0.025) {
+      const samples = Math.min(8, Math.ceil(len * G));
+      for (let k = 1; k < samples; k++) {
+        const t = k / samples;
+        const sx = x1 + (x2 - x1) * t;
+        const sy = y1 + (y2 - y1) * t;
+        grid[clampCell(sy) * G + clampCell(sx)] += 0.5;
+      }
+    }
+  }
+
+  if (keptGridSegs === 0 && totalSegs > 0 && totalTris === 0) {
+    // Only ultra-long perimeter segments exist (e.g. a single full-sheet rectangle)
+    return null;
+  }
+
+  if (gpuFillCoords && totalTris > 0) {
+    const triStep = totalTris > 20000 ? Math.ceil(totalTris / 20000) : 1;
+    for (let t = 0; t < totalTris; t += triStep) {
+      const o = t * 6;
+      const cx = (gpuFillCoords[o] + gpuFillCoords[o + 2] + gpuFillCoords[o + 4]) / 3;
+      const cy = (gpuFillCoords[o + 1] + gpuFillCoords[o + 3] + gpuFillCoords[o + 5]) / 3;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) continue;
+      grid[clampCell(cy) * G + clampCell(cx)] += 0.5;
+    }
+  }
+
+  if (normTexts && totalTexts > 0) {
+    const txtStep = totalTexts > 4000 ? Math.ceil(totalTexts / 4000) : 1;
+    for (let i = 0; i < totalTexts; i += txtStep) {
+      const pt = normTexts[i];
+      if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+      grid[clampCell(pt.y) * G + clampCell(pt.x)] += 0.35;
+    }
+  }
+
+  let totalMass = 0;
+  const occupied = new Uint8Array(G * G);
+  let occupiedCount = 0;
+  for (let i = 0; i < grid.length; i++) {
+    totalMass += grid[i];
+    if (grid[i] >= 0.5) {
+      occupied[i] = 1;
+      occupiedCount++;
+    }
+  }
+
+  if (totalMass <= 0 || occupiedCount === 0) {
+    return null;
+  }
+
+  // Dilate occupied cells by 2 cells (~3.1% radius) to bridge interior corridors/courtyards
+  // while keeping distant outer squares and detached legends separated.
+  const dilated = new Uint8Array(G * G);
+  for (let gy = 0; gy < G; gy++) {
+    const rowOff = gy * G;
+    for (let gx = 0; gx < G; gx++) {
+      if (!occupied[rowOff + gx]) continue;
+      const yMin = Math.max(0, gy - 2);
+      const yMax = Math.min(G - 1, gy + 2);
+      const xMin = Math.max(0, gx - 2);
+      const xMax = Math.min(G - 1, gx + 2);
+      for (let ny = yMin; ny <= yMax; ny++) {
+        const nRow = ny * G;
+        for (let nx = xMin; nx <= xMax; nx++) {
+          dilated[nRow + nx] = 1;
+        }
+      }
+    }
+  }
+
+  interface GridComponent {
+    mass: number;
+    minGx: number;
+    maxGx: number;
+    minGy: number;
+    maxGy: number;
+  }
+
+  const visited = new Uint8Array(G * G);
+  const queue = new Int32Array(G * G);
+  const components: GridComponent[] = [];
+
+  for (let start = 0; start < G * G; start++) {
+    if (!dilated[start] || visited[start]) continue;
+    let head = 0;
+    let tail = 0;
+    queue[tail++] = start;
+    visited[start] = 1;
+
+    let mass = 0;
+    let minGx = G;
+    let maxGx = -1;
+    let minGy = G;
+    let maxGy = -1;
+
+    while (head < tail) {
+      const idx = queue[head++];
+      const gx = idx % G;
+      const gy = Math.floor(idx / G);
+
+      if (occupied[idx]) {
+        mass += grid[idx];
+        if (gx < minGx) minGx = gx;
+        if (gx > maxGx) maxGx = gx;
+        if (gy < minGy) minGy = gy;
+        if (gy > maxGy) maxGy = gy;
+      }
+
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = gy + dy;
+        if (ny < 0 || ny >= G) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = gx + dx;
+          if (nx < 0 || nx >= G) continue;
+          const nIdx = ny * G + nx;
+          if (dilated[nIdx] && !visited[nIdx]) {
+            visited[nIdx] = 1;
+            queue[tail++] = nIdx;
+          }
+        }
+      }
+    }
+
+    if (mass > 0 && maxGx >= minGx && maxGy >= minGy) {
+      components.push({ mass, minGx, maxGx, minGy, maxGy });
+    }
+  }
+
+  if (components.length === 0) {
+    return null;
+  }
+
+  components.sort((a, b) => b.mass - a.mass);
+  const primary = components[0];
+  const minKeepMass = Math.max(primary.mass * 0.25, totalMass * 0.15);
+
+  let uMinGx = primary.minGx;
+  let uMaxGx = primary.maxGx;
+  let uMinGy = primary.minGy;
+  let uMaxGy = primary.maxGy;
+  for (let i = 1; i < components.length; i++) {
+    const c = components[i];
+    if (c.mass >= minKeepMass) {
+      if (c.minGx < uMinGx) uMinGx = c.minGx;
+      if (c.maxGx > uMaxGx) uMaxGx = c.maxGx;
+      if (c.minGy < uMinGy) uMinGy = c.minGy;
+      if (c.maxGy > uMaxGy) uMaxGy = c.maxGy;
+    }
+  }
+
+  // Refine cell bounds to exact tight primitive extents inside the winning region
+  const cellPad = 1 / G;
+  const regionMinX = Math.max(0, uMinGx / G - cellPad);
+  const regionMaxX = Math.min(1, (uMaxGx + 1) / G + cellPad);
+  const regionMinY = Math.max(0, uMinGy / G - cellPad);
+  const regionMaxY = Math.min(1, (uMaxGy + 1) / G + cellPad);
+
+  let exMinX = Infinity;
+  let exMaxX = -Infinity;
+  let exMinY = Infinity;
+  let exMaxY = -Infinity;
+
+  const expandExact = (x: number, y: number) => {
+    const cx = Math.max(0, Math.min(1, x));
+    const cy = Math.max(0, Math.min(1, y));
+    if (cx < exMinX) exMinX = cx;
+    if (cx > exMaxX) exMaxX = cx;
+    if (cy < exMinY) exMinY = cy;
+    if (cy > exMaxY) exMaxY = cy;
+  };
+
+  for (let s = 0; s < totalSegs; s += lineStep) {
+    const o = s * 4;
+    const x1 = gpuLineCoords[o];
+    const y1 = gpuLineCoords[o + 1];
+    const x2 = gpuLineCoords[o + 2];
+    const y2 = gpuLineCoords[o + 3];
+    if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) {
+      continue;
+    }
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    if (skipLongBorder && len > 0.6) {
+      continue;
+    }
+    const mx = (x1 + x2) * 0.5;
+    const my = (y1 + y2) * 0.5;
+    const inRegion =
+      (mx >= regionMinX && mx <= regionMaxX && my >= regionMinY && my <= regionMaxY) ||
+      (x1 >= regionMinX && x1 <= regionMaxX && y1 >= regionMinY && y1 <= regionMaxY &&
+       x2 >= regionMinX && x2 <= regionMaxX && y2 >= regionMinY && y2 <= regionMaxY);
+    if (inRegion) {
+      expandExact(x1, y1);
+      expandExact(x2, y2);
+    }
+  }
+
+  if (gpuFillCoords && totalTris > 0) {
+    const triStep = totalTris > 20000 ? Math.ceil(totalTris / 20000) : 1;
+    for (let t = 0; t < totalTris; t += triStep) {
+      const o = t * 6;
+      const x0 = gpuFillCoords[o];
+      const y0 = gpuFillCoords[o + 1];
+      const x1 = gpuFillCoords[o + 2];
+      const y1 = gpuFillCoords[o + 3];
+      const x2 = gpuFillCoords[o + 4];
+      const y2 = gpuFillCoords[o + 5];
+      const cx = (x0 + x1 + x2) / 3;
+      const cy = (y0 + y1 + y2) / 3;
+      if (cx >= regionMinX && cx <= regionMaxX && cy >= regionMinY && cy <= regionMaxY) {
+        expandExact(x0, y0);
+        expandExact(x1, y1);
+        expandExact(x2, y2);
+      }
+    }
+  }
+
+  if (normTexts && totalTexts > 0) {
+    for (let i = 0; i < totalTexts; i++) {
+      const pt = normTexts[i];
+      if (pt.x >= regionMinX && pt.x <= regionMaxX && pt.y >= regionMinY && pt.y <= regionMaxY) {
+        expandExact(pt.x, pt.y);
+      }
+    }
+  }
+
+  if (!Number.isFinite(exMinX) || exMaxX <= exMinX || exMaxY <= exMinY) {
+    return null;
+  }
+
+  const rawW = exMaxX - exMinX;
+  const rawH = exMaxY - exMinY;
+  const padX = Math.max(0.015, rawW * 0.05);
+  const padY = Math.max(0.015, rawH * 0.05);
+
+  const fx0 = Math.max(0, exMinX - padX);
+  const fy0 = Math.max(0, exMinY - padY);
+  const fx1 = Math.min(1, exMaxX + padX);
+  const fy1 = Math.min(1, exMaxY + padY);
+
+  const fw = fx1 - fx0;
+  const fh = fy1 - fy0;
+
+  if (fw < 0.01 || fh < 0.01) {
+    return null;
+  }
+
+  // Only focus when the inner drawing spans notably less than the full sheet
+  if (fw * fh >= 0.72 || (fw >= 0.88 && fh >= 0.85)) {
+    return null;
+  }
+
+  return { x: fx0, y: fy0, w: fw, h: fh };
+}
+
+function getCanonicalShapeSignature(points: NormalizedPoint[], closed: boolean): string {
+  const q = (n: number) => Math.round(n * 2000);
+  if (points.length === 0) return '';
+  if (!closed) {
+    const fwd = points.map((p) => `${q(p.x)},${q(p.y)}`).join(';');
+    const rev = [...points].reverse().map((p) => `${q(p.x)},${q(p.y)}`).join(';');
+    return `P:${fwd < rev ? fwd : rev}`;
+  }
+  const coords = points.map((p) => `${q(p.x)},${q(p.y)}`);
+  // Rotate so lexicographically smallest vertex comes first, pick smaller direction
+  let minIdx = 0;
+  for (let i = 1; i < coords.length; i++) {
+    if (coords[i] < coords[minIdx]) minIdx = i;
+  }
+  const n = coords.length;
+  const fwdArr: string[] = [];
+  const revArr: string[] = [];
+  for (let k = 0; k < n; k++) {
+    fwdArr.push(coords[(minIdx + k) % n]);
+    revArr.push(coords[(minIdx - k + n) % n]);
+  }
+  const fwd = fwdArr.join(';');
+  const rev = revArr.join(';');
+  return `G:${fwd < rev ? fwd : rev}`;
+}
+
+/**
+ * Merges consecutive nearly-collinear vertices on open or closed linear polylines
+ * without distorting tight arcs or curves.
+ */
+export function simplifyCollinearNormPoints(
+  points: NormalizedPoint[],
+  closed: boolean,
+  sinTolerance = 0.008,
+  maxDeviateNorm = 2.5e-4
+): NormalizedPoint[] {
+  if (points.length <= 3) return points;
+  const n = points.length;
+  const kept: NormalizedPoint[] = [];
+
+  for (let i = 0; i < n; i++) {
+    if (!closed && (i === 0 || i === n - 1)) {
+      kept.push(points[i]);
+      continue;
+    }
+    const prev = kept.length > 0 ? kept[kept.length - 1] : points[(i - 1 + n) % n];
+    const curr = points[i];
+    const next = points[(i + 1) % n];
+
+    const v1x = curr.x - prev.x;
+    const v1y = curr.y - prev.y;
+    const v2x = next.x - curr.x;
+    const v2y = next.y - curr.y;
+    const len1 = Math.hypot(v1x, v1y);
+    const len2 = Math.hypot(v2x, v2y);
+    if (len1 < 1e-8 || len2 < 1e-8) {
+      continue;
+    }
+
+    const dot = v1x * v2x + v1y * v2y;
+    if (dot <= 0) {
+      // Direction reversal / sharp corner: keep vertex
+      kept.push(curr);
+      continue;
+    }
+
+    const cross = Math.abs(v1x * v2y - v1y * v2x);
+    const sinTheta = cross / (len1 * len2);
+    const totalChord = Math.hypot(next.x - prev.x, next.y - prev.y);
+    const perpOffset = totalChord > 1e-9 ? Math.abs((next.x - prev.x) * (curr.y - prev.y) - (next.y - prev.y) * (curr.x - prev.x)) / totalChord : 0;
+
+    if (sinTheta <= sinTolerance && perpOffset <= maxDeviateNorm) {
+      continue;
+    }
+    kept.push(curr);
+  }
+
+  return kept.length >= (closed ? 3 : 2) ? kept : points;
+}
+
+/**
+ * Validates and builds a CadDetectedShape from normalized vertices.
+ * Rejects degenerate slivers, micro hatch marks, and full-sheet border frames.
+ */
+export function buildDetectedShapeFromNormPoints(
+  id: string,
+  rawPoints: NormalizedPoint[],
+  closed: boolean,
+  layerIndex?: number,
+  sourceKind?: CadShapeSourceKind
+): CadDetectedShape | null {
+  if (rawPoints.length < 2) return null;
+
+  let deduped: NormalizedPoint[] = [];
+  for (const pt of rawPoints) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+    const prev = deduped[deduped.length - 1];
+    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1e-4) {
+      deduped.push({ x: pt.x, y: pt.y });
+    }
+  }
+
+  let isClosed = closed;
+  if (deduped.length >= 3) {
+    const first = deduped[0];
+    const last = deduped[deduped.length - 1];
+    if (Math.hypot(first.x - last.x, first.y - last.y) <= 6e-4) {
+      deduped.pop();
+      isClosed = true;
+    }
+  }
+
+  const isCurvedEntity =
+    sourceKind === 'CIRCLE' ||
+    sourceKind === 'ARC' ||
+    sourceKind === 'ELLIPSE' ||
+    sourceKind === 'SPLINE';
+
+  if (!isCurvedEntity && deduped.length >= 3) {
+    deduped = simplifyCollinearNormPoints(deduped, isClosed);
+  }
+
+  // Open shapes require at least 3 vertices (except curved open ARC/ELLIPSE/SPLINE)
+  if (isClosed && deduped.length < 3) return null;
+  if (!isClosed && !isCurvedEntity && deduped.length < 3) return null;
+  if (!isClosed && isCurvedEntity && deduped.length < 2) return null;
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let totalLengthNorm = 0;
+
+  for (let i = 0; i < deduped.length; i++) {
+    const a = deduped[i];
+    if (a.x < minX) minX = a.x;
+    if (a.y < minY) minY = a.y;
+    if (a.x > maxX) maxX = a.x;
+    if (a.y > maxY) maxY = a.y;
+
+    if (i + 1 < deduped.length) {
+      const b = deduped[i + 1];
+      totalLengthNorm += Math.hypot(b.x - a.x, b.y - a.y);
+    }
+  }
+
+  if (isClosed) {
+    const first = deduped[0];
+    const last = deduped[deduped.length - 1];
+    totalLengthNorm += Math.hypot(first.x - last.x, first.y - last.y);
+
+    // Reject degenerate zero-area polygons
+    let doubleArea = 0;
+    for (let i = 0; i < deduped.length; i++) {
+      const a = deduped[i];
+      const b = deduped[(i + 1) % deduped.length];
+      doubleArea += a.x * b.y - b.x * a.y;
+    }
+    if (Math.abs(doubleArea) * 0.5 < 1e-7) return null;
+  }
+
+  const spanX = maxX - minX;
+  const spanY = maxY - minY;
+  if (totalLengthNorm < 0.004 || (spanX < 0.002 && spanY < 0.002)) {
+    return null;
+  }
+
+  // Ignore giant outer drawing border rectangles framing almost the entire viewport
+  if (isClosed && spanX > 0.93 && spanY > 0.93 && deduped.length <= 6) {
+    return null;
+  }
+
+  return {
+    id,
+    kind: isClosed ? 'POLYGON' : 'POLYLINE',
+    sourceKind: sourceKind ?? (isClosed ? 'POLYGON' : 'POLYLINE'),
+    points: deduped,
+    closed: isClosed,
+    totalLengthNorm,
+    layerIndex,
+    minX,
+    minY,
+    maxX,
+    maxY,
+  };
+}
+
+/**
+ * Reconstructs continuous open polylines (degree-2 chains) and closed polygons (minimal chordless cycles)
+ * from flattened vector segments, bridging small endpoint gaps and merging against native CAD/PDF polylines.
+ */
+export function extractConnectedVectorShapes(
+  segments: PdfVectorSegment[],
+  options?: {
+    existingShapes?: CadDetectedShape[];
+    maxShapes?: number;
+    maxScanSegments?: number;
+    bridgeToleranceNorm?: number;
+  }
+): CadDetectedShape[] {
+  const maxShapes = options?.maxShapes ?? 6000;
+  const maxScanCap = options?.maxScanSegments ?? 90000;
+  const bridgeToleranceNorm = options?.bridgeToleranceNorm ?? 0.0006;
+  const result: CadDetectedShape[] = [];
+  const seenSignatures = new Set<string>();
+  let shapeSeq = 0;
+
+  if (options?.existingShapes) {
+    for (const s of options.existingShapes) {
+      const sig = getCanonicalShapeSignature(s.points, s.closed);
+      if (sig && !seenSignatures.has(sig)) {
+        seenSignatures.add(sig);
+        result.push(s);
+        if (result.length >= maxShapes) return result;
+      }
+    }
+  }
+
+  if (!segments || segments.length < 2) {
+    return result;
+  }
+
+  // Quantize vertices cleanly; also perform neighborhood endpoint welding below
+  const QUANT = 10000;
+  const nodeKeyToId = new Map<string, number>();
+  const nodeCoords: NormalizedPoint[] = [];
+
+  const getOrCreateNode = (pt: NormalizedPoint): number => {
+    const qx = Math.round(pt.x * QUANT);
+    const qy = Math.round(pt.y * QUANT);
+    const key = `${qx},${qy}`;
+    let id = nodeKeyToId.get(key);
+    if (id === undefined) {
+      id = nodeCoords.length;
+      nodeKeyToId.set(key, id);
+      nodeCoords.push({ x: pt.x, y: pt.y });
+    }
+    return id;
+  };
+
+  interface GraphEdge {
+    u: number;
+    v: number;
+    layerIndex?: number;
+    visited: boolean;
+  }
+
+  const edges: GraphEdge[] = [];
+  const adj: number[][] = [];
+  const edgePairKeys = new Set<string>();
+
+  const maxScanSegments = Math.min(segments.length, maxScanCap);
+  for (let i = 0; i < maxScanSegments; i++) {
+    const seg = segments[i];
+    if (seg.lengthNorm < 0.0022 || seg.lengthNorm > 0.96) continue;
+    const u = getOrCreateNode(seg.p1);
+    const v = getOrCreateNode(seg.p2);
+    if (u === v) continue;
+    const a = Math.min(u, v);
+    const b = Math.max(u, v);
+    const pairKey = `${a}:${b}`;
+    if (edgePairKeys.has(pairKey)) continue;
+    edgePairKeys.add(pairKey);
+
+    const eIdx = edges.length;
+    edges.push({ u, v, layerIndex: seg.layerIndex, visited: false });
+    while (adj.length <= Math.max(u, v)) adj.push([]);
+    adj[u].push(eIdx);
+    adj[v].push(eIdx);
+  }
+
+  if (edges.length < 2) {
+    return result;
+  }
+
+  // Bridge microscopic CAD floating-point/offset gaps between degree-1 endpoints
+  if (bridgeToleranceNorm > 0 && adj.length <= 120000) {
+    const cellScale = 1 / Math.max(1e-5, bridgeToleranceNorm);
+    const d1Buckets = new Map<string, number[]>();
+    const d1Nodes: number[] = [];
+    for (let nId = 0; nId < adj.length; nId++) {
+      if (adj[nId].length !== 1) continue;
+      d1Nodes.push(nId);
+      const cx = Math.floor(nodeCoords[nId].x * cellScale);
+      const cy = Math.floor(nodeCoords[nId].y * cellScale);
+      const bKey = `${cx},${cy}`;
+      const list = d1Buckets.get(bKey);
+      if (list) list.push(nId);
+      else d1Buckets.set(bKey, [nId]);
+    }
+
+    const parentMerge = new Map<number, number>();
+    const findRoot = (id: number): number => {
+      let cur = id;
+      while (parentMerge.has(cur)) cur = parentMerge.get(cur)!;
+      return cur;
+    };
+
+    for (const u of d1Nodes) {
+      if (findRoot(u) !== u || adj[u].length !== 1) continue;
+      const ux = nodeCoords[u].x;
+      const uy = nodeCoords[u].y;
+      const uEdge = edges[adj[u][0]];
+      const cx = Math.floor(ux * cellScale);
+      const cy = Math.floor(uy * cellScale);
+      let bestMatch = -1;
+      let bestDist = bridgeToleranceNorm;
+
+      for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          const bucket = d1Buckets.get(`${cx + dx},${cy + dy}`);
+          if (!bucket) continue;
+          for (const v of bucket) {
+            if (v === u || findRoot(v) !== v || adj[v].length !== 1) continue;
+            if (adj[v][0] === adj[u][0]) continue;
+            const vEdge = edges[adj[v][0]];
+            if (
+              uEdge.layerIndex !== undefined &&
+              vEdge.layerIndex !== undefined &&
+              uEdge.layerIndex !== vEdge.layerIndex
+            ) {
+              continue;
+            }
+            const d = Math.hypot(nodeCoords[v].x - ux, nodeCoords[v].y - uy);
+            if (d <= bestDist) {
+              bestDist = d;
+              bestMatch = v;
+            }
+          }
+        }
+      }
+
+      if (bestMatch >= 0) {
+        // Merge bestMatch into u
+        const mEdgeIdx = adj[bestMatch][0];
+        const mEdge = edges[mEdgeIdx];
+        if (mEdge.u === bestMatch) mEdge.u = u;
+        if (mEdge.v === bestMatch) mEdge.v = u;
+        if (mEdge.u !== mEdge.v) {
+          adj[u].push(mEdgeIdx);
+          adj[bestMatch] = [];
+          parentMerge.set(bestMatch, u);
+        }
+      }
+    }
+  }
+
+  const pushDetected = (
+    nodeIds: number[],
+    closed: boolean,
+    edgeIndices: number[]
+  ) => {
+    if (result.length >= maxShapes) return;
+    let commonLayer: number | undefined = edgeIndices.length > 0 ? edges[edgeIndices[0]].layerIndex : undefined;
+    for (let i = 1; i < edgeIndices.length; i++) {
+      if (edges[edgeIndices[i]].layerIndex !== commonLayer) {
+        commonLayer = undefined;
+        break;
+      }
+    }
+    const pts = nodeIds.map((nid) => nodeCoords[nid]);
+    const built = buildDetectedShapeFromNormPoints(
+      `cad_shape_${++shapeSeq}`,
+      pts,
+      closed,
+      commonLayer
+    );
+    if (!built) return;
+    const sig = getCanonicalShapeSignature(built.points, built.closed);
+    if (sig && !seenSignatures.has(sig)) {
+      seenSignatures.add(sig);
+      result.push(built);
+    }
+  };
+
+  const otherNode = (e: GraphEdge, node: number) => (e.u === node ? e.v : e.u);
+
+  // 1. Walk open chains & pure degree-2 closed loops
+  for (let startNode = 0; startNode < adj.length; startNode++) {
+    if (adj[startNode].length === 0 || adj[startNode].length === 2) continue;
+    for (const startEdgeIdx of adj[startNode]) {
+      const startEdge = edges[startEdgeIdx];
+      if (startEdge.visited) continue;
+      startEdge.visited = true;
+
+      const chainNodes: number[] = [startNode];
+      const chainEdges: number[] = [startEdgeIdx];
+      let curr = otherNode(startEdge, startNode);
+      chainNodes.push(curr);
+
+      while (adj[curr].length === 2 && chainNodes.length < 768) {
+        const nextEdgeIdx = adj[curr].find((ei) => !edges[ei].visited);
+        if (nextEdgeIdx === undefined) break;
+        const nextEdge = edges[nextEdgeIdx];
+        nextEdge.visited = true;
+        chainEdges.push(nextEdgeIdx);
+        curr = otherNode(nextEdge, curr);
+        if (curr === startNode) {
+          pushDetected(chainNodes, true, chainEdges);
+          chainNodes.length = 0;
+          break;
+        }
+        chainNodes.push(curr);
+      }
+
+      if (chainNodes.length >= 3) {
+        pushDetected(chainNodes, false, chainEdges);
+      }
+      if (result.length >= maxShapes) return result;
+    }
+  }
+
+  // Remaining unvisited edges belong to isolated degree-2 closed rings
+  for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+    if (edges[eIdx].visited) continue;
+    const e0 = edges[eIdx];
+    e0.visited = true;
+    const ringNodes: number[] = [e0.u, e0.v];
+    const ringEdges: number[] = [eIdx];
+    let curr = e0.v;
+
+    while (ringNodes.length < 768) {
+      const nextEdgeIdx = adj[curr].find((ei) => !edges[ei].visited);
+      if (nextEdgeIdx === undefined) break;
+      const nextEdge = edges[nextEdgeIdx];
+      nextEdge.visited = true;
+      ringEdges.push(nextEdgeIdx);
+      curr = otherNode(nextEdge, curr);
+      if (curr === e0.u) {
+        pushDetected(ringNodes, true, ringEdges);
+        ringNodes.length = 0;
+        break;
+      }
+      ringNodes.push(curr);
+    }
+
+    if (ringNodes.length >= 3) {
+      pushDetected(ringNodes, false, ringEdges);
+    }
+    if (result.length >= maxShapes) return result;
+  }
+
+  // 2. Detect minimal closed cycles (rooms/rects) around branching nodes (deg >= 3)
+  const MAX_CYCLE_VERTICES = 14;
+  const parentEdge = new Int32Array(adj.length);
+  const visitedStamp = new Int32Array(adj.length);
+  let stamp = 0;
+
+  for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+    if (result.length >= maxShapes) break;
+    const edge = edges[eIdx];
+    if (adj[edge.u].length < 2 || adj[edge.v].length < 2) continue;
+    if (adj[edge.u].length > 8 || adj[edge.v].length > 8) continue;
+    // Pure degree-2 rings already detected above
+    if (adj[edge.u].length === 2 && adj[edge.v].length === 2) continue;
+
+    stamp++;
+    const queue: number[] = [edge.u];
+    const depth = new Int16Array(adj.length);
+    visitedStamp[edge.u] = stamp;
+    parentEdge[edge.u] = -1;
+    depth[edge.u] = 0;
+
+    let found = false;
+    let qHead = 0;
+    while (qHead < queue.length && !found) {
+      const u = queue[qHead++];
+      if (depth[u] >= MAX_CYCLE_VERTICES - 1) continue;
+
+      for (const adjEdgeIdx of adj[u]) {
+        if (adjEdgeIdx === eIdx) continue;
+        const w = otherNode(edges[adjEdgeIdx], u);
+        if (visitedStamp[w] === stamp) continue;
+        visitedStamp[w] = stamp;
+        parentEdge[w] = adjEdgeIdx;
+        depth[w] = depth[u] + 1;
+        if (w === edge.v) {
+          found = true;
+          break;
+        }
+        queue.push(w);
+      }
+    }
+
+    if (found) {
+      const cycleNodes: number[] = [];
+      const cycleEdges: number[] = [eIdx];
+      let curr = edge.v;
+      while (curr !== edge.u) {
+        cycleNodes.push(curr);
+        const pEdgeIdx = parentEdge[curr];
+        if (pEdgeIdx < 0) break;
+        cycleEdges.push(pEdgeIdx);
+        curr = otherNode(edges[pEdgeIdx], curr);
+      }
+      cycleNodes.push(edge.u);
+      if (cycleNodes.length >= 3) {
+        pushDetected(cycleNodes, true, cycleEdges);
+      }
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Shared filter logic for DWG Layers Drawer (tabs: All / Visible / Hidden / Non-Empty + search query).
+ */
+export function filterLayersByCriteria(
+  layers: CadLayerInfo[],
+  hiddenLayerIndices: ReadonlySet<number>,
+  filterTab: CadLayerFilterTab,
+  query: string
+): CadLayerInfo[] {
+  const q = query.trim().toLowerCase();
+  return layers.filter((layer) => {
+    const isHidden = hiddenLayerIndices.has(layer.index);
+    if (filterTab === 'VISIBLE' && isHidden) return false;
+    if (filterTab === 'HIDDEN' && !isHidden) return false;
+    if (filterTab === 'NON_EMPTY' && layer.entityCount <= 0) return false;
+    if (q && !layer.name.toLowerCase().includes(q)) return false;
+    return true;
+  });
+}
+
+/**
+ * Computes full geometric breakdown for any inspected polyline, closed polygon, curve, or segment:
+ * calibrated/pixel length, enclosed area/perimeter, bounding box W x H, per-edge lengths & angles,
+ * longest straight edge index, and matched CAD layer metadata.
+ */
+export function buildShapeBreakdown(
+  points: NormalizedPoint[],
+  closed: boolean,
+  sourceKind: CadShapeSourceKind,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage,
+  layerIndex?: number,
+  layers?: CadLayerInfo[]
+): ShapeBreakdownSummary {
+  const unitShort = TRANSLATIONS[language].units[displayUnit].short;
+  const safeW = Math.max(1, pageWidthPx);
+  const safeH = Math.max(1, pageHeightPx);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const pt of points) {
+    if (pt.x < minX) minX = pt.x;
+    if (pt.y < minY) minY = pt.y;
+    if (pt.x > maxX) maxX = pt.x;
+    if (pt.y > maxY) maxY = pt.y;
+  }
+  if (!Number.isFinite(minX)) {
+    minX = 0;
+    minY = 0;
+    maxX = 0;
+    maxY = 0;
+  }
+
+  const bboxWLabel = formatDistanceLabel(
+    { x: minX, y: minY },
+    { x: maxX, y: minY },
+    safeW,
+    safeH,
+    calibration,
+    displayUnit,
+    language
+  );
+  const bboxHLabel = formatDistanceLabel(
+    { x: minX, y: minY },
+    { x: minX, y: maxY },
+    safeW,
+    safeH,
+    calibration,
+    displayUnit,
+    language
+  );
+
+  const segCount = points.length < 2 ? 0 : closed ? points.length : points.length - 1;
+  const edges: ShapeEdgeBreakdown[] = [];
+  let totalLengthPx = 0;
+  let totalCalibrated = 0;
+  let allCalibrated = Boolean(calibration);
+  let longestEdgeIndex = 0;
+  let maxEdgeLenPx = -1;
+
+  for (let i = 0; i < segCount; i++) {
+    const p1 = points[i];
+    const p2 = points[(i + 1) % points.length];
+    const lenPx = pixelDistance(p1, p2, safeW, safeH);
+    const lbl = formatDistanceLabel(p1, p2, safeW, safeH, calibration, displayUnit, language);
+    if (!lbl.calibrated) allCalibrated = false;
+    else totalCalibrated += lbl.value;
+    totalLengthPx += lenPx;
+
+    if (lenPx > maxEdgeLenPx) {
+      maxEdgeLenPx = lenPx;
+      longestEdgeIndex = i;
+    }
+
+    const dxPx = (p2.x - p1.x) * safeW;
+    const dyPx = (p2.y - p1.y) * safeH;
+    // Standard compass/CAD angle in screen plane: 0° right (+X), 90° up (-Y) normalized into (-180..180] -> [0..360)
+    const rawDeg = (Math.atan2(-dyPx, dxPx) * 180) / Math.PI;
+    const bearingDeg = ((rawDeg % 360) + 360) % 360;
+
+    edges.push({
+      index: i,
+      p1,
+      p2,
+      lengthPx: lenPx,
+      calibratedValue: lbl.calibrated ? lbl.value : null,
+      lengthText: lbl.text,
+      bearingDeg: Math.round(bearingDeg * 10) / 10,
+    });
+  }
+
+  for (let i = 0; i < edges.length; i++) {
+    if (i === 0 && !closed) continue;
+    if (edges.length < 2) continue;
+    const prev = edges[(i - 1 + edges.length) % edges.length];
+    const curr = edges[i];
+    let delta = curr.bearingDeg - prev.bearingDeg;
+    while (delta > 180) delta -= 360;
+    while (delta <= -180) delta += 360;
+    curr.turnAngleDeg = Math.round(delta * 10) / 10;
+  }
+
+  let totalLengthText: string;
+  let areaText: string | null = null;
+  let perimeterText: string | null = null;
+
+  if (closed && points.length >= 3) {
+    const polyM = computePolygonMetrics(points, safeW, safeH, calibration, displayUnit, language);
+    areaText = polyM.areaText;
+    perimeterText = polyM.perimeterText;
+    totalLengthText = polyM.perimeterText;
+  } else if (points.length >= 2) {
+    const lineM = computePolylineMetrics(points, safeW, safeH, calibration, displayUnit, language);
+    totalLengthText = lineM.text;
+  } else {
+    totalLengthText = calibration ? `0 ${unitShort}` : '0 px';
+  }
+
+  const resolvedLayer =
+    layerIndex !== undefined && layers
+      ? layers.find((l) => l.index === layerIndex)
+      : undefined;
+
+  return {
+    sourceKind,
+    closed,
+    vertexCount: points.length,
+    segmentCount: segCount,
+    totalLengthPx,
+    totalCalibratedLength: allCalibrated && segCount > 0 ? totalCalibrated : null,
+    totalLengthText,
+    areaText,
+    perimeterText,
+    bboxWidthText: bboxWLabel.text,
+    bboxHeightText: bboxHLabel.text,
+    layer: resolvedLayer,
+    edges,
+    longestEdgeIndex,
+  };
+}
+
+export function formatAngleDisplay(deg: number): string {
+  return `${formatNumeric(deg)}°`;
+}
+
+

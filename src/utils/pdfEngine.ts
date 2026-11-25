@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   AiSuggestedScale,
+  CadDetectedShape,
   DetectedPdfScale,
   EngineLoadProgress,
   HdViewportTile,
@@ -15,11 +16,16 @@ import {
   RenderedPage,
 } from '../types/scalemeter';
 import { SpatialGridIndex, ViewportRoiPlan } from './spatialIndex';
-import { computeSegmentIntersectionsFast } from './cadGeometry';
+import {
+  buildDetectedShapeFromNormPoints,
+  computeSegmentIntersectionsFast,
+  extractConnectedVectorShapes,
+} from './cadGeometry';
 import {
   buildRenderedDwgPage,
   computeDwgCanvasSize,
   DwgScene,
+  getDwgLayoutScene,
   parseDwgBufferFast,
   renderDwgRegionRoi,
   renderDwgSceneToCanvas,
@@ -117,17 +123,70 @@ async function extractPdfVectorSegments(
   canvasHeight: number,
   signal?: AbortSignal,
   onProgress?: (p: EngineLoadProgress) => void
-): Promise<{ vectorSegments: PdfVectorSegment[]; intersections: NormalizedPoint[] }> {
+): Promise<{
+  vectorSegments: PdfVectorSegment[];
+  vectorShapes: CadDetectedShape[];
+  intersections: NormalizedPoint[];
+}> {
   const segments: PdfVectorSegment[] = [];
+  const nativeShapes: CadDetectedShape[] = [];
   const OPS = pdfjsLib.OPS;
   const nonVisiblePathOps = new Set<number>([OPS.clip, OPS.eoClip, OPS.endPath]);
+  let nativeShapeSeq = 0;
+
+  const toNormPoint = (ctm: number[], x: number, y: number): NormalizedPoint => {
+    const full = multiplyMatrices(viewport.transform, ctm);
+    const [vx, vy] = applyMatrix(full, x, y);
+    return { x: vx / canvasWidth, y: vy / canvasHeight };
+  };
+
+  let activePathPts: NormalizedPoint[] = [];
+  const flushActivePath = (closed: boolean) => {
+    if (activePathPts.length >= 3 && nativeShapes.length < 1800) {
+      const inBounds = activePathPts.every(
+        (p) => p.x >= -0.05 && p.x <= 1.05 && p.y >= -0.05 && p.y <= 1.05
+      );
+      if (inBounds) {
+        const clamped = activePathPts.map((p) => ({
+          x: Math.max(0, Math.min(1, p.x)),
+          y: Math.max(0, Math.min(1, p.y)),
+        }));
+        const shape = buildDetectedShapeFromNormPoints(
+          `pdf_native_${++nativeShapeSeq}`,
+          clamped,
+          closed
+        );
+        if (shape) nativeShapes.push(shape);
+      }
+    }
+    activePathPts = [];
+  };
+
+  const pushRectShape = (ctm: number[], rx: number, ry: number, rw: number, rh: number) => {
+    if (nativeShapes.length >= 1800) return;
+    const pts = [
+      toNormPoint(ctm, rx, ry),
+      toNormPoint(ctm, rx + rw, ry),
+      toNormPoint(ctm, rx + rw, ry + rh),
+      toNormPoint(ctm, rx, ry + rh),
+    ];
+    if (pts.every((p) => p.x >= -0.05 && p.x <= 1.05 && p.y >= -0.05 && p.y <= 1.05)) {
+      const clamped = pts.map((p) => ({
+        x: Math.max(0, Math.min(1, p.x)),
+        y: Math.max(0, Math.min(1, p.y)),
+      }));
+      const shape = buildDetectedShapeFromNormPoints(
+        `pdf_native_${++nativeShapeSeq}`,
+        clamped,
+        true
+      );
+      if (shape) nativeShapes.push(shape);
+    }
+  };
 
   const pushSegment = (ctm: number[], x1: number, y1: number, x2: number, y2: number) => {
-    const full = multiplyMatrices(viewport.transform, ctm);
-    const [vx1, vy1] = applyMatrix(full, x1, y1);
-    const [vx2, vy2] = applyMatrix(full, x2, y2);
-    const p1 = { x: vx1 / canvasWidth, y: vy1 / canvasHeight };
-    const p2 = { x: vx2 / canvasWidth, y: vy2 / canvasHeight };
+    const p1 = toNormPoint(ctm, x1, y1);
+    const p2 = toNormPoint(ctm, x2, y2);
     if (
       p1.x < -0.05 ||
       p1.x > 1.05 ||
@@ -153,7 +212,7 @@ async function extractPdfVectorSegments(
   try {
     const opList = await page.getOperatorList();
     if (signal?.aborted) {
-      return { vectorSegments: [], intersections: [] };
+      return { vectorSegments: [], vectorShapes: [], intersections: [] };
     }
 
     const stack: number[][] = [];
@@ -174,7 +233,7 @@ async function extractPdfVectorSegments(
     });
     for (let i = 0; i < totalOps; i++) {
       if (i > 0 && i % 3000 === 0) {
-        if (signal?.aborted) return { vectorSegments: [], intersections: [] };
+        if (signal?.aborted) return { vectorSegments: [], vectorShapes: [], intersections: [] };
         onProgress?.({
           percent: Math.min(82, 18 + Math.round((i / Math.max(1, totalOps)) * 64)),
           stage: 'EXTRACTING_PDF_VECTORS',
@@ -205,24 +264,30 @@ async function extractPdfVectorSegments(
       } else if (fn === OPS.transform && Array.isArray(args) && args.length >= 6) {
         ctm = multiplyMatrices(ctm, args as number[]);
       } else if (fn === OPS.moveTo && args?.length >= 2) {
+        flushActivePath(false);
         curX = args[0];
         curY = args[1];
         startX = curX;
         startY = curY;
+        activePathPts.push(toNormPoint(ctm, curX, curY));
       } else if (fn === OPS.lineTo && args?.length >= 2) {
         pushSegment(ctm, curX, curY, args[0], args[1]);
         curX = args[0];
         curY = args[1];
+        activePathPts.push(toNormPoint(ctm, curX, curY));
       } else if (fn === OPS.closePath) {
         pushSegment(ctm, curX, curY, startX, startY);
+        flushActivePath(true);
         curX = startX;
         curY = startY;
       } else if (fn === OPS.rectangle && args?.length >= 4) {
+        flushActivePath(false);
         const [rx, ry, rw, rh] = args as number[];
         pushSegment(ctm, rx, ry, rx + rw, ry);
         pushSegment(ctm, rx + rw, ry, rx + rw, ry + rh);
         pushSegment(ctm, rx + rw, ry + rh, rx, ry + rh);
         pushSegment(ctm, rx, ry + rh, rx, ry);
+        pushRectShape(ctm, rx, ry, rw, rh);
       } else if (fn === OPS.constructPath && Array.isArray(args) && args.length >= 2) {
         const subOps = args[0];
         const coords = args[1];
@@ -235,29 +300,36 @@ async function extractPdfVectorSegments(
           let cIdx = 0;
           for (const sop of subOps) {
             if (sop === OPS.moveTo || sop === 13) {
+              flushActivePath(false);
               curX = coords[cIdx++];
               curY = coords[cIdx++];
               startX = curX;
               startY = curY;
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (sop === OPS.lineTo || sop === 14) {
               const nx = coords[cIdx++];
               const ny = coords[cIdx++];
               pushSegment(ctm, curX, curY, nx, ny);
               curX = nx;
               curY = ny;
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (sop === OPS.curveTo || sop === 15) {
               cIdx += 4;
               curX = coords[cIdx++];
               curY = coords[cIdx++];
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (sop === OPS.curveTo2 || sop === OPS.curveTo3 || sop === 16 || sop === 17) {
               cIdx += 2;
               curX = coords[cIdx++];
               curY = coords[cIdx++];
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (sop === OPS.closePath || sop === 18) {
               pushSegment(ctm, curX, curY, startX, startY);
+              flushActivePath(true);
               curX = startX;
               curY = startY;
             } else if (sop === OPS.rectangle || sop === 19) {
+              flushActivePath(false);
               const rx = coords[cIdx++];
               const ry = coords[cIdx++];
               const rw = coords[cIdx++];
@@ -266,6 +338,7 @@ async function extractPdfVectorSegments(
               pushSegment(ctm, rx + rw, ry, rx + rw, ry + rh);
               pushSegment(ctm, rx + rw, ry + rh, rx, ry + rh);
               pushSegment(ctm, rx, ry + rh, rx, ry);
+              pushRectShape(ctm, rx, ry, rw, rh);
             }
           }
         } else if (coords && Array.isArray(coords) && coords[0] instanceof Float32Array) {
@@ -275,28 +348,34 @@ async function extractPdfVectorSegments(
           while (k < buf.length) {
             const drawOp = buf[k++];
             if (drawOp === 0) {
+              flushActivePath(false);
               curX = buf[k++];
               curY = buf[k++];
               startX = curX;
               startY = curY;
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (drawOp === 1) {
               const nx = buf[k++];
               const ny = buf[k++];
               pushSegment(ctm, curX, curY, nx, ny);
               curX = nx;
               curY = ny;
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (drawOp === 2) {
               // curveTo: skip control points, track endpoint
               k += 4;
               curX = buf[k++];
               curY = buf[k++];
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (drawOp === 3) {
               // quadraticCurveTo
               k += 2;
               curX = buf[k++];
               curY = buf[k++];
+              activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (drawOp === 4) {
               pushSegment(ctm, curX, curY, startX, startY);
+              flushActivePath(true);
               curX = startX;
               curY = startY;
             } else {
@@ -304,16 +383,18 @@ async function extractPdfVectorSegments(
             }
           }
         }
+        flushActivePath(false);
       }
 
       if (segments.length >= MAX_EXTRACTED_SEGMENTS) break;
     }
+    flushActivePath(false);
   } catch {
     // Non-fatal fallback to raster snapping
   }
 
   if (signal?.aborted) {
-    return { vectorSegments: [], intersections: [] };
+    return { vectorSegments: [], vectorShapes: [], intersections: [] };
   }
 
   // Deduplicate at 1/10000 sub-millimeter precision so double-wall CAD faces are preserved!
@@ -329,8 +410,12 @@ async function extractPdfVectorSegments(
     (a, b) => b.lengthNorm - a.lengthNorm
   );
   const intersections = computeSegmentIntersections(deduped);
+  const vectorShapes = extractConnectedVectorShapes(deduped, {
+    existingShapes: nativeShapes,
+    maxShapes: 3000,
+  });
 
-  return { vectorSegments: deduped, intersections };
+  return { vectorSegments: deduped, vectorShapes, intersections };
 }
 
 /**
@@ -432,9 +517,14 @@ export async function loadDocumentFromBlob(
     if (options?.projectId) {
       const cachedScene = await getProjectDwgSceneCache(options.projectId, onProgress);
       if (cachedScene) {
+        const pageLabels =
+          cachedScene.layouts && cachedScene.layouts.length > 0
+            ? cachedScene.layouts.map((l) => l.name)
+            : null;
         return {
           sourceType: 'DWG',
-          pageCount: 1,
+          pageCount: Math.max(1, cachedScene.layouts?.length ?? 1),
+          pageLabels,
           dwgScene: cachedScene,
           cleanup: () => {},
         };
@@ -448,9 +538,14 @@ export async function loadDocumentFromBlob(
     });
     const buffer = await blob.arrayBuffer();
     const dwgScene = await parseDwgBufferFast(buffer, filename, '/wasm', onProgress);
+    const pageLabels =
+      dwgScene.layouts && dwgScene.layouts.length > 0
+        ? dwgScene.layouts.map((l) => l.name)
+        : null;
     return {
       sourceType: 'DWG',
-      pageCount: 1,
+      pageCount: Math.max(1, dwgScene.layouts?.length ?? 1),
+      pageLabels,
       dwgScene,
       cleanup: () => {},
     };
@@ -599,7 +694,7 @@ export async function renderDocumentPageFast(
   const signal = options?.signal;
 
   if (doc.sourceType === 'DWG' && doc.dwgScene) {
-    const rendered = buildRenderedDwgPage(doc.dwgScene, Math.max(960, maxDim));
+    const rendered = buildRenderedDwgPage(doc.dwgScene, Math.max(960, maxDim), pageIndex);
     if (options?.includeDataUrl) {
       rendered.dataUrl = rendered.canvas.toDataURL('image/png');
     }
@@ -790,7 +885,7 @@ export async function extractPageCadIntelligence(
 
   if (signal?.aborted) return {};
 
-  const { vectorSegments, intersections } = await extractPdfVectorSegments(
+  const { vectorSegments, vectorShapes, intersections } = await extractPdfVectorSegments(
     page,
     viewport,
     rendered.width,
@@ -826,6 +921,7 @@ export async function extractPageCadIntelligence(
     pageTitle,
     textHints,
     vectorSegments,
+    vectorShapes,
     intersections,
     spatialIndex,
     cadReady: true,
@@ -865,11 +961,12 @@ export async function renderPdfRegionRoi(
     transparentBg?: boolean;
     darkTheme?: boolean;
     lineWeight?: number;
+    hiddenLayerIndices?: ReadonlySet<number>;
   }
 ): Promise<HdViewportTile | null> {
   if (doc.sourceType === 'DWG' && doc.dwgScene) {
     if (signal?.aborted) return null;
-    return renderDwgRegionRoi(doc.dwgScene, pageIndex, plan, dwgOptions);
+    return renderDwgRegionRoi(getDwgLayoutScene(doc.dwgScene, pageIndex), pageIndex, plan, dwgOptions);
   }
 
   if (doc.sourceType !== 'PDF' || !doc.pdfDoc) return null;
@@ -944,8 +1041,15 @@ export async function renderPageThumbnail(
   maxWidth = 180
 ): Promise<string> {
   if (doc.sourceType === 'DWG' && doc.dwgScene) {
-    const { width, height } = computeDwgCanvasSize(doc.dwgScene.aspectRatio, maxWidth);
-    const canvas = renderDwgSceneToCanvas(doc.dwgScene, width, height, undefined, 1.3);
+    const targetScene = getDwgLayoutScene(doc.dwgScene, pageIndex);
+    const { width, height } = computeDwgCanvasSize(targetScene.aspectRatio, maxWidth);
+    const defaultHidden = new Set<number>();
+    for (const l of targetScene.layers ?? []) {
+      if (!l.defaultVisible) defaultHidden.add(l.index);
+    }
+    const canvas = renderDwgSceneToCanvas(targetScene, width, height, undefined, 1.3, {
+      hiddenLayerIndices: defaultHidden.size > 0 ? defaultHidden : undefined,
+    });
     return canvas.toDataURL('image/jpeg', 0.84);
   }
 

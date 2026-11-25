@@ -11,7 +11,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
   computePolygonMetrics,
-  formatDistanceLabel,
+  computePolylineMetrics,
   formatNumeric,
 } from '../utils/geometry';
 import { buildMeasurementsCsv } from '../utils/csvExport';
@@ -86,9 +86,8 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
       let secondary = '—';
 
       if (item.type === 'DISTANCE' && item.points.length >= 2) {
-        const d = formatDistanceLabel(
-          item.points[0],
-          item.points[1],
+        const d = computePolylineMetrics(
+          item.points,
           w,
           h,
           cal,
@@ -96,7 +95,10 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           language
         );
         primary = d.text;
-        if (d.calibrated) sumLen += d.value;
+        if (item.points.length > 2) {
+          secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
+        }
+        if (d.calibrated) sumLen += d.totalValue;
       } else if (item.type === 'AREA' && item.points.length >= 3) {
         const m = computePolygonMetrics(
           item.points,
