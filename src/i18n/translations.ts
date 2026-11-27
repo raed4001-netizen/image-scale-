@@ -178,6 +178,9 @@ export interface TranslationDict {
   snapMidpointTag: string;
   snapIntersectionTag: string;
   snapPerpTag: string;
+  snapCenterTag: string;
+  snapQuadrantTag: string;
+  snapTangentTag: string;
   hoverMeasureLabel: string;
   lineStyleLabel: string;
   lineColorLabel: string;
@@ -276,6 +279,11 @@ export interface TranslationDict {
   shapeActionDistance: string;
   shapeActionArea: string;
   shapeActionScale: string;
+  shapeActionRadius: string;
+  shapeActionDiameter: string;
+  shapeRadiusLabel: string;
+  shapeDiameterLabel: string;
+  shapeSweepAngleLabel: string;
   shapeIsolateLayer: string;
   shapeHideLayer: string;
   shapeShowLayer: string;
@@ -542,6 +550,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     snapMidpointTag: 'MIDPOINT',
     snapIntersectionTag: 'INTERSECT',
     snapPerpTag: 'PERP 90°',
+    snapCenterTag: 'CENTER',
+    snapQuadrantTag: 'QUADRANT',
+    snapTangentTag: 'TANGENT',
     hoverMeasureLabel: 'Hover Measure',
     lineStyleLabel: 'Line Style',
     lineColorLabel: 'Color',
@@ -648,6 +659,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     shapeActionDistance: 'Measure Distance',
     shapeActionArea: 'Measure Area',
     shapeActionScale: 'Set as Scale',
+    shapeActionRadius: 'Radius',
+    shapeActionDiameter: 'Diameter',
+    shapeRadiusLabel: 'Radius (R)',
+    shapeDiameterLabel: 'Diameter (Ø)',
+    shapeSweepAngleLabel: 'Arc Sweep',
     shapeIsolateLayer: 'Isolate',
     shapeHideLayer: 'Hide Layer',
     shapeShowLayer: 'Show Layer',
@@ -931,6 +947,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     snapMidpointTag: 'منتصف ضلع',
     snapIntersectionTag: 'تقاطع',
     snapPerpTag: 'تعامد 90°',
+    snapCenterTag: 'مركز الدائرة',
+    snapQuadrantTag: 'ربع المحيط',
+    snapTangentTag: 'مماس',
     hoverMeasureLabel: 'معاينة الخط',
     lineStyleLabel: 'نمط الخط',
     lineColorLabel: 'اللون',
@@ -1037,6 +1056,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     shapeActionDistance: 'قياس كمسافة',
     shapeActionArea: 'قياس كمساحة',
     shapeActionScale: 'اعتماد كسكال',
+    shapeActionRadius: 'قياس نصف القطر',
+    shapeActionDiameter: 'قياس القطر',
+    shapeRadiusLabel: 'نصف القطر (R)',
+    shapeDiameterLabel: 'القطر (Ø)',
+    shapeSweepAngleLabel: 'زاوية القوس',
     shapeIsolateLayer: 'عزل الطبقة',
     shapeHideLayer: 'إخفاء الطبقة',
     shapeShowLayer: 'إظهار الطبقة',

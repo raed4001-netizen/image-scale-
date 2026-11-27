@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Eye, EyeOff, Focus, GitBranch, Info, ListPlus, Pentagon, Ruler, Scale, X } from 'lucide-react';
+import { Circle, Eye, EyeOff, Focus, GitBranch, Info, ListPlus, Pentagon, Ruler, Scale, X } from 'lucide-react';
 import {
   AppLanguage,
   CadLayerInfo,
@@ -189,6 +189,44 @@ export const ShapeInfoPanel: React.FC<ShapeInfoPanelProps> = ({
               </div>
             )}
           </div>
+
+          {/* Analytical Curve Metrics (Circle / Arc Radius, Diameter & Sweep Angle) */}
+          {breakdown.curveMetrics && (
+            <div
+              data-testid="shape-info-curve-metrics"
+              className="grid grid-cols-2 gap-2 rounded-lg border border-[#34D399]/35 bg-[#0B0F14]/90 p-2.5 sm:grid-cols-3"
+            >
+              <div>
+                <div className="text-[11px] text-[#94A3B8]">{t.shapeRadiusLabel}</div>
+                <div
+                  data-testid="shape-info-radius"
+                  className="font-mono-tabular mt-0.5 text-xs font-bold text-[#34D399]"
+                >
+                  {breakdown.curveMetrics.radiusText}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-[#94A3B8]">{t.shapeDiameterLabel}</div>
+                <div
+                  data-testid="shape-info-diameter"
+                  className="font-mono-tabular mt-0.5 text-xs font-bold text-[#00E5FF]"
+                >
+                  {breakdown.curveMetrics.diameterText}
+                </div>
+              </div>
+              {breakdown.curveMetrics.sweepAngleDeg !== undefined && (
+                <div className="col-span-2 sm:col-span-1">
+                  <div className="text-[11px] text-[#94A3B8]">{t.shapeSweepAngleLabel}</div>
+                  <div
+                    data-testid="shape-info-sweep-angle"
+                    className="font-mono-tabular mt-0.5 text-xs font-bold text-[#F59E0B]"
+                  >
+                    {breakdown.curveMetrics.sweepAngleDeg.toFixed(1)}°
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Close Loop / Open Path toggle when tracing or multi-vertex path */}
           {onToggleClosed && target.points.length >= 3 && (
@@ -391,6 +429,39 @@ export const ShapeInfoPanel: React.FC<ShapeInfoPanelProps> = ({
               <Pentagon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>{t.shapeActionArea}</span>
             </button>
+          )}
+
+          {breakdown.curveMetrics && (
+            <>
+              <button
+                type="button"
+                data-testid="shape-info-measure-radius-btn"
+                onClick={() =>
+                  onMeasureDistance(
+                    [breakdown.curveMetrics!.center, breakdown.curveMetrics!.rimPoint],
+                    layer ? `${layer.name} (R)` : 'R'
+                  )
+                }
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#A78BFA]/15 border border-[#A78BFA]/50 px-2.5 text-xs font-semibold text-[#A78BFA] transition-colors hover:bg-[#A78BFA]/25 whitespace-nowrap sm:min-h-[34px]"
+              >
+                <Circle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.shapeActionRadius}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="shape-info-measure-diameter-btn"
+                onClick={() =>
+                  onMeasureDistance(
+                    [breakdown.curveMetrics!.oppositeRimPoint, breakdown.curveMetrics!.rimPoint],
+                    layer ? `${layer.name} (Ø)` : 'Ø'
+                  )
+                }
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg bg-[#38BDF8]/15 border border-[#38BDF8]/50 px-2.5 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25 whitespace-nowrap sm:min-h-[34px]"
+              >
+                <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.shapeActionDiameter}</span>
+              </button>
+            </>
           )}
 
           {scaleEdge && (

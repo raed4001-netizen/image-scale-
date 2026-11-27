@@ -10,6 +10,7 @@ import {
   PageCalibration,
   PdfVectorSegment,
   ShapeBreakdownSummary,
+  ShapeCurveMetrics,
   ShapeEdgeBreakdown,
 } from '../types/scalemeter';
 import {
@@ -17,6 +18,7 @@ import {
   computePolylineMetrics,
   formatDistanceLabel,
   formatNumeric,
+  getScaleFactorPerHeight,
   pixelDistance,
 } from './geometry';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -2279,9 +2281,140 @@ export function filterLayersByCriteria(
 }
 
 /**
+ * Fits an exact circumcircle in isotropic page coordinates from sampled CIRCLE or ARC vertices
+ * (like QCAD/MLightCAD entity inquiry) to compute exact Radius, Diameter, Arc Sweep Angle,
+ * and π·R² circular area.
+ */
+export function computeShapeCurveMetrics(
+  points: NormalizedPoint[],
+  closed: boolean,
+  sourceKind: CadShapeSourceKind,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage
+): ShapeCurveMetrics | undefined {
+  if ((sourceKind !== 'CIRCLE' && sourceKind !== 'ARC') || points.length < 3) {
+    return undefined;
+  }
+
+  const safeW = Math.max(1, pageWidthPx);
+  const safeH = Math.max(1, pageHeightPx);
+  const aspect = safeW / safeH;
+
+  const pA = points[0];
+  const pB = points[Math.floor(points.length / (closed ? 3 : 2))];
+  const pC = points[closed ? Math.floor((points.length * 2) / 3) : points.length - 1];
+
+  const ax = pA.x * aspect;
+  const ay = pA.y;
+  const bx = pB.x * aspect;
+  const by = pB.y;
+  const cx = pC.x * aspect;
+  const cy = pC.y;
+
+  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+  if (!Number.isFinite(d) || Math.abs(d) < 1e-12) {
+    return undefined;
+  }
+
+  const aSq = ax * ax + ay * ay;
+  const bSq = bx * bx + by * by;
+  const cSq = cx * cx + cy * cy;
+
+  const ux = (aSq * (by - cy) + bSq * (cy - ay) + cSq * (ay - by)) / d;
+  const uy = (aSq * (cx - bx) + bSq * (ax - cx) + cSq * (bx - ax)) / d;
+  const radiusIso = Math.hypot(ax - ux, ay - uy);
+  if (!Number.isFinite(radiusIso) || radiusIso <= 1e-7) {
+    return undefined;
+  }
+
+  const center: NormalizedPoint = { x: ux / aspect, y: uy };
+  const radiusNormX = radiusIso / aspect;
+  const rimPoint: NormalizedPoint = { x: center.x + radiusNormX, y: center.y };
+  const oppositeRimPoint: NormalizedPoint = { x: center.x - radiusNormX, y: center.y };
+
+  const radLbl = formatDistanceLabel(
+    center,
+    rimPoint,
+    safeW,
+    safeH,
+    calibration,
+    displayUnit,
+    language
+  );
+  const diaLbl = formatDistanceLabel(
+    oppositeRimPoint,
+    rimPoint,
+    safeW,
+    safeH,
+    calibration,
+    displayUnit,
+    language
+  );
+
+  // Measure sweep angle along sampled arc vertices when open ARC
+  let sweepAngleDeg: number | undefined;
+  if (!closed && sourceKind === 'ARC') {
+    let totalSweep = 0;
+    let prevAng = Math.atan2(points[0].y - uy, points[0].x * aspect - ux);
+    for (let i = 1; i < points.length; i++) {
+      const ang = Math.atan2(points[i].y - uy, points[i].x * aspect - ux);
+      let step = ang - prevAng;
+      while (step > Math.PI) step -= Math.PI * 2;
+      while (step < -Math.PI) step += Math.PI * 2;
+      totalSweep += step;
+      prevAng = ang;
+    }
+    sweepAngleDeg = Math.round(Math.min(360, Math.abs((totalSweep * 180) / Math.PI)) * 10) / 10;
+  }
+
+  const scalePerHeight = calibration
+    ? getScaleFactorPerHeight(calibration, displayUnit)
+    : null;
+  const unitShort = TRANSLATIONS[language].units[displayUnit].short;
+  const areaShort = TRANSLATIONS[language].areaUnits[displayUnit];
+
+  let exactArcLengthText: string | undefined;
+  let exactAreaText: string | undefined;
+  const thetaRad = closed ? Math.PI * 2 : ((sweepAngleDeg ?? 0) * Math.PI) / 180;
+
+  if (scalePerHeight !== null) {
+    const rReal = radiusIso * scalePerHeight;
+    if (thetaRad > 0) {
+      exactArcLengthText = `${formatNumeric(rReal * thetaRad)} ${unitShort}`;
+    }
+    if (closed) {
+      exactAreaText = `${formatNumeric(Math.PI * rReal * rReal)} ${areaShort}`;
+    }
+  } else {
+    const rPx = radiusIso * safeH;
+    if (thetaRad > 0) {
+      exactArcLengthText = `${Math.round(rPx * thetaRad)} px`;
+    }
+    if (closed) {
+      exactAreaText = `${Math.round(Math.PI * rPx * rPx).toLocaleString()} px²`;
+    }
+  }
+
+  return {
+    kind: closed ? 'CIRCLE' : 'ARC',
+    center,
+    rimPoint,
+    oppositeRimPoint,
+    radiusText: radLbl.text,
+    diameterText: diaLbl.text,
+    sweepAngleDeg,
+    exactArcLengthText,
+    exactAreaText,
+  };
+}
+
+/**
  * Computes full geometric breakdown for any inspected polyline, closed polygon, curve, or segment:
  * calibrated/pixel length, enclosed area/perimeter, bounding box W x H, per-edge lengths & angles,
- * longest straight edge index, and matched CAD layer metadata.
+ * longest straight edge index, analytical curve metrics, and matched CAD layer metadata.
  */
 export function buildShapeBreakdown(
   points: NormalizedPoint[],
@@ -2401,6 +2534,24 @@ export function buildShapeBreakdown(
     totalLengthText = calibration ? `0 ${unitShort}` : '0 px';
   }
 
+  const curveMetrics = computeShapeCurveMetrics(
+    points,
+    closed,
+    sourceKind,
+    safeW,
+    safeH,
+    calibration,
+    displayUnit,
+    language
+  );
+  if (curveMetrics?.exactArcLengthText) {
+    totalLengthText = curveMetrics.exactArcLengthText;
+    if (closed) perimeterText = curveMetrics.exactArcLengthText;
+  }
+  if (curveMetrics?.exactAreaText && closed) {
+    areaText = curveMetrics.exactAreaText;
+  }
+
   const resolvedLayer =
     layerIndex !== undefined && layers
       ? layers.find((l) => l.index === layerIndex)
@@ -2421,6 +2572,7 @@ export function buildShapeBreakdown(
     layer: resolvedLayer,
     edges,
     longestEdgeIndex,
+    curveMetrics,
   };
 }
 

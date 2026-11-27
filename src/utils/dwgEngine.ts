@@ -42,6 +42,7 @@ import type {
 import { isDxfBuffer } from './fileDetection';
 import {
   CadAutoScaleInfo,
+  CadCurvePrimitive,
   CadDetectedShape,
   CadGpuBlockInstances,
   CadGpuBlockTemplate,
@@ -176,6 +177,7 @@ export interface DwgScene {
   cadAutoScale: CadAutoScaleInfo | null;
   textHints: PdfDimensionTextHint[];
   vectorSegments: PdfVectorSegment[];
+  curvePrimitives?: CadCurvePrimitive[];
   intersections: { x: number; y: number }[];
   spatialIndex: SpatialGridIndex;
   gpuLineCoords: Float32Array;
@@ -4276,6 +4278,7 @@ export function buildDwgSceneFromDatabaseProgressive(
   let vectorSegments: PdfVectorSegment[] = [];
   let vectorShapes: CadDetectedShape[] = [];
   let intersections: { x: number; y: number }[] = [];
+  let curvePrimitives: CadCurvePrimitive[] = [];
 
   if (!deferSnapAndShapes) {
     const snapResult = extractDwgSnapAndShapesPhase(
@@ -4288,6 +4291,7 @@ export function buildDwgSceneFromDatabaseProgressive(
     vectorSegments = snapResult.vectorSegments;
     vectorShapes = snapResult.vectorShapes;
     intersections = snapResult.intersections;
+    curvePrimitives = snapResult.curvePrimitives;
   }
 
   onProgress?.({
@@ -4475,6 +4479,7 @@ export function buildDwgSceneFromDatabaseProgressive(
     cadAutoScale,
     textHints,
     vectorSegments,
+    curvePrimitives,
     intersections,
     spatialIndex,
     gpuLineCoords,
@@ -4539,6 +4544,7 @@ export function extractDwgSnapAndShapesPhase(
   vectorSegments: PdfVectorSegment[];
   vectorShapes: CadDetectedShape[];
   intersections: { x: number; y: number }[];
+  curvePrimitives: CadCurvePrimitive[];
 } {
   const invPbW = 1 / Math.max(1e-9, paddedBounds.width);
   const invPbH = 1 / Math.max(1e-9, paddedBounds.height);
@@ -4550,7 +4556,9 @@ export function extractDwgSnapAndShapesPhase(
   onProgress?.(18, 0, 0);
 
   const vectorSegments: PdfVectorSegment[] = [];
+  const curvePrimitives: CadCurvePrimitive[] = [];
   const MAX_SNAP_SEGMENTS = 100000;
+  const MAX_CURVE_PRIMITIVES = 24000;
   const MIN_SNAP_NORM = 0.00025;
   const CIRCLE_SNAP_STEPS = 8;
   const ARC_SNAP_STEPS = 8;
@@ -4578,12 +4586,52 @@ export function extractDwgSnapAndShapesPhase(
       if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
         primEligible += CIRCLE_SNAP_STEPS;
       }
+      if (curvePrimitives.length < MAX_CURVE_PRIMITIVES && prim.r > 0) {
+        const rx = prim.r * invPbW;
+        const ry = prim.r * invPbH;
+        if (Math.max(rx, ry) >= MIN_SNAP_NORM) {
+          const cx = toNormX(prim.cx);
+          const cy = toNormY(prim.cy);
+          if (cx + rx >= -0.05 && cx - rx <= 1.05 && cy + ry >= -0.05 && cy - ry <= 1.05) {
+            curvePrimitives.push({
+              kind: 'CIRCLE',
+              cx,
+              cy,
+              rx,
+              ry,
+              startAngle: prim.startAngle,
+              endAngle: prim.endAngle,
+              layerIndex: prim.layerIndex,
+            });
+          }
+        }
+      }
     } else if (prim.kind === 'ARC') {
       const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
       const stepAng = span / ARC_SNAP_STEPS;
       const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
       if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
         primEligible += ARC_SNAP_STEPS;
+      }
+      if (curvePrimitives.length < MAX_CURVE_PRIMITIVES && prim.r > 0) {
+        const rx = prim.r * invPbW;
+        const ry = prim.r * invPbH;
+        if (Math.max(rx, ry) >= MIN_SNAP_NORM) {
+          const cx = toNormX(prim.cx);
+          const cy = toNormY(prim.cy);
+          if (cx + rx >= -0.05 && cx - rx <= 1.05 && cy + ry >= -0.05 && cy - ry <= 1.05) {
+            curvePrimitives.push({
+              kind: 'ARC',
+              cx,
+              cy,
+              rx,
+              ry,
+              startAngle: prim.startAngle,
+              endAngle: prim.endAngle,
+              layerIndex: prim.layerIndex,
+            });
+          }
+        }
       }
     }
   }
@@ -4758,6 +4806,7 @@ export function extractDwgSnapAndShapesPhase(
     vectorSegments,
     vectorShapes,
     intersections,
+    curvePrimitives,
   };
 }
 
@@ -5504,6 +5553,7 @@ interface WorkerResponse {
   vectorSegments?: PdfVectorSegment[];
   vectorShapes?: CadDetectedShape[];
   intersections?: { x: number; y: number }[];
+  curvePrimitives?: CadCurvePrimitive[];
   secondaryLayouts?: Record<number, Omit<DwgScene, 'spatialIndex' | 'secondaryLayouts'>>;
 }
 
@@ -5579,12 +5629,14 @@ function getOrCreateDwgWorker(): Worker | null {
           const vectorSegments = msg.vectorSegments ?? [];
           const vectorShapes = msg.vectorShapes ?? [];
           const intersections = msg.intersections ?? [];
+          const curvePrimitives = msg.curvePrimitives ?? [];
           const spatialIndex = new SpatialGridIndex(vectorSegments, intersections, {
             gridSize: 96,
           });
           scene.vectorSegments = vectorSegments;
           scene.vectorShapes = vectorShapes;
           scene.intersections = intersections;
+          scene.curvePrimitives = curvePrimitives;
           scene.spatialIndex = spatialIndex;
           if (msg.secondaryLayouts) {
             const hydratedSecondary: Record<number, DwgScene> = {};
@@ -6168,6 +6220,7 @@ export function buildRenderedDwgPage(
     cadReady: scene.cadReady !== false,
     textHints: scene.textHints,
     vectorSegments: scene.vectorSegments,
+    curvePrimitives: scene.curvePrimitives,
     vectorShapes: scene.vectorShapes,
     layers: scene.layers,
     layouts: rootScene.layouts,
@@ -6215,4 +6268,325 @@ export function renderDwgRegionRoi(
     canvas,
     pdfScale: plan.targetPdfScale,
   };
+}
+
+interface SpatialTextGrid {
+  gridN: number;
+  pbMinX: number;
+  pbMinY: number;
+  pbWidth: number;
+  pbHeight: number;
+  cellStarts: Int32Array;
+  cellCounts: Int32Array;
+  cellIndices: Int32Array;
+  wideIndices: Int32Array;
+}
+
+const TEXT_GRID_N = 24;
+const spatialTextGridCache = new WeakMap<DwgScene, SpatialTextGrid>();
+
+function getOrBuildSpatialTextGrid(scene: DwgScene): SpatialTextGrid | null {
+  const cached = spatialTextGridCache.get(scene);
+  if (cached) return cached;
+  const texts = scene.texts;
+  const pb = scene.paddedBounds;
+  if (!Array.isArray(texts) || texts.length === 0 || !pb || pb.width <= 0 || pb.height <= 0) {
+    return null;
+  }
+
+  const totalCells = TEXT_GRID_N * TEXT_GRID_N;
+  const cellCounts = new Int32Array(totalCells);
+  const assignedCell = new Int32Array(texts.length);
+  let wideCount = 0;
+  const wideSpanThresh = Math.max(pb.width, pb.height) * 0.04;
+
+  for (let i = 0; i < texts.length; i++) {
+    const prim = texts[i];
+    const approxSpan = prim.height * Math.max(1, prim.text.length * 0.65);
+    if (approxSpan > wideSpanThresh) {
+      assignedCell[i] = -1;
+      wideCount++;
+      continue;
+    }
+    const nx = (prim.x - pb.minX) / pb.width;
+    const ny = (pb.maxY - prim.y) / pb.height;
+    const gx = Math.max(0, Math.min(TEXT_GRID_N - 1, Math.floor(nx * TEXT_GRID_N)));
+    const gy = Math.max(0, Math.min(TEXT_GRID_N - 1, Math.floor(ny * TEXT_GRID_N)));
+    const c = gy * TEXT_GRID_N + gx;
+    assignedCell[i] = c;
+    cellCounts[c]++;
+  }
+
+  const cellStarts = new Int32Array(totalCells);
+  let offset = 0;
+  for (let c = 0; c < totalCells; c++) {
+    cellStarts[c] = offset;
+    offset += cellCounts[c];
+  }
+
+  const writePtr = new Int32Array(cellStarts);
+  const cellIndices = new Int32Array(offset);
+  const wideIndices = new Int32Array(wideCount);
+  let wPtr = 0;
+
+  for (let i = 0; i < texts.length; i++) {
+    const c = assignedCell[i];
+    if (c < 0) {
+      wideIndices[wPtr++] = i;
+    } else {
+      cellIndices[writePtr[c]++] = i;
+    }
+  }
+
+  const built: SpatialTextGrid = {
+    gridN: TEXT_GRID_N,
+    pbMinX: pb.minX,
+    pbMinY: pb.minY,
+    pbWidth: pb.width,
+    pbHeight: pb.height,
+    cellStarts,
+    cellCounts,
+    cellIndices,
+    wideIndices,
+  };
+  spatialTextGridCache.set(scene, built);
+  return built;
+}
+
+/**
+ * Renders crisp native-DPR CAD text primitives directly into a viewport-sized 2D canvas
+ * at 60/120fps during pan & zoom, using a 24x24 spatial text grid and zero-save fast path.
+ */
+export function renderDwgViewportTextOverlay(
+  ctx: CanvasRenderingContext2D,
+  scene: DwgScene,
+  params: {
+    viewportWidth: number;
+    viewportHeight: number;
+    stageWidth: number;
+    stageHeight: number;
+    panX: number;
+    panY: number;
+    zoom: number;
+    dpr: number;
+    darkTheme?: boolean;
+    lineWeight?: number;
+    hiddenLayerIndices?: ReadonlySet<number>;
+    isGesturing?: boolean;
+  }
+): number {
+  const {
+    viewportWidth,
+    viewportHeight,
+    stageWidth,
+    stageHeight,
+    panX,
+    panY,
+    zoom,
+    dpr,
+    darkTheme = false,
+    lineWeight = 1.0,
+    hiddenLayerIndices,
+    isGesturing = false,
+  } = params;
+
+  if (viewportWidth <= 0 || viewportHeight <= 0 || stageWidth <= 0 || stageHeight <= 0 || zoom <= 0) {
+    return 0;
+  }
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, viewportWidth, viewportHeight);
+
+  const texts = scene.texts;
+  if (!Array.isArray(texts) || texts.length === 0) return 0;
+
+  const pb = scene.paddedBounds;
+  if (!pb || pb.width <= 0 || pb.height <= 0) return 0;
+
+  const wPx = stageWidth * zoom;
+  const hPx = stageHeight * zoom;
+  const scaleX = wPx / pb.width;
+  const scaleY = hPx / pb.height;
+
+  // Visible world bounds with generous margin for rotated/multi-char labels
+  const visNormMinX = (-panX - 180) / wPx;
+  const visNormMaxX = (viewportWidth - panX + 180) / wPx;
+  const visNormMinY = (-panY - 140) / hPx;
+  const visNormMaxY = (viewportHeight - panY + 140) / hPx;
+
+  const visMinX = pb.minX + visNormMinX * pb.width;
+  const visMaxX = pb.minX + visNormMaxX * pb.width;
+  const visMaxY = pb.maxY - visNormMinY * pb.height;
+  const visMinY = pb.maxY - visNormMaxY * pb.height;
+
+  const hasHidden = Boolean(hiddenLayerIndices && hiddenLayerIndices.size > 0);
+  const themeColorCache = new Map<string, string>();
+  const resolveTextColor = (hex: string) => {
+    if (!darkTheme) return hex;
+    let mapped = themeColorCache.get(hex);
+    if (!mapped) {
+      mapped = transformCadHexForTheme(hex, true);
+      themeColorCache.set(hex, mapped);
+    }
+    return mapped;
+  };
+  const haloColor = darkTheme ? 'rgba(14, 21, 32, 0.88)' : 'rgba(255, 255, 255, 0.86)';
+  const minFontPx = isGesturing ? 3.2 : 2.2;
+  const maxRenderedTexts = isGesturing ? 1400 : 3200;
+
+  let lastFont = '';
+  let lastFill = '';
+  let lastAlign = '';
+  let lastBaseline = '';
+  let drawn = 0;
+
+  const drawSingleText = (i: number): boolean => {
+    const prim = texts[i];
+    if (hasHidden && prim.layerIndex !== undefined && hiddenLayerIndices!.has(prim.layerIndex)) {
+      return false;
+    }
+    if (prim.x < visMinX || prim.x > visMaxX || prim.y < visMinY || prim.y > visMaxY) {
+      return false;
+    }
+    const fontPx = prim.height * scaleY;
+    if (fontPx < minFontPx) return false;
+
+    const sx = panX + (prim.x - pb.minX) * scaleX;
+    const sy = panY + (pb.maxY - prim.y) * scaleY;
+    const drawPx = Math.min(96, Math.max(6, fontPx));
+    const wf = prim.widthFactor && prim.widthFactor > 0.05 ? prim.widthFactor : 1;
+
+    const shxStrokes = prim.fontName
+      ? buildShxTextVectorStrokes(prim.text, prim.fontName, drawPx, wf)
+      : null;
+
+    if (shxStrokes) {
+      ctx.save();
+      ctx.translate(sx, sy);
+      if (Math.abs(prim.rotation) > 1e-4) {
+        ctx.rotate(-prim.rotation);
+      }
+      if (fontPx < drawPx) {
+        const ratio = fontPx / drawPx;
+        ctx.scale(ratio, ratio);
+      }
+      let alignOffX = 0;
+      if (prim.align === 'center') alignOffX = -shxStrokes.totalWidth * 0.5;
+      else if (prim.align === 'right') alignOffX = -shxStrokes.totalWidth;
+      let alignOffY = 0;
+      if (prim.baseline === 'top') alignOffY = shxStrokes.height;
+      else if (prim.baseline === 'middle') alignOffY = shxStrokes.height * 0.45;
+      ctx.strokeStyle = resolveTextColor(prim.color);
+      ctx.lineWidth = Math.max(0.85, drawPx * 0.08 * lineWeight);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (const poly of shxStrokes.polylines) {
+        if (poly.length < 2) continue;
+        ctx.moveTo(alignOffX + poly[0].x, alignOffY - poly[0].y);
+        for (let k = 1; k < poly.length; k++) {
+          ctx.lineTo(alignOffX + poly[k].x, alignOffY - poly[k].y);
+        }
+      }
+      ctx.stroke();
+      ctx.restore();
+      drawn++;
+      return drawn >= maxRenderedTexts;
+    }
+
+    const quantizedPx = fontPx >= 6 ? Math.round(drawPx * 2) * 0.5 : drawPx;
+    const fontWeight = lineWeight > 1.2 || quantizedPx < 11 ? 600 : 500;
+    const fontSpec = `${fontWeight} ${quantizedPx}px "JetBrains Mono", "Cairo", "Plus Jakarta Sans", sans-serif`;
+    const align = prim.align ?? 'left';
+    const baseline = prim.baseline ?? 'alphabetic';
+    const fillHex = resolveTextColor(prim.color);
+
+    const needsTransform =
+      Math.abs(prim.rotation) > 1e-4 || fontPx < drawPx || Math.abs(wf - 1) > 0.04;
+
+    if (!needsTransform) {
+      if (fontSpec !== lastFont) {
+        ctx.font = fontSpec;
+        lastFont = fontSpec;
+      }
+      if (align !== lastAlign) {
+        ctx.textAlign = align;
+        lastAlign = align;
+      }
+      if (baseline !== lastBaseline) {
+        ctx.textBaseline = baseline;
+        lastBaseline = baseline;
+      }
+      if (!isGesturing && quantizedPx >= 8.5 && (darkTheme || lineWeight > 1.2)) {
+        ctx.strokeStyle = haloColor;
+        ctx.lineWidth = Math.max(1.6, quantizedPx * 0.14);
+        ctx.lineJoin = 'round';
+        ctx.strokeText(prim.text, sx, sy);
+      }
+      if (fillHex !== lastFill) {
+        ctx.fillStyle = fillHex;
+        lastFill = fillHex;
+      }
+      ctx.fillText(prim.text, sx, sy);
+    } else {
+      ctx.save();
+      ctx.translate(sx, sy);
+      if (Math.abs(prim.rotation) > 1e-4) {
+        ctx.rotate(-prim.rotation);
+      }
+      if (fontPx < drawPx) {
+        const ratio = fontPx / drawPx;
+        ctx.scale(ratio, ratio);
+      }
+      if (Math.abs(wf - 1) > 0.04) {
+        ctx.scale(wf, 1);
+      }
+      ctx.font = fontSpec;
+      ctx.textAlign = align;
+      ctx.textBaseline = baseline;
+      if (!isGesturing && drawPx >= 8.5 && (darkTheme || lineWeight > 1.2)) {
+        ctx.strokeStyle = haloColor;
+        ctx.lineWidth = Math.max(1.6, drawPx * 0.14);
+        ctx.lineJoin = 'round';
+        ctx.strokeText(prim.text, 0, 0);
+      }
+      ctx.fillStyle = fillHex;
+      ctx.fillText(prim.text, 0, 0);
+      ctx.restore();
+      lastFont = '';
+      lastFill = '';
+      lastAlign = '';
+      lastBaseline = '';
+    }
+
+    drawn++;
+    return drawn >= maxRenderedTexts;
+  };
+
+  const grid = texts.length >= 250 ? getOrBuildSpatialTextGrid(scene) : null;
+  if (grid) {
+    for (let w = 0; w < grid.wideIndices.length; w++) {
+      if (drawSingleText(grid.wideIndices[w])) return drawn;
+    }
+    const cStart = Math.max(0, Math.floor(visNormMinX * grid.gridN));
+    const cEnd = Math.min(grid.gridN - 1, Math.floor(visNormMaxX * grid.gridN));
+    const rStart = Math.max(0, Math.floor(visNormMinY * grid.gridN));
+    const rEnd = Math.min(grid.gridN - 1, Math.floor(visNormMaxY * grid.gridN));
+    for (let r = rStart; r <= rEnd; r++) {
+      for (let c = cStart; c <= cEnd; c++) {
+        const cell = r * grid.gridN + c;
+        const start = grid.cellStarts[cell];
+        const end = start + grid.cellCounts[cell];
+        for (let idx = start; idx < end; idx++) {
+          if (drawSingleText(grid.cellIndices[idx])) return drawn;
+        }
+      }
+    }
+  } else {
+    for (let i = 0; i < texts.length; i++) {
+      if (drawSingleText(i)) break;
+    }
+  }
+
+  return drawn;
 }

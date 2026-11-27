@@ -216,6 +216,29 @@ export interface InspectedVectorTarget {
   traceVerified?: boolean;
 }
 
+export interface CadCurvePrimitive {
+  kind: 'CIRCLE' | 'ARC';
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+  startAngle: number;
+  endAngle: number;
+  layerIndex?: number;
+}
+
+export interface ShapeCurveMetrics {
+  kind: 'CIRCLE' | 'ARC';
+  center: NormalizedPoint;
+  rimPoint: NormalizedPoint;
+  oppositeRimPoint: NormalizedPoint;
+  radiusText: string;
+  diameterText: string;
+  sweepAngleDeg?: number;
+  exactArcLengthText?: string;
+  exactAreaText?: string;
+}
+
 export interface ShapeBreakdownSummary {
   sourceKind: CadShapeSourceKind;
   closed: boolean;
@@ -231,6 +254,7 @@ export interface ShapeBreakdownSummary {
   layer?: CadLayerInfo;
   edges: ShapeEdgeBreakdown[];
   longestEdgeIndex: number;
+  curveMetrics?: ShapeCurveMetrics;
 }
 
 export interface AiSelectLineCandidate {
@@ -332,6 +356,7 @@ export interface RenderedPage {
   layouts?: CadLayoutMeta[];
   cadStyles?: CadStyleFontInfo[];
   intersections: NormalizedPoint[];
+  curvePrimitives?: CadCurvePrimitive[];
   spatialIndex?: SpatialIndexLike;
 }
 
@@ -344,7 +369,10 @@ export type SnapKind =
   | 'VERTEX'
   | 'INTERSECTION'
   | 'CORNER'
+  | 'QUADRANT'
   | 'MIDPOINT'
+  | 'CENTER'
+  | 'TANGENT'
   | 'PERPENDICULAR'
   | 'EDGE';
 

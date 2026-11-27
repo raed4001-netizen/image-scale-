@@ -675,6 +675,8 @@ export function computeMeasurementsTotals(
   let areaCount = 0;
   let totalLengthValue = 0;
   let totalAreaValue = 0;
+  let totalLengthPx = 0;
+  let totalAreaPx = 0;
   let hasCalibrated = Boolean(calibration);
 
   for (let i = 0; i < measurements.length; i++) {
@@ -689,8 +691,12 @@ export function computeMeasurementsTotals(
         displayUnit,
         language
       );
-      if (res.calibrated) totalLengthValue += res.totalValue;
-      else hasCalibrated = false;
+      if (res.calibrated) {
+        totalLengthValue += res.totalValue;
+      } else {
+        hasCalibrated = false;
+        totalLengthPx += res.totalValue;
+      }
     } else if (m.type === 'AREA' && m.points.length >= 3) {
       areaCount++;
       const res = computePolygonMetrics(
@@ -701,11 +707,17 @@ export function computeMeasurementsTotals(
         displayUnit,
         language
       );
-      if (res.calibrated) totalAreaValue += res.areaValue;
-      else hasCalibrated = false;
+      if (res.calibrated) {
+        totalAreaValue += res.areaValue;
+      } else {
+        hasCalibrated = false;
+        totalAreaPx += res.areaValue;
+      }
     }
   }
 
+  const resolvedLength = hasCalibrated ? totalLengthValue : totalLengthPx;
+  const resolvedArea = hasCalibrated ? totalAreaValue : totalAreaPx;
   const unitShort = TRANSLATIONS[language].units[displayUnit].short;
   const areaShort = TRANSLATIONS[language].areaUnits[displayUnit];
 
@@ -713,10 +725,14 @@ export function computeMeasurementsTotals(
     count: measurements.length,
     distanceCount,
     areaCount,
-    totalLengthValue,
-    totalLengthText: `${formatNumeric(totalLengthValue)} ${hasCalibrated ? unitShort : 'px'}`,
-    totalAreaValue,
-    totalAreaText: `${formatNumeric(totalAreaValue)} ${hasCalibrated ? areaShort : 'px²'}`,
+    totalLengthValue: resolvedLength,
+    totalLengthText: hasCalibrated
+      ? `${formatNumeric(resolvedLength)} ${unitShort}`
+      : `${Math.round(resolvedLength).toLocaleString()} px`,
+    totalAreaValue: resolvedArea,
+    totalAreaText: hasCalibrated
+      ? `${formatNumeric(resolvedArea)} ${areaShort}`
+      : `${Math.round(resolvedArea).toLocaleString()} px²`,
     calibrated: hasCalibrated,
   };
 }

@@ -115,6 +115,7 @@ import {
   hasRenderableDwgGeometry,
   parseDwgBufferFast,
   renderDwgSceneToCanvas,
+  renderDwgViewportTextOverlay,
   subscribeDwgHydration,
 } from '../utils/dwgEngine';
 import { computeDwgDiff } from '../utils/dwgDiffEngine';
@@ -123,7 +124,13 @@ import {
   createWebGLCadViewport,
   WebGLCadViewportController,
 } from '../utils/webglCadRenderer';
-import { computeViewportRoiPlan, getAdaptiveCanvasProfile } from '../utils/spatialIndex';
+import {
+  computeViewportRoiPlan,
+  findCoveringHdTileInCache,
+  getAdaptiveCanvasProfile,
+  mergeHdTileCache,
+  pickVisibleHdTiles,
+} from '../utils/spatialIndex';
 import {
   collectAiSelectionCandidates,
   resolveAiSelectedCandidate,
@@ -219,6 +226,84 @@ function normalizeUnit(u: string): MeasurementUnit {
   return 'm';
 }
 
+let nextHdTileUid = 1;
+const hdTileUidMap = new WeakMap<HdViewportTile, number>();
+function getHdTileUid(tile: HdViewportTile): number {
+  let id = hdTileUidMap.get(tile);
+  if (!id) {
+    id = nextHdTileUid++;
+    hdTileUidMap.set(tile, id);
+  }
+  return id;
+}
+
+interface HdRoiTileLayerProps {
+  tile: HdViewportTile;
+  isPrimary: boolean;
+  cadDarkMode: boolean;
+  liveTransformRef: React.MutableRefObject<{ zoom: number; panX: number; panY: number }>;
+  tileWrapperRefs: React.MutableRefObject<Map<HdViewportTile, HTMLDivElement>>;
+}
+
+const HdRoiTileLayer: React.FC<HdRoiTileLayerProps> = React.memo(
+  ({ tile, isPrimary, cadDarkMode, liveTransformRef, tileWrapperRefs }) => {
+    const wrapperRef = useRef<HTMLDivElement | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
+
+    useEffect(() => {
+      const wrapper = wrapperRef.current;
+      if (!wrapper) return;
+      tileWrapperRefs.current.set(tile, wrapper);
+      const cur = liveTransformRef.current;
+      wrapper.style.transform = `translate3d(${cur.panX + tile.baseX * cur.zoom}px, ${cur.panY + tile.baseY * cur.zoom}px, 0)`;
+      wrapper.style.width = `${tile.baseW * cur.zoom}px`;
+      wrapper.style.height = `${tile.baseH * cur.zoom}px`;
+      return () => {
+        if (tileWrapperRefs.current.get(tile) === wrapper) {
+          tileWrapperRefs.current.delete(tile);
+        }
+      };
+    }, [tile, liveTransformRef, tileWrapperRefs]);
+
+    useEffect(() => {
+      const target = canvasRef.current;
+      if (!target) return;
+      if (target.width !== tile.canvas.width || target.height !== tile.canvas.height) {
+        target.width = tile.canvas.width;
+        target.height = tile.canvas.height;
+      }
+      const ctx = target.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, target.width, target.height);
+      ctx.drawImage(tile.canvas, 0, 0);
+    }, [tile]);
+
+    const cur = liveTransformRef.current;
+    return (
+      <div
+        ref={wrapperRef}
+        className="pointer-events-none absolute left-0 top-0 z-[2] overflow-hidden"
+        style={{
+          transform: `translate3d(${cur.panX + tile.baseX * cur.zoom}px, ${cur.panY + tile.baseY * cur.zoom}px, 0)`,
+          width: tile.baseW * cur.zoom,
+          height: tile.baseH * cur.zoom,
+        }}
+      >
+        <canvas
+          ref={canvasRef}
+          data-testid={isPrimary ? 'hd-roi-canvas' : 'hd-roi-tile-bg'}
+          className="block h-full w-full"
+          style={
+            cadDarkMode
+              ? { filter: 'invert(0.91) hue-rotate(180deg) contrast(1.06)' }
+              : undefined
+          }
+        />
+      </div>
+    );
+  }
+);
+
 export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProps> = ({
   project,
   language,
@@ -249,7 +334,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [renderedPage, setRenderedPage] = useState<RenderedPage | null>(null);
-  const [hdTile, setHdTile] = useState<HdViewportTile | null>(null);
+  const [hdTiles, setHdTiles] = useState<HdViewportTile[]>([]);
   const [hdTileStyleKey, setHdTileStyleKey] = useState('');
   const [pageTitles, setPageTitles] = useState<Record<number, string>>({});
   const [isPageNavOpen, setIsPageNavOpen] = useState(false);
@@ -267,8 +352,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     })
   );
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const hdCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hdTileWrapperRefs = useRef<Map<HdViewportTile, HTMLDivElement>>(new Map());
   const webglCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cadTextCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const webglCtrlRef = useRef<WebGLCadViewportController | null>(null);
   const renderedSizeRef = useRef<{ width: number; height: number } | null>(null);
   const [isWebGLCadActive, setIsWebGLCadActive] = useState(false);
@@ -387,6 +473,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
   // Viewport Transform (pan & zoom)
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const baseTransformRef = useRef<HTMLDivElement | null>(null);
   const stageTransformRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState({ width: 1000, height: 680 });
   const [zoom, setZoom] = useState(1);
@@ -400,6 +487,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const maxZoomScale = Math.max(fullFitScale, focusFitScale) * 48.0;
   const liveTransformRef = useRef({ zoom: 1, panX: 0, panY: 0 });
   const rafTransformRef = useRef<number | null>(null);
+  const panZoomReactTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastReactSyncTimeRef = useRef<number>(0);
+  const gpuRedrawRafRef = useRef<number | null>(null);
   const wheelIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [isGesturingFast, setIsGesturingFast] = useState(false);
 
@@ -430,6 +520,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   cadDarkModeRef.current = cadDarkMode;
   const cadLineWeightRef = useRef(cadLineWeight);
   cadLineWeightRef.current = cadLineWeight;
+  const isWebGLCadActiveRef = useRef(isWebGLCadActive);
+  isWebGLCadActiveRef.current = isWebGLCadActive;
+  const isGesturingFastRef = useRef(isGesturingFast);
+  isGesturingFastRef.current = isGesturingFast;
+  const isPanningGestureRef = useRef(isPanningGesture);
+  isPanningGestureRef.current = isPanningGesture;
+  const hiddenLayerIndicesRef = useRef(hiddenLayerIndices);
+  hiddenLayerIndicesRef.current = hiddenLayerIndices;
+  const hdTilesRef = useRef<HdViewportTile[]>(hdTiles);
+  hdTilesRef.current = hdTiles;
+  const hdTileStyleKeyRef = useRef<string>(hdTileStyleKey);
+  hdTileStyleKeyRef.current = hdTileStyleKey;
+  const activeDwgSceneRef = useRef<DwgScene | undefined>(undefined);
 
   useEffect(() => {
     pageCacheRef.current.setMaxEntries(adaptiveProfile.pageCacheSize);
@@ -454,6 +557,52 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       dpr: Math.min(prof.maxWebGlDpr, rawDpr),
       darkMode: cadDarkModeRef.current,
       lineWidth: cadLineWeightRef.current * prof.minLineWidthBoost,
+    });
+  }, []);
+
+  const drawCadTextFrame = useCallback(() => {
+    const canvas = cadTextCanvasRef.current;
+    const stageSize = renderedSizeRef.current;
+    const vpEl = viewportRef.current;
+    const scene = activeDwgSceneRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    if (!isWebGLCadActiveRef.current || !scene || !stageSize || !vpEl) {
+      if (canvas.width > 0 && canvas.height > 0) {
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    const vw = vpEl.clientWidth;
+    const vh = vpEl.clientHeight;
+    if (vw <= 0 || vh <= 0) return;
+    const prof = adaptiveProfileRef.current;
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const dpr = Math.min(prof.maxWebGlDpr, rawDpr);
+    const targetW = Math.max(1, Math.round(vw * dpr));
+    const targetH = Math.max(1, Math.round(vh * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const cur = liveTransformRef.current;
+    renderDwgViewportTextOverlay(ctx, scene, {
+      viewportWidth: vw,
+      viewportHeight: vh,
+      stageWidth: stageSize.width,
+      stageHeight: stageSize.height,
+      panX: cur.panX,
+      panY: cur.panY,
+      zoom: cur.zoom,
+      dpr,
+      darkTheme: cadDarkModeRef.current,
+      lineWeight: cadLineWeightRef.current,
+      hiddenLayerIndices: hiddenLayerIndicesRef.current,
+      isGesturing: isGesturingFastRef.current || isPanningGestureRef.current,
     });
   }, []);
 
@@ -624,39 +773,87 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
   }, []);
 
+  const scheduleGpuRedraw = useCallback(() => {
+    if (gpuRedrawRafRef.current !== null) return;
+    gpuRedrawRafRef.current = requestAnimationFrame(() => {
+      gpuRedrawRafRef.current = null;
+      drawLiveWebGLFrame();
+      drawCadTextFrame();
+      drawSpotlightFrame();
+    });
+  }, [drawLiveWebGLFrame, drawCadTextFrame, drawSpotlightFrame]);
+
   const commitViewportTransform = useCallback(
     (nextZoom: number, nextPanX: number, nextPanY: number, rafCoalesce = true) => {
       liveTransformRef.current = { zoom: nextZoom, panX: nextPanX, panY: nextPanY };
+      const tf = `translate3d(${nextPanX}px, ${nextPanY}px, 0) scale(${nextZoom})`;
+      if (baseTransformRef.current) {
+        baseTransformRef.current.style.transform = tf;
+      }
       if (stageTransformRef.current) {
-        stageTransformRef.current.style.transform = `translate3d(${nextPanX}px, ${nextPanY}px, 0) scale(${nextZoom})`;
+        stageTransformRef.current.style.transform = tf;
+      }
+      hdTileWrapperRefs.current.forEach((el, tile) => {
+        el.style.transform = `translate3d(${nextPanX + tile.baseX * nextZoom}px, ${nextPanY + tile.baseY * nextZoom}px, 0)`;
+        el.style.width = `${tile.baseW * nextZoom}px`;
+        el.style.height = `${tile.baseH * nextZoom}px`;
+      });
+      if (gpuRedrawRafRef.current !== null) {
+        cancelAnimationFrame(gpuRedrawRafRef.current);
+        gpuRedrawRafRef.current = null;
       }
       drawLiveWebGLFrame();
+      drawCadTextFrame();
       drawSpotlightFrame();
+
       if (!rafCoalesce) {
         if (rafTransformRef.current !== null) {
           cancelAnimationFrame(rafTransformRef.current);
           rafTransformRef.current = null;
         }
+        if (panZoomReactTimerRef.current !== null) {
+          clearTimeout(panZoomReactTimerRef.current);
+          panZoomReactTimerRef.current = null;
+        }
+        lastReactSyncTimeRef.current = performance.now();
         setZoom(nextZoom);
         setPan({ x: nextPanX, y: nextPanY });
         return;
       }
-      if (rafTransformRef.current === null) {
-        rafTransformRef.current = requestAnimationFrame(() => {
-          rafTransformRef.current = null;
+
+      const now = performance.now();
+      const elapsed = now - lastReactSyncTimeRef.current;
+      if (elapsed >= 90) {
+        lastReactSyncTimeRef.current = now;
+        if (panZoomReactTimerRef.current !== null) {
+          clearTimeout(panZoomReactTimerRef.current);
+          panZoomReactTimerRef.current = null;
+        }
+        setZoom(nextZoom);
+        setPan({ x: nextPanX, y: nextPanY });
+      } else if (panZoomReactTimerRef.current === null) {
+        panZoomReactTimerRef.current = setTimeout(() => {
+          panZoomReactTimerRef.current = null;
+          lastReactSyncTimeRef.current = performance.now();
           const cur = liveTransformRef.current;
           setZoom(cur.zoom);
           setPan({ x: cur.panX, y: cur.panY });
-        });
+        }, Math.max(16, 90 - elapsed));
       }
     },
-    [drawLiveWebGLFrame, drawSpotlightFrame]
+    [drawLiveWebGLFrame, drawCadTextFrame, drawSpotlightFrame]
   );
 
   useEffect(() => {
     return () => {
       if (rafTransformRef.current !== null) {
         cancelAnimationFrame(rafTransformRef.current);
+      }
+      if (gpuRedrawRafRef.current !== null) {
+        cancelAnimationFrame(gpuRedrawRafRef.current);
+      }
+      if (panZoomReactTimerRef.current !== null) {
+        clearTimeout(panZoomReactTimerRef.current);
       }
       if (wheelIdleTimerRef.current !== null) {
         clearTimeout(wheelIdleTimerRef.current);
@@ -800,7 +997,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setPendingQuickScale(null);
       setAiAnalysis(null);
       setAiError(null);
-      setHdTile(null);
+      setHdTiles([]);
     };
 
     const attachDwgHydration = () => {
@@ -821,6 +1018,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           const intel: Partial<RenderedPage> = {
             cadReady: true,
             vectorSegments: activeHydrated.vectorSegments,
+            curvePrimitives: activeHydrated.curvePrimitives,
             vectorShapes: activeHydrated.vectorShapes,
             intersections: activeHydrated.intersections,
             spatialIndex: activeHydrated.spatialIndex,
@@ -946,6 +1144,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         : undefined,
     [doc, currentPageIndex, cadHydrationRev]
   );
+  activeDwgSceneRef.current = activeDwgScene;
 
   const dwgLayers = useMemo(
     () => (doc?.sourceType === 'DWG' ? activeDwgScene?.layers ?? [] : []),
@@ -1082,14 +1281,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         detectedShapes: layerShapes,
       };
     }
-    drawSpotlightFrame();
-  }, [activeSpotlightLayerIndex, hoveredLayerIndex, doc, activeDwgScene, renderedPage, drawSpotlightFrame]);
+    scheduleGpuRedraw();
+  }, [activeSpotlightLayerIndex, hoveredLayerIndex, doc, activeDwgScene, renderedPage, drawSpotlightFrame, scheduleGpuRedraw]);
 
   useEffect(() => {
     if (activeSpotlightLayerIndex !== null) {
-      drawSpotlightFrame();
+      scheduleGpuRedraw();
     }
-  }, [activeSpotlightLayerIndex, viewportSize.width, viewportSize.height, pan.x, pan.y, zoom, drawSpotlightFrame]);
+  }, [activeSpotlightLayerIndex, viewportSize.width, viewportSize.height, pan.x, pan.y, zoom, scheduleGpuRedraw]);
 
   const handleToggleLayerVisibility = useCallback((layerIndex: number) => {
     setIsolatedLayerIndex(null);
@@ -1156,17 +1355,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !webglCanvasRef.current
     ) {
       setIsWebGLCadActive(false);
+      isWebGLCadActiveRef.current = false;
+      scheduleGpuRedraw();
       return;
     }
 
     if (!webglCtrlRef.current || !webglCtrlRef.current.isReady()) {
       webglCtrlRef.current = createWebGLCadViewport(webglCanvasRef.current, false, () => {
-        drawLiveWebGLFrame();
+        scheduleGpuRedraw();
       });
     }
     const ctrl = webglCtrlRef.current;
     if (!ctrl || !ctrl.isReady()) {
       setIsWebGLCadActive(false);
+      isWebGLCadActiveRef.current = false;
+      scheduleGpuRedraw();
       return;
     }
 
@@ -1197,13 +1400,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         hiddenLayerIndices
       );
     }
+    isWebGLCadActiveRef.current = true;
     setIsWebGLCadActive(true);
-    drawLiveWebGLFrame();
-  }, [doc, activeDwgScene, renderedPage, hiddenLayerIndices, diffResult, diffViewMode, drawLiveWebGLFrame]);
+    scheduleGpuRedraw();
+  }, [doc, activeDwgScene, renderedPage, hiddenLayerIndices, diffResult, diffViewMode, scheduleGpuRedraw]);
 
   useEffect(() => {
     if (isWebGLCadActive) {
-      drawLiveWebGLFrame();
+      scheduleGpuRedraw();
     }
   }, [
     isWebGLCadActive,
@@ -1214,42 +1418,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     zoom,
     cadDarkMode,
     cadLineWeight,
+    hiddenLayerKey,
+    shxRevision,
+    isGesturingFast,
+    isPanningGesture,
     adaptiveProfile.maxWebGlDpr,
     adaptiveProfile.minLineWidthBoost,
-    drawLiveWebGLFrame,
+    scheduleGpuRedraw,
   ]);
 
-  // Blit base renderedPage canvas onto display <canvas> directly (or transparent CAD text-only layer when live WebGL handles lines)
+  // Blit base renderedPage canvas onto display <canvas> directly (skipped when WebGL2 + cadTextCanvas handle DWG)
   useEffect(() => {
     const target = baseCanvasRef.current;
     if (!target || !renderedPage) return;
-    if (target.width !== renderedPage.width || target.height !== renderedPage.height) {
-      target.width = renderedPage.width;
-      target.height = renderedPage.height;
-    }
     const ctx = target.getContext('2d');
     if (!ctx) return;
-    ctx.clearRect(0, 0, target.width, target.height);
 
     if (doc?.sourceType === 'DWG' && activeDwgScene) {
       if (isWebGLCadActive) {
-        const textOnlyCanvas = renderDwgSceneToCanvas(
-          activeDwgScene,
-          renderedPage.width,
-          renderedPage.height,
-          undefined,
-          1,
-          {
-            skipLines: true,
-            transparentBg: true,
-            darkTheme: cadDarkMode,
-            lineWeight: cadLineWeight,
-            hiddenLayerIndices,
-          }
-        );
-        ctx.drawImage(textOnlyCanvas, 0, 0);
+        if (target.width > 0 && target.height > 0) {
+          ctx.clearRect(0, 0, target.width, target.height);
+        }
         return;
       }
+      if (target.width !== renderedPage.width || target.height !== renderedPage.height) {
+        target.width = renderedPage.width;
+        target.height = renderedPage.height;
+      }
+      ctx.clearRect(0, 0, target.width, target.height);
       if (hiddenLayerIndices.size > 0 || dwgLayers.some((l) => !l.defaultVisible) || shxRevision > 0) {
         const cpuDwgCanvas = renderDwgSceneToCanvas(
           activeDwgScene,
@@ -1267,6 +1463,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
     }
 
+    if (target.width !== renderedPage.width || target.height !== renderedPage.height) {
+      target.width = renderedPage.width;
+      target.height = renderedPage.height;
+    }
+    ctx.clearRect(0, 0, target.width, target.height);
     ctx.drawImage(renderedPage.canvas, 0, 0);
   }, [
     renderedPage?.pageIndex,
@@ -1283,22 +1484,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     shxRevision,
   ]);
 
-  // Debounced Hi-DPI Clipped ROI Vector PDF / CAD DWG Renderer for razor-sharp deep zooming
+  // Debounced Multi-Tile LRU Overscan Clipped ROI Vector PDF / CPU-CAD Renderer for zero-flash panning & deep zooming
   useEffect(() => {
+    const isWebGLDwg = isWebGLCadActive && doc?.sourceType === 'DWG';
     if (
       !doc ||
       (doc.sourceType !== 'PDF' && doc.sourceType !== 'DWG') ||
       !renderedPage ||
-      renderedPage.pageIndex !== currentPageIndex
+      renderedPage.pageIndex !== currentPageIndex ||
+      isWebGLDwg
     ) {
-      setHdTile(null);
+      if (hdTilesRef.current.length > 0) setHdTiles([]);
       return;
     }
 
-    const isWebGLDwg = isWebGLCadActive && doc.sourceType === 'DWG';
+    const desiredStyleKey = `${cadDarkMode}:${cadLineWeight}:${hiddenLayerKey}`;
+    if (hdTileStyleKeyRef.current !== desiredStyleKey && hdTilesRef.current.length > 0) {
+      setHdTiles([]);
+    }
 
-    // Pause ROI re-tiling mid-gesture for silky 60fps+ pan & wheel zoom; settle renders cleanly once idle
-    if (isGesturingFast || isPanningGesture) {
+    // Pause new PDF.js renders during rapid wheel zoom bursts while keeping cached overscan tiles visible underneath
+    if (isGesturingFast) {
       return;
     }
 
@@ -1313,30 +1519,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       baseHeight: renderedPage.height,
       basePdfScale: renderedPage.baseScale ?? 1.5,
       maxCanvasDim: adaptiveProfile.roiMaxDim,
-      minZoomTrigger: isWebGLDwg ? 1.05 : 1.12,
+      marginRatio: 0.55,
+      minZoomTrigger: 1.12,
     });
 
     if (!plan) {
-      setHdTile(null);
+      if (hdTilesRef.current.length > 0) setHdTiles([]);
       return;
     }
 
-    const desiredStyleKey = `${cadDarkMode}:${cadLineWeight}:${hiddenLayerKey}`;
-    // Reuse existing HD tile if it still covers the visible viewport at similar scale and theme
     const visLeft = Math.max(0, -pan.x / zoom);
     const visTop = Math.max(0, -pan.y / zoom);
     const visRight = Math.min(renderedPage.width, (viewportSize.width - pan.x) / zoom);
     const visBottom = Math.min(renderedPage.height, (viewportSize.height - pan.y) / zoom);
-    if (
-      hdTile &&
-      hdTile.pageIndex === currentPageIndex &&
-      hdTileStyleKey === desiredStyleKey &&
-      visLeft >= hdTile.baseX - 1 &&
-      visTop >= hdTile.baseY - 1 &&
-      visRight <= hdTile.baseX + hdTile.baseW + 1 &&
-      visBottom <= hdTile.baseY + hdTile.baseH + 1 &&
-      Math.abs(hdTile.pdfScale - plan.targetPdfScale) / plan.targetPdfScale < 0.25
-    ) {
+
+    const activeTiles = hdTileStyleKeyRef.current === desiredStyleKey ? hdTilesRef.current : [];
+    const cachedCover = findCoveringHdTileInCache(
+      activeTiles,
+      currentPageIndex,
+      visLeft,
+      visTop,
+      visRight,
+      visBottom,
+      plan.targetPdfScale
+    );
+    if (cachedCover) {
+      if (activeTiles[activeTiles.length - 1] !== cachedCover) {
+        setHdTiles((prev) => mergeHdTileCache(prev, cachedCover, 6));
+      }
       return;
     }
 
@@ -1347,28 +1557,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         currentPageIndex,
         plan,
         abortCtrl.signal,
-        isWebGLDwg
-          ? {
-              skipLines: true,
-              transparentBg: true,
-              darkTheme: cadDarkMode,
-              lineWeight: cadLineWeight,
-              hiddenLayerIndices,
-            }
-          : {
-              darkTheme: cadDarkMode,
-              lineWeight: cadLineWeight,
-              hiddenLayerIndices,
-            }
+        {
+          darkTheme: cadDarkMode,
+          lineWeight: cadLineWeight,
+          hiddenLayerIndices,
+        }
       )
         .then((tile) => {
           if (!abortCtrl.signal.aborted && tile) {
             setHdTileStyleKey(desiredStyleKey);
-            setHdTile(tile);
+            setHdTiles((prev) =>
+              mergeHdTileCache(
+                hdTileStyleKeyRef.current === desiredStyleKey ? prev : [],
+                tile,
+                6
+              )
+            );
           }
         })
         .catch(() => {});
-    }, 95);
+    }, isPanningGesture ? 75 : 45);
 
     return () => {
       clearTimeout(timer);
@@ -1390,26 +1598,40 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     cadLineWeight,
     hiddenLayerKey,
     hiddenLayerIndices,
-    hdTileStyleKey,
     shxRevision,
     adaptiveProfile.maxWebGlDpr,
     adaptiveProfile.roiMaxDim,
   ]);
 
-  const isHdTileValidForViewport = useMemo(() => {
-    if (!hdTile || !renderedPage || hdTile.pageIndex !== currentPageIndex) return false;
+  const targetVisiblePdfScale = useMemo(() => {
+    if (!renderedPage) return undefined;
+    const dpr = Math.min(
+      adaptiveProfile.maxWebGlDpr,
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
+    );
+    return (renderedPage.baseScale ?? 1.5) * zoom * dpr;
+  }, [renderedPage, zoom, adaptiveProfile.maxWebGlDpr]);
+
+  const visibleHdTiles = useMemo(() => {
+    if (isWebGLCadActive && doc?.sourceType === 'DWG') return [];
+    if (!renderedPage || hdTiles.length === 0) return [];
     const visLeft = Math.max(0, -pan.x / zoom);
     const visTop = Math.max(0, -pan.y / zoom);
     const visRight = Math.min(renderedPage.width, (viewportSize.width - pan.x) / zoom);
     const visBottom = Math.min(renderedPage.height, (viewportSize.height - pan.y) / zoom);
-    return (
-      visLeft >= hdTile.baseX - 2 &&
-      visTop >= hdTile.baseY - 2 &&
-      visRight <= hdTile.baseX + hdTile.baseW + 2 &&
-      visBottom <= hdTile.baseY + hdTile.baseH + 2
+    return pickVisibleHdTiles(
+      hdTiles,
+      currentPageIndex,
+      visLeft,
+      visTop,
+      visRight,
+      visBottom,
+      targetVisiblePdfScale
     );
   }, [
-    hdTile,
+    isWebGLCadActive,
+    doc?.sourceType,
+    hdTiles,
     renderedPage,
     currentPageIndex,
     pan.x,
@@ -1417,21 +1639,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     zoom,
     viewportSize.width,
     viewportSize.height,
+    targetVisiblePdfScale,
   ]);
 
-  // Blit HD ROI canvas into display overlay canvas
-  useEffect(() => {
-    const target = hdCanvasRef.current;
-    if (!target || !hdTile || !isHdTileValidForViewport) return;
-    if (target.width !== hdTile.canvas.width || target.height !== hdTile.canvas.height) {
-      target.width = hdTile.canvas.width;
-      target.height = hdTile.canvas.height;
-    }
-    const ctx = target.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, target.width, target.height);
-    ctx.drawImage(hdTile.canvas, 0, 0);
-  }, [hdTile, isHdTileValidForViewport]);
+  const primaryHdTile = visibleHdTiles[visibleHdTiles.length - 1] ?? null;
 
   // Persist workspace changes to IndexedDB
   const isFirstLoadRef = useRef(true);
@@ -1716,7 +1927,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           renderedPage.height * zoom,
           15,
           renderedPage.spatialIndex,
-          hiddenLayerIndices
+          hiddenLayerIndices,
+          renderedPage.curvePrimitives
         );
         if (snap) {
           working = snap.point;
@@ -1728,7 +1940,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           !snap ||
           (snap.kind !== 'VERTEX' &&
             snap.kind !== 'INTERSECTION' &&
-            snap.kind !== 'CORNER')
+            snap.kind !== 'CORNER' &&
+            snap.kind !== 'CENTER' &&
+            snap.kind !== 'QUADRANT' &&
+            snap.kind !== 'TANGENT')
         ) {
           working = applyOrthoLock(anchor, working, aspect);
         }
@@ -2426,13 +2641,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const nextZoom = Math.max(minZoomRef.current, Math.min(maxZoomRef.current, cur.zoom * factor));
       const scaleRatio = nextZoom / cur.zoom;
 
+      isGesturingFastRef.current = true;
       setIsGesturingFast(true);
       if (wheelIdleTimerRef.current !== null) {
         clearTimeout(wheelIdleTimerRef.current);
       }
       wheelIdleTimerRef.current = setTimeout(() => {
         wheelIdleTimerRef.current = null;
+        isGesturingFastRef.current = false;
         setIsGesturingFast(false);
+        const settled = liveTransformRef.current;
+        commitViewportTransform(settled.zoom, settled.panX, settled.panY, false);
       }, 140);
 
       commitViewportTransform(
@@ -2485,7 +2704,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       dragHandleRef.current = null;
       dragPendingScaleRef.current = null;
       setIsDraggingAnyHandle(false);
+      isPanningGestureRef.current = false;
       setIsPanningGesture(false);
+      isGesturingFastRef.current = true;
       setIsGesturingFast(true);
       return;
     }
@@ -2632,6 +2853,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const dy = e.clientY - pendingGestureRef.current.startClientY;
       if (!pendingGestureRef.current.moved && Math.hypot(dx, dy) > 7) {
         pendingGestureRef.current.moved = true;
+        isPanningGestureRef.current = true;
         setIsPanningGesture(true);
         setHoveredSegment(null);
         setHoveredShape(null);
@@ -2833,7 +3055,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           moved: true,
         };
         wasPinchingRef.current = false;
+        isPanningGestureRef.current = true;
         setIsPanningGesture(true);
+        isGesturingFastRef.current = false;
         setIsGesturingFast(false);
         return;
       }
@@ -2843,13 +3067,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       pendingGestureRef.current = null;
       setIsPointerDownOnCanvas(false);
       setIsDraggingAnyHandle(false);
+      isPanningGestureRef.current = false;
       setIsPanningGesture(false);
+      isGesturingFastRef.current = false;
       setIsGesturingFast(false);
+      const settled = liveTransformRef.current;
+      commitViewportTransform(settled.zoom, settled.panX, settled.panY, false);
       return;
     }
     setIsPointerDownOnCanvas(false);
     setIsDraggingAnyHandle(false);
+    isPanningGestureRef.current = false;
     setIsPanningGesture(false);
+    isGesturingFastRef.current = false;
     setIsGesturingFast(false);
 
     if (dragPendingScaleRef.current) {
@@ -2872,6 +3102,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       // Dragging anywhere always pans cleanly
       if (gesture.moved) {
         lastTapRef.current = null;
+        const settled = liveTransformRef.current;
+        commitViewportTransform(settled.zoom, settled.panX, settled.panY, false);
         return;
       }
 
@@ -4115,7 +4347,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const r = 8 * inv;
 
     return (
-      <g className="pointer-events-none">
+      <g className="pointer-events-none" data-testid="snap-glyph" data-snap-kind={snap.kind}>
         {snap.snappedSegment && (
           <line
             x1={snap.snappedSegment.p1.x * W}
@@ -4126,6 +4358,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             strokeWidth={3.2 * inv}
             strokeOpacity={0.75}
           />
+        )}
+        {snap.kind === 'CENTER' && (
+          <g stroke="#34D399" strokeWidth={2 * inv}>
+            <circle cx={x} cy={y} r={r * 0.85} fill="none" />
+            <circle cx={x} cy={y} r={Math.max(1.5 * inv, r * 0.22)} fill="#34D399" stroke="none" />
+          </g>
+        )}
+        {snap.kind === 'QUADRANT' && (
+          <g stroke="#34D399" strokeWidth={2 * inv}>
+            <polygon
+              points={`${x},${y - r} ${x + r},${y} ${x},${y + r} ${x - r},${y}`}
+              fill="none"
+            />
+            <line x1={x} y1={y - r} x2={x} y2={y - r * 1.38} />
+            <line x1={x + r} y1={y} x2={x + r * 1.38} y2={y} />
+            <line x1={x} y1={y + r} x2={x} y2={y + r * 1.38} />
+            <line x1={x - r} y1={y} x2={x - r * 1.38} y2={y} />
+          </g>
+        )}
+        {snap.kind === 'TANGENT' && (
+          <g stroke="#34D399" strokeWidth={2 * inv}>
+            <circle cx={x} cy={y + r * 0.18} r={r * 0.68} fill="none" />
+            <line x1={x - r} y1={y - r * 0.5} x2={x + r} y2={y - r * 0.5} />
+          </g>
         )}
         {snap.kind === 'MIDPOINT' && (
           <polygon
@@ -4926,7 +5182,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           data-zoom-percent={zoomPercent}
           data-cad-ready={renderedPage?.cadReady ? 'true' : 'false'}
           data-vector-count={renderedPage?.vectorSegments.length ?? 0}
-          data-hd-tile={isHdTileValidForViewport ? 'active' : 'idle'}
+          data-snap-kind={snapInfo?.kind ?? ''}
+          data-hd-tile={visibleHdTiles.length > 0 ? 'active' : 'idle'}
+          data-hd-tile-count={visibleHdTiles.length}
           data-dark-blueprint={cadDarkMode ? 'true' : 'false'}
           data-webgl-aa={
             isWebGLCadActive && webglCtrlRef.current?.isInstancedAAActive() ? 'instanced' : 'basic'
@@ -4943,7 +5201,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             setHoveredShape(null);
             setCanvasHoveredMeasurementId(null);
             setIsPointerDownOnCanvas(false);
+            isPanningGestureRef.current = false;
             setIsPanningGesture(false);
+            isGesturingFastRef.current = false;
             setIsGesturingFast(false);
           }}
           className={`cad-grid-bg no-select relative flex-1 touch-none overflow-hidden ${
@@ -4970,30 +5230,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           ) : renderedPage ? (
             <>
-              {project.sourceType === 'DWG' && (
-                <canvas
-                  ref={webglCanvasRef}
-                  data-testid="webgl-cad-canvas"
-                  data-webgl-active={isWebGLCadActive ? 'true' : 'false'}
-                  data-webgl-aa={
-                    isWebGLCadActive && webglCtrlRef.current?.isInstancedAAActive()
-                      ? 'instanced'
-                      : 'basic'
-                  }
-                  className={`pointer-events-none absolute inset-0 h-full w-full ${
-                    isWebGLCadActive ? 'block' : 'hidden'
-                  }`}
-                />
-              )}
-              <canvas
-                ref={layerSpotlightCanvasRef}
-                data-testid="layer-spotlight-canvas"
-                data-spotlight-layer={activeSpotlightLayerIndex ?? ''}
-                className="pointer-events-none absolute inset-0 z-10 h-full w-full"
-              />
               <div
-                ref={stageTransformRef}
-                className="absolute left-0 top-0 origin-top-left will-change-transform"
+                ref={baseTransformRef}
+                className={`pointer-events-none absolute left-0 top-0 z-0 origin-top-left ${
+                  isWebGLCadActive ? 'opacity-0' : ''
+                }`}
                 style={{
                   width: renderedPage.width,
                   height: renderedPage.height,
@@ -5005,10 +5246,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   aria-label={project.title}
                   className={`pointer-events-none block h-full w-full ${
                     isWebGLCadActive ? '' : 'shadow-2xl'
-                  } ${
-                    isWebGLCadActive && isHdTileValidForViewport
-                      ? 'opacity-0'
-                      : ''
                   }`}
                   style={
                     !isWebGLCadActive && cadDarkMode
@@ -5016,24 +5253,61 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       : undefined
                   }
                 />
+              </div>
 
-              {isHdTileValidForViewport && hdTile && (
-                <canvas
-                  ref={hdCanvasRef}
-                  data-testid="hd-roi-canvas"
-                  className="pointer-events-none absolute"
-                  style={{
-                    left: hdTile.baseX,
-                    top: hdTile.baseY,
-                    width: hdTile.baseW,
-                    height: hdTile.baseH,
-                    ...(!isWebGLCadActive && cadDarkMode
-                      ? { filter: 'invert(0.91) hue-rotate(180deg) contrast(1.06)' }
-                      : {}),
-                  }}
-                />
+              {!isWebGLCadActive &&
+                visibleHdTiles.map((tile, idx) => (
+                  <HdRoiTileLayer
+                    key={getHdTileUid(tile)}
+                    tile={tile}
+                    isPrimary={idx === visibleHdTiles.length - 1}
+                    cadDarkMode={cadDarkMode}
+                    liveTransformRef={liveTransformRef}
+                    tileWrapperRefs={hdTileWrapperRefs}
+                  />
+                ))}
+
+              {project.sourceType === 'DWG' && (
+                <>
+                  <canvas
+                    ref={webglCanvasRef}
+                    data-testid="webgl-cad-canvas"
+                    data-webgl-active={isWebGLCadActive ? 'true' : 'false'}
+                    data-webgl-aa={
+                      isWebGLCadActive && webglCtrlRef.current?.isInstancedAAActive()
+                        ? 'instanced'
+                        : 'basic'
+                    }
+                    className={`pointer-events-none absolute inset-0 z-[3] h-full w-full ${
+                      isWebGLCadActive ? 'block' : 'hidden'
+                    }`}
+                  />
+                  <canvas
+                    ref={cadTextCanvasRef}
+                    data-testid="cad-text-canvas"
+                    className={`pointer-events-none absolute inset-0 z-[4] h-full w-full ${
+                      isWebGLCadActive ? 'block' : 'hidden'
+                    }`}
+                  />
+                </>
               )}
 
+              <canvas
+                ref={layerSpotlightCanvasRef}
+                data-testid="layer-spotlight-canvas"
+                data-spotlight-layer={activeSpotlightLayerIndex ?? ''}
+                className="pointer-events-none absolute inset-0 z-[6] h-full w-full"
+              />
+
+              <div
+                ref={stageTransformRef}
+                className="pointer-events-none absolute left-0 top-0 z-[8] origin-top-left"
+                style={{
+                  width: renderedPage.width,
+                  height: renderedPage.height,
+                  transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+                }}
+              >
               <svg
                 width={renderedPage.width}
                 height={renderedPage.height}
@@ -7568,7 +7842,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           <MagnifierLoupe
             visible={isActivelyPlacingOrDragging}
             sourceCanvas={renderedPage?.canvas ?? null}
-            hdTile={hdTile}
+            hdTile={primaryHdTile}
             normPoint={loupeNormPoint}
             snapInfo={loupeSnapInfo}
             language={language}

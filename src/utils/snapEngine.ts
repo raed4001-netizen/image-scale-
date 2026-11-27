@@ -1,4 +1,5 @@
 import {
+  CadCurvePrimitive,
   CadDetectedShape,
   MeasurementItem,
   NormalizedPoint,
@@ -57,16 +58,141 @@ function closestPointOnSegment(
   return { x: cx, y: cy, t, dist: Math.hypot(px - cx, py - cy) };
 }
 
+interface CachedCurveGrid {
+  gridSize: number;
+  cells: Map<number, number[]>;
+  oversized: number[];
+}
+
+const curveGridCache = new WeakMap<CadCurvePrimitive[], CachedCurveGrid>();
+
+function getCurveSpatialGrid(curves: CadCurvePrimitive[]): CachedCurveGrid {
+  const cached = curveGridCache.get(curves);
+  if (cached) return cached;
+
+  const gridSize = 32;
+  const cells = new Map<number, number[]>();
+  const oversized: number[] = [];
+  const clampCell = (v: number) =>
+    !Number.isFinite(v) ? 0 : Math.max(0, Math.min(gridSize - 1, Math.floor(v * gridSize)));
+
+  for (let i = 0; i < curves.length; i++) {
+    const c = curves[i];
+    const minCx = clampCell(c.cx - c.rx);
+    const maxCx = clampCell(c.cx + c.rx);
+    const minCy = clampCell(c.cy - c.ry);
+    const maxCy = clampCell(c.cy + c.ry);
+    if ((maxCx - minCx + 1) * (maxCy - minCy + 1) > 81) {
+      oversized.push(i);
+      continue;
+    }
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = cy * gridSize + cx;
+        let bucket = cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          cells.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const built = { gridSize, cells, oversized };
+  curveGridCache.set(curves, built);
+  return built;
+}
+
+function queryCandidateCurves(
+  curves: CadCurvePrimitive[],
+  rawNorm: NormalizedPoint,
+  marginX: number,
+  marginY: number
+): CadCurvePrimitive[] {
+  if (curves.length < 32) return curves;
+  const grid = getCurveSpatialGrid(curves);
+  const gs = grid.gridSize;
+  const clampCell = (v: number) =>
+    !Number.isFinite(v) ? 0 : Math.max(0, Math.min(gs - 1, Math.floor(v * gs)));
+  const minCx = clampCell(rawNorm.x - marginX);
+  const maxCx = clampCell(rawNorm.x + marginX);
+  const minCy = clampCell(rawNorm.y - marginY);
+  const maxCy = clampCell(rawNorm.y + marginY);
+
+  const seen = new Set<number>();
+  const out: CadCurvePrimitive[] = [];
+  for (let cy = minCy; cy <= maxCy; cy++) {
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      const bucket = grid.cells.get(cy * gs + cx);
+      if (!bucket) continue;
+      for (let i = 0; i < bucket.length; i++) {
+        const idx = bucket[i];
+        if (!seen.has(idx)) {
+          seen.add(idx);
+          out.push(curves[idx]);
+        }
+      }
+    }
+  }
+  for (let i = 0; i < grid.oversized.length; i++) {
+    const idx = grid.oversized[i];
+    if (!seen.has(idx)) {
+      seen.add(idx);
+      out.push(curves[idx]);
+    }
+  }
+  return out;
+}
+
+function isWorldAngleOnArc(angle: number, startAngle: number, endAngle: number): boolean {
+  const twoPi = Math.PI * 2;
+  const norm = (a: number) => ((a % twoPi) + twoPi) % twoPi;
+  const a = norm(angle);
+  const s = norm(startAngle);
+  const e = norm(endAngle);
+  const eps = 1e-3;
+  if (Math.abs(endAngle - startAngle) >= twoPi - eps) return true;
+  if (s <= e) return a >= s - eps && a <= e + eps;
+  return a >= s - eps || a <= e + eps;
+}
+
+function computeLocalSegmentCrossing(
+  a1x: number,
+  a1y: number,
+  a2x: number,
+  a2y: number,
+  b1x: number,
+  b1y: number,
+  b2x: number,
+  b2y: number
+): { x: number; y: number } | null {
+  const dax = a2x - a1x;
+  const day = a2y - a1y;
+  const dbx = b2x - b1x;
+  const dby = b2y - b1y;
+  const denom = dax * dby - day * dbx;
+  if (Math.abs(denom) < 1e-6) return null;
+  const t = ((b1x - a1x) * dby - (b1y - a1y) * dbx) / denom;
+  const u = ((b1x - a1x) * day - (b1y - a1y) * dax) / denom;
+  if (t >= 0.004 && t <= 0.996 && u >= 0.004 && u <= 0.996) {
+    return { x: a1x + t * dax, y: a1y + t * day };
+  }
+  return null;
+}
+
 /**
- * Full CAD Magnetic Snap Engine:
+ * Full CAD Magnetic Snap Engine (with on-demand local intersections + analytical curve OSNAP):
  * Priority order:
  * 1. VERTEX: Existing measurement vertices & calibration endpoints
- * 2. INTERSECTION: Crossings of extracted PDF vector lines
- * 3. CORNER: Extracted PDF vector endpoints
- * 4. MIDPOINT: Exact midpoints of PDF vector segments
- * 5. PERPENDICULAR: Orthogonal foot from `anchor` onto a nearby PDF vector line
- * 6. EDGE: Closest point along a nearby PDF vector line
- * 7. Fallback raster Sobel corner/edge detector for scanned PDFs and photos
+ * 2. INTERSECTION: Precomputed + real-time local crossings of visible CAD/PDF segments
+ * 3. CORNER / QUADRANT: Extracted vector endpoints & 0°/90°/180°/270° circle/arc quadrants
+ * 4. CENTER: Geometric centers of CAD circles and arcs
+ * 5. MIDPOINT: Exact midpoints of vector segments
+ * 6. TANGENT: Analytical tangent points from `anchor` onto CAD circles and arcs
+ * 7. PERPENDICULAR: Orthogonal foot from `anchor` onto a nearby vector line
+ * 8. EDGE: Closest point along a vector line or circle/arc circumference
+ * 9. Fallback raster Sobel corner/edge detector for scanned PDFs and photos
  */
 export function findMagneticSnap(
   rawNorm: NormalizedPoint,
@@ -80,7 +206,8 @@ export function findMagneticSnap(
   pageHeightScreenPx: number,
   screenTolerancePx = 15,
   spatialIndex?: SpatialIndexLike,
-  hiddenLayerIndices?: ReadonlySet<number>
+  hiddenLayerIndices?: ReadonlySet<number>,
+  curvePrimitives?: CadCurvePrimitive[]
 ): SnapResult | null {
   const rawScreenX = rawNorm.x * pageWidthScreenPx;
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
@@ -137,10 +264,12 @@ export function findMagneticSnap(
     ? spatialIndex.queryIntersectionsNear(rawNorm, radNormX, radNormY)
     : intersections;
 
-  // 2. PDF Vector Intersections (skip intersections belonging solely to hidden layers)
+  // 2. Vector Intersections: combine precomputed hits + real-time local grid intersection solver
+  //    so 100k+ vector DWG sheets snap at EVERY crossing, respecting hidden layers.
+  let bestInter: NormalizedPoint | null = null;
+  let bestInterDist = screenTolerancePx;
+
   if (candidateIntersections.length > 0 && (!hasHiddenLayers || candidateSegments.length > 0)) {
-    let bestInter: NormalizedPoint | null = null;
-    let bestInterDist = screenTolerancePx;
     for (const pt of candidateIntersections) {
       const px = pt.x * pageWidthScreenPx;
       const py = pt.y * pageHeightScreenPx;
@@ -167,13 +296,162 @@ export function findMagneticSnap(
       bestInterDist = d;
       bestInter = pt;
     }
-    if (bestInter) {
-      return { point: bestInter, kind: 'INTERSECTION' };
+  }
+
+  // Real-time local pairwise crossing check among nearby visible candidate segments
+  if (candidateSegments.length >= 2) {
+    const localCap = Math.min(candidateSegments.length, 48);
+    for (let i = 0; i < localCap; i++) {
+      const a = candidateSegments[i];
+      const a1x = a.p1.x * pageWidthScreenPx;
+      const a1y = a.p1.y * pageHeightScreenPx;
+      const a2x = a.p2.x * pageWidthScreenPx;
+      const a2y = a.p2.y * pageHeightScreenPx;
+      const aMinX = Math.min(a1x, a2x) - screenTolerancePx;
+      const aMaxX = Math.max(a1x, a2x) + screenTolerancePx;
+      const aMinY = Math.min(a1y, a2y) - screenTolerancePx;
+      const aMaxY = Math.max(a1y, a2y) + screenTolerancePx;
+      if (rawScreenX < aMinX || rawScreenX > aMaxX || rawScreenY < aMinY || rawScreenY > aMaxY) {
+        continue;
+      }
+
+      for (let j = i + 1; j < localCap; j++) {
+        const b = candidateSegments[j];
+        const b1x = b.p1.x * pageWidthScreenPx;
+        const b1y = b.p1.y * pageHeightScreenPx;
+        const b2x = b.p2.x * pageWidthScreenPx;
+        const b2y = b.p2.y * pageHeightScreenPx;
+        if (
+          Math.max(a1x, a2x) < Math.min(b1x, b2x) ||
+          Math.max(b1x, b2x) < Math.min(a1x, a2x) ||
+          Math.max(a1y, a2y) < Math.min(b1y, b2y) ||
+          Math.max(b1y, b2y) < Math.min(a1y, a2y)
+        ) {
+          continue;
+        }
+        const crossing = computeLocalSegmentCrossing(a1x, a1y, a2x, a2y, b1x, b1y, b2x, b2y);
+        if (!crossing) continue;
+        const d = Math.hypot(rawScreenX - crossing.x, rawScreenY - crossing.y);
+        if (d < bestInterDist) {
+          bestInterDist = d;
+          bestInter = {
+            x: crossing.x / pageWidthScreenPx,
+            y: crossing.y / pageHeightScreenPx,
+          };
+        }
+      }
     }
   }
 
-  // 3. PDF Vector Endpoints (Corners) & Midpoints
-  if (candidateSegments.length > 0) {
+  if (bestInter) {
+    return { point: bestInter, kind: 'INTERSECTION' };
+  }
+
+  // Filter nearby analytical CAD circles/arcs if present
+  const visibleCurves =
+    curvePrimitives && curvePrimitives.length > 0
+      ? queryCandidateCurves(curvePrimitives, rawNorm, radNormX * 4 + 0.05, radNormY * 4 + 0.05).filter(
+          (c) => !hasHiddenLayers || c.layerIndex === undefined || !hiddenLayerIndices!.has(c.layerIndex)
+        )
+      : [];
+
+  // 2b. Analytical Circle/Arc CENTER when cursor is directly over the center
+  let bestCenter: NormalizedPoint | null = null;
+  let bestCenterDist = screenTolerancePx;
+  let bestQuadrant: NormalizedPoint | null = null;
+  let bestQuadrantDist = screenTolerancePx;
+  let bestTangent: NormalizedPoint | null = null;
+  let bestTangentDist = screenTolerancePx;
+  let bestCurveEdge: NormalizedPoint | null = null;
+  let bestCurveEdgeDist = screenTolerancePx * 0.9;
+
+  if (visibleCurves.length > 0) {
+    const QUAD_ANGLES = [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5];
+    for (const c of visibleCurves) {
+      const cxS = c.cx * pageWidthScreenPx;
+      const cyS = c.cy * pageHeightScreenPx;
+      const rxS = c.rx * pageWidthScreenPx;
+      const ryS = c.ry * pageHeightScreenPx;
+      const rS = (rxS + ryS) * 0.5;
+      if (rS < 2) continue;
+
+      const distToCenter = Math.hypot(rawScreenX - cxS, rawScreenY - cyS);
+      if (distToCenter < bestCenterDist) {
+        bestCenterDist = distToCenter;
+        bestCenter = { x: c.cx, y: c.cy };
+      }
+
+      // Skip curve perimeter checks if cursor is far outside bounding ring
+      if (distToCenter > Math.max(rxS, ryS) + screenTolerancePx * 1.4) continue;
+
+      // Cardinal quadrants (0°, 90°, 180°, 270°) in world angle (screen Y-down => -sin)
+      for (const qa of QUAD_ANGLES) {
+        if (c.kind === 'ARC' && !isWorldAngleOnArc(qa, c.startAngle, c.endAngle)) continue;
+        const qxS = cxS + Math.cos(qa) * rxS;
+        const qyS = cyS - Math.sin(qa) * ryS;
+        const dq = Math.hypot(rawScreenX - qxS, rawScreenY - qyS);
+        if (dq < bestQuadrantDist) {
+          bestQuadrantDist = dq;
+          bestQuadrant = {
+            x: c.cx + Math.cos(qa) * c.rx,
+            y: c.cy - Math.sin(qa) * c.ry,
+          };
+        }
+      }
+
+      // Tangent snap from anchor point onto circle/arc
+      if (anchor) {
+        const axS = anchor.x * pageWidthScreenPx;
+        const ayS = anchor.y * pageHeightScreenPx;
+        const dx = axS - cxS;
+        const dy = ayS - cyS;
+        const d = Math.hypot(dx, dy);
+        if (d > rS + 1) {
+          const baseAng = Math.atan2(-dy, dx); // world Y-up angle from center to anchor
+          const alpha = Math.acos(Math.min(1, rS / d));
+          for (const tangWorldAng of [baseAng + alpha, baseAng - alpha]) {
+            if (c.kind === 'ARC' && !isWorldAngleOnArc(tangWorldAng, c.startAngle, c.endAngle)) {
+              continue;
+            }
+            const txS = cxS + Math.cos(tangWorldAng) * rxS;
+            const tyS = cyS - Math.sin(tangWorldAng) * ryS;
+            const dt = Math.hypot(rawScreenX - txS, rawScreenY - tyS);
+            if (dt < bestTangentDist) {
+              bestTangentDist = dt;
+              bestTangent = {
+                x: c.cx + Math.cos(tangWorldAng) * c.rx,
+                y: c.cy - Math.sin(tangWorldAng) * c.ry,
+              };
+            }
+          }
+        }
+      }
+
+      // True analytical perimeter edge snap on circle/arc
+      if (distToCenter > 1e-3) {
+        const worldAng = Math.atan2(-(rawScreenY - cyS), rawScreenX - cxS);
+        if (c.kind === 'CIRCLE' || isWorldAngleOnArc(worldAng, c.startAngle, c.endAngle)) {
+          const exS = cxS + Math.cos(worldAng) * rxS;
+          const eyS = cyS - Math.sin(worldAng) * ryS;
+          const de = Math.hypot(rawScreenX - exS, rawScreenY - eyS);
+          if (de < bestCurveEdgeDist) {
+            bestCurveEdgeDist = de;
+            bestCurveEdge = {
+              x: c.cx + Math.cos(worldAng) * c.rx,
+              y: c.cy - Math.sin(worldAng) * c.ry,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  if (bestCenter) {
+    return { point: bestCenter, kind: 'CENTER' };
+  }
+
+  // 3. Vector Endpoints (Corners), Circle/Arc Quadrants, & Midpoints
+  if (candidateSegments.length > 0 || bestQuadrant) {
     let bestCorner: NormalizedPoint | null = null;
     let bestCornerSeg: PdfVectorSegment | undefined;
     let bestCornerDist = screenTolerancePx;
@@ -216,12 +494,20 @@ export function findMagneticSnap(
       }
     }
 
-    if (bestCorner) {
+    if (bestCorner && (!bestQuadrant || bestCornerDist <= bestQuadrantDist)) {
       return { point: bestCorner, kind: 'CORNER', snappedSegment: bestCornerSeg };
+    }
+
+    if (bestQuadrant) {
+      return { point: bestQuadrant, kind: 'QUADRANT' };
     }
 
     if (bestMid) {
       return { point: bestMid, kind: 'MIDPOINT', snappedSegment: bestMidSeg };
+    }
+
+    if (bestTangent) {
+      return { point: bestTangent, kind: 'TANGENT' };
     }
 
     // 4. Perpendicular foot from anchor onto vector segment
@@ -255,10 +541,10 @@ export function findMagneticSnap(
       }
     }
 
-    // 5. Closest point along PDF vector line edge
-    let bestEdge: NormalizedPoint | null = null;
+    // 5. Closest point along PDF/CAD vector line edge or analytical curve circumference
+    let bestEdge: NormalizedPoint | null = bestCurveEdge;
     let bestEdgeSeg: PdfVectorSegment | undefined;
-    let bestEdgeDist = screenTolerancePx * 0.85;
+    let bestEdgeDist = bestCurveEdge ? bestCurveEdgeDist : screenTolerancePx * 0.85;
 
     for (const seg of candidateSegments) {
       const closest = closestPointOnSegment(
@@ -281,6 +567,10 @@ export function findMagneticSnap(
     if (bestEdge) {
       return { point: bestEdge, kind: 'EDGE', snappedSegment: bestEdgeSeg };
     }
+  } else if (bestTangent) {
+    return { point: bestTangent, kind: 'TANGENT' };
+  } else if (bestCurveEdge) {
+    return { point: bestCurveEdge, kind: 'EDGE' };
   }
 
   // 6. Raster pixel corner/edge fallback ONLY for scanned PDFs and photos (no vector CAD geometry)

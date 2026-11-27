@@ -214,8 +214,8 @@ export function computeViewportRoiPlan(params: {
     baseWidth,
     baseHeight,
     basePdfScale,
-    maxCanvasDim = 2200,
-    marginRatio = 0.32,
+    maxCanvasDim = 3072,
+    marginRatio = 0.55,
     minZoomTrigger = 1.12,
   } = params;
 
@@ -286,6 +286,47 @@ export function computeViewportRoiPlan(params: {
   };
 }
 
+/**
+ * Returns true whenever an existing HD ROI tile intersects the visible viewport,
+ * keeping rendered Hi-DPI pixels visible during fast panning instead of snapping back to blurry base raster.
+ */
+export function doesRoiOverlapViewport(
+  tile: { baseX: number; baseY: number; baseW: number; baseH: number },
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number
+): boolean {
+  if (tile.baseW <= 0 || tile.baseH <= 0) return false;
+  return (
+    visRight > tile.baseX + 0.5 &&
+    visLeft < tile.baseX + tile.baseW - 0.5 &&
+    visBottom > tile.baseY + 0.5 &&
+    visTop < tile.baseY + tile.baseH - 0.5
+  );
+}
+
+/**
+ * Returns true if an existing HD ROI tile still covers the entire visible viewport
+ * (accounting for page edge clamping) at matching scale.
+ */
+export function isRoiMarginSufficient(
+  tile: { baseX: number; baseY: number; baseW: number; baseH: number; pdfScale: number },
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number,
+  targetPdfScale: number
+): boolean {
+  const coversViewport =
+    visLeft >= tile.baseX - 1 &&
+    visTop >= tile.baseY - 1 &&
+    visRight <= tile.baseX + tile.baseW + 1 &&
+    visBottom <= tile.baseY + tile.baseH + 1;
+  if (!coversViewport) return false;
+  return Math.abs(tile.pdfScale - targetPdfScale) / Math.max(1e-6, targetPdfScale) < 0.22;
+}
+
 export interface AdaptiveCanvasProfile {
   isMobileProfile: boolean;
   pageCacheSize: number;
@@ -322,8 +363,8 @@ export function getAdaptiveCanvasProfile(params: {
     return {
       isMobileProfile: true,
       pageCacheSize: lowMemory ? 2 : 3,
-      baseMaxDim: lowMemory ? 1280 : 1480,
-      roiMaxDim: lowMemory ? 1480 : 1680,
+      baseMaxDim: lowMemory ? 1440 : 1680,
+      roiMaxDim: lowMemory ? 1680 : 2048,
       maxWebGlDpr: devicePixelRatio >= 2.5 ? 2.0 : Math.max(1, Math.min(2.0, devicePixelRatio)),
       minLineWidthBoost: devicePixelRatio >= 2 ? 1.18 : 1.08,
     };
@@ -332,10 +373,122 @@ export function getAdaptiveCanvasProfile(params: {
   return {
     isMobileProfile: false,
     pageCacheSize: 8,
-    baseMaxDim: 1850,
-    roiMaxDim: 2200,
+    baseMaxDim: 2400,
+    roiMaxDim: 3072,
     maxWebGlDpr: Math.max(1, Math.min(2.5, devicePixelRatio || 1)),
     minLineWidthBoost: 1.0,
   };
 }
 
+export interface HdTileBounds {
+  pageIndex: number;
+  baseX: number;
+  baseY: number;
+  baseW: number;
+  baseH: number;
+  pdfScale: number;
+}
+
+/**
+ * Inserts or promotes a rendered overscan ROI tile in an MRU-ordered cache (newest at tail),
+ * evicting near-identical overlapping rectangles on the same page so stale zoom levels don't pile up
+ * while keeping adjacent panned regions cached for instant 0ms back-panning.
+ */
+export function mergeHdTileCache<T extends HdTileBounds>(
+  existing: readonly T[],
+  nextTile: T,
+  maxTiles = 6
+): T[] {
+  const limit = Math.max(1, maxTiles);
+  const filtered: T[] = [];
+  for (let i = 0; i < existing.length; i++) {
+    const t = existing[i];
+    if (t === nextTile) continue;
+    const isNearDuplicateRect =
+      t.pageIndex === nextTile.pageIndex &&
+      Math.abs(t.baseX - nextTile.baseX) < 12 &&
+      Math.abs(t.baseY - nextTile.baseY) < 12 &&
+      Math.abs(t.baseW - nextTile.baseW) < 24 &&
+      Math.abs(t.baseH - nextTile.baseH) < 24;
+    if (!isNearDuplicateRect) {
+      filtered.push(t);
+    }
+  }
+  filtered.push(nextTile);
+  if (filtered.length > limit) {
+    return filtered.slice(filtered.length - limit);
+  }
+  return filtered;
+}
+
+/**
+ * Searches the multi-tile LRU cache (most-recent first) for an already-rendered tile
+ * whose margins fully cover the visible viewport at a matching PDF scale.
+ */
+export function findCoveringHdTileInCache<T extends HdTileBounds>(
+  cache: readonly T[],
+  pageIndex: number,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number,
+  targetPdfScale: number
+): T | null {
+  for (let i = cache.length - 1; i >= 0; i--) {
+    const tile = cache[i];
+    if (
+      tile.pageIndex === pageIndex &&
+      isRoiMarginSufficient(tile, visLeft, visTop, visRight, visBottom, targetPdfScale)
+    ) {
+      return tile;
+    }
+  }
+  return null;
+}
+
+/**
+ * Returns all cached tiles on the active page intersecting the viewport, sorted bottom-to-top
+ * so fallback/stale-scale tiles sit underneath and freshest/closest-scale tiles sit cleanly on top.
+ */
+export function pickVisibleHdTiles<T extends HdTileBounds>(
+  cache: readonly T[],
+  pageIndex: number,
+  visLeft: number,
+  visTop: number,
+  visRight: number,
+  visBottom: number,
+  targetPdfScale?: number
+): T[] {
+  const indexed: Array<{ tile: T; order: number; scaleDiff: number }> = [];
+  for (let i = 0; i < cache.length; i++) {
+    const tile = cache[i];
+    if (
+      tile.pageIndex === pageIndex &&
+      doesRoiOverlapViewport(tile, visLeft, visTop, visRight, visBottom)
+    ) {
+      const scaleDiff =
+        typeof targetPdfScale === 'number' && targetPdfScale > 0
+          ? Math.abs(tile.pdfScale - targetPdfScale) / targetPdfScale
+          : 0;
+      indexed.push({ tile, order: i, scaleDiff });
+    }
+  }
+
+  if (indexed.length <= 1) {
+    return indexed.map((item) => item.tile);
+  }
+
+  indexed.sort((a, b) => {
+    const aNearMatch = a.scaleDiff < 0.22 ? 1 : 0;
+    const bNearMatch = b.scaleDiff < 0.22 ? 1 : 0;
+    if (aNearMatch !== bNearMatch) {
+      return aNearMatch - bNearMatch; // near-matching scale drawn later (on top)
+    }
+    if (aNearMatch === 0 && Math.abs(a.scaleDiff - b.scaleDiff) > 0.05) {
+      return b.scaleDiff - a.scaleDiff; // closer fallback scale on top
+    }
+    return a.order - b.order; // newer MRU tile on top
+  });
+
+  return indexed.map((item) => item.tile);
+}

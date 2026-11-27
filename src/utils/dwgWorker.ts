@@ -101,6 +101,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         cadAutoScale: scene.cadAutoScale,
         textHints: scene.textHints,
         vectorSegments: [],
+        curvePrimitives: [],
         intersections: [],
         gpuLineCoords: scene.gpuLineCoords,
         gpuLineColors: scene.gpuLineColors,
@@ -155,6 +156,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               vectorSegments: [],
               vectorShapes: [],
               intersections: [],
+              curvePrimitives: [],
             });
             return;
           }
@@ -213,6 +215,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
                 cadAutoScale: sec.cadAutoScale,
                 textHints: sec.textHints,
                 vectorSegments: sec.vectorSegments,
+                curvePrimitives: sec.curvePrimitives,
                 intersections: sec.intersections,
                 gpuLineCoords: sec.gpuLineCoords,
                 gpuLineColors: sec.gpuLineColors,
@@ -252,6 +255,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               vectorSegments: snapResult.vectorSegments,
               vectorShapes: snapResult.vectorShapes,
               intersections: snapResult.intersections,
+              curvePrimitives: snapResult.curvePrimitives,
               secondaryLayouts: serializedSecondary,
             },
             hydTransfers

@@ -51,7 +51,7 @@ import {
   isDxfBuffer,
   sniffBlueprintSourceTypeFromHeader,
 } from './fileDetection';
-import { CadDetectedShape, EngineLoadProgress, PdfVectorSegment } from '../types/scalemeter';
+import { CadCurvePrimitive, CadDetectedShape, EngineLoadProgress, PdfVectorSegment } from '../types/scalemeter';
 import type { LoadedDocument } from './pdfEngine';
 
 test('cadGeometry maps ACI colors, transforms, bulges, B-splines, INSUNITS, and MTEXT cleanly', () => {
@@ -3049,5 +3049,165 @@ test('collectLayerPolylinesForOrder aggregates AREA, DISTANCE, and uncovered sta
   assert.equal(batch.items[1].type, 'DISTANCE');
   assert.equal(batch.items[2].sourceKind, 'SEGMENT');
 });
+
+test('findMagneticSnap resolves real-time local intersections on unindexed crossings and respects hidden layers', () => {
+  // Simulate a huge DWG where intersections[] was truncated before reaching this crossing (intersections = [])
+  const segs: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.5 }, p2: { x: 0.9, y: 0.5 }, lengthNorm: 0.7, layerIndex: 1 },
+    { p1: { x: 0.5, y: 0.2 }, p2: { x: 0.5, y: 0.8 }, lengthNorm: 0.6, layerIndex: 2 },
+  ];
+
+  // Cursor slightly off exact crossing (0.5, 0.5) should still snap cleanly to INTERSECTION at (0.5, 0.5)
+  const snapVisible = findMagneticSnap(
+    { x: 0.504, y: 0.496 },
+    null,
+    [],
+    undefined,
+    segs,
+    [],
+    null,
+    1000,
+    1000,
+    15
+  );
+  assert.ok(snapVisible);
+  assert.equal(snapVisible.kind, 'INTERSECTION');
+  assert.ok(Math.abs(snapVisible.point.x - 0.5) < 1e-6);
+  assert.ok(Math.abs(snapVisible.point.y - 0.5) < 1e-6);
+
+  // Hiding layer 2 removes that crossing; cursor snaps only to horizontal line EDGE on layer 1
+  const hidden = new Set<number>([2]);
+  const snapHidden = findMagneticSnap(
+    { x: 0.504, y: 0.496 },
+    null,
+    [],
+    undefined,
+    segs,
+    [],
+    null,
+    1000,
+    1000,
+    15,
+    undefined,
+    hidden
+  );
+  assert.ok(snapHidden);
+  assert.equal(snapHidden.kind, 'EDGE');
+  assert.ok(Math.abs(snapHidden.point.y - 0.5) < 1e-6);
+});
+
+test('extractDwgSnapAndShapesPhase emits CadCurvePrimitive[] and findMagneticSnap resolves CENTER, QUADRANT, and TANGENT snaps', () => {
+  const prims: DwgPrimitive[] = [
+    {
+      kind: 'CIRCLE',
+      cx: 50,
+      cy: 50,
+      r: 20,
+      startAngle: 0,
+      endAngle: Math.PI * 2,
+      color: '#00E5FF',
+      layerIndex: 3,
+      minX: 30,
+      minY: 30,
+      maxX: 70,
+      maxY: 70,
+    },
+    {
+      kind: 'ARC',
+      cx: 120,
+      cy: 50,
+      r: 15,
+      startAngle: 0,
+      endAngle: Math.PI,
+      color: '#34D399',
+      layerIndex: 4,
+      minX: 105,
+      minY: 50,
+      maxX: 135,
+      maxY: 65,
+    },
+  ];
+  const bounds = { minX: 0, minY: 0, maxX: 160, maxY: 90, width: 160, height: 90 };
+  const snapPhase = extractDwgSnapAndShapesPhase(prims, [], bounds);
+  assert.equal(snapPhase.curvePrimitives.length, 2);
+
+  const curves: CadCurvePrimitive[] = snapPhase.curvePrimitives;
+  const pageW = 1600;
+  const pageH = 900;
+
+  // Center of first circle: cx = 50/160 = 0.3125, cy = (90-50)/90 = 0.444444...
+  const expectedCx = 50 / 160;
+  const expectedCy = 40 / 90;
+  const centerSnap = findMagneticSnap(
+    { x: expectedCx + 0.002, y: expectedCy - 0.002 },
+    null,
+    [],
+    undefined,
+    [],
+    [],
+    null,
+    pageW,
+    pageH,
+    15,
+    undefined,
+    undefined,
+    curves
+  );
+  assert.ok(centerSnap);
+  assert.equal(centerSnap.kind, 'CENTER');
+  assert.ok(Math.abs(centerSnap.point.x - expectedCx) < 1e-6);
+  assert.ok(Math.abs(centerSnap.point.y - expectedCy) < 1e-6);
+
+  // Top quadrant (90°) of first circle: x = 0.3125, y = (90 - 70)/90 = 20/90
+  const expectedTopY = 20 / 90;
+  const quadSnap = findMagneticSnap(
+    { x: expectedCx + 0.001, y: expectedTopY + 0.002 },
+    null,
+    [],
+    undefined,
+    [],
+    [],
+    null,
+    pageW,
+    pageH,
+    15,
+    undefined,
+    undefined,
+    curves
+  );
+  assert.ok(quadSnap);
+  assert.equal(quadSnap.kind, 'QUADRANT');
+  assert.ok(Math.abs(quadSnap.point.x - expectedCx) < 1e-6);
+  assert.ok(Math.abs(quadSnap.point.y - expectedTopY) < 1e-6);
+
+  // Tangent from exterior anchor (x=0, y=50 world => 0, 40/90 norm): cos(alpha)=20/50=0.4
+  const rx = 20 / 160;
+  const ry = 20 / 90;
+  const baseAng = Math.PI; // anchor is directly to the left of center
+  const alpha = Math.acos(20 / 50);
+  const tangAng = baseAng - alpha; // upper tangent point
+  const tangX = expectedCx + Math.cos(tangAng) * rx;
+  const tangY = expectedCy - Math.sin(tangAng) * ry;
+  const tangSnap = findMagneticSnap(
+    { x: tangX + 0.001, y: tangY + 0.001 },
+    null,
+    [],
+    undefined,
+    [],
+    [],
+    { x: 0, y: expectedCy },
+    pageW,
+    pageH,
+    15,
+    undefined,
+    undefined,
+    curves
+  );
+  assert.ok(tangSnap);
+  assert.equal(tangSnap.kind, 'TANGENT');
+  assert.ok(Math.abs(tangSnap.point.x - tangX) < 1e-5);
+  assert.ok(Math.abs(tangSnap.point.y - tangY) < 1e-5);
+});
+
 
 

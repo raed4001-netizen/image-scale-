@@ -845,12 +845,20 @@ interface PackedBlockTemplateRanges {
   lineVertCount: number;
   fillVertStart: number;
   fillVertCount: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
 }
 
 interface PackedBlockDrawBatch {
   tmplIdx: number;
   instOffset: number;
   instCount: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
 }
 
 /**
@@ -895,6 +903,9 @@ export function createWebGLCadViewport(
     blkTmplDashBuf: WebGLBuffer | null;
     blkTmplFillPosBuf: WebGLBuffer | null;
     blkTmplFillColBuf: WebGLBuffer | null;
+    blkTmplFastPosBuf: WebGLBuffer | null;
+    blkTmplFastColBuf: WebGLBuffer | null;
+    blkFastLineVao: WebGLVertexArrayObject | null;
     blkInstMatABCDBuf: WebGLBuffer | null;
     blkInstMatTBuf: WebGLBuffer | null;
     blkInstColBuf: WebGLBuffer | null;
@@ -959,6 +970,9 @@ export function createWebGLCadViewport(
     let blkTmplDashBuf: WebGLBuffer | null = null;
     let blkTmplFillPosBuf: WebGLBuffer | null = null;
     let blkTmplFillColBuf: WebGLBuffer | null = null;
+    let blkTmplFastPosBuf: WebGLBuffer | null = null;
+    let blkTmplFastColBuf: WebGLBuffer | null = null;
+    let blkFastLineVao: WebGLVertexArrayObject | null = null;
     let blkInstMatABCDBuf: WebGLBuffer | null = null;
     let blkInstMatTBuf: WebGLBuffer | null = null;
     let blkInstColBuf: WebGLBuffer | null = null;
@@ -1096,6 +1110,42 @@ export function createWebGLCadViewport(
 
           gl.bindVertexArray(null);
         }
+
+        if (isSoftwareRenderer) {
+          blkTmplFastPosBuf = gl.createBuffer();
+          blkTmplFastColBuf = gl.createBuffer();
+          blkFastLineVao = gl.createVertexArray();
+          if (blkFastLineVao && blkTmplFastPosBuf && blkTmplFastColBuf) {
+            gl.bindVertexArray(blkFastLineVao);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplFastPosBuf);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+            gl.vertexAttribDivisor(0, 0);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, blkTmplFastColBuf);
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+            gl.vertexAttribDivisor(1, 0);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, blkInstMatABCDBuf);
+            gl.enableVertexAttribArray(2);
+            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, 0);
+            gl.vertexAttribDivisor(2, 1);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, blkInstMatTBuf);
+            gl.enableVertexAttribArray(3);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 8, 0);
+            gl.vertexAttribDivisor(3, 1);
+
+            gl.bindBuffer(gl.ARRAY_BUFFER, blkInstColBuf);
+            gl.enableVertexAttribArray(4);
+            gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 4, 0);
+            gl.vertexAttribDivisor(4, 1);
+
+            gl.bindVertexArray(null);
+          }
+        }
       } else {
         blockLineShader = null;
         blockFillShader = null;
@@ -1128,6 +1178,9 @@ export function createWebGLCadViewport(
       blkTmplDashBuf,
       blkTmplFillPosBuf,
       blkTmplFillColBuf,
+      blkTmplFastPosBuf,
+      blkTmplFastColBuf,
+      blkFastLineVao,
       blkInstMatABCDBuf,
       blkInstMatTBuf,
       blkInstColBuf,
@@ -1161,6 +1214,8 @@ export function createWebGLCadViewport(
   let packedTmplDashes: Float32Array | null = null;
   let packedTmplFillPos: Float32Array | null = null;
   let packedTmplFillCol: Uint8Array | null = null;
+  let packedTmplFastPos: Float32Array | null = null;
+  let packedTmplFastCol: Uint8Array | null = null;
   let packedInstABCD: Float32Array | null = null;
   let packedInstT: Float32Array | null = null;
   let packedInstCol: Uint8Array | null = null;
@@ -1236,6 +1291,17 @@ export function createWebGLCadViewport(
       gl.bufferData(gl.ARRAY_BUFFER, packedTmplFillCol, gl.STATIC_DRAW);
     }
     if (
+      bundle.blkTmplFastPosBuf &&
+      bundle.blkTmplFastColBuf &&
+      packedTmplFastPos &&
+      packedTmplFastCol
+    ) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFastPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFastPos, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFastColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFastCol, gl.STATIC_DRAW);
+    }
+    if (
       bundle.blkInstMatABCDBuf &&
       bundle.blkInstMatTBuf &&
       bundle.blkInstColBuf &&
@@ -1297,14 +1363,25 @@ export function createWebGLCadViewport(
     packedTmplFillPos = new Float32Array(totalFillVerts * 2);
     packedTmplFillCol = new Uint8Array(totalFillVerts * 4);
 
+    const buildFastLines = Boolean(
+      isSoftwareRenderer && bundle.blkTmplFastPosBuf && bundle.blkTmplFastColBuf
+    );
+    packedTmplFastPos = buildFastLines ? new Float32Array(totalLineSegs * 4) : null;
+    packedTmplFastCol = buildFastLines ? new Uint8Array(totalLineSegs * 8) : null;
+
     tmplRanges = new Array(templates.length);
     let lwVert = 0;
+    let fastVert = 0;
     let fwVert = 0;
 
     for (let tIdx = 0; tIdx < templates.length; tIdx++) {
       const tmpl = templates[tIdx];
       const lineStartVert = lwVert;
       const fillStartVert = fwVert;
+      let tMinX = Infinity;
+      let tMinY = Infinity;
+      let tMaxX = -Infinity;
+      let tMaxY = -Infinity;
 
       for (let s = 0; s < tmpl.lineSegCount; s++) {
         const srcSeg = tmpl.lineStartSeg + s;
@@ -1313,6 +1390,14 @@ export function createWebGLCadViewport(
         const y0 = blockData.templateLineCoords[pOff + 1];
         const x1 = blockData.templateLineCoords[pOff + 2];
         const y1 = blockData.templateLineCoords[pOff + 3];
+        if (x0 < tMinX) tMinX = x0;
+        if (x1 < tMinX) tMinX = x1;
+        if (x0 > tMaxX) tMaxX = x0;
+        if (x1 > tMaxX) tMaxX = x1;
+        if (y0 < tMinY) tMinY = y0;
+        if (y1 < tMinY) tMinY = y1;
+        if (y0 > tMaxY) tMaxY = y0;
+        if (y1 > tMaxY) tMaxY = y1;
 
         const cOff = srcSeg * 8;
         const r = blockData.templateLineColors[cOff];
@@ -1322,6 +1407,24 @@ export function createWebGLCadViewport(
 
         const dCycle = blockData.templateLineDashes ? blockData.templateLineDashes[srcSeg * 2] : 0;
         const dRatio = blockData.templateLineDashes ? blockData.templateLineDashes[srcSeg * 2 + 1] : 1;
+
+        if (packedTmplFastPos && packedTmplFastCol) {
+          const fp = fastVert * 2;
+          packedTmplFastPos[fp] = x0;
+          packedTmplFastPos[fp + 1] = y0;
+          packedTmplFastPos[fp + 2] = x1;
+          packedTmplFastPos[fp + 3] = y1;
+          const fc = fastVert * 4;
+          packedTmplFastCol[fc] = r;
+          packedTmplFastCol[fc + 1] = g;
+          packedTmplFastCol[fc + 2] = b;
+          packedTmplFastCol[fc + 3] = a;
+          packedTmplFastCol[fc + 4] = r;
+          packedTmplFastCol[fc + 5] = g;
+          packedTmplFastCol[fc + 6] = b;
+          packedTmplFastCol[fc + 7] = a;
+          fastVert += 2;
+        }
 
         for (let q = 0; q < 6; q++) {
           const sBase = lwVert * 4;
@@ -1351,9 +1454,15 @@ export function createWebGLCadViewport(
         const fp = srcTri * 6;
         const fc = srcTri * 12;
         for (let k = 0; k < 3; k++) {
+          const px = blockData.templateFillCoords[fp + k * 2];
+          const py = blockData.templateFillCoords[fp + k * 2 + 1];
+          if (px < tMinX) tMinX = px;
+          if (px > tMaxX) tMaxX = px;
+          if (py < tMinY) tMinY = py;
+          if (py > tMaxY) tMaxY = py;
           const dstP = fwVert * 2;
-          packedTmplFillPos[dstP] = blockData.templateFillCoords[fp + k * 2];
-          packedTmplFillPos[dstP + 1] = blockData.templateFillCoords[fp + k * 2 + 1];
+          packedTmplFillPos[dstP] = px;
+          packedTmplFillPos[dstP + 1] = py;
           const dstC = fwVert * 4;
           packedTmplFillCol[dstC] = blockData.templateFillColors[fc + k * 4];
           packedTmplFillCol[dstC + 1] = blockData.templateFillColors[fc + k * 4 + 1];
@@ -1368,6 +1477,10 @@ export function createWebGLCadViewport(
         lineVertCount: lwVert - lineStartVert,
         fillVertStart: fillStartVert,
         fillVertCount: fwVert - fillStartVert,
+        minX: Number.isFinite(tMinX) ? tMinX : 0,
+        minY: Number.isFinite(tMinY) ? tMinY : 0,
+        maxX: Number.isFinite(tMaxX) ? tMaxX : 0,
+        maxY: Number.isFinite(tMaxY) ? tMaxY : 0,
       };
     }
 
@@ -1386,6 +1499,17 @@ export function createWebGLCadViewport(
       gl.bufferData(gl.ARRAY_BUFFER, packedTmplFillPos, gl.STATIC_DRAW);
       gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFillColBuf);
       gl.bufferData(gl.ARRAY_BUFFER, packedTmplFillCol, gl.STATIC_DRAW);
+    }
+    if (
+      bundle.blkTmplFastPosBuf &&
+      bundle.blkTmplFastColBuf &&
+      packedTmplFastPos &&
+      packedTmplFastCol
+    ) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFastPosBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFastPos, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkTmplFastColBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, packedTmplFastCol, gl.STATIC_DRAW);
     }
   };
 
@@ -1412,23 +1536,108 @@ export function createWebGLCadViewport(
     packedInstT = new Float32Array(activeTotal * 2);
     packedInstCol = new Uint8Array(activeTotal * 4);
 
-    const writeIdxByTemplate = new Int32Array(tCount);
-    blockBatches = [];
+    // Spatial 4x4 sub-bucketing for templates with > 16 instances so zoomed-in panning culls offscreen blocks
+    const SUB_GRID = 4;
+    const SUB_CELLS = SUB_GRID * SUB_GRID;
+    const subBucketIdx = new Int16Array(total);
+    const instMinXs = new Float32Array(total);
+    const instMinYs = new Float32Array(total);
+    const instMaxXs = new Float32Array(total);
+    const instMaxYs = new Float32Array(total);
+    const subCounts = new Int32Array(tCount * SUB_CELLS);
+
+    for (let i = 0; i < total; i++) {
+      if (hiddenLayers && hiddenLayers.has(blockData.instanceLayerIdx[i])) {
+        subBucketIdx[i] = -1;
+        continue;
+      }
+      const ti = blockData.instanceTemplateIdx[i];
+      if (ti >= tCount) {
+        subBucketIdx[i] = -1;
+        continue;
+      }
+      const tr = tmplRanges[ti];
+      const srcM = i * 6;
+      const a = blockData.instanceMatrices[srcM];
+      const b = blockData.instanceMatrices[srcM + 1];
+      const c = blockData.instanceMatrices[srcM + 2];
+      const d = blockData.instanceMatrices[srcM + 3];
+      const tx = blockData.instanceMatrices[srcM + 4];
+      const ty = blockData.instanceMatrices[srcM + 5];
+
+      let iMinX = Infinity;
+      let iMinY = Infinity;
+      let iMaxX = -Infinity;
+      let iMaxY = -Infinity;
+      const lMinX = tr ? tr.minX : 0;
+      const lMinY = tr ? tr.minY : 0;
+      const lMaxX = tr ? tr.maxX : 0;
+      const lMaxY = tr ? tr.maxY : 0;
+
+      for (let corner = 0; corner < 4; corner++) {
+        const lx = (corner & 1) === 0 ? lMinX : lMaxX;
+        const ly = (corner & 2) === 0 ? lMinY : lMaxY;
+        const wx = a * lx + c * ly + tx;
+        const wy = b * lx + d * ly + ty;
+        if (wx < iMinX) iMinX = wx;
+        if (wx > iMaxX) iMaxX = wx;
+        if (wy < iMinY) iMinY = wy;
+        if (wy > iMaxY) iMaxY = wy;
+      }
+      instMinXs[i] = iMinX;
+      instMinYs[i] = iMinY;
+      instMaxXs[i] = iMaxX;
+      instMaxYs[i] = iMaxY;
+
+      let cell = 0;
+      if (countsByTemplate[ti] > 16) {
+        const cx = (iMinX + iMaxX) * 0.5;
+        const cy = (iMinY + iMaxY) * 0.5;
+        const gx = Math.max(0, Math.min(SUB_GRID - 1, Math.floor(cx * SUB_GRID)));
+        const gy = Math.max(0, Math.min(SUB_GRID - 1, Math.floor(cy * SUB_GRID)));
+        cell = gy * SUB_GRID + gx;
+      }
+      subBucketIdx[i] = cell;
+      subCounts[ti * SUB_CELLS + cell]++;
+    }
+
+    const writeIdxByBucket = new Int32Array(tCount * SUB_CELLS);
+    const batchMinX = new Float32Array(tCount * SUB_CELLS);
+    const batchMinY = new Float32Array(tCount * SUB_CELLS);
+    const batchMaxX = new Float32Array(tCount * SUB_CELLS);
+    const batchMaxY = new Float32Array(tCount * SUB_CELLS);
+    batchMinX.fill(Infinity);
+    batchMinY.fill(Infinity);
+    batchMaxX.fill(-Infinity);
+    batchMaxY.fill(-Infinity);
+
     let cursor = 0;
+    const rawBatches: { tmplIdx: number; bucketKey: number; instOffset: number; instCount: number }[] = [];
     for (let ti = 0; ti < tCount; ti++) {
-      const cnt = countsByTemplate[ti];
-      writeIdxByTemplate[ti] = cursor;
-      if (cnt > 0) {
-        blockBatches.push({ tmplIdx: ti, instOffset: cursor, instCount: cnt });
-        cursor += cnt;
+      const cellsToCheck = countsByTemplate[ti] > 16 ? SUB_CELLS : 1;
+      for (let cell = 0; cell < cellsToCheck; cell++) {
+        const bKey = ti * SUB_CELLS + cell;
+        const cnt = subCounts[bKey];
+        writeIdxByBucket[bKey] = cursor;
+        if (cnt > 0) {
+          rawBatches.push({ tmplIdx: ti, bucketKey: bKey, instOffset: cursor, instCount: cnt });
+          cursor += cnt;
+        }
       }
     }
 
     for (let i = 0; i < total; i++) {
-      if (hiddenLayers && hiddenLayers.has(blockData.instanceLayerIdx[i])) continue;
+      const cell = subBucketIdx[i];
+      if (cell < 0) continue;
       const ti = blockData.instanceTemplateIdx[i];
-      if (ti >= tCount) continue;
-      const dst = writeIdxByTemplate[ti]++;
+      const bKey = ti * SUB_CELLS + cell;
+      const dst = writeIdxByBucket[bKey]++;
+
+      if (instMinXs[i] < batchMinX[bKey]) batchMinX[bKey] = instMinXs[i];
+      if (instMinYs[i] < batchMinY[bKey]) batchMinY[bKey] = instMinYs[i];
+      if (instMaxXs[i] > batchMaxX[bKey]) batchMaxX[bKey] = instMaxXs[i];
+      if (instMaxYs[i] > batchMaxY[bKey]) batchMaxY[bKey] = instMaxYs[i];
+
       const srcM = i * 6;
       const dstM = dst * 4;
       packedInstABCD[dstM] = blockData.instanceMatrices[srcM];
@@ -1446,6 +1655,16 @@ export function createWebGLCadViewport(
       packedInstCol[dstM + 2] = blockData.instanceColors[srcC + 2];
       packedInstCol[dstM + 3] = blockData.instanceColors[srcC + 3];
     }
+
+    blockBatches = rawBatches.map((rb) => ({
+      tmplIdx: rb.tmplIdx,
+      instOffset: rb.instOffset,
+      instCount: rb.instCount,
+      minX: batchMinX[rb.bucketKey],
+      minY: batchMinY[rb.bucketKey],
+      maxX: batchMaxX[rb.bucketKey],
+      maxY: batchMaxY[rb.bucketKey],
+    }));
 
     if (bundle.blkInstMatABCDBuf && bundle.blkInstMatTBuf && bundle.blkInstColBuf) {
       gl.bindBuffer(gl.ARRAY_BUFFER, bundle.blkInstMatABCDBuf);
@@ -1656,7 +1875,15 @@ export function createWebGLCadViewport(
         gl.drawArrays(gl.TRIANGLES, 0, uploadedFillVertexCount);
       }
 
-      // Pass 2b: Hardware Instanced Block Fills (WebGL2)
+      const invScaleX = 1 / Math.max(1e-5, stageWidth * zoom);
+      const invScaleY = 1 / Math.max(1e-5, stageHeight * zoom);
+      const cullPadPx = Math.max(12, clampedLineW * 4);
+      const vpVisMinX = (-panX - cullPadPx) * invScaleX;
+      const vpVisMaxX = (viewportWidth - panX + cullPadPx) * invScaleX;
+      const vpVisMinY = (-panY - cullPadPx) * invScaleY;
+      const vpVisMaxY = (viewportHeight - panY + cullPadPx) * invScaleY;
+
+      // Pass 2b: Hardware Instanced Block Fills (WebGL2, frustum culled)
       if (
         blockBatches.length > 0 &&
         res.blockFillShader &&
@@ -1668,7 +1895,13 @@ export function createWebGLCadViewport(
       ) {
         let hasAnyFill = false;
         for (const batch of blockBatches) {
-          if (tmplRanges[batch.tmplIdx]?.fillVertCount > 0) {
+          if (
+            tmplRanges[batch.tmplIdx]?.fillVertCount > 0 &&
+            batch.maxX >= vpVisMinX &&
+            batch.minX <= vpVisMaxX &&
+            batch.maxY >= vpVisMinY &&
+            batch.minY <= vpVisMaxY
+          ) {
             hasAnyFill = true;
             break;
           }
@@ -1683,6 +1916,14 @@ export function createWebGLCadViewport(
           gl.bindVertexArray(res.blockFillVao);
           for (let b = 0; b < blockBatches.length; b++) {
             const batch = blockBatches[b];
+            if (
+              batch.maxX < vpVisMinX ||
+              batch.minX > vpVisMaxX ||
+              batch.maxY < vpVisMinY ||
+              batch.minY > vpVisMaxY
+            ) {
+              continue;
+            }
             const range = tmplRanges[batch.tmplIdx];
             if (!range || range.fillVertCount <= 0) continue;
             gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatABCDBuf);
@@ -1797,34 +2038,82 @@ export function createWebGLCadViewport(
         res.blkInstColBuf &&
         isWebGL2Context(gl)
       ) {
-        gl.useProgram(res.blockLineShader.program);
-        gl.uniform2f(res.blockLineShader.uStageSize, stageWidth, stageHeight);
-        gl.uniform2f(res.blockLineShader.uPan, panX, panY);
-        gl.uniform1f(res.blockLineShader.uZoom, zoom);
-        gl.uniform2f(res.blockLineShader.uViewportSize, viewportWidth, viewportHeight);
-        gl.uniform1f(res.blockLineShader.uDpr, safeDpr);
-        gl.uniform1f(res.blockLineShader.uLineWidth, clampedLineW);
-        gl.uniform1f(res.blockLineShader.uDarkMode, darkFloat);
+        const useFastBlockLines = Boolean(
+          isSoftwareRenderer && zoom < 2.2 && res.blockFillShader && res.blkFastLineVao
+        );
+        if (useFastBlockLines && res.blockFillShader && res.blkFastLineVao) {
+          gl.useProgram(res.blockFillShader.program);
+          gl.uniform2f(res.blockFillShader.uStageSize, stageWidth, stageHeight);
+          gl.uniform2f(res.blockFillShader.uPan, panX, panY);
+          gl.uniform1f(res.blockFillShader.uZoom, zoom);
+          gl.uniform2f(res.blockFillShader.uViewportSize, viewportWidth, viewportHeight);
+          gl.uniform1f(res.blockFillShader.uDarkMode, darkFloat);
+          gl.lineWidth(1);
+          gl.bindVertexArray(res.blkFastLineVao);
+          for (let b = 0; b < blockBatches.length; b++) {
+            const batch = blockBatches[b];
+            if (
+              batch.maxX < vpVisMinX ||
+              batch.minX > vpVisMaxX ||
+              batch.maxY < vpVisMinY ||
+              batch.minY > vpVisMaxY
+            ) {
+              continue;
+            }
+            const range = tmplRanges[batch.tmplIdx];
+            if (!range || range.lineVertCount <= 0) continue;
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatABCDBuf);
+            gl.vertexAttribPointer(2, 4, gl.FLOAT, false, 16, batch.instOffset * 16);
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatTBuf);
+            gl.vertexAttribPointer(3, 2, gl.FLOAT, false, 8, batch.instOffset * 8);
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstColBuf);
+            gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 4, batch.instOffset * 4);
+            gl.drawArraysInstanced(
+              gl.LINES,
+              Math.floor(range.lineVertStart / 3),
+              Math.floor(range.lineVertCount / 3),
+              batch.instCount
+            );
+          }
+          gl.bindVertexArray(null);
+        } else {
+          gl.useProgram(res.blockLineShader.program);
+          gl.uniform2f(res.blockLineShader.uStageSize, stageWidth, stageHeight);
+          gl.uniform2f(res.blockLineShader.uPan, panX, panY);
+          gl.uniform1f(res.blockLineShader.uZoom, zoom);
+          gl.uniform2f(res.blockLineShader.uViewportSize, viewportWidth, viewportHeight);
+          gl.uniform1f(res.blockLineShader.uDpr, safeDpr);
+          gl.uniform1f(res.blockLineShader.uLineWidth, clampedLineW);
+          gl.uniform1f(res.blockLineShader.uDarkMode, darkFloat);
 
-        gl.bindVertexArray(res.blockLineVao);
-        for (let b = 0; b < blockBatches.length; b++) {
-          const batch = blockBatches[b];
-          const range = tmplRanges[batch.tmplIdx];
-          if (!range || range.lineVertCount <= 0) continue;
-          gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatABCDBuf);
-          gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 16, batch.instOffset * 16);
-          gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatTBuf);
-          gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 8, batch.instOffset * 8);
-          gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstColBuf);
-          gl.vertexAttribPointer(6, 4, gl.UNSIGNED_BYTE, true, 4, batch.instOffset * 4);
-          gl.drawArraysInstanced(
-            gl.TRIANGLES,
-            range.lineVertStart,
-            range.lineVertCount,
-            batch.instCount
-          );
+          gl.bindVertexArray(res.blockLineVao);
+          for (let b = 0; b < blockBatches.length; b++) {
+            const batch = blockBatches[b];
+            if (
+              batch.maxX < vpVisMinX ||
+              batch.minX > vpVisMaxX ||
+              batch.maxY < vpVisMinY ||
+              batch.minY > vpVisMaxY
+            ) {
+              continue;
+            }
+            const range = tmplRanges[batch.tmplIdx];
+            if (!range || range.lineVertCount <= 0) continue;
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatABCDBuf);
+            gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 16, batch.instOffset * 16);
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstMatTBuf);
+            gl.vertexAttribPointer(5, 2, gl.FLOAT, false, 8, batch.instOffset * 8);
+            gl.bindBuffer(gl.ARRAY_BUFFER, res.blkInstColBuf);
+            gl.vertexAttribPointer(6, 4, gl.UNSIGNED_BYTE, true, 4, batch.instOffset * 4);
+            gl.drawArraysInstanced(
+              gl.TRIANGLES,
+              range.lineVertStart,
+              range.lineVertCount,
+              batch.instCount
+            );
+          }
+          gl.bindVertexArray(null);
         }
-        gl.bindVertexArray(null);
       }
     },
 
@@ -1851,6 +2140,8 @@ export function createWebGLCadViewport(
       if (res.blkTmplDashBuf) gl.deleteBuffer(res.blkTmplDashBuf);
       if (res.blkTmplFillPosBuf) gl.deleteBuffer(res.blkTmplFillPosBuf);
       if (res.blkTmplFillColBuf) gl.deleteBuffer(res.blkTmplFillColBuf);
+      if (res.blkTmplFastPosBuf) gl.deleteBuffer(res.blkTmplFastPosBuf);
+      if (res.blkTmplFastColBuf) gl.deleteBuffer(res.blkTmplFastColBuf);
       if (res.blkInstMatABCDBuf) gl.deleteBuffer(res.blkInstMatABCDBuf);
       if (res.blkInstMatTBuf) gl.deleteBuffer(res.blkInstMatTBuf);
       if (res.blkInstColBuf) gl.deleteBuffer(res.blkInstColBuf);
@@ -1858,6 +2149,7 @@ export function createWebGLCadViewport(
       if (res.instancedVao && isWebGL2Context(gl)) gl.deleteVertexArray(res.instancedVao);
       if (res.blockLineVao && isWebGL2Context(gl)) gl.deleteVertexArray(res.blockLineVao);
       if (res.blockFillVao && isWebGL2Context(gl)) gl.deleteVertexArray(res.blockFillVao);
+      if (res.blkFastLineVao && isWebGL2Context(gl)) gl.deleteVertexArray(res.blkFastLineVao);
       gl.deleteProgram(res.basic.program);
       if (res.instanced) gl.deleteProgram(res.instanced.program);
       if (res.blockLineShader) gl.deleteProgram(res.blockLineShader.program);

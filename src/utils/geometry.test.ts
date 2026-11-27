@@ -383,6 +383,11 @@ test('computeMeasurementsTotals and computeLayerDetectedSummary report calibrate
   assert.ok(Math.abs(totals.totalLengthValue - 3) < 1e-6);
   assert.ok(Math.abs(totals.totalAreaValue - 6) < 1e-6);
 
+  const uncalTotals = computeMeasurementsTotals(measurements, 1000, 1000, undefined, 'm', 'en');
+  assert.equal(uncalTotals.calibrated, false);
+  assert.equal(uncalTotals.totalLengthText, '300 px');
+  assert.equal(uncalTotals.totalAreaText, '60,000 px²');
+
   const shapes: CadDetectedShape[] = [
     {
       id: 's1',
@@ -416,5 +421,75 @@ test('computeMeasurementsTotals and computeLayerDetectedSummary report calibrate
   assert.equal(layerSummary.calibrated, true);
   assert.ok(layerSummary.totalLengthText.startsWith('5'));
 });
+
+test('buildShapeBreakdown computes exact Circle and Arc Radius, Diameter, Circumference, Area, and Sweep Angle', () => {
+  // 1600x800 page => aspect = 2.0. Calibration: 1.0 isotropic height = 10 m
+  const calibration: PageCalibration = {
+    id: 'proj:0',
+    projectId: 'proj',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10,
+    unit: 'm',
+    pageWidthPx: 1600,
+    pageHeightPx: 800,
+    updatedAt: 1,
+  };
+
+  // Closed circle centered at (0.5, 0.5) with radius = 0.25 height (= 2.5 m) => rx = 0.125, ry = 0.25
+  const circlePts = Array.from({ length: 24 }, (_, idx) => {
+    const a = (idx / 24) * Math.PI * 2;
+    return {
+      x: 0.5 + Math.cos(a) * 0.125,
+      y: 0.5 - Math.sin(a) * 0.25,
+    };
+  });
+
+  const circleBreakdown = buildShapeBreakdown(
+    circlePts,
+    true,
+    'CIRCLE',
+    1600,
+    800,
+    calibration,
+    'm',
+    'en'
+  );
+  assert.ok(circleBreakdown.curveMetrics, 'expected curveMetrics on CIRCLE');
+  assert.equal(circleBreakdown.curveMetrics.kind, 'CIRCLE');
+  assert.equal(circleBreakdown.curveMetrics.radiusText, '2.50 m');
+  assert.equal(circleBreakdown.curveMetrics.diameterText, '5.00 m');
+  assert.equal(circleBreakdown.curveMetrics.sweepAngleDeg, undefined);
+  // Circumference = 2 * pi * 2.5 = 15.71 m; Area = pi * 2.5^2 = 19.63 m²
+  assert.equal(circleBreakdown.totalLengthText, '15.71 m');
+  assert.equal(circleBreakdown.areaText, '19.63 m²');
+
+  // Quarter arc (0° to 90°, R = 2.5 m => arc length = pi * 2.5 / 2 = 3.93 m)
+  const arcPts = Array.from({ length: 13 }, (_, idx) => {
+    const a = (idx / 12) * (Math.PI * 0.5);
+    return {
+      x: 0.5 + Math.cos(a) * 0.125,
+      y: 0.5 - Math.sin(a) * 0.25,
+    };
+  });
+  const arcBreakdown = buildShapeBreakdown(
+    arcPts,
+    false,
+    'ARC',
+    1600,
+    800,
+    calibration,
+    'm',
+    'en'
+  );
+  assert.ok(arcBreakdown.curveMetrics, 'expected curveMetrics on ARC');
+  assert.equal(arcBreakdown.curveMetrics.kind, 'ARC');
+  assert.equal(arcBreakdown.curveMetrics.radiusText, '2.50 m');
+  assert.equal(arcBreakdown.curveMetrics.diameterText, '5.00 m');
+  assert.ok(Math.abs((arcBreakdown.curveMetrics.sweepAngleDeg ?? 0) - 90) < 0.2);
+  assert.equal(arcBreakdown.totalLengthText, '3.93 m');
+});
+
 
 

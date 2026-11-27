@@ -156,7 +156,45 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
     ctx.lineWidth = 2 * dpr;
     if (snapInfo) {
       const r = (isMobile ? 6.5 : 8) * dpr;
-      if (snapInfo.kind === 'MIDPOINT') {
+      if (snapInfo.kind === 'CENTER') {
+        ctx.beginPath();
+        ctx.arc(mid, mid, r * 0.85, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.fillStyle = reticleColor;
+        ctx.beginPath();
+        ctx.arc(mid, mid, Math.max(1.5, r * 0.22), 0, Math.PI * 2);
+        ctx.fill();
+      } else if (snapInfo.kind === 'QUADRANT') {
+        ctx.beginPath();
+        ctx.moveTo(mid, mid - r);
+        ctx.lineTo(mid + r, mid);
+        ctx.lineTo(mid, mid + r);
+        ctx.lineTo(mid - r, mid);
+        ctx.closePath();
+        ctx.stroke();
+        // Cardinal quadrant ticks outside diamond vertices
+        const tLen = r * 0.35;
+        ctx.beginPath();
+        ctx.moveTo(mid, mid - r);
+        ctx.lineTo(mid, mid - r - tLen);
+        ctx.moveTo(mid + r, mid);
+        ctx.lineTo(mid + r + tLen, mid);
+        ctx.moveTo(mid, mid + r);
+        ctx.lineTo(mid, mid + r + tLen);
+        ctx.moveTo(mid - r, mid);
+        ctx.lineTo(mid - r - tLen, mid);
+        ctx.stroke();
+      } else if (snapInfo.kind === 'TANGENT') {
+        const cr = r * 0.68;
+        const cy = mid + r * 0.18;
+        ctx.beginPath();
+        ctx.arc(mid, cy, cr, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(mid - r, cy - cr);
+        ctx.lineTo(mid + r, cy - cr);
+        ctx.stroke();
+      } else if (snapInfo.kind === 'MIDPOINT') {
         ctx.beginPath();
         ctx.moveTo(mid, mid - r);
         ctx.lineTo(mid + r, mid + r * 0.8);
@@ -207,13 +245,19 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
       ? t.snapCornerTag
       : snapInfo.kind === 'INTERSECTION'
         ? t.snapIntersectionTag
-        : snapInfo.kind === 'MIDPOINT'
-          ? t.snapMidpointTag
-          : snapInfo.kind === 'PERPENDICULAR'
-            ? t.snapPerpTag
-            : snapInfo.kind === 'EDGE'
-              ? t.snapEdgeTag
-              : t.snapVertexTag
+        : snapInfo.kind === 'CENTER'
+          ? t.snapCenterTag
+          : snapInfo.kind === 'QUADRANT'
+            ? t.snapQuadrantTag
+            : snapInfo.kind === 'TANGENT'
+              ? t.snapTangentTag
+              : snapInfo.kind === 'MIDPOINT'
+                ? t.snapMidpointTag
+                : snapInfo.kind === 'PERPENDICULAR'
+                  ? t.snapPerpTag
+                  : snapInfo.kind === 'EDGE'
+                    ? t.snapEdgeTag
+                    : t.snapVertexTag
     : null;
 
   const positionStyle: React.CSSProperties = docked
