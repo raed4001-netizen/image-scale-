@@ -37,6 +37,7 @@ import {
   Trash2,
   Triangle,
   Undo2,
+  Wind,
   X,
   ZoomIn,
   ZoomOut,
@@ -52,7 +53,9 @@ import {
   CadDiffAlignment,
   CadDiffViewMode,
   CadTraceHypothesis,
+  DuctWallMode,
   EngineLoadProgress,
+  GiantDuctTraceResult,
   HdViewportTile,
   InspectedVectorTarget,
   MeasurementItem,
@@ -144,6 +147,10 @@ import {
   computeLayerDetectedSummary,
 } from '../utils/cadGeometry';
 import {
+  mergeSegmentsIntoGiantRuns,
+  traceGiantDuctLine,
+} from '../utils/hvacDuctTakeoff';
+import {
   getProjectData,
   getProjectFileBlob,
   saveProjectDwgSceneCache,
@@ -151,6 +158,7 @@ import {
 } from '../utils/storage';
 import { buildExportFile, ExportOptions, triggerBlobDownload } from '../utils/exportEngine';
 import { CalibrationModal } from './CalibrationModal';
+import { DuctOrderDrawer } from './DuctOrderDrawer';
 import { ExportModal } from './ExportModal';
 import { MagnifierLoupe } from './MagnifierLoupe';
 import { QuickScaleBar } from './QuickScaleBar';
@@ -181,6 +189,7 @@ const TOOL_COLORS: Record<ToolMode, string> = {
   PAN: '#00E5FF',
   SCALE: '#FFB300',
   DISTANCE: '#00E5FF',
+  DUCT: '#F59E0B',
   ANGLE: '#FB7185',
   AREA: '#34D399',
   NOTE: '#A78BFA',
@@ -378,6 +387,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     t: number;
   } | null>(null);
   const [hoveredShape, setHoveredShape] = useState<HoveredVectorShapeHit | null>(null);
+  const [hoveredGiantDuct, setHoveredGiantDuct] = useState<GiantDuctTraceResult | null>(null);
   const [hoverScreen, setHoverScreen] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isPointerDownOnCanvas, setIsPointerDownOnCanvas] = useState(false);
   const [isDraggingAnyHandle, setIsDraggingAnyHandle] = useState(false);
@@ -407,9 +417,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     isEditExisting: boolean;
   } | null>(null);
 
-  // Quantities Drawer, DWG Layers Drawer, Shape Info & AI Line Selector
+  // Quantities Drawer, DWG Layers Drawer, HVAC Duct Order Drawer, Shape Info & AI Line Selector
   const [isQuantitiesOpen, setIsQuantitiesOpen] = useState(false);
   const [isLayersOpen, setIsLayersOpen] = useState(false);
+  const [isDuctOrderOpen, setIsDuctOrderOpen] = useState(false);
   const [hiddenLayerIndices, setHiddenLayerIndices] = useState<Set<number>>(() => new Set());
   const [isolatedLayerIndex, setIsolatedLayerIndex] = useState<number | null>(null);
   const isolatedSnapshotRef = useRef<number[] | null>(null);
@@ -1988,7 +1999,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const commitPolylineDistance = useCallback(
-    (pts: NormalizedPoint[], label = '') => {
+    (pts: NormalizedPoint[], label = '', colorOverride?: string) => {
       if (pts.length < 2) return;
       pushUndoSnapshot();
       const newItem: MeasurementItem = {
@@ -1998,7 +2009,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         type: 'DISTANCE',
         points: pts.map((p) => ({ ...p })),
         label,
-        color: preferredStrokeColor,
+        color: colorOverride ?? preferredStrokeColor,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
@@ -2050,6 +2061,67 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setDraftPoints([]);
     },
     [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+  );
+
+  const handleCaptureDuctLayerRuns = useCallback(
+    (layerIndices: number[], _wallMode: DuctWallMode) => {
+      if (!renderedPage || layerIndices.length === 0) return;
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+      const baseTs = Date.now();
+      const newItems: MeasurementItem[] = [];
+      let idxOffset = 0;
+
+      for (const layerIdx of layerIndices) {
+        if (layerIdx < 0) continue;
+        const layerObj = dwgLayers.find((l) => l.index === layerIdx);
+        const layerName = layerObj?.name ?? `Layer ${layerIdx}`;
+        const runs = mergeSegmentsIntoGiantRuns(
+          renderedPage.vectorSegments,
+          layerIdx,
+          aspect,
+          layerName,
+          80
+        );
+        for (const run of runs) {
+          newItems.push({
+            id: `m-${baseTs}-${idxOffset}-${Math.random().toString(36).slice(2, 6)}`,
+            projectId: project.id,
+            pageIndex: currentPageIndex,
+            type: 'DISTANCE',
+            points: run.points,
+            label: run.label,
+            color: TOOL_COLORS.DUCT,
+            strokeWidth: preferredStrokeWidth,
+            createdAt: baseTs + idxOffset,
+          });
+          idxOffset++;
+          if (newItems.length >= 600) break;
+        }
+        if (newItems.length >= 600) break;
+      }
+
+      if (newItems.length === 0) {
+        showToast(t.layerTakeoffEmptyNotice);
+        return;
+      }
+      pushUndoSnapshot();
+      setMeasurements((prev) => [...prev, ...newItems]);
+      setSelectedId(null);
+      setDraftPoints([]);
+      setIsDuctOrderOpen(false);
+      setIsQuantitiesOpen(true);
+      showToast(t.ductRunsAddedNotice(newItems.length));
+    },
+    [
+      renderedPage,
+      dwgLayers,
+      project.id,
+      currentPageIndex,
+      preferredStrokeWidth,
+      pushUndoSnapshot,
+      showToast,
+      t,
+    ]
   );
 
   const handleTakeoffLayer = useCallback(
@@ -2244,6 +2316,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         snap: null as SnapResult | null,
         segmentHit: null as { segment: PdfVectorSegment; distPx: number; t: number } | null,
         shapeHit: null as HoveredVectorShapeHit | null,
+        giantDuctHit: null as GiantDuctTraceResult | null,
       };
     }
     const anchor = draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
@@ -2281,7 +2354,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             preferInterior
           )
         : null;
-    return { point, snap, segmentHit, shapeHit };
+    const giantDuctHit =
+      !isLayerPickerActive &&
+      !isAiTapMode &&
+      !isAiTraceMode &&
+      draftPoints.length === 0 &&
+      activeTool === 'DUCT' &&
+      renderedPage.vectorSegments.length > 0
+        ? traceGiantDuctLine(renderedPage.vectorSegments, crosshairNorm, {
+            aspectRatio: renderedPage.width / Math.max(1, renderedPage.height),
+            hiddenLayerIndices,
+            spatialIndex: renderedPage.spatialIndex,
+            maxPickDistIso: Math.max(0.008, 16 / Math.max(1, pageH)),
+          })
+        : null;
+    return { point, snap, segmentHit, shapeHit, giantDuctHit };
   }, [
     crosshairNorm,
     renderedPage,
@@ -2292,6 +2379,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     zoom,
     activeTool,
     hiddenLayerIndices,
+    isLayerPickerActive,
+    isAiTapMode,
+    isAiTraceMode,
     resolveSmartPoint,
   ]);
 
@@ -2349,6 +2439,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
 
+    if (activeTool === 'DUCT') {
+      if (draftPoints.length === 0 && crosshairResolved.giantDuctHit) {
+        const hit = crosshairResolved.giantDuctHit;
+        const layerLabel = getLayerLabel(hit.layerIndex) || t.toolDuct;
+        commitPolylineDistance(hit.points, `${layerLabel} (${hit.segmentCount})`, TOOL_COLORS.DUCT);
+        showToast(t.ductGiantCapturedNotice(hit.segmentCount, layerLabel));
+        return;
+      }
+      setDraftPoints((prev) => [...prev, pt]);
+      return;
+    }
+
     if (activeTool === 'NOTE') {
       commitNote(pt);
     }
@@ -2356,11 +2458,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     renderedPage,
     isCrosshairActive,
     crosshairResolved.point,
+    crosshairResolved.giantDuctHit,
     crosshairNorm,
     zoom,
     activeTool,
     draftPoints,
+    getLayerLabel,
+    showToast,
+    t,
     commitDistance,
+    commitPolylineDistance,
     commitAngle,
     commitArea,
     commitNote,
@@ -2475,6 +2582,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setIsStyleMenuOpen(false);
         setIsQuantitiesOpen(false);
         setIsLayersOpen(false);
+        setIsDuctOrderOpen(false);
+        setHoveredGiantDuct(null);
         setIsAiPanelOpen(false);
         setIsPageNavOpen(false);
         setIsZoomPresetsOpen(false);
@@ -2494,6 +2603,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         if (activeTool === 'AREA' && draftPoints.length >= 3) {
           e.preventDefault();
           commitArea(draftPoints);
+        } else if (activeTool === 'DUCT' && draftPoints.length >= 2) {
+          e.preventDefault();
+          commitPolylineDistance(draftPoints, t.toolDuct, TOOL_COLORS.DUCT);
         } else if (isCrosshairActive) {
           e.preventDefault();
           handleCommitCrosshairPoint();
@@ -2518,6 +2630,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           setDraftPoints([]);
         } else if (k === 'd') {
           setActiveTool('DISTANCE');
+          setDraftPoints([]);
+        } else if (k === 'g') {
+          setActiveTool('DUCT');
           setDraftPoints([]);
         } else if (k === 'a') {
           setActiveTool('ANGLE');
@@ -2562,6 +2677,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     handleUndo,
     handleRedo,
     commitArea,
+    commitPolylineDistance,
+    t.toolDuct,
     handleDeleteById,
     handleClearCalibration,
     onUpdatePreferences,
@@ -2857,6 +2974,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setIsPanningGesture(true);
         setHoveredSegment(null);
         setHoveredShape(null);
+        setHoveredGiantDuct(null);
       }
       if (pendingGestureRef.current.moved) {
         commitViewportTransform(
@@ -3012,6 +3130,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (
+        !isLayerPickerActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        activeTool === 'DUCT' &&
+        draftPoints.length === 0 &&
+        !pendingQuickScale &&
+        renderedPage.vectorSegments.length > 0
+      ) {
+        const gHit = traceGiantDuctLine(renderedPage.vectorSegments, rawNorm, {
+          aspectRatio: renderedPage.width / Math.max(1, renderedPage.height),
+          hiddenLayerIndices,
+          spatialIndex: renderedPage.spatialIndex,
+          maxPickDistIso: Math.max(0.008, (isCoarsePointer ? 22 : 14) / Math.max(1, pageScreenH)),
+        });
+        setHoveredGiantDuct(gHit);
+      } else {
+        setHoveredGiantDuct(null);
+      }
+
+      if (
         activeTool === 'PAN' &&
         !isDraggingAnyHandle &&
         !pendingQuickScale &&
@@ -3150,6 +3288,33 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       if (isAiTapMode && renderedPage) {
         void handleRunAiLineSelection(rawNorm);
         return;
+      }
+
+      // Direct tap/click capture on a continuous Giant Duct Run when DUCT tool is active
+      if (
+        activeTool === 'DUCT' &&
+        draftPoints.length === 0 &&
+        !pendingQuickScale &&
+        renderedPage &&
+        renderedPage.vectorSegments.length > 0
+      ) {
+        const giantHit = traceGiantDuctLine(renderedPage.vectorSegments, rawNorm, {
+          aspectRatio: renderedPage.width / Math.max(1, renderedPage.height),
+          hiddenLayerIndices,
+          spatialIndex: renderedPage.spatialIndex,
+          maxPickDistIso: Math.max(0.01, (isTouchOrPen ? 24 : 16) / Math.max(1, pageScreenH)),
+        });
+        if (giantHit) {
+          lastTapRef.current = null;
+          const layerLabel = getLayerLabel(giantHit.layerIndex) || t.toolDuct;
+          commitPolylineDistance(
+            giantHit.points,
+            `${layerLabel} (${giantHit.segmentCount})`,
+            TOOL_COLORS.DUCT
+          );
+          showToast(t.ductGiantCapturedNotice(giantHit.segmentCount, layerLabel));
+          return;
+        }
       }
 
       // Direct tap/click capture on a highlighted CAD polyline or closed polygon
@@ -4779,6 +4944,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </>
           )}
 
+          {/* HVAC Duct Order & Buy-Lengths Toggle */}
+          {renderedPage && (renderedPage.vectorSegments.length > 0 || dwgLayers.length > 0) && (
+            <button
+              type="button"
+              data-testid="duct-order-btn"
+              onClick={() => {
+                setIsDuctOrderOpen((o) => {
+                  const next = !o;
+                  if (next) {
+                    setIsLayersOpen(false);
+                    setIsQuantitiesOpen(false);
+                  }
+                  return next;
+                });
+              }}
+              aria-label={t.ductOrderBtn}
+              aria-expanded={isDuctOrderOpen}
+              className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                isDuctOrderOpen
+                  ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
+                  : 'border-[#F59E0B]/45 bg-[#1B2430] text-[#F59E0B] hover:border-[#F59E0B] hover:bg-[#F59E0B]/10'
+              }`}
+            >
+              <Wind className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              <span>{t.ductOrderBtn}</span>
+            </button>
+          )}
+
           {/* DWG Layers Toggle (both Mobile & Desktop when DWG has layers) */}
           {dwgLayers.length > 0 && (
             <button
@@ -4787,7 +4980,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               onClick={() => {
                 setIsLayersOpen((o) => {
                   const next = !o;
-                  if (next && viewportSize.width < 640) setIsQuantitiesOpen(false);
+                  if (next) {
+                    setIsDuctOrderOpen(false);
+                    if (viewportSize.width < 640) setIsQuantitiesOpen(false);
+                  }
                   return next;
                 });
               }}
@@ -4813,7 +5009,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onClick={() => {
               setIsQuantitiesOpen((o) => {
                 const next = !o;
-                if (next && viewportSize.width < 640) setIsLayersOpen(false);
+                if (next) {
+                  setIsDuctOrderOpen(false);
+                  if (viewportSize.width < 640) setIsLayersOpen(false);
+                }
                 return next;
               });
             }}
@@ -5199,6 +5398,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             setSnapInfo(null);
             setHoveredSegment(null);
             setHoveredShape(null);
+            setHoveredGiantDuct(null);
             setCanvasHoveredMeasurementId(null);
             setIsPointerDownOnCanvas(false);
             isPanningGestureRef.current = false;
@@ -6184,8 +6384,134 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     );
                   }
 
+                  if (activeTool === 'DUCT') {
+                    const pts = [...draftPoints, crosshairTargetNorm];
+                    const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                    const pm = computePolylineMetrics(
+                      pts,
+                      W,
+                      H,
+                      currentCalibration,
+                      displayUnit,
+                      language
+                    );
+                    return (
+                      <g>
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke="#F59E0B"
+                          strokeOpacity={0.28}
+                          strokeWidth={9 * inv}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke="#F59E0B"
+                          strokeWidth={2.8 * inv}
+                          strokeDasharray={`${6 * inv} ${4 * inv}`}
+                          strokeLinejoin="round"
+                        />
+                        {pts.map((p, i) => (
+                          <circle
+                            key={i}
+                            cx={p.x * W}
+                            cy={p.y * H}
+                            r={4.5 * inv}
+                            fill="#F59E0B"
+                            stroke="#0B0F14"
+                            strokeWidth={1.3 * inv}
+                          />
+                        ))}
+                        {pts.length >= 2 &&
+                          renderCalloutSvg(
+                            pm.labelAnchor.x * W,
+                            pm.labelAnchor.y * H - 20 * inv,
+                            [`${t.toolDuct} · ${pm.text}`],
+                            '#F59E0B',
+                            true
+                          )}
+                      </g>
+                    );
+                  }
+
                   return null;
                 })()}
+
+                {/* Live Giant Duct Line Trace Highlight (in DUCT mode on pointer hover or crosshair aim) */}
+                {activeTool === 'DUCT' &&
+                  draftPoints.length === 0 &&
+                  !isDraggingAnyHandle &&
+                  !pendingQuickScale &&
+                  !isPanningGesture &&
+                  (() => {
+                    const activeTrace = hoveredGiantDuct ?? crosshairResolved.giantDuctHit;
+                    if (!activeTrace || activeTrace.points.length < 2) return null;
+                    const W = renderedPage.width;
+                    const H = renderedPage.height;
+                    const ptsStr = activeTrace.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                    const pm = computePolylineMetrics(
+                      activeTrace.points,
+                      W,
+                      H,
+                      currentCalibration,
+                      displayUnit,
+                      language
+                    );
+                    const layerName = getLayerLabel(activeTrace.layerIndex);
+                    const headerLine = layerName
+                      ? `${layerName} · ${t.ductSegmentsLabel(activeTrace.segmentCount)}`
+                      : `${t.toolDuct} · ${t.ductSegmentsLabel(activeTrace.segmentCount)}`;
+                    const hintLine = activeTrace.isDoubleWallHint
+                      ? `${t.hoverTapToMeasureDuct} (${t.ductDoubleWallTag})`
+                      : t.hoverTapToMeasureDuct;
+                    return (
+                      <g data-testid="giant-duct-hover-overlay" className="pointer-events-none">
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke="#F59E0B"
+                          strokeOpacity={0.32}
+                          strokeWidth={11 * inv}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke="#F59E0B"
+                          strokeWidth={4 * inv}
+                          strokeLinejoin="round"
+                          strokeLinecap="round"
+                        />
+                        <circle
+                          cx={activeTrace.points[0].x * W}
+                          cy={activeTrace.points[0].y * H}
+                          r={5 * inv}
+                          fill="#F59E0B"
+                          stroke="#0B0F14"
+                          strokeWidth={1.5 * inv}
+                        />
+                        <circle
+                          cx={activeTrace.points[activeTrace.points.length - 1].x * W}
+                          cy={activeTrace.points[activeTrace.points.length - 1].y * H}
+                          r={5 * inv}
+                          fill="#F59E0B"
+                          stroke="#0B0F14"
+                          strokeWidth={1.5 * inv}
+                        />
+                        {renderCalloutSvg(
+                          pm.labelAnchor.x * W,
+                          pm.labelAnchor.y * H - 24 * inv,
+                          [headerLine, pm.text, hintLine],
+                          '#F59E0B',
+                          true
+                        )}
+                      </g>
+                    );
+                  })()}
 
                 {/* Live CAD/PDF Polyline & Closed Polygon Detection Highlight (crosshair or pointer hover) */}
                 {(() => {
@@ -6490,9 +6816,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             : t.plusAddEnd
                         : activeTool === 'AREA'
                           ? `${t.plusAddVertex}${draftPoints.length > 0 ? ` (${draftPoints.length})` : ''}`
-                          : t.plusPlaceNote}
+                          : activeTool === 'DUCT'
+                            ? draftPoints.length === 0 && crosshairResolved.giantDuctHit
+                              ? t.plusCaptureDuct
+                              : `${t.plusAddVertex}${draftPoints.length > 0 ? ` (${draftPoints.length})` : ''}`
+                            : t.plusPlaceNote}
                 </span>
               </button>
+
+              {activeTool === 'DUCT' && draftPoints.length >= 2 && (
+                <button
+                  type="button"
+                  data-testid="finish-duct-run-btn"
+                  onClick={() => commitPolylineDistance(draftPoints, t.toolDuct, TOOL_COLORS.DUCT)}
+                  className="flex min-h-[44px] items-center gap-1 rounded-xl bg-[#F59E0B] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] whitespace-nowrap shrink-0"
+                >
+                  <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.finishDuctRun}</span>
+                </button>
+              )}
 
               {draftPoints.length === 0 &&
                 crosshairResolved.shapeHit &&
@@ -6634,14 +6976,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               ? t.hintAngle(draftPoints.length)
                               : activeTool === 'AREA'
                                 ? t.hintArea(draftPoints.length)
-                                : t.hintNote}
+                                : activeTool === 'DUCT'
+                                  ? t.hintDuctRun
+                                  : t.hintNote}
                   </span>
                   <span className="truncate sm:hidden">
                     {pendingQuickScale
                       ? t.hintMobileScale
                       : activeTool === 'PAN'
                         ? t.hintMobilePan
-                        : t.hintMobileCrosshair}
+                        : activeTool === 'DUCT'
+                          ? t.hintMobileDuctRun
+                          : t.hintMobileCrosshair}
                   </span>
                   <button
                     type="button"
@@ -7898,6 +8244,32 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           />
         )}
 
+        {/* HVAC Duct Order & Buy Lengths Drawer */}
+        {renderedPage && (
+          <DuctOrderDrawer
+            isOpen={isDuctOrderOpen}
+            language={language}
+            projectTitle={project.title}
+            layers={dwgLayers}
+            vectorSegments={renderedPage.vectorSegments}
+            shapeCountByLayer={shapeCountByLayer}
+            pageWidthPx={renderedPage.width}
+            pageHeightPx={renderedPage.height}
+            calibration={currentCalibration}
+            cadAutoScale={renderedPage.cadAutoScale}
+            displayUnit={displayUnit}
+            isolatedLayerIndex={isolatedLayerIndex}
+            onApplyCadAutoScale={handleApplyCadAutoScale}
+            onIsolateLayer={handleIsolateLayer}
+            onHoverLayer={setHoveredLayerIndex}
+            onCaptureGiantRuns={handleCaptureDuctLayerRuns}
+            onClose={() => {
+              setHoveredLayerIndex(null);
+              setIsDuctOrderOpen(false);
+            }}
+          />
+        )}
+
         {/* Quantities Summary Side Drawer */}
         {renderedPage && (
           <QuantitiesDrawer
@@ -7946,6 +8318,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               { mode: 'PAN', label: t.toolPan, icon: Hand, color: '#00E5FF', key: 'V' },
               { mode: 'SCALE', label: t.toolScale, icon: Ruler, color: '#FFB300', key: 'S' },
               { mode: 'DISTANCE', label: t.toolDistance, icon: Ruler, color: '#00E5FF', key: 'D' },
+              { mode: 'DUCT', label: t.toolDuct, icon: Wind, color: '#F59E0B', key: 'G' },
               { mode: 'ANGLE', label: t.toolAngle, icon: Triangle, color: '#FB7185', key: 'A' },
               { mode: 'AREA', label: t.toolArea, icon: Pentagon, color: '#34D399', key: 'R' },
               { mode: 'NOTE', label: t.toolNote, icon: MessageSquare, color: '#A78BFA', key: 'N' },
@@ -7956,6 +8329,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               <button
                 key={mode}
                 type="button"
+                data-testid={mode === 'DUCT' ? 'tool-duct-btn' : `tool-${mode.toLowerCase()}-btn`}
                 aria-pressed={active}
                 onClick={() => {
                   setActiveTool(mode);

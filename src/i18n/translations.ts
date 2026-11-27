@@ -54,6 +54,7 @@ export interface TranslationDict {
   toolAngle: string;
   toolArea: string;
   toolNote: string;
+  toolDuct: string;
   hintPan: string;
   hintScale: string;
   hintScaleAdjust: string;
@@ -205,6 +206,8 @@ export interface TranslationDict {
   plusAddVertex: string;
   plusPlaceNote: string;
   plusCaptureLine: string;
+  plusCaptureDuct: string;
+  finishDuctRun: string;
   quickUndoBtn: string;
   quickDeleteBtn: string;
   crosshairReadyLabel: string;
@@ -327,6 +330,36 @@ export interface TranslationDict {
   diffCloseBtn: string;
   diffLoading: string;
   diffError: string;
+  ductOrderBtn: string;
+  ductOrderTitle: string;
+  ductOrderSubtitle: string;
+  ductSystems: Record<'SUPPLY' | 'RETURN' | 'EXHAUST' | 'FRESH' | 'FLEX' | 'MAIN_DUCT' | 'OTHER', string>;
+  ductWallModeLabel: string;
+  ductWallModeAuto: string;
+  ductWallModeCenterline: string;
+  ductWallModeRaw: string;
+  ductWasteLabel: string;
+  ductStickLenLabel: string;
+  ductNetLengthLabel: string;
+  ductBuyLengthLabel: string;
+  ductSticksCountLabel: string;
+  ductIncludeAllLayers: string;
+  ductDuctLayersOnly: string;
+  ductCaptureRunsBtn: string;
+  ductExportCsvBtn: string;
+  ductDoubleWallTag: string;
+  ductSingleLineTag: string;
+  ductGiantCapturedNotice: (count: number, label: string) => string;
+  ductRunsAddedNotice: (count: number) => string;
+  ductEmptyLayers: string;
+  ductScaleBannerTitle: string;
+  ductScaleBannerBody: string;
+  ductSelectAllBtn: string;
+  ductSelectNoneBtn: string;
+  hintDuctRun: string;
+  hintMobileDuctRun: string;
+  hoverTapToMeasureDuct: string;
+  ductSegmentsLabel: (count: number) => string;
   colorNames: Record<string, string>;
   units: Record<MeasurementUnit, { short: string; name: string }>;
   areaUnits: Record<MeasurementUnit, string>;
@@ -398,6 +431,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     toolAngle: 'Angle',
     toolArea: 'Area',
     toolNote: 'Note',
+    toolDuct: 'Duct Run',
     hintPan: 'Drag to pan · Tap any line to select, or drag gold/colored endpoints to adjust',
     hintScale: 'Pan & zoom freely to aim the center crosshair, then press + to set Start & End',
     hintScaleAdjust: 'Drag gold endpoints freely to align, then enter length directly in the box',
@@ -577,6 +611,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     plusAddVertex: 'Add Point (+)',
     plusPlaceNote: 'Place Note (+)',
     plusCaptureLine: 'Pick PDF Line',
+    plusCaptureDuct: 'Capture Duct Run',
+    finishDuctRun: 'Finish Duct Line',
     quickUndoBtn: 'Undo',
     quickDeleteBtn: 'Delete',
     crosshairReadyLabel: 'Aim crosshair & press +',
@@ -707,6 +743,44 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     diffCloseBtn: 'Exit Diff',
     diffLoading: 'Comparing revision DWG...',
     diffError: 'Could not compare that revision file.',
+    ductOrderBtn: 'Duct Order',
+    ductOrderTitle: 'HVAC Duct Order & Buy Lengths',
+    ductOrderSubtitle: 'Instant full-drawing duct length takeoff with double-wall ÷2 adjustment & waste allowance.',
+    ductSystems: {
+      SUPPLY: 'Supply',
+      RETURN: 'Return',
+      EXHAUST: 'Exhaust',
+      FRESH: 'Fresh Air',
+      FLEX: 'Flex Duct',
+      MAIN_DUCT: 'Main Duct',
+      OTHER: 'Other Layer',
+    },
+    ductWallModeLabel: 'Wall Deduction',
+    ductWallModeAuto: 'Auto ÷2',
+    ductWallModeCenterline: '2-Wall ÷2',
+    ductWallModeRaw: 'Raw ×1',
+    ductWasteLabel: 'Waste / Fittings',
+    ductStickLenLabel: 'Section Length',
+    ductNetLengthLabel: 'Net Duct Length',
+    ductBuyLengthLabel: 'Buy Length',
+    ductSticksCountLabel: 'Sections',
+    ductIncludeAllLayers: 'All Layers',
+    ductDuctLayersOnly: 'HVAC Ducts',
+    ductCaptureRunsBtn: 'Add Runs to Quantities',
+    ductExportCsvBtn: 'Export Order CSV',
+    ductDoubleWallTag: '2-Wall ÷2',
+    ductSingleLineTag: 'Single ×1',
+    ductGiantCapturedNotice: (count, label) => `Giant duct run (${count} segs) added · ${label}`,
+    ductRunsAddedNotice: (count) => `Added ${count} continuous giant duct runs to Quantities`,
+    ductEmptyLayers: 'No HVAC duct layers detected yet — switch to "All Layers" to pick custom layers.',
+    ductScaleBannerTitle: 'CAD Scale Ready',
+    ductScaleBannerBody: 'Apply CAD 1:1 scale to get real meters/feet instead of pixels.',
+    ductSelectAllBtn: 'Select All',
+    ductSelectNoneBtn: 'Clear',
+    hintDuctRun: 'Hover & click any duct to capture the full giant trunk line, or place points (+) and Finish',
+    hintMobileDuctRun: 'Aim crosshair on duct to trace giant line, or tap +',
+    hoverTapToMeasureDuct: 'Click to capture Giant Duct Run',
+    ductSegmentsLabel: (count) => `${count} segs`,
     colorNames: {
       '#00E5FF': 'Cyan',
       '#34D399': 'Emerald',
@@ -795,6 +869,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     toolAngle: 'زاوية',
     toolArea: 'مساحة',
     toolNote: 'ملاحظة',
+    toolDuct: 'مسار دكت',
     hintPan: 'اسحب للتحريك · انقر على أي خط لتحديده أو اسحب النقاط لتعديلها بدقة',
     hintScale: 'حرّك المخطط بحرية ليقع التصويب على البداية ثم اضغط +، وحرّك للنهاية ثم اضغط +',
     hintScaleAdjust: 'حرّك النقطتين الذهبيتين بحرية ثم اكتب الطول مباشرة في المربع الفوري',
@@ -974,6 +1049,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     plusAddVertex: 'إضافة نقطة',
     plusPlaceNote: 'وضع ملاحظة',
     plusCaptureLine: 'التقاط الخط',
+    plusCaptureDuct: 'التقاط مسار الدكت',
+    finishDuctRun: 'إنهاء خط الدكت',
     quickUndoBtn: 'تراجع',
     quickDeleteBtn: 'حذف',
     crosshairReadyLabel: 'وجّه المؤشر واضغط +',
@@ -1105,6 +1182,44 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     diffCloseBtn: 'إغلاق المقارنة',
     diffLoading: 'جارٍ مقارنة نسخة DWG...',
     diffError: 'تعذر قراءة ومقارنة ملف النسخة الجديدة.',
+    ductOrderBtn: 'طلبية الدكت',
+    ductOrderTitle: 'حصر وطلب شراء الدكت (HVAC)',
+    ductOrderSubtitle: 'حساب فوري لإجمالي أطوال الدكت في المخطط مع خصم الخط المزدوج ÷2 ونسبة الهالك.',
+    ductSystems: {
+      SUPPLY: 'إمداد (Supply)',
+      RETURN: 'راجع (Return)',
+      EXHAUST: 'طرد (Exhaust)',
+      FRESH: 'هواء نقي',
+      FLEX: 'دكت مرن',
+      MAIN_DUCT: 'دكت رئيسي',
+      OTHER: 'طبقة أخرى',
+    },
+    ductWallModeLabel: 'حساب الخط المزدوج',
+    ductWallModeAuto: 'تلقائي ÷2',
+    ductWallModeCenterline: 'جدارين ÷2',
+    ductWallModeRaw: 'خام ×1',
+    ductWasteLabel: 'نسبة الهالك والوصلات',
+    ductStickLenLabel: 'طول القطعة القياسي',
+    ductNetLengthLabel: 'الطول الصافي',
+    ductBuyLengthLabel: 'طول الشراء المطلوب',
+    ductSticksCountLabel: 'عدد القطع',
+    ductIncludeAllLayers: 'كل الطبقات',
+    ductDuctLayersOnly: 'طبقات التكييف',
+    ductCaptureRunsBtn: 'إضافة المسارات للكميات',
+    ductExportCsvBtn: 'تصدير طلبية CSV',
+    ductDoubleWallTag: 'مزدوج ÷2',
+    ductSingleLineTag: 'مفرد ×1',
+    ductGiantCapturedNotice: (count, label) => `تم قياس خط دكت طويل (\u2066${count}\u2069 قطعة) · ${label}`,
+    ductRunsAddedNotice: (count) => `تمت إضافة \u2066${count}\u2069 مسار دكت طويل لجدول الكميات`,
+    ductEmptyLayers: 'لم يتم اكتشاف طبقات دكت قياسية — فعّل "كل الطبقات" لاختيار أي طبقة مخصصة.',
+    ductScaleBannerTitle: 'مقياس أوتوكاد جاهز',
+    ductScaleBannerBody: 'طبّق مقياس 1:1 لقراءة أطوال الشراء بالمتر أو القدم بدلاً من البكسل.',
+    ductSelectAllBtn: 'تحديد الكل',
+    ductSelectNoneBtn: 'إلغاء التحديد',
+    hintDuctRun: 'مرّر وانقر على أي دكت لالتقاط المسار الطويل كاملاً، أو ضع نقاطاً (+) ثم أنهِ الخط',
+    hintMobileDuctRun: 'وجّه المؤشر على الدكت لتتبع الخط الطويل، أو اضغط +',
+    hoverTapToMeasureDuct: 'انقر لالتقاط مسار الدكت الكامل',
+    ductSegmentsLabel: (count) => `\u2066${count}\u2069 قطعة`,
     colorNames: {
       '#00E5FF': 'سماوي',
       '#34D399': 'أخضر زمردي',

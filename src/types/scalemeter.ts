@@ -6,7 +6,7 @@ export type ProjectSourceType = 'PDF' | 'IMAGE' | 'DWG';
 
 export type MeasurementType = 'DISTANCE' | 'ANGLE' | 'AREA' | 'NOTE';
 
-export type ToolMode = 'PAN' | 'SCALE' | 'DISTANCE' | 'ANGLE' | 'AREA' | 'NOTE';
+export type ToolMode = 'PAN' | 'SCALE' | 'DISTANCE' | 'ANGLE' | 'AREA' | 'NOTE' | 'DUCT';
 
 export interface NormalizedPoint {
   x: number; // [0.0 .. 1.0] relative to page width
@@ -443,4 +443,53 @@ export interface EngineLoadProgress {
   stage: EngineLoadStage;
   metrics?: EngineLoadMetrics;
 }
+
+export type HvacSystemCategory =
+  | 'SUPPLY'
+  | 'RETURN'
+  | 'EXHAUST'
+  | 'FRESH'
+  | 'FLEX'
+  | 'MAIN_DUCT'
+  | 'OTHER';
+
+export type DuctWallMode = 'AUTO' | 'CENTERLINE' | 'RAW';
+
+export interface DuctLayerOrderRow {
+  layerIndex: number;
+  layerName: string;
+  color: string;
+  system: HvacSystemCategory;
+  segmentCount: number;
+  shapeCount: number;
+  isDoubleWallDetected: boolean;
+  wallDivisor: 1 | 2;
+  rawNormIso: number;
+  netValue: number;
+  buyValue: number;
+  stickCount: number;
+  giantRunCount: number;
+}
+
+export interface DuctBuySummary {
+  rows: DuctLayerOrderRow[];
+  totalNetValue: number;
+  totalBuyValue: number;
+  totalStickCount: number;
+  totalGiantRunCount: number;
+  calibrated: boolean;
+  unitShort: string;
+  stickLengthInUnit: number;
+  wastePercent: number;
+}
+
+export interface GiantDuctTraceResult {
+  points: NormalizedPoint[];
+  segmentCount: number;
+  bridgedGaps: number;
+  layerIndex: number | undefined;
+  normLengthIso: number;
+  isDoubleWallHint: boolean;
+}
+
 
