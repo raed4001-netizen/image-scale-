@@ -182,6 +182,8 @@ export interface TranslationDict {
   snapCenterTag: string;
   snapQuadrantTag: string;
   snapTangentTag: string;
+  snapCenterlineTag: string;
+  snapGeometryLabel: string;
   hoverMeasureLabel: string;
   lineStyleLabel: string;
   lineColorLabel: string;
@@ -360,6 +362,54 @@ export interface TranslationDict {
   hintMobileDuctRun: string;
   hoverTapToMeasureDuct: string;
   ductSegmentsLabel: (count: number) => string;
+  recognizedLineTag: string;
+  lineCapturedNotice: (segs: number, label: string) => string;
+  scaleLineAppliedNotice: (label: string) => string;
+  hoverTapToSetLineScale: string;
+  hoverTapToMeasureChain: string;
+  toastAllOnLayerBtn: string;
+  ductWidthShort: string;
+  hoverTapToMeasureCenterline: string;
+  ductCenterlineCapturedNotice: (label: string, widthText?: string) => string;
+  snapGeometryEdgeSource: string;
+  snapGeometryVecSource: string;
+  aiSnapDuctsBtn: string;
+  aiSnapDuctsScanning: string;
+  aiDuctRunsAddedNotice: (count: number) => string;
+  aiDuctNoResults: string;
+  hintGeometrySnap: string;
+  ductTabLayers: string;
+  ductTabSizes: string;
+  ductTabFittings: string;
+  ductSystemAll: string;
+  ductIsolateSystemBtn: string;
+  ductShowAllSystemsBtn: string;
+  ductTotalSheetAreaLabel: string;
+  ductGaugeShort: string;
+  ductSizeCalibrateHint: string;
+  ductNoSizesNotice: string;
+  ductTotalFittingsLabel: string;
+  ductNoFittingsNotice: string;
+  ductCountSimilarBtn: string;
+  ductCountSimilarActive: string;
+  ductSymbolMatchPrompt: string;
+  ductSymbolMatchFoundNotice: (count: number, label: string) => string;
+  ductSymbolMatchNoneNotice: string;
+  ductHighlightOnCanvasBtn: string;
+  ductExportBomCsvBtn: string;
+  fittingKinds: Record<
+    | 'ELBOW_90'
+    | 'ELBOW_45'
+    | 'TEE'
+    | 'REDUCER'
+    | 'END_CAP'
+    | 'DAMPER'
+    | 'FLEX_CONN'
+    | 'DIFFUSER'
+    | 'VAV_EQUIPMENT'
+    | 'CUSTOM_SYMBOL',
+    string
+  >;
   colorNames: Record<string, string>;
   units: Record<MeasurementUnit, { short: string; name: string }>;
   areaUnits: Record<MeasurementUnit, string>;
@@ -587,6 +637,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     snapCenterTag: 'CENTER',
     snapQuadrantTag: 'QUADRANT',
     snapTangentTag: 'TANGENT',
+    snapCenterlineTag: 'CENTERLINE',
+    snapGeometryLabel: 'Snap to Geometry',
     hoverMeasureLabel: 'Hover Measure',
     lineStyleLabel: 'Line Style',
     lineColorLabel: 'Color',
@@ -595,7 +647,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     widthStandard: 'Normal',
     widthBold: 'Bold',
     autoScaleDetected: (ratioLabel) => `Scale ${ratioLabel}`,
-    cadScaleDetected: (label) => `CAD ${label}`,
+    cadScaleDetected: (label) => (label.startsWith('CAD ') ? label : `CAD ${label}`),
     applyAutoScaleBtn: 'Apply',
     pdfRatioPlaceholder: '1:N Ratio',
     appliedRatioNotice: (ratioLabel) => `PDF Scale ${ratioLabel} applied`,
@@ -781,6 +833,55 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     hintMobileDuctRun: 'Aim crosshair on duct to trace giant line, or tap +',
     hoverTapToMeasureDuct: 'Click to capture Giant Duct Run',
     ductSegmentsLabel: (count) => `${count} segs`,
+    recognizedLineTag: 'LINE CHAIN',
+    lineCapturedNotice: (segs, label) =>
+      segs > 1 ? `Measured ${label} (${segs} segs)` : `Measured ${label}`,
+    scaleLineAppliedNotice: (label) => `Scale line snapped to ${label}`,
+    hoverTapToSetLineScale: 'Click line to set Scale',
+    hoverTapToMeasureChain: 'Click to capture full line chain',
+    toastAllOnLayerBtn: 'All on Layer',
+    ductWidthShort: 'W',
+    hoverTapToMeasureCenterline: 'Click to measure duct centerline',
+    ductCenterlineCapturedNotice: (label, widthText) =>
+      widthText ? `Centerline captured · ${label} (${widthText})` : `Centerline captured · ${label}`,
+    snapGeometryEdgeSource: 'Edge Contrast',
+    snapGeometryVecSource: 'CAD Centerline',
+    aiSnapDuctsBtn: 'AI Snap Ducts',
+    aiSnapDuctsScanning: 'AI Scanning Ducts...',
+    aiDuctRunsAddedNotice: (count) => `AI snapped ${count} sized HVAC duct runs to Quantities`,
+    aiDuctNoResults: 'No labeled HVAC duct runs detected in current view — zoom closer to ductwork.',
+    hintGeometrySnap: 'Snap to Geometry ON: Hover double-wall ducts for high-contrast centerline snap & 1-click capture',
+    ductTabLayers: 'By Layer',
+    ductTabSizes: 'Sizes & m²',
+    ductTabFittings: 'Fittings',
+    ductSystemAll: 'All',
+    ductIsolateSystemBtn: 'Isolate',
+    ductShowAllSystemsBtn: 'Show All',
+    ductTotalSheetAreaLabel: 'GI Sheet Area',
+    ductGaugeShort: 'Gauge',
+    ductSizeCalibrateHint: 'Apply scale to compute sheet metal m² & sticks.',
+    ductNoSizesNotice: 'No duct segments match current filter.',
+    ductTotalFittingsLabel: 'Fittings & Equip',
+    ductNoFittingsNotice: 'No fittings detected for active system filter.',
+    ductCountSimilarBtn: 'Select One, Count All',
+    ductCountSimilarActive: 'Click Symbol on Plan...',
+    ductSymbolMatchPrompt: 'Click any fitting, damper, or diffuser on the drawing to count every match across the plan',
+    ductSymbolMatchFoundNotice: (count, label) => `Found ${count} matching "${label}" symbols across drawing`,
+    ductSymbolMatchNoneNotice: 'No clear symbol cluster found at clicked point — click directly on a fitting or block.',
+    ductHighlightOnCanvasBtn: 'Highlight',
+    ductExportBomCsvBtn: 'Full BOM CSV',
+    fittingKinds: {
+      ELBOW_90: '90° Elbow',
+      ELBOW_45: '45° Elbow',
+      TEE: 'Tee / Branch',
+      REDUCER: 'Reducer / Transition',
+      END_CAP: 'End Cap',
+      DAMPER: 'Damper (VCD/FD)',
+      FLEX_CONN: 'Flex Connector',
+      DIFFUSER: 'Diffuser / Grille',
+      VAV_EQUIPMENT: 'VAV / Equipment',
+      CUSTOM_SYMBOL: 'Matched Symbol',
+    },
     colorNames: {
       '#00E5FF': 'Cyan',
       '#34D399': 'Emerald',
@@ -1025,6 +1126,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     snapCenterTag: 'مركز الدائرة',
     snapQuadrantTag: 'ربع المحيط',
     snapTangentTag: 'مماس',
+    snapCenterlineTag: 'سنترلاين',
+    snapGeometryLabel: 'التقاط الهندسة',
     hoverMeasureLabel: 'معاينة الخط',
     lineStyleLabel: 'نمط الخط',
     lineColorLabel: 'اللون',
@@ -1220,6 +1323,57 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     hintMobileDuctRun: 'وجّه المؤشر على الدكت لتتبع الخط الطويل، أو اضغط +',
     hoverTapToMeasureDuct: 'انقر لالتقاط مسار الدكت الكامل',
     ductSegmentsLabel: (count) => `\u2066${count}\u2069 قطعة`,
+    recognizedLineTag: 'خط متصل',
+    lineCapturedNotice: (segs, label) =>
+      segs > 1
+        ? `تم قياس ${label} (\u2066${segs}\u2069 أجزاء)`
+        : `تم قياس ${label}`,
+    scaleLineAppliedNotice: (label) => `تم تثبيت مرجع السكال على ${label}`,
+    hoverTapToSetLineScale: 'انقر على الخط لضبط السكال',
+    hoverTapToMeasureChain: 'انقر لقياس الخط المتصل كاملاً',
+    toastAllOnLayerBtn: 'كل الطبقة',
+    ductWidthShort: 'عرض',
+    hoverTapToMeasureCenterline: 'انقر لقياس سنترلاين الدكت',
+    ductCenterlineCapturedNotice: (label, widthText) =>
+      widthText ? `تم قياس السنترلاين · ${label} (${widthText})` : `تم قياس السنترلاين · ${label}`,
+    snapGeometryEdgeSource: 'حواف عالية التباين',
+    snapGeometryVecSource: 'سنترلاين CAD',
+    aiSnapDuctsBtn: 'التقاط الدكت بالـ AI',
+    aiSnapDuctsScanning: 'جارٍ التقاط الدكت...',
+    aiDuctRunsAddedNotice: (count) => `التقط الذكاء الاصطناعي \u2066${count}\u2069 مسار دكت مع المقاس للكميات`,
+    aiDuctNoResults: 'لم يتم اكتشاف مسارات دكت واضحة في المنظور الحالي — قرّب العرض فوق مجاري الهواء.',
+    hintGeometrySnap: 'التقاط الهندسة نشط: مرّر فوق جدران الدكت لالتقاط السنترلاين بدقة عالية وبضغطة واحدة',
+    ductTabLayers: 'الطبقات',
+    ductTabSizes: 'المقاسات و m²',
+    ductTabFittings: 'القطع والاكسسوار',
+    ductSystemAll: 'الكل',
+    ductIsolateSystemBtn: 'عزل النظام',
+    ductShowAllSystemsBtn: 'إظهار الكل',
+    ductTotalSheetAreaLabel: 'مساحة الصاج m²',
+    ductGaugeShort: 'السماكة',
+    ductSizeCalibrateHint: 'طبّق السكال لحساب مساحة الصاج m² وعدد القطع.',
+    ductNoSizesNotice: 'لا توجد مسارات دكت مطابقة للنظام المحدد.',
+    ductTotalFittingsLabel: 'إجمالي القطع',
+    ductNoFittingsNotice: 'لم يتم اكتشاف قطع أو ملحقات للنظام المحدد.',
+    ductCountSimilarBtn: 'اختر رمزاً وعدّ الكل',
+    ductCountSimilarActive: 'انقر على الرمز بالمخطط...',
+    ductSymbolMatchPrompt: 'انقر على أي كوع أو دنبر أو جريلة في المخطط لعدّ كل الرموز المطابقة تلقائياً',
+    ductSymbolMatchFoundNotice: (count, label) => `تم العثور على \u2066${count}\u2069 رمز مطابق (${label}) في المخطط`,
+    ductSymbolMatchNoneNotice: 'لم يتم العثور على رمز واضح عند هذه النقطة — انقر مباشرة فوق الكوع أو القطعة.',
+    ductHighlightOnCanvasBtn: 'تمييز',
+    ductExportBomCsvBtn: 'تصدير BOM شامل',
+    fittingKinds: {
+      ELBOW_90: 'كوع 90°',
+      ELBOW_45: 'كوع 45°',
+      TEE: 'مشترك / تفريعة (Tee)',
+      REDUCER: 'نقّاص / تحويلة',
+      END_CAP: 'طبة نهاية (End Cap)',
+      DAMPER: 'دنبر (VCD / FD)',
+      FLEX_CONN: 'وصلة فلكسبل',
+      DIFFUSER: 'موزع هواء / جريلة',
+      VAV_EQUIPMENT: 'صندوق VAV / معدة',
+      CUSTOM_SYMBOL: 'رمز مطابق',
+    },
     colorNames: {
       '#00E5FF': 'سماوي',
       '#34D399': 'أخضر زمردي',

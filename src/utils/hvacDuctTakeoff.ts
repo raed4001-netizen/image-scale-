@@ -4,6 +4,7 @@ import {
   DuctBuySummary,
   DuctLayerOrderRow,
   DuctWallMode,
+  FastRecognizedLineResult,
   GiantDuctTraceResult,
   HvacSystemCategory,
   MeasurementUnit,
@@ -67,6 +68,7 @@ function hasParallelMateInList(
   cellSize: number
 ): boolean {
   const s = segs[segIdx];
+  if (!s) return false;
   const ax = s.p1.x * aspectRatio;
   const ay = s.p1.y;
   const bx = s.p2.x * aspectRatio;
@@ -164,6 +166,159 @@ function buildSpatialGrid(
   return map;
 }
 
+interface CachedLayerGraph {
+  layerSegs: PdfVectorSegment[];
+  segToIdx: WeakMap<PdfVectorSegment, number>;
+  cellSize: number;
+  endpointBuckets: Map<string, { segIdx: number; endIdx: 0 | 1 }[]>;
+  spatialGrid: Map<string, number[]>;
+}
+
+interface CachedAllSegGrid {
+  cellSize: number;
+  cells: Map<string, PdfVectorSegment[]>;
+  longSegs: PdfVectorSegment[];
+}
+
+interface CachedVectorGraphBundle {
+  segsByLayer: Map<number, PdfVectorSegment[]>;
+  layerGraphs: Map<string, CachedLayerGraph>;
+  doubleWallByAspect: Map<string, { isDoubleWall: boolean; pairedRatio: number }>;
+  allSegGridByAspect: Map<string, CachedAllSegGrid>;
+}
+
+const VECTOR_GRAPH_CACHE = new WeakMap<PdfVectorSegment[], CachedVectorGraphBundle>();
+
+function getBundleForSegments(allSegments: PdfVectorSegment[]): CachedVectorGraphBundle {
+  let bundle = VECTOR_GRAPH_CACHE.get(allSegments);
+  if (bundle) return bundle;
+
+  const segsByLayer = new Map<number, PdfVectorSegment[]>();
+  for (let i = 0; i < allSegments.length; i++) {
+    const s = allSegments[i];
+    const key = s.layerIndex ?? -1;
+    let arr = segsByLayer.get(key);
+    if (!arr) {
+      arr = [];
+      segsByLayer.set(key, arr);
+    }
+    arr.push(s);
+  }
+
+  bundle = {
+    segsByLayer,
+    layerGraphs: new Map(),
+    doubleWallByAspect: new Map(),
+    allSegGridByAspect: new Map(),
+  };
+  VECTOR_GRAPH_CACHE.set(allSegments, bundle);
+  return bundle;
+}
+
+function getCachedAllSegGrid(
+  allSegments: PdfVectorSegment[],
+  aspectRatio: number
+): CachedAllSegGrid {
+  const bundle = getBundleForSegments(allSegments);
+  const aspectKey = aspectRatio.toFixed(3);
+  const existing = bundle.allSegGridByAspect.get(aspectKey);
+  if (existing) return existing;
+
+  const cellSize = 0.025;
+  const cells = new Map<string, PdfVectorSegment[]>();
+  const longSegs: PdfVectorSegment[] = [];
+
+  for (let i = 0; i < allSegments.length; i++) {
+    const s = allSegments[i];
+    const ax = s.p1.x * aspectRatio;
+    const ay = s.p1.y;
+    const bx = s.p2.x * aspectRatio;
+    const by = s.p2.y;
+    const minCx = Math.floor(Math.min(ax, bx) / cellSize);
+    const maxCx = Math.floor(Math.max(ax, bx) / cellSize);
+    const minCy = Math.floor(Math.min(ay, by) / cellSize);
+    const maxCy = Math.floor(Math.max(ay, by) / cellSize);
+    if ((maxCx - minCx + 1) * (maxCy - minCy + 1) > 16) {
+      longSegs.push(s);
+      continue;
+    }
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      for (let cy = minCy; cy <= maxCy; cy++) {
+        const key = `${cx},${cy}`;
+        let arr = cells.get(key);
+        if (!arr) {
+          arr = [];
+          cells.set(key, arr);
+        }
+        arr.push(s);
+      }
+    }
+  }
+
+  const grid: CachedAllSegGrid = { cellSize, cells, longSegs };
+  bundle.allSegGridByAspect.set(aspectKey, grid);
+  return grid;
+}
+
+function getCachedLayerGraph(
+  allSegments: PdfVectorSegment[],
+  targetLayer: number | undefined,
+  aspectRatio: number
+): CachedLayerGraph {
+  const bundle = getBundleForSegments(allSegments);
+  const layerKey = targetLayer ?? -1;
+  const aspectKey = aspectRatio.toFixed(3);
+  const cacheKey = `${layerKey}:${aspectKey}`;
+  const existing = bundle.layerGraphs.get(cacheKey);
+  if (existing) return existing;
+
+  const rawPool =
+    targetLayer !== undefined
+      ? bundle.segsByLayer.get(targetLayer) ?? []
+      : allSegments;
+
+  const layerSegs: PdfVectorSegment[] = [];
+  const segToIdx = new WeakMap<PdfVectorSegment, number>();
+  const maxSegs = 28000;
+  for (let i = 0; i < rawPool.length; i++) {
+    const s = rawPool[i];
+    if (isotropicDistance(s.p1, s.p2, aspectRatio) < 1e-5) continue;
+    segToIdx.set(s, layerSegs.length);
+    layerSegs.push(s);
+    if (layerSegs.length >= maxSegs) break;
+  }
+
+  const cellSize = 0.012;
+  const endpointBuckets = new Map<string, { segIdx: number; endIdx: 0 | 1 }[]>();
+  const addEndpoint = (pt: NormalizedPoint, segIdx: number, endIdx: 0 | 1) => {
+    const cx = Math.floor((pt.x * aspectRatio) / cellSize);
+    const cy = Math.floor(pt.y / cellSize);
+    const key = `${cx},${cy}`;
+    let arr = endpointBuckets.get(key);
+    if (!arr) {
+      arr = [];
+      endpointBuckets.set(key, arr);
+    }
+    arr.push({ segIdx, endIdx });
+  };
+
+  for (let i = 0; i < layerSegs.length; i++) {
+    addEndpoint(layerSegs[i].p1, i, 0);
+    addEndpoint(layerSegs[i].p2, i, 1);
+  }
+
+  const spatialGrid = buildSpatialGrid(layerSegs, aspectRatio, 0.03);
+  const graph: CachedLayerGraph = {
+    layerSegs,
+    segToIdx,
+    cellSize,
+    endpointBuckets,
+    spatialGrid,
+  };
+  bundle.layerGraphs.set(cacheKey, graph);
+  return graph;
+}
+
 /**
  * Estimates whether a layer's segments represent double-wall HVAC duct lines
  * (two parallel edges representing one duct centerline) vs single-line centerline schematics.
@@ -176,6 +331,11 @@ export function estimateDoubleWallFactor(
     return { isDoubleWall: false, pairedRatio: 0 };
   }
 
+  const bundle = getBundleForSegments(segments);
+  const aspectKey = aspectRatio.toFixed(3);
+  const cached = bundle.doubleWallByAspect.get(aspectKey);
+  if (cached) return cached;
+
   // Filter meaningful segments to avoid arrowheads/tiny ticks skewing analysis
   const candidates: { seg: PdfVectorSegment; len: number }[] = [];
   for (let i = 0; i < segments.length; i++) {
@@ -186,7 +346,9 @@ export function estimateDoubleWallFactor(
     }
   }
   if (candidates.length < 2) {
-    return { isDoubleWall: false, pairedRatio: 0 };
+    const res = { isDoubleWall: false, pairedRatio: 0 };
+    bundle.doubleWallByAspect.set(aspectKey, res);
+    return res;
   }
 
   // Cap at top 1200 longest segments if huge for <3ms runtime
@@ -213,10 +375,12 @@ export function estimateDoubleWallFactor(
   }
 
   const pairedRatio = sampledLen > 0 ? pairedLen / sampledLen : 0;
-  return {
+  const res = {
     isDoubleWall: pairedRatio >= 0.36,
     pairedRatio,
   };
+  bundle.doubleWallByAspect.set(aspectKey, res);
+  return res;
 }
 
 export interface TraceGiantDuctOptions {
@@ -228,32 +392,42 @@ export interface TraceGiantDuctOptions {
   maxSteps?: number;
 }
 
-/**
- * Traces a continuous giant duct run starting from the CAD segment nearest `seedNorm`.
- * Stays on the same layer, bridges small fitting/damper breaks, and prefers smooth continuations.
- */
-export function traceGiantDuctLine(
+function findNearestVisibleSegment(
   allSegments: PdfVectorSegment[],
   seedNorm: NormalizedPoint,
-  options: TraceGiantDuctOptions
-): GiantDuctTraceResult | null {
-  if (!allSegments || allSegments.length === 0) return null;
-  const aspect = Math.max(0.05, options.aspectRatio || 1);
-  const maxPickDistIso = options.maxPickDistIso ?? 0.018;
-  const maxGapIso = options.maxGapIso ?? 0.008;
-  const maxSteps = options.maxSteps ?? 180;
-  const hidden = options.hiddenLayerIndices;
-
+  aspect: number,
+  maxPickDistIso: number,
+  hidden?: ReadonlySet<number>,
+  spatialIndex?: SpatialIndexLike
+): PdfVectorSegment | null {
   const seedIsoX = seedNorm.x * aspect;
   const seedIsoY = seedNorm.y;
 
-  const searchPool = options.spatialIndex
-    ? options.spatialIndex.querySegmentsNear(
-        seedNorm,
-        maxPickDistIso / aspect + 0.02,
-        maxPickDistIso + 0.02
-      )
-    : allSegments;
+  let searchPool: PdfVectorSegment[];
+  if (spatialIndex) {
+    searchPool = spatialIndex.querySegmentsNear(
+      seedNorm,
+      maxPickDistIso / aspect + 0.02,
+      maxPickDistIso + 0.02
+    );
+  } else if (allSegments.length > 400) {
+    const grid = getCachedAllSegGrid(allSegments, aspect);
+    const span = Math.max(1, Math.ceil(maxPickDistIso / grid.cellSize));
+    const cx = Math.floor(seedIsoX / grid.cellSize);
+    const cy = Math.floor(seedIsoY / grid.cellSize);
+    const localPool: PdfVectorSegment[] = grid.longSegs.slice();
+    for (let dx = -span; dx <= span; dx++) {
+      for (let dy = -span; dy <= span; dy++) {
+        const list = grid.cells.get(`${cx + dx},${cy + dy}`);
+        if (list) {
+          for (let i = 0; i < list.length; i++) localPool.push(list[i]);
+        }
+      }
+    }
+    searchPool = localPool;
+  } else {
+    searchPool = allSegments;
+  }
 
   let bestSeg: PdfVectorSegment | null = null;
   let bestDist = maxPickDistIso;
@@ -273,55 +447,68 @@ export function traceGiantDuctLine(
       bestSeg = s;
     }
   }
+  return bestSeg;
+}
 
+/**
+ * Traces a continuous giant duct run starting from the CAD segment nearest `seedNorm`.
+ * Stays on the same layer, bridges small fitting/damper breaks, and prefers smooth continuations.
+ */
+export function traceGiantDuctLine(
+  allSegments: PdfVectorSegment[],
+  seedNorm: NormalizedPoint,
+  options: TraceGiantDuctOptions
+): GiantDuctTraceResult | null {
+  if (!allSegments || allSegments.length === 0) return null;
+  const aspect = Math.max(0.05, options.aspectRatio || 1);
+  const maxPickDistIso = options.maxPickDistIso ?? 0.018;
+  const maxGapIso = options.maxGapIso ?? 0.008;
+  const maxSteps = options.maxSteps ?? 180;
+  const hidden = options.hiddenLayerIndices;
+
+  const bestSeg = findNearestVisibleSegment(
+    allSegments,
+    seedNorm,
+    aspect,
+    maxPickDistIso,
+    hidden,
+    options.spatialIndex
+  );
   if (!bestSeg) return null;
+
   const targetLayer = bestSeg.layerIndex;
+  if (hidden && targetLayer !== undefined && hidden.has(targetLayer)) return null;
 
-  // Gather same-layer segments (or all nearby visible segments if layerless PDF)
-  const layerSegs: PdfVectorSegment[] = [];
-  for (let i = 0; i < allSegments.length; i++) {
-    const s = allSegments[i];
-    if (hidden && s.layerIndex !== undefined && hidden.has(s.layerIndex)) continue;
-    if (targetLayer !== undefined && s.layerIndex !== targetLayer) continue;
-    if (isotropicDistance(s.p1, s.p2, aspect) < 1e-5) continue;
-    layerSegs.push(s);
-    if (layerSegs.length >= 6500) break;
-  }
-  if (layerSegs.length === 0) {
-    layerSegs.push(bestSeg);
-  }
+  const graph = getCachedLayerGraph(allSegments, targetLayer, aspect);
+  const layerSegs = graph.layerSegs;
+  const seedIndex = graph.segToIdx.get(bestSeg) ?? -1;
 
-  let seedIndex = layerSegs.indexOf(bestSeg);
   if (seedIndex < 0) {
-    layerSegs.unshift(bestSeg);
-    seedIndex = 0;
+    // Fallback if segment was tiny or beyond cap
+    const normLen = isotropicDistance(bestSeg.p1, bestSeg.p2, aspect);
+    return normLen > 1e-6
+      ? {
+          points: [{ ...bestSeg.p1 }, { ...bestSeg.p2 }],
+          segmentCount: 1,
+          bridgedGaps: 0,
+          layerIndex: targetLayer,
+          normLengthIso: normLen,
+          isDoubleWallHint: false,
+        }
+      : null;
   }
 
-  // Build spatial endpoint index for fast O(1) neighbor lookup
-  const cellSize = Math.max(0.004, maxGapIso * 1.5);
-  const endpointBuckets = new Map<string, { segIdx: number; endIdx: 0 | 1 }[]>();
-  const addEndpoint = (pt: NormalizedPoint, segIdx: number, endIdx: 0 | 1) => {
-    const cx = Math.floor((pt.x * aspect) / cellSize);
-    const cy = Math.floor(pt.y / cellSize);
-    const key = `${cx},${cy}`;
-    let arr = endpointBuckets.get(key);
-    if (!arr) {
-      arr = [];
-      endpointBuckets.set(key, arr);
-    }
-    arr.push({ segIdx, endIdx });
-  };
-  for (let i = 0; i < layerSegs.length; i++) {
-    addEndpoint(layerSegs[i].p1, i, 0);
-    addEndpoint(layerSegs[i].p2, i, 1);
-  }
-
-  // Detect double-wall hint locally on seed segment
-  const grid = buildSpatialGrid(layerSegs, aspect, 0.03);
-  const isDoubleWallHint = hasParallelMateInList(seedIndex, layerSegs, aspect, grid, 0.03);
+  const isDoubleWallHint = hasParallelMateInList(
+    seedIndex,
+    layerSegs,
+    aspect,
+    graph.spatialGrid,
+    0.03
+  );
 
   const visited = new Set<number>([seedIndex]);
   let bridgedGaps = 0;
+  const cellSpan = Math.max(1, Math.ceil(maxGapIso / graph.cellSize));
 
   const dirVec = (from: NormalizedPoint, to: NormalizedPoint) => {
     const dx = (to.x - from.x) * aspect;
@@ -336,8 +523,8 @@ export function traceGiantDuctLine(
   ): { segIdx: number; nearEnd: 0 | 1; farPt: NormalizedPoint; gap: number } | null => {
     const tipX = tip.x * aspect;
     const tipY = tip.y;
-    const cx = Math.floor(tipX / cellSize);
-    const cy = Math.floor(tipY / cellSize);
+    const cx = Math.floor(tipX / graph.cellSize);
+    const cy = Math.floor(tipY / graph.cellSize);
 
     let bestChoice: {
       segIdx: number;
@@ -347,14 +534,15 @@ export function traceGiantDuctLine(
       score: number;
     } | null = null;
 
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        const list = endpointBuckets.get(`${cx + dx},${cy + dy}`);
+    for (let dx = -cellSpan; dx <= cellSpan; dx++) {
+      for (let dy = -cellSpan; dy <= cellSpan; dy++) {
+        const list = graph.endpointBuckets.get(`${cx + dx},${cy + dy}`);
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
           const item = list[i];
           if (visited.has(item.segIdx)) continue;
           const cand = layerSegs[item.segIdx];
+          if (hidden && cand.layerIndex !== undefined && hidden.has(cand.layerIndex)) continue;
           const nearPt = item.endIdx === 0 ? cand.p1 : cand.p2;
           const farPt = item.endIdx === 0 ? cand.p2 : cand.p1;
           const gap = Math.hypot((nearPt.x - tip.x) * aspect, nearPt.y - tip.y);
@@ -365,7 +553,6 @@ export function traceGiantDuctLine(
           // Reject sharp U-turns (likely adjacent parallel duct wall!)
           if (dot < -0.25) continue;
 
-          // Score favors zero gap and straight/90-deg duct continuity
           const gapPenalty = gap > 0.0006 ? gap * 120 : 0;
           const turnPenalty = (1 - Math.max(0, dot)) * 1.4;
           const score = gapPenalty + turnPenalty;
@@ -447,6 +634,224 @@ export function traceGiantDuctLine(
     segmentCount: visited.size,
     bridgedGaps,
     layerIndex: targetLayer,
+    normLengthIso,
+    isDoubleWallHint,
+  };
+}
+
+export interface RecognizeFastLineOptions {
+  aspectRatio: number;
+  seedSegment?: PdfVectorSegment;
+  hiddenLayerIndices?: ReadonlySet<number>;
+  spatialIndex?: SpatialIndexLike;
+  maxPickDistIso?: number;
+  maxGapIso?: number;
+  maxTransverseIso?: number;
+  minCollinearCos?: number;
+  maxSteps?: number;
+}
+
+/**
+ * Rapid CAD straight-line & collinear-chain recognizer.
+ * Automatically merges collinear CAD segments split by dimensions, dampers, ticks,
+ * or grid crossings on the same layer into a single clean [p1, p2] span in <0.2ms.
+ */
+export function recognizeFastLineChain(
+  allSegments: PdfVectorSegment[],
+  seedNorm: NormalizedPoint,
+  options: RecognizeFastLineOptions
+): FastRecognizedLineResult | null {
+  if (!allSegments || allSegments.length === 0) return null;
+  const aspect = Math.max(0.05, options.aspectRatio || 1);
+  const maxPickDistIso = options.maxPickDistIso ?? 0.018;
+  const maxGapIso = options.maxGapIso ?? 0.008;
+  const maxTransverseIso = options.maxTransverseIso ?? 0.0025;
+  const minCollinearCos = options.minCollinearCos ?? 0.992;
+  const maxSteps = options.maxSteps ?? 120;
+  const hidden = options.hiddenLayerIndices;
+
+  const bestSeg =
+    options.seedSegment ??
+    findNearestVisibleSegment(
+      allSegments,
+      seedNorm,
+      aspect,
+      maxPickDistIso,
+      hidden,
+      options.spatialIndex
+    );
+  if (!bestSeg) return null;
+  if (hidden && bestSeg.layerIndex !== undefined && hidden.has(bestSeg.layerIndex)) {
+    return null;
+  }
+
+  const sdx = (bestSeg.p2.x - bestSeg.p1.x) * aspect;
+  const sdy = bestSeg.p2.y - bestSeg.p1.y;
+  const slen = Math.hypot(sdx, sdy);
+  if (slen < 1e-6) return null;
+  const ux = sdx / slen;
+  const uy = sdy / slen;
+  // Unit normal in isotropic space
+  const nx = -uy;
+  const ny = ux;
+  const originX = bestSeg.p1.x * aspect;
+  const originY = bestSeg.p1.y;
+
+  const targetLayer = bestSeg.layerIndex;
+  const graph = getCachedLayerGraph(allSegments, targetLayer, aspect);
+  const layerSegs = graph.layerSegs;
+  const seedIndex = graph.segToIdx.get(bestSeg) ?? -1;
+
+  if (seedIndex < 0) {
+    return {
+      points: [{ ...bestSeg.p1 }, { ...bestSeg.p2 }],
+      p1: { ...bestSeg.p1 },
+      p2: { ...bestSeg.p2 },
+      segmentCount: 1,
+      bridgedGaps: 0,
+      layerIndex: targetLayer,
+      isCollinearChain: false,
+      normLengthIso: slen,
+      isDoubleWallHint: false,
+    };
+  }
+
+  const isDoubleWallHint = hasParallelMateInList(
+    seedIndex,
+    layerSegs,
+    aspect,
+    graph.spatialGrid,
+    0.03
+  );
+
+  const visited = new Set<number>([seedIndex]);
+  let bridgedGaps = 0;
+  const cellSpan = Math.max(1, Math.ceil(maxGapIso / graph.cellSize));
+
+  const projectAlongAxis = (pt: NormalizedPoint) =>
+    (pt.x * aspect - originX) * ux + (pt.y - originY) * uy;
+
+  const findNextCollinear = (
+    tip: NormalizedPoint,
+    walkDirSign: 1 | -1
+  ): { segIdx: number; farPt: NormalizedPoint; gap: number } | null => {
+    const tipX = tip.x * aspect;
+    const tipY = tip.y;
+    const cx = Math.floor(tipX / graph.cellSize);
+    const cy = Math.floor(tipY / graph.cellSize);
+    const tipProj = (tipX - originX) * ux + (tipY - originY) * uy;
+
+    let bestChoice: {
+      segIdx: number;
+      farPt: NormalizedPoint;
+      gap: number;
+      score: number;
+    } | null = null;
+
+    for (let dx = -cellSpan; dx <= cellSpan; dx++) {
+      for (let dy = -cellSpan; dy <= cellSpan; dy++) {
+        const list = graph.endpointBuckets.get(`${cx + dx},${cy + dy}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          if (visited.has(item.segIdx)) continue;
+          const cand = layerSegs[item.segIdx];
+          if (hidden && cand.layerIndex !== undefined && hidden.has(cand.layerIndex)) continue;
+
+          const nearPt = item.endIdx === 0 ? cand.p1 : cand.p2;
+          const farPt = item.endIdx === 0 ? cand.p2 : cand.p1;
+          const nearX = nearPt.x * aspect;
+          const nearY = nearPt.y;
+          const farX = farPt.x * aspect;
+          const farY = farPt.y;
+
+          const gap = Math.hypot(nearX - tipX, nearY - tipY);
+          if (gap > maxGapIso) continue;
+
+          // Transverse deviation of candidate endpoints from seed infinite line
+          const nearTrans = Math.abs((nearX - originX) * nx + (nearY - originY) * ny);
+          const farTrans = Math.abs((farX - originX) * nx + (farY - originY) * ny);
+          if (nearTrans > maxTransverseIso || farTrans > maxTransverseIso) continue;
+
+          const cdx = farX - nearX;
+          const cdy = farY - nearY;
+          const clen = Math.hypot(cdx, cdy);
+          if (clen < 1e-5) continue;
+
+          // Must point along walkDirSign * u
+          const dirDot = ((cdx / clen) * ux + (cdy / clen) * uy) * walkDirSign;
+          if (dirDot < minCollinearCos) continue;
+
+          // Must advance along walk direction rather than doubling back
+          const farProj = (farX - originX) * ux + (farY - originY) * uy;
+          const progress = (farProj - tipProj) * walkDirSign;
+          if (progress <= 0.0001) continue;
+
+          const score = gap * 100 + (nearTrans + farTrans) * 40 + (1 - dirDot) * 20;
+          if (!bestChoice || score < bestChoice.score) {
+            bestChoice = { segIdx: item.segIdx, farPt, gap, score };
+          }
+        }
+      }
+    }
+    return bestChoice;
+  };
+
+  let minProj = Math.min(0, slen);
+  let maxProj = Math.max(0, slen);
+  let minPt: NormalizedPoint = projectAlongAxis(bestSeg.p1) <= projectAlongAxis(bestSeg.p2)
+    ? bestSeg.p1
+    : bestSeg.p2;
+  let maxPt: NormalizedPoint = projectAlongAxis(bestSeg.p1) <= projectAlongAxis(bestSeg.p2)
+    ? bestSeg.p2
+    : bestSeg.p1;
+
+  // Walk in +u direction from maxPt
+  let fTip = maxPt;
+  let steps = 1;
+  while (steps < maxSteps) {
+    const next = findNextCollinear(fTip, 1);
+    if (!next) break;
+    visited.add(next.segIdx);
+    if (next.gap > 0.0004) bridgedGaps++;
+    const p = projectAlongAxis(next.farPt);
+    if (p > maxProj) {
+      maxProj = p;
+      maxPt = next.farPt;
+    }
+    fTip = next.farPt;
+    steps++;
+  }
+
+  // Walk in -u direction from minPt
+  let bTip = minPt;
+  while (steps < maxSteps) {
+    const next = findNextCollinear(bTip, -1);
+    if (!next) break;
+    visited.add(next.segIdx);
+    if (next.gap > 0.0004) bridgedGaps++;
+    const p = projectAlongAxis(next.farPt);
+    if (p < minProj) {
+      minProj = p;
+      minPt = next.farPt;
+    }
+    bTip = next.farPt;
+    steps++;
+  }
+
+  const p1 = { ...minPt };
+  const p2 = { ...maxPt };
+  const normLengthIso = isotropicDistance(p1, p2, aspect);
+  if (normLengthIso < 1e-6) return null;
+
+  return {
+    points: [p1, p2],
+    p1,
+    p2,
+    segmentCount: visited.size,
+    bridgedGaps,
+    layerIndex: targetLayer,
+    isCollinearChain: visited.size >= 2,
     normLengthIso,
     isDoubleWallHint,
   };

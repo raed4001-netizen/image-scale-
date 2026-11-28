@@ -74,6 +74,7 @@ export interface UserPreferences {
   cadLineWeight?: number;
   showMeasurementLabels?: boolean;
   highlightLayerShapes?: boolean;
+  geometrySnapEnabled?: boolean;
 }
 
 export interface PdfDimensionTextHint {
@@ -335,6 +336,13 @@ export interface HdViewportTile {
   pdfScale: number;
 }
 
+export interface CadTextAnnotation {
+  text: string;
+  x: number;
+  y: number;
+  layerIndex?: number;
+}
+
 export interface RenderedPage {
   pageIndex: number;
   width: number;
@@ -350,6 +358,7 @@ export interface RenderedPage {
   dataUrl?: string;
   cadReady?: boolean;
   textHints: PdfDimensionTextHint[];
+  cadTextAnnotations?: CadTextAnnotation[];
   vectorSegments: PdfVectorSegment[];
   vectorShapes?: CadDetectedShape[];
   layers?: CadLayerInfo[];
@@ -374,12 +383,14 @@ export type SnapKind =
   | 'CENTER'
   | 'TANGENT'
   | 'PERPENDICULAR'
-  | 'EDGE';
+  | 'EDGE'
+  | 'CENTERLINE';
 
 export interface SnapResult {
   point: NormalizedPoint;
   kind: SnapKind;
   snappedSegment?: PdfVectorSegment;
+  centerlineResult?: DuctCenterlineSnapResult;
 }
 
 export interface AiSuggestedScale {
@@ -492,4 +503,163 @@ export interface GiantDuctTraceResult {
   isDoubleWallHint: boolean;
 }
 
+export interface FastRecognizedLineResult {
+  points: NormalizedPoint[];
+  p1: NormalizedPoint;
+  p2: NormalizedPoint;
+  segmentCount: number;
+  bridgedGaps: number;
+  layerIndex: number | undefined;
+  isCollinearChain: boolean;
+  normLengthIso: number;
+  isDoubleWallHint?: boolean;
+}
 
+export interface DuctCenterlineSnapResult {
+  centerline: [NormalizedPoint, NormalizedPoint];
+  polylinePoints: NormalizedPoint[];
+  snappedPoint: NormalizedPoint;
+  widthNormIso: number;
+  source: 'VECTOR_CENTERLINE' | 'EDGE_CONTRAST';
+  confidence: number;
+  edgeContrastScore: number;
+  layerIndex?: number;
+  segmentCount: number;
+  wall1?: [NormalizedPoint, NormalizedPoint];
+  wall2?: [NormalizedPoint, NormalizedPoint];
+}
+
+export interface AiDuctTakeoffRun {
+  id: string;
+  label: string;
+  system: HvacSystemCategory;
+  ductShape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  sizeLabel: string;
+  points: NormalizedPoint[];
+  fittingsCount: number;
+  confidence: number;
+}
+
+export interface AiDuctTakeoffResponse {
+  summary: string;
+  runs: AiDuctTakeoffRun[];
+}
+
+export type DuctFittingKind =
+  | 'ELBOW_90'
+  | 'ELBOW_45'
+  | 'TEE'
+  | 'REDUCER'
+  | 'END_CAP'
+  | 'DAMPER'
+  | 'FLEX_CONN'
+  | 'DIFFUSER'
+  | 'VAV_EQUIPMENT'
+  | 'CUSTOM_SYMBOL';
+
+export interface DetectedDuctFitting {
+  id: string;
+  kind: DuctFittingKind;
+  label: string;
+  system: HvacSystemCategory;
+  layerIndex?: number;
+  layerName?: string;
+  center: NormalizedPoint;
+  radiusNorm: number;
+  sizeTag?: string;
+  source: 'CAD_BLOCK' | 'GEOMETRY_TOPOLOGY' | 'TEXT_TAG' | 'SYMBOL_MATCH' | 'AI_VISION';
+  confidence: number;
+  boundsNorm?: NormalizedRect;
+}
+
+export interface DuctFittingGroupRow {
+  key: string;
+  kind: DuctFittingKind;
+  label: string;
+  system: HvacSystemCategory;
+  count: number;
+  sizeBreakdown: string;
+  items: DetectedDuctFitting[];
+}
+
+export interface DuctFittingScheduleSummary {
+  fittings: DetectedDuctFitting[];
+  groups: DuctFittingGroupRow[];
+  totalCount: number;
+}
+
+export interface DuctSizeBreakdownRow {
+  sizeKey: string;
+  shape: 'RECTANGULAR' | 'ROUND';
+  widthMm: number;
+  heightMm?: number;
+  system: HvacSystemCategory;
+  netLengthInUnit: number;
+  buyLengthInUnit: number;
+  surfaceAreaSqM: number;
+  gaugeLabel: string;
+  stickCount: number;
+  fittingsCount: number;
+  segmentCount: number;
+  layerIndices: number[];
+}
+
+export interface DuctSizeScheduleSummary {
+  rows: DuctSizeBreakdownRow[];
+  totalSurfaceAreaSqM: number;
+  totalNetInUnit: number;
+  totalBuyInUnit: number;
+  totalStickCount: number;
+  unitShort: string;
+  calibrated: boolean;
+}
+
+export interface SymbolMatchCandidate {
+  center: NormalizedPoint;
+  layerIndex?: number;
+  score: number;
+  boundsNorm: NormalizedRect;
+}
+
+export interface SymbolMatchResult {
+  signatureLabel: string;
+  seedPoint: NormalizedPoint;
+  layerIndex?: number;
+  radiusNorm: number;
+  source: 'CAD_BLOCK' | 'VECTOR_SIGNATURE';
+  matches: SymbolMatchCandidate[];
+}
+
+export type AiRecognizedShapeCategory =
+  | 'DUCT'
+  | 'WALL'
+  | 'ROOM'
+  | 'PIPE'
+  | 'EQUIPMENT'
+  | 'OTHER';
+
+export interface AiRecognizedShapeItem {
+  id: string;
+  label: string;
+  category: AiRecognizedShapeCategory;
+  kind: 'POLYLINE' | 'POLYGON' | 'SEGMENT' | 'CIRCLE' | 'CENTERLINE';
+  points: NormalizedPoint[];
+  closed: boolean;
+  snappedToCad: boolean;
+  layerIndex?: number;
+  confidence: number;
+}
+
+export interface AiRecognizedFittingItem {
+  kind: DuctFittingKind;
+  label: string;
+  center: NormalizedPoint;
+  sizeTag?: string;
+  confidence: number;
+}
+
+export interface AiRecognizedShapesResponse {
+  summary: string;
+  shapes: AiRecognizedShapeItem[];
+  fittings: AiRecognizedFittingItem[];
+}

@@ -251,19 +251,19 @@ Tasks:
         ? `Engineer prompt: "${prompt.trim()}"`
         : 'Engineer wants the primary architectural/MEP line, wall edge, polyline, or closed room boundary right under or closest to the tapped area.';
 
-      const instruction = `You are a precision CAD & architectural blueprint selection assistant.
+      const instruction = `You are a precision CAD, HVAC & architectural blueprint recognition assistant.
 ${roiInfo}
 ${tapInfo}
 ${userIntent}
 
-Below are exact vector candidates extracted from the blueprint (coordinates in full-sheet normalized [0..1], with layer names if DWG):
+Below are exact vector & synthesized geometry candidates extracted from the blueprint (coordinates in full-sheet normalized [0..1], with layer names & synthesized [Duct Centerline] / [Chain] / [Closed Loop] hints if available):
 ${candSnippet}${hintsSnippet}
 
 Instructions:
-1. Pick the single best matching candidate from the candidates list and return its exact "candidateId" as "matchedCandidateId".
-2. Return up to 3 runner-up candidate IDs in "alternativeCandidateIds" (ordered best to worst) in case the user wants to cycle matches.
-3. Only if NO candidate matches what is visually drawn in the image (e.g. raster-only PDF/image without vector candidates), return "matchedCandidateId": "" and specify exact full-sheet normalized endpoints "fallbackP1" and "fallbackP2" in [0..1].
-4. Explain briefly why you chose this line/polyline/polygon in ${targetLang} ("reason"), and set "confidence" in [0..1].`;
+1. First inspect the image visually around the tapped/target region to understand the full real feature (a continuous duct centerline, an L-shaped run, a closed room/equipment polygon, a wall edge, or a circular diffuser/pipe).
+2. If one of the candidates above matches that full feature (prefer synthesized [Duct Centerline], [Chain], or [Closed Loop] over tiny single fragments when appropriate), return its exact "candidateId" as "matchedCandidateId" and up to 3 runner-up IDs in "alternativeCandidateIds".
+3. If NO candidate covers the full visible feature (e.g., raster PDF, scanned blueprint, or fragmented drawing), return "matchedCandidateId": "" and trace the exact corner-to-corner geometry in full-sheet normalized [0..1] coordinates using "fallbackPoints" (2..16 vertices), "fallbackClosed" (true for closed polygons/rooms/equipment boxes, false for open lines/centerlines), and "detectedKind" ("SEGMENT" | "POLYLINE" | "POLYGON" | "CIRCLE" | "CENTERLINE").
+4. Explain briefly what geometry was recognized in ${targetLang} ("reason"), and set "confidence" in [0..1].`;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -285,11 +285,24 @@ Instructions:
             type: Type.OBJECT,
             properties: {
               matchedCandidateId: { type: Type.STRING },
+              detectedKind: { type: Type.STRING },
               reason: { type: Type.STRING },
               confidence: { type: Type.NUMBER },
               alternativeCandidateIds: {
                 type: Type.ARRAY,
                 items: { type: Type.STRING },
+              },
+              fallbackClosed: { type: Type.BOOLEAN },
+              fallbackPoints: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    x: { type: Type.NUMBER },
+                    y: { type: Type.NUMBER },
+                  },
+                  required: ['x', 'y'],
+                },
               },
               fallbackP1: {
                 type: Type.OBJECT,
@@ -442,6 +455,323 @@ Instructions:
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : 'Unexpected server error verifying traced path.';
+      const statusCode =
+        message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/ai/duct-takeoff', async (req, res) => {
+    try {
+      const {
+        imageBase64,
+        mimeType,
+        cropRoi,
+        textHints,
+        vectorCenterlines,
+        layerNames,
+        language,
+      } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        cropRoi?: { x: number; y: number; w: number; h: number } | null;
+        textHints?: Array<{ text: string; x: number; y: number }>;
+        vectorCenterlines?: Array<{
+          p1: { x: number; y: number };
+          p2: { x: number; y: number };
+          widthNormIso?: number;
+          layerName?: string;
+        }>;
+        layerNames?: string[];
+        language?: 'ar' | 'en';
+      };
+
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'Missing blueprint viewport imageBase64 payload.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const targetLang = language === 'ar' ? 'Arabic' : 'English';
+      const roiInfo = cropRoi
+        ? `The provided image is a zoomed crop covering normalized sheet coordinates x=[${cropRoi.x.toFixed(4)}..${(cropRoi.x + cropRoi.w).toFixed(4)}], y=[${cropRoi.y.toFixed(4)}..${(cropRoi.y + cropRoi.h).toFixed(4)}].`
+        : 'The provided image covers normalized sheet coordinates [0..1] x [0..1].';
+      const hintsSnippet =
+        Array.isArray(textHints) && textHints.length > 0
+          ? `\nExtracted CAD/PDF dimension & duct-size labels (normalized 0..1): ${JSON.stringify(
+              textHints.slice(0, 60)
+            )}`
+          : '';
+      const centerlinesSnippet =
+        Array.isArray(vectorCenterlines) && vectorCenterlines.length > 0
+          ? `\nDetected CAD double-wall centerline candidates (normalized 0..1): ${JSON.stringify(
+              vectorCenterlines.slice(0, 40)
+            )}`
+          : '';
+      const layersSnippet =
+        Array.isArray(layerNames) && layerNames.length > 0
+          ? `\nHVAC CAD layers present: ${layerNames.slice(0, 30).join(', ')}`
+          : '';
+
+      const prompt = `You are a senior HVAC MEP estimator and BIM/CAD quantity surveyor.
+Analyze this cropped HVAC ductwork drawing to perform rapid snap takeoff for purchasing ductwork.
+${roiInfo}${layersSnippet}${hintsSnippet}${centerlinesSnippet}
+
+Instructions:
+1. Identify up to 12 distinct visible HVAC duct trunk/branch runs along their exact CENTERLINE (halfway between the two parallel double walls, NOT double-counted along outer walls).
+2. All coordinates in "points" MUST be in FULL-SHEET normalized [0.0..1.0] coordinates matching cropRoi. Snap points directly along detected centerlines when provided!
+3. For each run:
+   - "id": short unique id like "duct-1"
+   - "label": concise run name in ${targetLang} including system and size if visible (e.g., "Supply Main 600x400" or "Branch Ø250")
+   - "system": strictly one of "SUPPLY", "RETURN", "EXHAUST", "FRESH", "FLEX", "MAIN_DUCT", "OTHER"
+   - "ductShape": strictly one of "RECTANGULAR", "ROUND", "FLEX"
+   - "sizeLabel": exact dimension tag from drawing if visible (e.g., "600x400", "Ø250", "450x300") or "Unlabeled"
+   - "points": ordered array of 2..12 normalized {x, y} vertices along the duct centerline
+   - "fittingsCount": integer count of elbows, tees, transitions, or dampers visible on this run
+   - "confidence": confidence score 0..1
+4. Write a concise 1-sentence takeoff summary in ${targetLang} ("summary").`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: mimeType || 'image/jpeg',
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              runs: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    system: { type: Type.STRING },
+                    ductShape: { type: Type.STRING },
+                    sizeLabel: { type: Type.STRING },
+                    points: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          x: { type: Type.NUMBER },
+                          y: { type: Type.NUMBER },
+                        },
+                        required: ['x', 'y'],
+                      },
+                    },
+                    fittingsCount: { type: Type.INTEGER },
+                    confidence: { type: Type.NUMBER },
+                  },
+                  required: [
+                    'id',
+                    'label',
+                    'system',
+                    'ductShape',
+                    'sizeLabel',
+                    'points',
+                    'fittingsCount',
+                    'confidence',
+                  ],
+                },
+              },
+            },
+            required: ['summary', 'runs'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText);
+      res.json(parsed);
+    } catch (err: unknown) {
+      let message =
+        err instanceof Error ? err.message : 'Unexpected server error performing AI duct takeoff.';
+      try {
+        const parsedErr = JSON.parse(message) as { error?: { message?: string } };
+        if (parsedErr?.error?.message) {
+          message = parsedErr.error.message;
+        }
+      } catch {
+        // Keep raw error string when not JSON
+      }
+      const statusCode =
+        message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  app.post('/api/ai/recognize-shapes', async (req, res) => {
+    try {
+      const {
+        imageBase64,
+        mimeType,
+        cropRoi,
+        textHints,
+        layerNames,
+        focusPrompt,
+        mode,
+        language,
+      } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        cropRoi?: { x: number; y: number; w: number; h: number } | null;
+        textHints?: Array<{ text: string; x: number; y: number }>;
+        layerNames?: string[];
+        focusPrompt?: string;
+        mode?: 'ALL' | 'SHAPES' | 'FITTINGS';
+        language?: 'ar' | 'en';
+      };
+
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'Missing blueprint viewport imageBase64 payload.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const targetLang = language === 'ar' ? 'Arabic' : 'English';
+      const scanMode = mode ?? 'ALL';
+      const roiInfo = cropRoi
+        ? `The image is a zoomed viewport covering full-sheet normalized coordinates x=[${cropRoi.x.toFixed(4)}..${(cropRoi.x + cropRoi.w).toFixed(4)}], y=[${cropRoi.y.toFixed(4)}..${(cropRoi.y + cropRoi.h).toFixed(4)}].`
+        : 'The image covers normalized coordinates [0..1] x [0..1].';
+      const hintsSnippet =
+        Array.isArray(textHints) && textHints.length > 0
+          ? `\nVisible text labels (full-sheet normalized 0..1): ${JSON.stringify(
+              textHints.slice(0, 50)
+            )}`
+          : '';
+      const layersSnippet =
+        Array.isArray(layerNames) && layerNames.length > 0
+          ? `\nActive CAD layers: ${layerNames.slice(0, 30).join(', ')}`
+          : '';
+      const userPromptSnippet = focusPrompt?.trim()
+        ? `\nSpecific user focus: "${focusPrompt.trim()}"`
+        : '';
+
+      const prompt = `You are a senior architectural, structural & HVAC MEP computer-vision quantity surveyor.
+Analyze this blueprint viewport carefully and extract structured measurable geometry and equipment symbols.
+${roiInfo}${layersSnippet}${hintsSnippet}${userPromptSnippet}
+Scan mode: ${scanMode}.
+
+CRITICAL COORDINATE RULE:
+All returned coordinates (in "points" and "center") MUST be in FULL-SHEET normalized [0.0..1.0] space mapped to the cropRoi bounds above!
+
+Tasks:
+${scanMode !== 'FITTINGS' ? `1. "shapes": Detect up to 14 distinct prominent geometric features in the view:
+   - Continuous double-wall HVAC duct centerlines or trunk/branch runs (category: "DUCT", kind: "CENTERLINE", closed: false)
+   - Closed rooms, zones, shafts, mechanical pads, or rectangular equipment outlines (category: "ROOM" or "EQUIPMENT", kind: "POLYGON", closed: true)
+   - Major structural walls, partitions, beams, or long pipe/line segments (category: "WALL" or "PIPE", kind: "POLYLINE" or "SEGMENT", closed: false)
+   - Circular columns, tanks, or round grilles (kind: "CIRCLE", closed: true, approximated with 8 perimeter points or 4 cardinal points)
+   Give each item a concise descriptive "label" in ${targetLang} (including any visible duct size or room tag), 2..14 ordered "points" along its true boundary/centerline, and "confidence" (0..1).` : '1. "shapes": Return an empty array [].'}
+${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings, dampers, diffusers, and equipment symbols in the view:
+   - "kind": strictly one of "ELBOW_90", "ELBOW_45", "TEE", "REDUCER", "END_CAP", "DAMPER", "FLEX_CONN", "DIFFUSER", "VAV_EQUIPMENT"
+   - "label": short descriptive tag in ${targetLang} (e.g., "SAD 600x600", "VCD", "90° Elbow", "VAV-03")
+   - "center": exact normalized {x, y} center of the symbol/fitting
+   - "sizeTag": nearby duct/neck size if visible (e.g., "600x400", "Ø250") or ""
+   - "confidence": 0..1` : '2. "fittings": Return an empty array [].'}
+3. "summary": 1-sentence plain summary in ${targetLang} of what lines, shapes, or fittings were recognized.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: mimeType || 'image/jpeg',
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              shapes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    category: { type: Type.STRING },
+                    kind: { type: Type.STRING },
+                    closed: { type: Type.BOOLEAN },
+                    confidence: { type: Type.NUMBER },
+                    points: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          x: { type: Type.NUMBER },
+                          y: { type: Type.NUMBER },
+                        },
+                        required: ['x', 'y'],
+                      },
+                    },
+                  },
+                  required: ['id', 'label', 'category', 'kind', 'closed', 'points', 'confidence'],
+                },
+              },
+              fittings: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    kind: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    sizeTag: { type: Type.STRING },
+                    confidence: { type: Type.NUMBER },
+                    center: {
+                      type: Type.OBJECT,
+                      properties: {
+                        x: { type: Type.NUMBER },
+                        y: { type: Type.NUMBER },
+                      },
+                      required: ['x', 'y'],
+                    },
+                  },
+                  required: ['kind', 'label', 'center', 'confidence'],
+                },
+              },
+            },
+            required: ['summary', 'shapes', 'fittings'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText);
+      res.json(parsed);
+    } catch (err: unknown) {
+      let message =
+        err instanceof Error
+          ? err.message
+          : 'Unexpected server error recognizing shapes and fittings.';
+      try {
+        const parsedErr = JSON.parse(message) as { error?: { message?: string } };
+        if (parsedErr?.error?.message) {
+          message = parsedErr.error.message;
+        }
+      } catch {
+        // Keep raw message
+      }
       const statusCode =
         message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
       res.status(statusCode).json({ error: message });

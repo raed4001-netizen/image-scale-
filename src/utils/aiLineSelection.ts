@@ -9,6 +9,7 @@ import {
   PdfVectorSegment,
   SpatialIndexLike,
 } from '../types/scalemeter';
+import { snapAiPolylineToGeometry } from './aiGeometrySnapper';
 
 /**
  * Collects top visible CAD shapes and vector segments for AI disambiguation.
@@ -159,9 +160,14 @@ export function resolveAiSelectedCandidate(
     alternativeCandidateIds?: string[];
     fallbackP1?: NormalizedPoint;
     fallbackP2?: NormalizedPoint;
+    fallbackPoints?: NormalizedPoint[];
+    fallbackClosed?: boolean;
+    detectedKind?: string;
   },
   candidates: AiSelectLineCandidate[],
-  fullShapes?: CadDetectedShape[]
+  fullShapes?: CadDetectedShape[],
+  snapSegments?: PdfVectorSegment[],
+  aspectRatio = 1
 ): AiSelectLineResult | null {
   const byId = new Map<string, AiSelectLineCandidate>();
   for (const c of candidates) byId.set(c.candidateId, c);
@@ -206,6 +212,45 @@ export function resolveAiSelectedCandidate(
       confidence,
       reason,
     };
+  }
+
+  // Multi-point AI fallback shape (polygon, polyline, L-duct, or room) snapped to CAD geometry
+  if (Array.isArray(aiPayload.fallbackPoints) && aiPayload.fallbackPoints.length >= 2) {
+    const rawPts = aiPayload.fallbackPoints
+      .filter((p) => p && Number.isFinite(p.x) && Number.isFinite(p.y))
+      .map((p) => ({
+        x: Math.max(0, Math.min(1, p.x)),
+        y: Math.max(0, Math.min(1, p.y)),
+      }));
+    if (rawPts.length >= 2) {
+      const snapped =
+        snapSegments && snapSegments.length > 0
+          ? snapAiPolylineToGeometry(rawPts, snapSegments, {
+              aspectRatio,
+              closed: Boolean(aiPayload.fallbackClosed),
+              preferCenterline: aiPayload.detectedKind === 'CENTERLINE',
+            })
+          : { points: rawPts, snappedToCad: false, dominantLayerIndex: undefined };
+      const closed = Boolean(aiPayload.fallbackClosed) && snapped.points.length >= 3;
+      const sourceKind =
+        aiPayload.detectedKind === 'CIRCLE'
+          ? 'CIRCLE'
+          : closed
+            ? 'POLYGON'
+            : snapped.points.length > 2
+              ? 'POLYLINE'
+              : 'SEGMENT';
+      return {
+        matchedCandidateId: 'fallback:ai-shape',
+        alternatives: alts,
+        points: snapped.points,
+        closed,
+        sourceKind,
+        layerIndex: snapped.dominantLayerIndex,
+        confidence,
+        reason,
+      };
+    }
   }
 
   // Fallback: snap AI's fallbackP1/fallbackP2 midpoint onto nearest candidate if close enough
@@ -264,12 +309,17 @@ export function resolveAiSelectedCandidate(
     }
 
     if (Math.hypot(cp2.x - cp1.x, cp2.y - cp1.y) >= 0.002) {
+      const snappedPair =
+        snapSegments && snapSegments.length > 0
+          ? snapAiPolylineToGeometry([cp1, cp2], snapSegments, { aspectRatio })
+          : { points: [cp1, cp2], dominantLayerIndex: undefined };
       return {
         matchedCandidateId: 'fallback:ai-segment',
         alternatives: alts,
-        points: [cp1, cp2],
+        points: snappedPair.points,
         closed: false,
         sourceKind: 'SEGMENT',
+        layerIndex: snappedPair.dominantLayerIndex,
         confidence,
         reason,
       };

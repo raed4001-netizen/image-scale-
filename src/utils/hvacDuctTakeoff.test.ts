@@ -7,6 +7,7 @@ import {
   estimateDoubleWallFactor,
   isLikelyDuctLayer,
   mergeSegmentsIntoGiantRuns,
+  recognizeFastLineChain,
   traceGiantDuctLine,
 } from './hvacDuctTakeoff.ts';
 import type { CadLayerInfo, PageCalibration, PdfVectorSegment } from '../types/scalemeter.ts';
@@ -170,3 +171,55 @@ test('computeDuctBuySummary applies double-wall ÷2, waste %, and stick count ma
   assert.match(csv.csvContent, /M-Supply Air/);
   assert.match(csv.csvContent, /TOTAL/);
 });
+
+test('recognizeFastLineChain merges collinear split segments with small gaps and rejects cross/other layers', () => {
+  const segs: PdfVectorSegment[] = [
+    // 4 collinear segments along y=0.25 on layer 4, including a 0.005 damper/tick gap between seg 2 & 3
+    { p1: { x: 0.1, y: 0.25 }, p2: { x: 0.22, y: 0.25 }, lengthNorm: 0.12, layerIndex: 4 },
+    { p1: { x: 0.22, y: 0.25 }, p2: { x: 0.34, y: 0.25 }, lengthNorm: 0.12, layerIndex: 4 },
+    { p1: { x: 0.345, y: 0.25 }, p2: { x: 0.5, y: 0.25 }, lengthNorm: 0.155, layerIndex: 4 },
+    { p1: { x: 0.5, y: 0.25 }, p2: { x: 0.72, y: 0.25 }, lengthNorm: 0.22, layerIndex: 4 },
+    // Perpendicular intersecting line on same layer at x=0.34 -> must NOT bend onto it
+    { p1: { x: 0.34, y: 0.1 }, p2: { x: 0.34, y: 0.45 }, lengthNorm: 0.35, layerIndex: 4 },
+    // Collinear continuation on DIFFERENT layer 8 -> must NOT merge across layers
+    { p1: { x: 0.72, y: 0.25 }, p2: { x: 0.9, y: 0.25 }, lengthNorm: 0.18, layerIndex: 8 },
+  ];
+
+  const chain = recognizeFastLineChain(segs, { x: 0.28, y: 0.251 }, { aspectRatio: 1 });
+  assert.ok(chain);
+  assert.equal(chain.layerIndex, 4);
+  assert.equal(chain.isCollinearChain, true);
+  assert.equal(chain.segmentCount, 4);
+  assert.equal(chain.bridgedGaps, 1);
+  assert.ok(Math.abs(chain.p1.x - 0.1) < 1e-6);
+  assert.ok(Math.abs(chain.p2.x - 0.72) < 1e-6);
+  assert.ok(Math.abs(chain.normLengthIso - 0.62) < 1e-5);
+
+  // Hidden layer filter must prevent matching hidden layer 4
+  const hiddenRes = recognizeFastLineChain(segs, { x: 0.28, y: 0.251 }, {
+    aspectRatio: 1,
+    hiddenLayerIndices: new Set([4]),
+  });
+  assert.equal(hiddenRes, null);
+
+  // Repeated queries on a 10,000-segment stable array must hit WeakMap cache cleanly
+  const bigSegs: PdfVectorSegment[] = [...segs];
+  for (let i = 0; i < 10000; i++) {
+    const y = 0.4 + (i % 50) * 0.01;
+    bigSegs.push({
+      p1: { x: 0.05, y },
+      p2: { x: 0.15, y },
+      lengthNorm: 0.1,
+      layerIndex: 10 + (i % 4),
+    });
+  }
+  recognizeFastLineChain(bigSegs, { x: 0.28, y: 0.25 }, { aspectRatio: 1.4 });
+  const t0 = performance.now();
+  for (let k = 0; k < 50; k++) {
+    const hit = recognizeFastLineChain(bigSegs, { x: 0.28, y: 0.25 }, { aspectRatio: 1.4 });
+    assert.ok(hit && hit.segmentCount === 4);
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 50, `Expected 50 cached hover calls < 50ms, got ${elapsedMs.toFixed(2)}ms`);
+});
+

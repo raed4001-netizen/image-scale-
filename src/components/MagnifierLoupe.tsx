@@ -130,6 +130,32 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
       ctx.restore();
     }
 
+    // Highlight detected HVAC duct centerline & corridor inside the loupe
+    if (snapInfo?.centerlineResult) {
+      const cl = snapInfo.centerlineResult;
+      const toLoupe = (p: NormalizedPoint) => {
+        if (useHdTile && hdTile) {
+          const px = ((p.x - hdTile.normX) / Math.max(1e-6, hdTile.normW)) * hdTile.canvas.width;
+          const py = ((p.y - hdTile.normY) / Math.max(1e-6, hdTile.normH)) * hdTile.canvas.height;
+          return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
+        }
+        const px = p.x * sourceCanvas.width;
+        const py = p.y * sourceCanvas.height;
+        return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
+      };
+      const [cx1, cy1] = toLoupe(cl.centerline[0]);
+      const [cx2, cy2] = toLoupe(cl.centerline[1]);
+      ctx.save();
+      ctx.strokeStyle = '#F59E0B';
+      ctx.lineWidth = 2.4 * dpr;
+      ctx.setLineDash([5 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      ctx.moveTo(cx1, cy1);
+      ctx.lineTo(cx2, cy2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Precision crosshair
     const mid = size / 2;
     ctx.strokeStyle = 'rgba(11, 15, 20, 0.8)';
@@ -222,6 +248,18 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
         ctx.lineTo(mid - r, mid);
         ctx.closePath();
         ctx.stroke();
+      } else if (snapInfo.kind === 'CENTERLINE') {
+        ctx.strokeStyle = '#F59E0B';
+        ctx.beginPath();
+        ctx.moveTo(mid - r, mid - r * 0.55);
+        ctx.lineTo(mid + r, mid - r * 0.55);
+        ctx.moveTo(mid - r, mid + r * 0.55);
+        ctx.lineTo(mid + r, mid + r * 0.55);
+        ctx.stroke();
+        ctx.fillStyle = '#F59E0B';
+        ctx.beginPath();
+        ctx.arc(mid, mid, Math.max(2, r * 0.3), 0, Math.PI * 2);
+        ctx.fill();
       } else {
         ctx.strokeRect(mid - r, mid - r, r * 2, r * 2);
       }
@@ -257,7 +295,9 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
                   ? t.snapPerpTag
                   : snapInfo.kind === 'EDGE'
                     ? t.snapEdgeTag
-                    : t.snapVertexTag
+                    : snapInfo.kind === 'CENTERLINE'
+                      ? t.snapCenterlineTag
+                      : t.snapVertexTag
     : null;
 
   const positionStyle: React.CSSProperties = docked

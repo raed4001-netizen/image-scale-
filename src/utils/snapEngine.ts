@@ -10,6 +10,7 @@ import {
   SpatialIndexLike,
 } from '../types/scalemeter';
 import { isPointInPolygonNorm, pointToSegmentDistancePx } from './geometry';
+import { resolveSnapToGeometryCenterline } from './ductCenterlineEngine';
 
 /**
  * Snaps `raw` relative to `anchor` to the nearest 45-degree increment (0°, 45°, 90°, 135°, 180°...)
@@ -207,7 +208,9 @@ export function findMagneticSnap(
   screenTolerancePx = 15,
   spatialIndex?: SpatialIndexLike,
   hiddenLayerIndices?: ReadonlySet<number>,
-  curvePrimitives?: CadCurvePrimitive[]
+  curvePrimitives?: CadCurvePrimitive[],
+  geometrySnapEnabled = false,
+  centerlineSegmentsPool?: PdfVectorSegment[]
 ): SnapResult | null {
   const rawScreenX = rawNorm.x * pageWidthScreenPx;
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
@@ -240,6 +243,32 @@ export function findMagneticSnap(
         bestVertexDist = d;
         bestVertex = p;
       }
+    }
+  }
+
+  if (bestVertex && (!geometrySnapEnabled || bestVertexDist <= 7)) {
+    return { point: bestVertex, kind: 'VERTEX' };
+  }
+
+  if (geometrySnapEnabled) {
+    const aspect = pageWidthScreenPx / Math.max(1, pageHeightScreenPx);
+    const pool =
+      centerlineSegmentsPool && centerlineSegmentsPool.length > 0
+        ? centerlineSegmentsPool
+        : vectorSegments;
+    const clResult = resolveSnapToGeometryCenterline(pool, rawNorm, {
+      aspectRatio: aspect,
+      hiddenLayerIndices,
+      spatialIndex: pool === vectorSegments ? spatialIndex : undefined,
+      sourceCanvas,
+      maxSearchIso: Math.max(0.025, (screenTolerancePx * 2.4) / Math.max(1, pageHeightScreenPx)),
+    });
+    if (clResult) {
+      return {
+        point: clResult.snappedPoint,
+        kind: 'CENTERLINE',
+        centerlineResult: clResult,
+      };
     }
   }
 

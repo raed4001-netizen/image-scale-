@@ -3,6 +3,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   AiSuggestedScale,
   CadDetectedShape,
+  CadTextAnnotation,
   DetectedPdfScale,
   EngineLoadProgress,
   HdViewportTile,
@@ -812,6 +813,7 @@ export async function extractPageCadIntelligence(
   const viewport = page.getViewport({ scale });
 
   const textHints: PdfDimensionTextHint[] = [];
+  const cadTextAnnotations: CadTextAnnotation[] = [];
   let detectedPdfScale: DetectedPdfScale | null = null;
   let pageTitle: string | undefined;
 
@@ -825,6 +827,15 @@ export async function extractPageCadIntelligence(
       const str = item.str.trim();
       if (!str) continue;
       joinedTokens.push(str);
+      if (str.length >= 2 && str.length <= 48 && cadTextAnnotations.length < 4000) {
+        const tx = item.transform;
+        const [vx, vy] = viewport.convertToViewportPoint(tx[4], tx[5]);
+        cadTextAnnotations.push({
+          text: str,
+          x: Math.max(0, Math.min(1, vx / Math.max(1, rendered.width))),
+          y: Math.max(0, Math.min(1, vy / Math.max(1, rendered.height))),
+        });
+      }
 
       if (!pageTitle && str.length >= 4 && str.length <= 64 && /[a-zA-Z\u0600-\u06FF]/.test(str)) {
         if (/sheet|floor|plan|level|section|detail|elevation|طابق|مخطط|مسقط|قطاع/i.test(str)) {
@@ -920,6 +931,7 @@ export async function extractPageCadIntelligence(
     detectedPdfScale,
     pageTitle,
     textHints,
+    cadTextAnnotations,
     vectorSegments,
     vectorShapes,
     intersections,
