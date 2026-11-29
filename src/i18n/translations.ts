@@ -424,6 +424,69 @@ export interface TranslationDict {
     referenceWall: string;
     detailBracket: string;
   };
+  aiScanViewBtn: string;
+  aiScanViewRunning: string;
+  aiScanViewMatches: (count: number) => string;
+  aiAddAllShapesBtn: string;
+  aiScanFittingsBtn: string;
+  aiScanFittingsRunning: string;
+  aiFittingsFoundNotice: (count: number) => string;
+  ductSmartModeP2P: string;
+  ductSmartModeAuto: string;
+  ductLengthAutoLabel: string;
+  ductWidthMmLabel: string;
+  ductHeightMmLabel: string;
+  ductDiameterMmLabel: string;
+  ductElevationMmLabel: string;
+  ductShapeRect: string;
+  ductShapeRound: string;
+  ductShapeFlex: string;
+  ductAreaSqmLabel: string;
+  ductAiReadRunBtn: string;
+  ductAiReadingRun: string;
+  ductNotesPlaceholder: string;
+  ductVertexEventsTitle: string;
+  ductArcDetectedTag: string;
+  ductBranchSizeLabel: string;
+  ductAngleDegLabel: string;
+  ductRadiusMmLabel: string;
+  ductOffsetDepthMmLabel: string;
+  ductVertexNotePlaceholder: string;
+  ductVertexTypes: Record<
+    'NONE' | 'ELBOW_ARC' | 'ELBOW_90' | 'ELBOW_45' | 'OFFSET' | 'TEE_CONNECTION' | 'REDUCER' | 'DAMPER' | 'END_CAP',
+    string
+  >;
+  ductEditDetailsBtn: string;
+  ductUpdateRunBtn: string;
+  ductSavedNotice: (label: string) => string;
+  ductTabOrder: string;
+  ductLayerSearchPlaceholder: string;
+  ductDrawnRunsTitle: string;
+  ductNoDrawnRunsNotice: string;
+  ductIncludeCadLabel: string;
+  ductIncludeDrawnLabel: string;
+  ductGiSheetsTitle: string;
+  ductSheetCountUnit: string;
+  ductEstWeightLabel: string;
+  ductTotalSheetsLabel: string;
+  ductConsumablesTitle: string;
+  ductToggleInsulation: string;
+  ductToggleHangers: string;
+  ductHangerSpacingLabel: string;
+  ductHangerSetsLabel: string;
+  ductThreadedRodLabel: string;
+  ductFlangeCornersLabel: string;
+  ductSealantTubesLabel: string;
+  ductFoilTapeLabel: string;
+  ductFlexBoxesLabel: string;
+  ductAddCustomItemPlaceholder: string;
+  ductAddCustomBtn: string;
+  ductCopyOrderBtn: string;
+  ductOrderCopiedBtn: string;
+  ductResetOverridesBtn: string;
+  ductJumpToRunBtn: string;
+  ductSourcesHeader: string;
+  ductNoOrderItemsNotice: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -915,6 +978,76 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       referenceWall: 'Known Reference Wall = 5.00 m',
       detailBracket: 'M8 Mounting Flange Clearance',
     },
+    aiScanViewBtn: 'AI Scan View',
+    aiScanViewRunning: 'Scanning...',
+    aiScanViewMatches: (count) => `${count} shapes`,
+    aiAddAllShapesBtn: 'Add All to Quantities',
+    aiScanFittingsBtn: 'AI Scan Fittings',
+    aiScanFittingsRunning: 'AI Scanning...',
+    aiFittingsFoundNotice: (count) => `AI recognized ${count} fittings & components in view`,
+    ductSmartModeP2P: 'Smart P→P',
+    ductSmartModeAuto: 'Auto 1-Tap',
+    ductLengthAutoLabel: 'Length',
+    ductWidthMmLabel: 'Width (mm)',
+    ductHeightMmLabel: 'Height (mm)',
+    ductDiameterMmLabel: 'Dia Ø (mm)',
+    ductElevationMmLabel: 'Elev (mm)',
+    ductShapeRect: 'Rect',
+    ductShapeRound: 'Round',
+    ductShapeFlex: 'Flex',
+    ductAreaSqmLabel: 'GI Sheet',
+    ductAiReadRunBtn: 'AI Read Run',
+    ductAiReadingRun: 'Reading...',
+    ductNotesPlaceholder: 'Notes (specs, insulation, damper, offset...)',
+    ductVertexEventsTitle: 'Corners, Arcs, Offsets & Connections',
+    ductArcDetectedTag: 'CAD Arc Elbow',
+    ductBranchSizeLabel: 'Branch Size',
+    ductAngleDegLabel: 'Angle (°)',
+    ductRadiusMmLabel: 'Radius R (mm)',
+    ductOffsetDepthMmLabel: 'Offset (mm)',
+    ductVertexNotePlaceholder: 'Vertex note (e.g. R=400, 45° offset)...',
+    ductVertexTypes: {
+      NONE: 'Point',
+      ELBOW_ARC: 'Arc Elbow',
+      ELBOW_90: '90° Elbow',
+      ELBOW_45: '45° Elbow',
+      OFFSET: 'Offset',
+      TEE_CONNECTION: 'Connection / Tee',
+      REDUCER: 'Reducer',
+      DAMPER: 'Damper',
+      END_CAP: 'End Cap',
+    },
+    ductEditDetailsBtn: 'Edit Duct Specs',
+    ductUpdateRunBtn: 'Update Run',
+    ductSavedNotice: (label) => `Duct saved · ${label}`,
+    ductTabOrder: 'Order BOM',
+    ductLayerSearchPlaceholder: 'Search layers...',
+    ductDrawnRunsTitle: 'My Drawn Duct Runs',
+    ductNoDrawnRunsNotice: 'Use the Duct Run tool to draw runs with size, elevation & fittings — they appear here automatically.',
+    ductIncludeCadLabel: 'CAD Layers',
+    ductIncludeDrawnLabel: 'Drawn Runs',
+    ductGiSheetsTitle: 'Galvanized Steel Sheets (1.22 × 2.44 m)',
+    ductSheetCountUnit: 'sheets',
+    ductEstWeightLabel: 'Est. Weight',
+    ductTotalSheetsLabel: 'GI Sheets',
+    ductConsumablesTitle: 'Insulation, Hangers & Mounting',
+    ductToggleInsulation: 'External Insulation (+5%)',
+    ductToggleHangers: 'Hangers, TDC Flanges & Sealant',
+    ductHangerSpacingLabel: 'Spacing',
+    ductHangerSetsLabel: 'Trapeze Hangers',
+    ductThreadedRodLabel: 'Threaded Rods',
+    ductFlangeCornersLabel: 'TDC Flange Corners',
+    ductSealantTubesLabel: 'Duct Sealant',
+    ductFoilTapeLabel: 'Aluminum Foil Tape',
+    ductFlexBoxesLabel: 'Flex Duct (10m Boxes)',
+    ductAddCustomItemPlaceholder: 'Custom item (Access Door, Canvas)...',
+    ductAddCustomBtn: 'Add',
+    ductCopyOrderBtn: 'Copy Order',
+    ductOrderCopiedBtn: 'Copied!',
+    ductResetOverridesBtn: 'Reset',
+    ductJumpToRunBtn: 'Locate on Plan',
+    ductSourcesHeader: 'Included Sources',
+    ductNoOrderItemsNotice: 'Select duct layers or draw Smart Duct runs to generate your purchase order.',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -1407,5 +1540,75 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       referenceWall: 'جدار مرجعي معلوم = 5.00 م',
       detailBracket: 'خلوص فلانشة التثبيت M8',
     },
+    aiScanViewBtn: 'مسح المنظور AI',
+    aiScanViewRunning: 'جارٍ المسح...',
+    aiScanViewMatches: (count) => `\u2066${count}\u2069 شكل`,
+    aiAddAllShapesBtn: 'إضافة الكل للكميات',
+    aiScanFittingsBtn: 'تعرف القطع بالـ AI',
+    aiScanFittingsRunning: 'جارٍ المسح...',
+    aiFittingsFoundNotice: (count) => `تعرّف الذكاء الاصطناعي على \u2066${count}\u2069 قطعة وكوع في المنظور`,
+    ductSmartModeP2P: 'ذكي نقطة لنقطة',
+    ductSmartModeAuto: 'التقاط تلقائي',
+    ductLengthAutoLabel: 'الطول',
+    ductWidthMmLabel: 'العرض (mm)',
+    ductHeightMmLabel: 'الارتفاع (mm)',
+    ductDiameterMmLabel: 'القطر Ø (mm)',
+    ductElevationMmLabel: 'المنسوب (mm)',
+    ductShapeRect: 'مربع',
+    ductShapeRound: 'دائري',
+    ductShapeFlex: 'فلكسبل',
+    ductAreaSqmLabel: 'مساحة الصاج',
+    ductAiReadRunBtn: 'قراءة المسار AI',
+    ductAiReadingRun: 'يقرأ...',
+    ductNotesPlaceholder: 'ملاحظات (عزل، دنبر، أوفست، تفاصيل...)',
+    ductVertexEventsTitle: 'الأكواع والآرك والأوفست والكونيكشن',
+    ductArcDetectedTag: 'كوع آرك CAD',
+    ductBranchSizeLabel: 'مقاس الكونيكشن',
+    ductAngleDegLabel: 'الزاوية (°)',
+    ductRadiusMmLabel: 'نصف القطر R (mm)',
+    ductOffsetDepthMmLabel: 'عمق الأوفست (mm)',
+    ductVertexNotePlaceholder: 'ملاحظة النقطة (مثال: كوع آرك R400 أو أوفست)...',
+    ductVertexTypes: {
+      NONE: 'نقطة عادية',
+      ELBOW_ARC: 'كوع آرك',
+      ELBOW_90: 'كوع 90°',
+      ELBOW_45: 'كوع 45°',
+      OFFSET: 'أوفست (Offset)',
+      TEE_CONNECTION: 'كونيكشن / تفريعة',
+      REDUCER: 'نقّاص (Reducer)',
+      DAMPER: 'دنبر (Damper)',
+      END_CAP: 'طبة نهاية',
+    },
+    ductEditDetailsBtn: 'تعديل مواصفات الدكت',
+    ductUpdateRunBtn: 'تحديث الدكت',
+    ductSavedNotice: (label) => `تم حفظ مسار الدكت · ${label}`,
+    ductTabOrder: 'طلب الشراء',
+    ductLayerSearchPlaceholder: 'ابحث في الطبقات...',
+    ductDrawnRunsTitle: 'مساراتي المرسومة',
+    ductNoDrawnRunsNotice: 'ارسم مسار دكت بأداة مسار الدكت (الطول، المقاس، المنسوب، الأكواع) ليظهر هنا تلقائياً في طلب الشراء.',
+    ductIncludeCadLabel: 'طبقات المخطط',
+    ductIncludeDrawnLabel: 'المسارات المرسومة',
+    ductGiSheetsTitle: 'ألواح الصاج المجلفن (1.22 × 2.44 م)',
+    ductSheetCountUnit: 'لوح',
+    ductEstWeightLabel: 'الوزن',
+    ductTotalSheetsLabel: 'ألواح الصاج',
+    ductConsumablesTitle: 'العزل والتعليقات ومستلزمات التركيب',
+    ductToggleInsulation: 'عزل خارجي (+5%)',
+    ductToggleHangers: 'تعليقات وفلانشات وسيلانت',
+    ductHangerSpacingLabel: 'مسافة التعليق',
+    ductHangerSetsLabel: 'أطقم تعليق دكت',
+    ductThreadedRodLabel: 'تيش تعليق',
+    ductFlangeCornersLabel: 'زوايا فلانش TDC',
+    ductSealantTubesLabel: 'أنابيب سيلانت',
+    ductFoilTapeLabel: 'رولات شريط ألمنيوم',
+    ductFlexBoxesLabel: 'فلكسبل (كراتين 10م)',
+    ductAddCustomItemPlaceholder: 'بند إضافي (باب كشف، كانفاس)...',
+    ductAddCustomBtn: 'إضافة',
+    ductCopyOrderBtn: 'نسخ الطلبية',
+    ductOrderCopiedBtn: 'تم النسخ',
+    ductResetOverridesBtn: 'إعادة ضبط',
+    ductJumpToRunBtn: 'تحديد بالمخطط',
+    ductSourcesHeader: 'مصادر الطلبية',
+    ductNoOrderItemsNotice: 'فعّل طبقات دكت أو ارسم مساراً بأداة الدكت لتجهيز طلبية الشراء.',
   },
 };

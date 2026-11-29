@@ -45,6 +45,39 @@ export interface PageCalibration {
   updatedAt: number;
 }
 
+export type DuctVertexFittingType =
+  | 'NONE'
+  | 'ELBOW_90'
+  | 'ELBOW_45'
+  | 'ELBOW_ARC'
+  | 'OFFSET'
+  | 'TEE_CONNECTION'
+  | 'REDUCER'
+  | 'DAMPER'
+  | 'END_CAP';
+
+export interface DuctVertexEvent {
+  vertexIndex: number;
+  fittingType: DuctVertexFittingType;
+  angleDeg?: number;
+  arcRadiusMm?: number;
+  offsetDepthMm?: number;
+  connectionSize?: string;
+  note?: string;
+  detectedFromCad?: boolean;
+}
+
+export interface DuctRunMetadata {
+  system: HvacSystemCategory;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  elevationMm?: number;
+  notes?: string;
+  events: DuctVertexEvent[];
+}
+
 export interface MeasurementItem {
   id: string;
   projectId: string;
@@ -55,6 +88,7 @@ export interface MeasurementItem {
   color: string;
   strokeWidth?: number;
   createdAt: number;
+  ductMeta?: DuctRunMetadata;
 }
 
 export interface UserPreferences {

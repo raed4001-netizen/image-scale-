@@ -778,6 +778,128 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
     }
   });
 
+  app.post('/api/ai/read-duct-run', async (req, res) => {
+    try {
+      const {
+        imageBase64,
+        mimeType,
+        cropRoi,
+        points,
+        textHints,
+        language,
+      } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        cropRoi?: { x: number; y: number; w: number; h: number } | null;
+        points?: Array<{ x: number; y: number }>;
+        textHints?: Array<{ text: string; x: number; y: number }>;
+        language?: 'ar' | 'en';
+      };
+
+      if (!imageBase64 || typeof imageBase64 !== 'string') {
+        res.status(400).json({ error: 'Missing duct run crop imageBase64 payload.' });
+        return;
+      }
+
+      const ai = getAiClient();
+      const targetLang = language === 'ar' ? 'Arabic' : 'English';
+      const roiInfo = cropRoi
+        ? `Tight crop around user's traced duct path covering normalized box x=[${cropRoi.x.toFixed(4)}..${(cropRoi.x + cropRoi.w).toFixed(4)}], y=[${cropRoi.y.toFixed(4)}..${(cropRoi.y + cropRoi.h).toFixed(4)}].`
+        : 'Normalized coordinates [0..1] x [0..1].';
+      const ptsInfo = Array.isArray(points)
+        ? `User's 0-based vertices drawn in amber with P1, P2, P3... badges: ${JSON.stringify(
+            points.map((p, idx) => ({ vertexIndex: idx, label: `P${idx + 1}`, x: p.x, y: p.y }))
+          )}`
+        : '';
+      const hintsSnippet =
+        Array.isArray(textHints) && textHints.length > 0
+          ? `\nText labels inside this crop: ${JSON.stringify(textHints.slice(0, 40))}`
+          : '';
+
+      const prompt = `You are a senior HVAC MEP estimator reading ONLY the specific duct run highlighted in amber/cyan (vertices P1..Pn) on this crowded blueprint crop.
+${roiInfo}
+${ptsInfo}${hintsSnippet}
+
+Tasks:
+1. Identify the duct's "system" ("SUPPLY"|"RETURN"|"EXHAUST"|"FRESH"|"FLEX"|"MAIN_DUCT"|"OTHER") and "shape" ("RECTANGULAR"|"ROUND"|"FLEX").
+2. Read the exact duct cross-section size from labels/annotations along the highlighted amber path:
+   - For rectangular duct (e.g., "600x400", "500/300"): return integer "widthMm" and "heightMm".
+   - For round/flex duct (e.g., "Ø250"): return integer "diameterMm".
+   - If a bottom/centerline elevation height tag is visible (e.g., "EL+3200", "BOP 2800", "FFL+3.20m"): return integer "elevationMm" (else 0).
+3. Inspect each vertex (0-based vertexIndex) along P1..Pn and list visible fittings/events in "detectedEvents":
+   - "fittingType": strictly one of "ELBOW_90", "ELBOW_45", "ELBOW_ARC", "OFFSET", "TEE_CONNECTION", "REDUCER", "DAMPER", "END_CAP"
+   - Look closely for curved arc elbows ("ELBOW_ARC"), miter elbows, Z/S offsets ("OFFSET"), branch takeoffs/tees ("TEE_CONNECTION" with "connectionSize" if labeled), reducers/transitions ("REDUCER"), and dampers ("DAMPER").
+   - Set "angleDeg" (e.g., 90 or 45), "arcRadiusMm" (0 if unknown), "offsetDepthMm" (0 if unknown), and a short "note" in ${targetLang}.
+4. Write a concise 1-sentence "summary" in ${targetLang}.`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: mimeType || 'image/jpeg',
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              system: { type: Type.STRING },
+              shape: { type: Type.STRING },
+              widthMm: { type: Type.INTEGER },
+              heightMm: { type: Type.INTEGER },
+              diameterMm: { type: Type.INTEGER },
+              elevationMm: { type: Type.INTEGER },
+              detectedEvents: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    vertexIndex: { type: Type.INTEGER },
+                    fittingType: { type: Type.STRING },
+                    angleDeg: { type: Type.INTEGER },
+                    arcRadiusMm: { type: Type.INTEGER },
+                    offsetDepthMm: { type: Type.INTEGER },
+                    connectionSize: { type: Type.STRING },
+                    note: { type: Type.STRING },
+                  },
+                  required: ['vertexIndex', 'fittingType'],
+                },
+              },
+            },
+            required: ['summary', 'system', 'shape', 'detectedEvents'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText);
+      res.json(parsed);
+    } catch (err: unknown) {
+      let message =
+        err instanceof Error ? err.message : 'Unexpected server error reading duct run.';
+      try {
+        const parsedErr = JSON.parse(message) as { error?: { message?: string } };
+        if (parsedErr?.error?.message) {
+          message = parsedErr.error.message;
+        }
+      } catch {
+        // Keep raw message
+      }
+      const statusCode =
+        message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

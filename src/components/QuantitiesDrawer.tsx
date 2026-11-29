@@ -16,6 +16,7 @@ import {
 } from '../utils/geometry';
 import { buildMeasurementsCsv } from '../utils/csvExport';
 import { triggerBlobDownload } from '../utils/exportEngine';
+import { summarizeDuctVertexEvents } from '../utils/smartDuctPathEngine';
 
 interface QuantitiesDrawerProps {
   isOpen: boolean;
@@ -89,6 +90,8 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
       let primary = '—';
       let secondary = '—';
+      let ductAreaText: string | null = null;
+      let ductSummaryLine: string | null = null;
 
       if (item.type === 'DISTANCE' && item.points.length >= 2) {
         const d = computePolylineMetrics(
@@ -104,6 +107,36 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
         }
         if (d.calibrated) sumLen += d.totalValue;
+
+        if (item.ductMeta) {
+          const dm = item.ductMeta;
+          const dmMeters = computePolylineMetrics(item.points, w, h, cal, 'm', language);
+          const perimM =
+            dm.shape === 'ROUND' && dm.diameterMm
+              ? (Math.PI * dm.diameterMm) / 1000
+              : dm.widthMm
+                ? (2 * (dm.widthMm + (dm.heightMm || dm.widthMm))) / 1000
+                : 0;
+          if (dmMeters.calibrated && perimM > 0) {
+            ductAreaText = `${(dmMeters.totalValue * perimM).toFixed(1)} ${language === 'ar' ? 'م²' : 'm²'}`;
+          }
+          const c = summarizeDuctVertexEvents(dm.events);
+          const ar = language === 'ar';
+          const bits: string[] = [];
+          if (dm.shape === 'ROUND' && dm.diameterMm) bits.push(`Ø${dm.diameterMm}`);
+          else if (dm.widthMm && dm.heightMm) bits.push(`${dm.widthMm}×${dm.heightMm}`);
+          else if (dm.widthMm) bits.push(`${dm.widthMm}${ar ? 'مم' : 'mm'}`);
+          if (dm.elevationMm) bits.push(ar ? `ارتفاع ${dm.elevationMm}` : `H:${dm.elevationMm}`);
+          if (c.elbowsArc > 0) bits.push(ar ? `${c.elbowsArc} كوع آرك` : `${c.elbowsArc} Arc`);
+          if (c.elbows90 + c.elbows45 > 0) {
+            bits.push(ar ? `${c.elbows90 + c.elbows45} كوع` : `${c.elbows90 + c.elbows45} Elbow`);
+          }
+          if (c.offsets > 0) bits.push(ar ? `${c.offsets} أوفست` : `${c.offsets} Offset`);
+          if (c.connections > 0) bits.push(ar ? `${c.connections} كونيكشن` : `${c.connections} Conn`);
+          if (c.reducers > 0) bits.push(ar ? `${c.reducers} نقّاص` : `${c.reducers} Red`);
+          if (c.dampers > 0) bits.push(ar ? `${c.dampers} دنبر` : `${c.dampers} Damper`);
+          if (bits.length > 0) ductSummaryLine = bits.join(' · ');
+        }
       } else if (item.type === 'AREA' && item.points.length >= 3) {
         const m = computePolygonMetrics(
           item.points,
@@ -127,7 +160,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         primary = item.label || t.typeNames.NOTE;
       }
 
-      return { item, primary, secondary };
+      return { item, primary, secondary, ductAreaText, ductSummaryLine };
     });
 
     return { rows: computedRows, totalLength: sumLen, totalArea: sumArea };
@@ -176,37 +209,39 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-[#243040] px-4 py-2.5 sm:py-3">
-          <div className="flex items-center gap-2">
-            <TableProperties className="h-4 w-4 text-[#00E5FF]" aria-hidden="true" />
-            <h2 className="text-sm font-semibold text-[#F1F5F9]">{t.quantitiesTitle}</h2>
+        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-4 py-2.5 sm:py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <TableProperties className="h-4 w-4 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+            <h2 className="truncate text-sm font-semibold text-[#F1F5F9]">{t.quantitiesTitle}</h2>
             {rows.length > 0 && (
-              <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
+              <span className="font-mono-tabular shrink-0 text-[11px] text-[#94A3B8]">
                 ({rows.length})
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {project.pageCount > 1 && (
               <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setScope('PAGE')}
-                  className={`min-h-[34px] rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-2 ${
+                  className={`min-h-[36px] rounded px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-2 ${
                     scope === 'PAGE' ? 'bg-[#1B2430] text-[#00E5FF]' : 'text-[#94A3B8]'
                   }`}
                 >
-                  {t.quantitiesScopePage}
+                  <span className="sm:hidden">{language === 'ar' ? 'الصفحة' : 'Page'}</span>
+                  <span className="hidden sm:inline">{t.quantitiesScopePage}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => setScope('ALL')}
-                  className={`min-h-[34px] rounded px-2.5 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-2 ${
+                  className={`min-h-[36px] rounded px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-2 ${
                     scope === 'ALL' ? 'bg-[#1B2430] text-[#00E5FF]' : 'text-[#94A3B8]'
                   }`}
                 >
-                  {t.quantitiesScopeAll}
+                  <span className="sm:hidden">{language === 'ar' ? 'الكل' : 'All'}</span>
+                  <span className="hidden sm:inline">{t.quantitiesScopeAll}</span>
                 </button>
               </div>
             )}
@@ -215,7 +250,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               type="button"
               onClick={onClose}
               aria-label={t.cancel}
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
             >
               <X className="h-4 w-4" />
             </button>
@@ -230,7 +265,91 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
             </div>
           ) : (
             <>
-              <table className="w-full border-collapse text-xs">
+              {/* Mobile Card List (Zero horizontal clipping on narrow screens) */}
+              <div className="divide-y divide-[#243040]/70 sm:hidden">
+                {visibleRows.map(({ item, primary, secondary, ductAreaText, ductSummaryLine }) => {
+                  const isSelected = item.id === selectedId;
+                  return (
+                    <div
+                      key={`m-${item.id}`}
+                      data-testid={`quantity-mobile-row-${item.id}`}
+                      onClick={() => onSelectMeasurement(item)}
+                      className={`space-y-1.5 px-4 py-3 transition-colors ${
+                        isSelected
+                          ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
+                          : 'active:bg-[#1B2430]/60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="text-xs font-semibold whitespace-nowrap"
+                            style={{ color: item.color }}
+                          >
+                            {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
+                          </span>
+                          {scope === 'ALL' && project.pageCount > 1 && (
+                            <span className="font-mono-tabular text-[10px] text-[#64748B]">
+                              P{item.pageIndex + 1}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {item.type !== 'NOTE' && (
+                            <div className="font-mono-tabular text-end leading-tight">
+                              <span className="text-xs font-bold text-[#F1F5F9]">{primary}</span>
+                              {ductAreaText && (
+                                <span className="ms-1.5 text-[11px] font-semibold text-[#38BDF8]">
+                                  · {ductAreaText}
+                                </span>
+                              )}
+                              {secondary !== '—' && (
+                                <div className="text-[10px] text-[#94A3B8]">
+                                  {item.type === 'AREA'
+                                    ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
+                                    : secondary}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteMeasurement(item.id);
+                            }}
+                            aria-label={t.deleteMeasurement}
+                            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#FB7185]/10 hover:text-[#FB7185]"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div onClick={(e) => e.stopPropagation()} className="space-y-1">
+                        <input
+                          type="text"
+                          aria-label={t.labelInputTitle}
+                          value={item.label}
+                          placeholder={t.labelPlaceholder}
+                          onChange={(e) => onUpdateLabel(item.id, e.target.value)}
+                          className="min-h-[38px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] focus:bg-[#0B0F14]"
+                        />
+                        {ductSummaryLine && (
+                          <div className="font-mono-tabular text-[11px] text-[#F59E0B]">
+                            {ductSummaryLine}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop / Tablet Structured Table */}
+              <table className="hidden w-full border-collapse text-xs sm:table">
                 <thead className="sticky top-0 border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
                   <tr>
                     <th className="px-3 py-2 text-start font-medium">{t.quantitiesColType}</th>
@@ -243,7 +362,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   className="divide-y divide-[#243040]/70"
                   onMouseLeave={() => onHoverMeasurement?.(null)}
                 >
-                  {visibleRows.map(({ item, primary, secondary }) => {
+                  {visibleRows.map(({ item, primary, secondary, ductAreaText, ductSummaryLine }) => {
                     const isSelected = item.id === selectedId;
                     const isHovered = item.id === hoveredMeasurementId;
                     return (
@@ -265,7 +384,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                             className="font-semibold"
                             style={{ color: item.color }}
                           >
-                            {t.typeNames[item.type]}
+                            {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
                           </span>
                           {scope === 'ALL' && project.pageCount > 1 && (
                             <div className="font-mono-tabular text-[10px] text-[#64748B]">
@@ -285,12 +404,24 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                             onChange={(e) => onUpdateLabel(item.id, e.target.value)}
                             className="min-h-[34px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14] sm:min-h-0"
                           />
+                          {ductSummaryLine && (
+                            <div className="font-mono-tabular px-1.5 text-[10px] text-[#F59E0B]">
+                              {ductSummaryLine}
+                            </div>
+                          )}
                         </td>
                         <td className="font-mono-tabular px-2 py-2.5 text-end align-top whitespace-nowrap">
                           <div className="font-semibold text-[#F1F5F9]">{primary}</div>
+                          {ductAreaText && (
+                            <div className="text-[10px] font-semibold text-[#38BDF8]">
+                              {ductAreaText}
+                            </div>
+                          )}
                           {secondary !== '—' && (
                             <div className="text-[10px] text-[#94A3B8]">
-                              P: {secondary}
+                              {item.type === 'AREA'
+                                ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
+                                : secondary}
                             </div>
                           )}
                         </td>

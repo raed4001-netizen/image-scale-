@@ -47,16 +47,24 @@ import {
   AiBlueprintAnalysis,
   AiDetectedDimension,
   AiDuctTakeoffResponse,
+  AiRecognizedFittingItem,
+  AiRecognizedShapeItem,
+  AiRecognizedShapesResponse,
   AiSelectLineCandidate,
   AiSelectLineResult,
   AiSuggestedScale,
   AppLanguage,
+  CadCurvePrimitive,
   CadDetectedShape,
   CadDiffAlignment,
   CadDiffViewMode,
   CadTraceHypothesis,
+  DetectedDuctFitting,
   DuctCenterlineSnapResult,
   DuctFittingGroupRow,
+  DuctRunMetadata,
+  DuctVertexEvent,
+  DuctVertexFittingType,
   DuctWallMode,
   EngineLoadProgress,
   FastRecognizedLineResult,
@@ -146,6 +154,19 @@ import {
   resolveAiSelectedCandidate,
 } from '../utils/aiLineSelection';
 import {
+  buildEnhancedAiSelectionCandidates,
+  mergeAiFittingsIntoSchedule,
+  refineAiRecognizedShapes,
+  snapAiPolylineToGeometry,
+} from '../utils/aiGeometrySnapper';
+import {
+  analyzeDuctDraftPath,
+  buildSmartDuctMeasurementLabel,
+  CadArcElbowHit,
+  findNearestCadArcElbow,
+  getDuctFittingEventShortLabel,
+} from '../utils/smartDuctPathEngine';
+import {
   collectTraceSegments,
   traceDisjointedPolyline,
 } from '../utils/tracePathEngine';
@@ -189,6 +210,7 @@ import { PageNavigatorModal } from './PageNavigatorModal';
 import { BlueprintMinimap } from './BlueprintMinimap';
 import { DynamicScaleBar } from './DynamicScaleBar';
 import { EngineProgressCard } from './EngineProgressCard';
+import { SmartDuctDraftMetaState, SmartDuctRunHud } from './SmartDuctRunHud';
 
 interface MeasurementCanvasWorkspaceProps {
   project: Project;
@@ -490,6 +512,36 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [aiTraceHypotheses, setAiTraceHypotheses] = useState<CadTraceHypothesis[]>([]);
   const [aiAltCursor, setAiAltCursor] = useState(0);
   const traceSeqRef = useRef(0);
+
+  // AI View Shape & Fitting Recognition
+  const [isAiViewScanning, setIsAiViewScanning] = useState(false);
+  const [aiScannedShapes, setAiScannedShapes] = useState<AiRecognizedShapeItem[]>([]);
+  const [aiScannedSummary, setAiScannedSummary] = useState<string | null>(null);
+  const [aiRecognizedFittings, setAiRecognizedFittings] = useState<DetectedDuctFitting[]>([]);
+  const [isAiScanningFittings, setIsAiScanningFittings] = useState(false);
+
+  // Smart Point-to-Point Duct Run State
+  const [ductDrawMode, setDuctDrawMode] = useState<'P2P' | 'AUTO'>('P2P');
+  const [hoveredCadArc, setHoveredCadArc] = useState<{
+    hit: CadArcElbowHit;
+    label: string;
+  } | null>(null);
+  const [editingDuctMeasurementId, setEditingDuctMeasurementId] = useState<string | null>(null);
+  const [ductDraftMeta, setDuctDraftMeta] = useState<SmartDuctDraftMetaState>({
+    system: 'SUPPLY',
+    shape: 'RECTANGULAR',
+    widthMm: '',
+    heightMm: '',
+    diameterMm: '',
+    elevationMm: '',
+    notes: '',
+  });
+  const [ductVertexOverrides, setDuctVertexOverrides] = useState<
+    Record<number, Partial<DuctVertexEvent>>
+  >({});
+  const [isAiReadingDuctRun, setIsAiReadingDuctRun] = useState(false);
+  const [aiReadDuctError, setAiReadDuctError] = useState<string | null>(null);
+  const [aiReadDuctSummary, setAiReadDuctSummary] = useState<string | null>(null);
 
   // Export modal, SHX updates, DWG revision diff & toast
   const [isExportOpen, setIsExportOpen] = useState(false);
@@ -2116,7 +2168,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const commitPolylineDistance = useCallback(
-    (pts: NormalizedPoint[], label = '', colorOverride?: string) => {
+    (
+      pts: NormalizedPoint[],
+      label = '',
+      colorOverride?: string,
+      ductMeta?: DuctRunMetadata
+    ) => {
       if (pts.length < 2) return;
       pushUndoSnapshot();
       const newItem: MeasurementItem = {
@@ -2129,6 +2186,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         color: colorOverride ?? preferredStrokeColor,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
+        ...(ductMeta ? { ductMeta } : {}),
       };
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
@@ -2136,6 +2194,225 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     },
     [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeColor, preferredStrokeWidth]
   );
+
+  const cadTextAnnotationsList = useMemo(() => {
+    if (!renderedPage) return [];
+    if (renderedPage.cadTextAnnotations && renderedPage.cadTextAnnotations.length > 0) {
+      return renderedPage.cadTextAnnotations;
+    }
+    return extractNormalizedAnnotationsFromDwgTexts(
+      activeDwgScene?.texts,
+      activeDwgScene?.paddedBounds
+    );
+  }, [renderedPage, activeDwgScene?.texts, activeDwgScene?.paddedBounds]);
+
+  const editingDuctMeasurement = useMemo(
+    () =>
+      editingDuctMeasurementId
+        ? currentPageMeasurements.find((m) => m.id === editingDuctMeasurementId) ?? null
+        : null,
+    [editingDuctMeasurementId, currentPageMeasurements]
+  );
+
+  const activeDuctPoints = useMemo(() => {
+    if (editingDuctMeasurement) return editingDuctMeasurement.points;
+    if (activeTool === 'DUCT') return draftPoints;
+    return [];
+  }, [editingDuctMeasurement, activeTool, draftPoints]);
+
+  const smartDuctAnalysis = useMemo(() => {
+    if (!renderedPage || activeDuctPoints.length === 0) return null;
+    if (activeTool !== 'DUCT' && !editingDuctMeasurement) return null;
+    const widthNum = Number(ductDraftMeta.widthMm);
+    const heightNum = Number(ductDraftMeta.heightMm);
+    const diaNum = Number(ductDraftMeta.diameterMm);
+    const elevNum = Number(ductDraftMeta.elevationMm);
+    const manualEventsList = Object.values(ductVertexOverrides).filter(
+      (ev): ev is DuctVertexEvent => Boolean(ev && ev.vertexIndex !== undefined && ev.fittingType)
+    );
+    return analyzeDuctDraftPath({
+      points: activeDuctPoints,
+      aspectRatio: renderedPage.width / Math.max(1, renderedPage.height),
+      calibration: currentCalibration,
+      displayUnit,
+      segments: renderedPage.vectorSegments,
+      curvePrimitives: renderedPage.curvePrimitives,
+      layers: dwgLayers,
+      textAnnotations: cadTextAnnotationsList,
+      spatialIndex: renderedPage.spatialIndex,
+      hiddenLayerIndices,
+      manualEvents: manualEventsList,
+      manualMeta: {
+        system: ductDraftMeta.system,
+        shape: ductDraftMeta.shape,
+        widthMm: Number.isFinite(widthNum) && widthNum > 0 ? widthNum : undefined,
+        heightMm: Number.isFinite(heightNum) && heightNum > 0 ? heightNum : undefined,
+        diameterMm: Number.isFinite(diaNum) && diaNum > 0 ? diaNum : undefined,
+        elevationMm:
+          ductDraftMeta.elevationMm.trim() !== '' && Number.isFinite(elevNum)
+            ? elevNum
+            : undefined,
+        notes: ductDraftMeta.notes.trim() || undefined,
+      },
+    });
+  }, [
+    renderedPage,
+    activeDuctPoints,
+    activeTool,
+    editingDuctMeasurement,
+    ductDraftMeta,
+    ductVertexOverrides,
+    currentCalibration,
+    displayUnit,
+    dwgLayers,
+    cadTextAnnotationsList,
+    hiddenLayerIndices,
+  ]);
+
+  const mergedDuctEvents = useMemo<DuctVertexEvent[]>(() => {
+    if (activeDuctPoints.length === 0) return [];
+    const autoByVertex = new Map<number, DuctVertexEvent>();
+    for (const ev of smartDuctAnalysis?.autoEvents ?? []) {
+      autoByVertex.set(ev.vertexIndex, ev);
+    }
+    return activeDuctPoints.map((_, idx) => {
+      const ov = ductVertexOverrides[idx];
+      const base = autoByVertex.get(idx) ?? {
+        vertexIndex: idx,
+        fittingType: 'NONE' as DuctVertexFittingType,
+        detectedFromCad: false,
+      };
+      return ov ? { ...base, ...ov, vertexIndex: idx } : base;
+    });
+  }, [activeDuctPoints, smartDuctAnalysis, ductVertexOverrides]);
+
+  const resetDuctDraftState = useCallback(() => {
+    setDraftPoints([]);
+    setDuctVertexOverrides({});
+    setHoveredCadArc(null);
+    setAiReadDuctError(null);
+    setAiReadDuctSummary(null);
+    setEditingDuctMeasurementId(null);
+  }, []);
+
+  const handleUpdateDuctVertexEvent = useCallback(
+    (vertexIndex: number, patch: Partial<DuctVertexEvent>) => {
+      setDuctVertexOverrides((prev) => ({
+        ...prev,
+        [vertexIndex]: {
+          ...(prev[vertexIndex] ?? { fittingType: 'NONE' as DuctVertexFittingType }),
+          ...patch,
+          vertexIndex,
+        },
+      }));
+    },
+    []
+  );
+
+  const handleOpenEditDuctMeta = useCallback((item: MeasurementItem) => {
+    setEditingDuctMeasurementId(item.id);
+    const dm = item.ductMeta;
+    setDuctDraftMeta({
+      system: dm?.system ?? 'SUPPLY',
+      shape: dm?.shape ?? 'RECTANGULAR',
+      widthMm: dm?.widthMm ? String(dm.widthMm) : '',
+      heightMm: dm?.heightMm ? String(dm.heightMm) : '',
+      diameterMm: dm?.diameterMm ? String(dm.diameterMm) : '',
+      elevationMm: dm?.elevationMm !== undefined ? String(dm.elevationMm) : '',
+      notes: dm?.notes ?? '',
+    });
+    const ovMap: Record<number, Partial<DuctVertexEvent>> = {};
+    if (dm?.events) {
+      for (const ev of dm.events) {
+        ovMap[ev.vertexIndex] = ev;
+      }
+    }
+    setDuctVertexOverrides(ovMap);
+    setAiReadDuctError(null);
+    setAiReadDuctSummary(null);
+  }, []);
+
+  const handleFinishSmartDuctRun = useCallback(() => {
+    if (!renderedPage || activeDuctPoints.length < 2) return;
+    const widthNum = Number(ductDraftMeta.widthMm);
+    const heightNum = Number(ductDraftMeta.heightMm);
+    const diaNum = Number(ductDraftMeta.diameterMm);
+    const elevNum = Number(ductDraftMeta.elevationMm);
+
+    const resolvedWidthMm =
+      Number.isFinite(widthNum) && widthNum > 0
+        ? widthNum
+        : smartDuctAnalysis?.suggestedSize.widthMm;
+    const resolvedHeightMm =
+      Number.isFinite(heightNum) && heightNum > 0
+        ? heightNum
+        : smartDuctAnalysis?.suggestedSize.heightMm;
+    const resolvedDiaMm =
+      Number.isFinite(diaNum) && diaNum > 0
+        ? diaNum
+        : smartDuctAnalysis?.suggestedSize.diameterMm;
+    const resolvedElevMm =
+      ductDraftMeta.elevationMm.trim() !== '' && Number.isFinite(elevNum)
+        ? elevNum
+        : undefined;
+
+    const finalMeta: DuctRunMetadata = {
+      system: ductDraftMeta.system || smartDuctAnalysis?.suggestedSize.system || 'SUPPLY',
+      shape: ductDraftMeta.shape || smartDuctAnalysis?.suggestedSize.shape || 'RECTANGULAR',
+      widthMm: resolvedWidthMm,
+      heightMm: resolvedHeightMm,
+      diameterMm: resolvedDiaMm,
+      elevationMm: resolvedElevMm,
+      notes: ductDraftMeta.notes.trim() || undefined,
+      events: mergedDuctEvents.filter(
+        (ev) => ev.fittingType !== 'NONE' || Boolean(ev.note?.trim())
+      ),
+    };
+
+    const label = buildSmartDuctMeasurementLabel(
+      finalMeta,
+      language,
+      smartDuctAnalysis?.netLengthMeters
+    );
+
+    if (editingDuctMeasurement) {
+      pushUndoSnapshot();
+      setMeasurements((prev) =>
+        prev.map((m) =>
+          m.id === editingDuctMeasurement.id
+            ? { ...m, label, ductMeta: finalMeta, color: TOOL_COLORS.DUCT }
+            : m
+        )
+      );
+      setEditingDuctMeasurementId(null);
+      setDuctVertexOverrides({});
+      showToast(t.ductSavedNotice(label));
+      return;
+    }
+
+    commitPolylineDistance(activeDuctPoints, label, TOOL_COLORS.DUCT, finalMeta);
+    setDuctDraftMeta((prev) => ({
+      ...prev,
+      notes: '',
+    }));
+    setDuctVertexOverrides({});
+    setHoveredCadArc(null);
+    setAiReadDuctSummary(null);
+    setAiReadDuctError(null);
+    showToast(t.ductSavedNotice(label));
+  }, [
+    renderedPage,
+    activeDuctPoints,
+    ductDraftMeta,
+    smartDuctAnalysis,
+    mergedDuctEvents,
+    language,
+    editingDuctMeasurement,
+    pushUndoSnapshot,
+    commitPolylineDistance,
+    showToast,
+    t,
+  ]);
 
   const commitAngle = useCallback(
     (p1: NormalizedPoint, vertex: NormalizedPoint, p2: NormalizedPoint) => {
@@ -2470,11 +2747,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const pool = getFastRecognitionPool(crosshairNorm);
     const poolSpatial = pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
 
+    const arcElbowHit =
+      !isLayerPickerActive &&
+      !isAiTapMode &&
+      !isAiTraceMode &&
+      activeTool === 'DUCT' &&
+      ductDrawMode === 'P2P' &&
+      (renderedPage.curvePrimitives?.length ?? 0) > 0
+        ? findNearestCadArcElbow(crosshairNorm, renderedPage.curvePrimitives, {
+            aspectRatio: aspect,
+            calibration: currentCalibration,
+            hiddenLayerIndices,
+            maxDistIso: Math.max(0.016, 22 / Math.max(1, pageH)),
+          })
+        : null;
+
     const centerlineHit =
       geometrySnapEnabled &&
       !isLayerPickerActive &&
       !isAiTapMode &&
       !isAiTraceMode &&
+      !(activeTool === 'DUCT' && ductDrawMode === 'P2P') &&
       draftPoints.length === 0 &&
       (activeTool === 'DISTANCE' || activeTool === 'DUCT' || activeTool === 'SCALE')
         ? (snap?.centerlineResult ??
@@ -2534,6 +2827,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       draftPoints.length === 0 &&
       activeTool === 'DUCT' &&
+      ductDrawMode === 'AUTO' &&
       pool.length > 0
         ? traceGiantDuctLine(pool, crosshairNorm, {
             aspectRatio: aspect,
@@ -2542,7 +2836,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             maxPickDistIso: Math.max(0.008, 16 / Math.max(1, pageH)),
           })
         : null;
-    return { point, snap, segmentHit, shapeHit, giantDuctHit, centerlineHit };
+    return {
+      point: arcElbowHit ? arcElbowHit.snapPoint : point,
+      snap,
+      segmentHit,
+      shapeHit,
+      giantDuctHit,
+      centerlineHit,
+      arcElbowHit,
+    };
   }, [
     crosshairNorm,
     renderedPage,
@@ -2553,8 +2855,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     geometrySnapEnabled,
     zoom,
     activeTool,
+    ductDrawMode,
     hoverMeasureEnabled,
     hiddenLayerIndices,
+    currentCalibration,
     isLayerPickerActive,
     isAiTapMode,
     isAiTraceMode,
@@ -2574,7 +2878,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       geometrySnapEnabled &&
       draftPoints.length === 0 &&
       crosshairResolved.centerlineHit &&
-      (activeTool === 'DISTANCE' || activeTool === 'DUCT')
+      (activeTool === 'DISTANCE' || (activeTool === 'DUCT' && ductDrawMode === 'AUTO'))
     ) {
       const cl = crosshairResolved.centerlineHit;
       const layerLabel = getLayerLabel(cl.layerIndex);
@@ -2641,12 +2945,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
 
     if (activeTool === 'DUCT') {
-      if (draftPoints.length === 0 && crosshairResolved.giantDuctHit) {
+      if (ductDrawMode === 'AUTO' && draftPoints.length === 0 && crosshairResolved.giantDuctHit) {
         const hit = crosshairResolved.giantDuctHit;
         const layerLabel = getLayerLabel(hit.layerIndex) || t.toolDuct;
         commitPolylineDistance(hit.points, `${layerLabel} (${hit.segmentCount})`, TOOL_COLORS.DUCT);
         showToast(t.ductGiantCapturedNotice(hit.segmentCount, layerLabel));
         return;
+      }
+      const nextIdx = draftPoints.length;
+      if (crosshairResolved.arcElbowHit) {
+        const arc = crosshairResolved.arcElbowHit;
+        setDuctVertexOverrides((prev) => ({
+          ...prev,
+          [nextIdx]: {
+            vertexIndex: nextIdx,
+            fittingType: 'ELBOW_ARC',
+            angleDeg: Math.round(arc.sweepDeg),
+            arcRadiusMm: arc.radiusMm && arc.radiusMm > 0 ? arc.radiusMm : undefined,
+            detectedFromCad: true,
+          },
+        }));
       }
       setDraftPoints((prev) => [...prev, pt]);
       return;
@@ -2658,14 +2976,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   }, [
     renderedPage,
     isCrosshairActive,
-    crosshairResolved.point,
-    crosshairResolved.giantDuctHit,
-    crosshairResolved.centerlineHit,
+    crosshairResolved,
     crosshairNorm,
     zoom,
     geometrySnapEnabled,
     activeTool,
+    ductDrawMode,
     draftPoints,
+    currentCalibration,
     getLayerLabel,
     formatWidthNormText,
     showToast,
@@ -2796,7 +3114,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         if (e.shiftKey) handleRedo();
         else handleUndo();
       } else if (e.key === 'Escape') {
-        setDraftPoints([]);
+        resetDuctDraftState();
         setPendingQuickScale(null);
         setSelectedId(null);
         setIsScaleSelected(false);
@@ -2811,6 +3129,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setHoveredGiantDuct(null);
         setHoveredCenterline(null);
         setIsAiPanelOpen(false);
+        setIsAiSelectOpen(false);
+        setIsAiTapMode(false);
+        setIsAiTraceMode(false);
+        setAiScannedShapes([]);
+        setAiScannedSummary(null);
         setIsPageNavOpen(false);
         setIsZoomPresetsOpen(false);
         setIsDisplayMenuOpen(false);
@@ -2831,7 +3154,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           commitArea(draftPoints);
         } else if (activeTool === 'DUCT' && draftPoints.length >= 2) {
           e.preventDefault();
-          commitPolylineDistance(draftPoints, t.toolDuct, TOOL_COLORS.DUCT);
+          handleFinishSmartDuctRun();
         } else if (isCrosshairActive) {
           e.preventDefault();
           handleCommitCrosshairPoint();
@@ -2850,25 +3173,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         if (k === 'v') {
           setActiveTool('PAN');
-          setDraftPoints([]);
+          resetDuctDraftState();
         } else if (k === 's') {
           setActiveTool('SCALE');
-          setDraftPoints([]);
+          resetDuctDraftState();
         } else if (k === 'd') {
           setActiveTool('DISTANCE');
-          setDraftPoints([]);
+          resetDuctDraftState();
         } else if (k === 'g') {
           setActiveTool('DUCT');
-          setDraftPoints([]);
+          resetDuctDraftState();
         } else if (k === 'a') {
           setActiveTool('ANGLE');
-          setDraftPoints([]);
+          resetDuctDraftState();
         } else if (k === 'r') {
           setActiveTool('AREA');
-          setDraftPoints([]);
+          resetDuctDraftState();
         } else if (k === 'n') {
           setActiveTool('NOTE');
-          setDraftPoints([]);
+          resetDuctDraftState();
         } else if (k === 'm') {
           onUpdatePreferences({ snapEnabled: !snapEnabled });
         } else if (k === 'o') {
@@ -3357,6 +3680,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !isLayerPickerActive &&
         !isAiTapMode &&
         !isAiTraceMode &&
+        !(activeTool === 'DUCT' && ductDrawMode === 'P2P') &&
         draftPoints.length === 0 &&
         !pendingQuickScale &&
         (activeTool === 'DISTANCE' ||
@@ -3375,6 +3699,33 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }))
         : null;
       setHoveredCenterline(nextCenterline);
+
+      if (
+        !isLayerPickerActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        activeTool === 'DUCT' &&
+        ductDrawMode === 'P2P' &&
+        (renderedPage.curvePrimitives?.length ?? 0) > 0
+      ) {
+        const arcHit = findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
+          aspectRatio: aspect,
+          calibration: currentCalibration,
+          hiddenLayerIndices,
+          maxDistIso: Math.max(0.016, (isCoarsePointer ? 28 : 20) / Math.max(1, pageScreenH)),
+        });
+        if (arcHit) {
+          const arcLabel =
+            arcHit.radiusMm && arcHit.radiusMm > 0
+              ? `${Math.round(arcHit.sweepDeg)}° · R${arcHit.radiusMm}mm`
+              : `${Math.round(arcHit.sweepDeg)}°`;
+          setHoveredCadArc({ hit: arcHit, label: arcLabel });
+        } else {
+          setHoveredCadArc(null);
+        }
+      } else {
+        setHoveredCadArc(null);
+      }
 
       if (
         (hoverMeasureEnabled || activeTool === 'DISTANCE' || activeTool === 'SCALE') &&
@@ -3410,6 +3761,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !isAiTapMode &&
         !isAiTraceMode &&
         activeTool === 'DUCT' &&
+        ductDrawMode === 'AUTO' &&
         draftPoints.length === 0 &&
         !pendingQuickScale &&
         !nextCenterline &&
@@ -3616,10 +3968,81 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         return;
       }
 
-      // Snap to Geometry 1-click capture: measures exact HVAC duct centerline directly
+      // Smart Point-to-Point Duct Mode (default for DUCT on crowded drawings):
+      // Clicking directly places smart snapped vertices (CAD Arc elbows, parallel centerlines, intersections)
+      if (
+        activeTool === 'DUCT' &&
+        ductDrawMode === 'P2P' &&
+        !pendingQuickScale &&
+        renderedPage
+      ) {
+        const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+        const anchor = draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
+        const useOrtho = orthoEnabled || shiftHeld || e.shiftKey;
+        const arcHit = findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
+          aspectRatio: aspect,
+          calibration: currentCalibration,
+          hiddenLayerIndices,
+          maxDistIso: Math.max(0.016, (isTouchOrPen ? 28 : 20) / Math.max(1, pageScreenH)),
+        });
+        const { point: snappedPt, snap } = resolveSmartPoint(
+          rawNorm,
+          anchor,
+          snapEnabled || geometrySnapEnabled,
+          useOrtho
+        );
+        const finalPt = arcHit ? arcHit.snapPoint : snappedPt;
+
+        // Avoid dropping duplicate point on accidental double-click
+        if (anchor) {
+          const distPx = Math.hypot(
+            (finalPt.x - anchor.x) * pageScreenW,
+            (finalPt.y - anchor.y) * pageScreenH
+          );
+          if (distPx < 4) return;
+        }
+
+        const nextIdx = draftPoints.length;
+        if (arcHit) {
+          setDuctVertexOverrides((prev) => ({
+            ...prev,
+            [nextIdx]: {
+              vertexIndex: nextIdx,
+              fittingType: 'ELBOW_ARC',
+              angleDeg: Math.round(arcHit.sweepDeg),
+              arcRadiusMm:
+                arcHit.radiusMm && arcHit.radiusMm > 0 ? arcHit.radiusMm : undefined,
+              detectedFromCad: true,
+            },
+          }));
+        }
+
+        // Auto-fill duct Width (mm) if snapped onto a parallel double-wall duct and user hasn't entered width yet
+        if (
+          snap?.centerlineResult &&
+          snap.centerlineResult.widthNormIso > 0 &&
+          !ductDraftMeta.widthMm &&
+          currentCalibration
+        ) {
+          const mmPerH = getPixelsPerDisplayUnit(currentCalibration, 'mm', renderedPage.height);
+          if (mmPerH && mmPerH > 0) {
+            const estW = Math.round((snap.centerlineResult.widthNormIso * mmPerH) / 25) * 25;
+            if (estW >= 100 && estW <= 3000) {
+              setDuctDraftMeta((prev) =>
+                prev.widthMm ? prev : { ...prev, widthMm: String(estW), sizeTagSource: 'AUTO_WALL_WIDTH' }
+              );
+            }
+          }
+        }
+
+        setDraftPoints((prev) => [...prev, finalPt]);
+        return;
+      }
+
+      // Snap to Geometry 1-click capture: measures exact HVAC duct centerline directly (DISTANCE or DUCT AUTO)
       if (
         geometrySnapEnabled &&
-        (activeTool === 'DISTANCE' || activeTool === 'DUCT') &&
+        (activeTool === 'DISTANCE' || (activeTool === 'DUCT' && ductDrawMode === 'AUTO')) &&
         draftPoints.length === 0 &&
         !pendingQuickScale &&
         renderedPage
@@ -3656,9 +4079,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
       }
 
-      // Direct tap/click capture on a continuous Giant Duct Run when DUCT tool is active
+      // Direct tap/click capture on a continuous Giant Duct Run when DUCT AUTO mode is active
       if (
         activeTool === 'DUCT' &&
+        ductDrawMode === 'AUTO' &&
         draftPoints.length === 0 &&
         !pendingQuickScale &&
         renderedPage
@@ -4406,7 +4830,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
       const imageBase64 = dataUrl.split(',')[1] || '';
 
-      const candidates = collectAiSelectionCandidates({
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+      const candidates = buildEnhancedAiSelectionCandidates({
         vectorShapes: renderedPage.vectorShapes,
         vectorSegments: renderedPage.vectorSegments,
         layers: dwgLayers,
@@ -4414,6 +4839,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         spatialIndex: renderedPage.spatialIndex,
         tapNorm,
         cropRoi: roi,
+        aspectRatio: aspect,
         maxCandidates: 32,
       });
 
@@ -4450,7 +4876,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const resolved = resolveAiSelectedCandidate(
         payload,
         candidates,
-        renderedPage.vectorShapes
+        renderedPage.vectorShapes,
+        renderedPage.vectorSegments,
+        aspect
       );
       if (!resolved) {
         setAiSelectResult(null);
@@ -4639,6 +5067,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       pushUndoSnapshot();
       const baseTs = Date.now();
       const newItems: MeasurementItem[] = validRuns.map((run, idx) => {
+        const snapped = snapAiPolylineToGeometry(run.points, renderedPage.vectorSegments, {
+          aspectRatio: aspect,
+          closed: false,
+          hiddenLayerIndices,
+          spatialIndex: renderedPage.spatialIndex,
+          preferCenterline: true,
+        });
         const sizeSuffix =
           run.sizeLabel && run.sizeLabel !== 'Unlabeled' ? ` (${run.sizeLabel})` : '';
         const fitSuffix = run.fittingsCount > 0 ? ` · ${run.fittingsCount} fit` : '';
@@ -4647,7 +5082,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           projectId: project.id,
           pageIndex: currentPageIndex,
           type: 'DISTANCE',
-          points: run.points.map((p) => ({
+          points: snapped.points.map((p) => ({
             x: Math.max(0, Math.min(1, p.x)),
             y: Math.max(0, Math.min(1, p.y)),
           })),
@@ -4666,6 +5101,425 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setAiDuctError(err instanceof Error ? err.message : 'AI Duct Snap failed');
     } finally {
       setIsAiDuctScanning(false);
+    }
+  };
+
+  const handleAiScanViewShapes = async (mode: 'ALL' | 'SHAPES' | 'FITTINGS' = 'ALL') => {
+    if (!renderedPage) return;
+    if (mode === 'FITTINGS') {
+      setIsAiScanningFittings(true);
+      setAiDuctError(null);
+    } else {
+      setIsAiSelectOpen(true);
+      setIsAiViewScanning(true);
+      setAiSelectError(null);
+    }
+
+    try {
+      const cur = liveTransformRef.current;
+      const pageW = renderedPage.width * cur.zoom;
+      const pageH = renderedPage.height * cur.zoom;
+      const x0 = Math.max(0, Math.min(0.95, -cur.panX / Math.max(1, pageW)));
+      const y0 = Math.max(0, Math.min(0.95, -cur.panY / Math.max(1, pageH)));
+      const x1 = Math.max(
+        x0 + 0.05,
+        Math.min(1, (viewportSize.width - cur.panX) / Math.max(1, pageW))
+      );
+      const y1 = Math.max(
+        y0 + 0.05,
+        Math.min(1, (viewportSize.height - cur.panY) / Math.max(1, pageH))
+      );
+      const roi: NormalizedRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+
+      const cropW = 1024;
+      const cropH = Math.max(
+        384,
+        Math.min(
+          1280,
+          Math.round(
+            (cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width)
+          )
+        )
+      );
+
+      let snapCanvas: HTMLCanvasElement;
+      if (doc?.sourceType === 'DWG' && activeDwgScene) {
+        snapCanvas = renderDwgSceneToCanvas(
+          activeDwgScene,
+          cropW,
+          cropH,
+          { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
+          1.25,
+          {
+            darkTheme: cadDarkMode,
+            lineWeight: cadLineWeight,
+            hiddenLayerIndices,
+          }
+        );
+      } else {
+        snapCanvas = document.createElement('canvas');
+        snapCanvas.width = cropW;
+        snapCanvas.height = cropH;
+        const sctx = snapCanvas.getContext('2d');
+        if (!sctx) throw new Error('Canvas encoding unavailable');
+        sctx.drawImage(
+          renderedPage.canvas,
+          roi.x * renderedPage.width,
+          roi.y * renderedPage.height,
+          roi.w * renderedPage.width,
+          roi.h * renderedPage.height,
+          0,
+          0,
+          cropW,
+          cropH
+        );
+      }
+
+      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
+      const imageBase64 = dataUrl.split(',')[1] || '';
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+
+      const nearbyHints = renderedPage.textHints
+        .filter(
+          (h) =>
+            h.x >= roi.x &&
+            h.x <= roi.x + roi.w &&
+            h.y >= roi.y &&
+            h.y <= roi.y + roi.h
+        )
+        .slice(0, 50);
+
+      const visibleLayerNames = dwgLayers
+        .filter((l) => !hiddenLayerIndices.has(l.index))
+        .map((l) => l.name)
+        .slice(0, 30);
+
+      const resp = await fetch('/api/ai/recognize-shapes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType: 'image/jpeg',
+          cropRoi: roi,
+          textHints: nearbyHints,
+          layerNames: visibleLayerNames,
+          focusPrompt: aiSelectPrompt,
+          mode,
+          language,
+        }),
+      });
+
+      const payload = (await resp.json()) as AiRecognizedShapesResponse & { error?: string };
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      if (mode !== 'FITTINGS') {
+        const refined = refineAiRecognizedShapes(
+          Array.isArray(payload.shapes) ? payload.shapes : [],
+          renderedPage.vectorSegments,
+          {
+            aspectRatio: aspect,
+            hiddenLayerIndices,
+            spatialIndex: renderedPage.spatialIndex,
+          }
+        );
+        setAiScannedShapes(refined);
+        setAiScannedSummary(payload.summary || null);
+      }
+
+      if (mode !== 'SHAPES' && Array.isArray(payload.fittings) && payload.fittings.length > 0) {
+        const mergedSchedule = mergeAiFittingsIntoSchedule(
+          { fittings: aiRecognizedFittings, groups: [], totalCount: aiRecognizedFittings.length },
+          payload.fittings as AiRecognizedFittingItem[],
+          {
+            layers: dwgLayers,
+            aspectRatio: aspect,
+            language,
+            systemFilter: ductSystemFilter,
+          }
+        );
+        setAiRecognizedFittings(mergedSchedule.fittings);
+        if (mode === 'FITTINGS') {
+          showToast(t.aiFittingsFoundNotice(payload.fittings.length));
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'AI view scan failed';
+      if (mode === 'FITTINGS') {
+        setAiDuctError(msg);
+      } else {
+        setAiSelectError(msg);
+      }
+    } finally {
+      setIsAiViewScanning(false);
+      setIsAiScanningFittings(false);
+    }
+  };
+
+  const handleInspectAiScannedShape = useCallback((shape: AiRecognizedShapeItem) => {
+    setSelectedId(null);
+    setIsScaleSelected(false);
+    setHighlightedEdgeIndex(null);
+    setInspectedTarget({
+      id: shape.id,
+      title: shape.label,
+      sourceKind: shape.closed ? 'POLYGON' : shape.points.length > 2 ? 'POLYLINE' : 'SEGMENT',
+      closed: shape.closed,
+      points: shape.points,
+      layerIndex: shape.layerIndex,
+      aiReason: shape.label,
+      aiConfidence: shape.confidence,
+    });
+  }, []);
+
+  const handleAddAllAiScannedShapes = useCallback(() => {
+    if (aiScannedShapes.length === 0) return;
+    pushUndoSnapshot();
+    const baseTs = Date.now();
+    const added: MeasurementItem[] = [];
+    aiScannedShapes.forEach((shape, idx) => {
+      if (shape.points.length < 2) return;
+      const isArea = shape.closed && shape.points.length >= 3;
+      const color =
+        shape.category === 'DUCT'
+          ? TOOL_COLORS.DUCT
+          : isArea
+            ? TOOL_COLORS.AREA
+            : TOOL_COLORS.DISTANCE;
+      added.push({
+        id: `m-ai-shape-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: isArea ? 'AREA' : 'DISTANCE',
+        points: shape.points.map((p) => ({ ...p })),
+        label: shape.label,
+        color,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: baseTs + idx,
+      });
+    });
+    if (added.length > 0) {
+      setMeasurements((prev) => [...prev, ...added]);
+      setSelectedId(added[added.length - 1].id);
+      setIsQuantitiesOpen(true);
+      showToast(t.aiScanViewMatches(added.length));
+    }
+  }, [
+    aiScannedShapes,
+    pushUndoSnapshot,
+    project.id,
+    currentPageIndex,
+    preferredStrokeWidth,
+    showToast,
+    t,
+  ]);
+
+  const handleAiReadFocusedDuctRun = async () => {
+    if (!renderedPage || activeDuctPoints.length < 2) return;
+    setIsAiReadingDuctRun(true);
+    setAiReadDuctError(null);
+    setAiReadDuctSummary(null);
+
+    try {
+      let minX = 1;
+      let minY = 1;
+      let maxX = 0;
+      let maxY = 0;
+      for (const p of activeDuctPoints) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
+      const spanX = Math.max(0.08, maxX - minX);
+      const spanY = Math.max(0.08, maxY - minY);
+      const padX = Math.max(0.05, spanX * 0.35);
+      const padY = Math.max(0.05, spanY * 0.35);
+      const rx0 = Math.max(0, minX - padX);
+      const ry0 = Math.max(0, minY - padY);
+      const rx1 = Math.min(1, maxX + padX);
+      const ry1 = Math.min(1, maxY + padY);
+      const roi: NormalizedRect = {
+        x: rx0,
+        y: ry0,
+        w: Math.max(0.12, rx1 - rx0),
+        h: Math.max(0.12, ry1 - ry0),
+      };
+
+      const cropW = 1024;
+      const cropH = Math.max(
+        384,
+        Math.min(
+          1280,
+          Math.round(
+            (cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width)
+          )
+        )
+      );
+
+      let snapCanvas: HTMLCanvasElement;
+      if (doc?.sourceType === 'DWG' && activeDwgScene) {
+        snapCanvas = renderDwgSceneToCanvas(
+          activeDwgScene,
+          cropW,
+          cropH,
+          { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
+          1.25,
+          {
+            darkTheme: cadDarkMode,
+            lineWeight: cadLineWeight,
+            hiddenLayerIndices,
+          }
+        );
+      } else {
+        snapCanvas = document.createElement('canvas');
+        snapCanvas.width = cropW;
+        snapCanvas.height = cropH;
+        const sctx = snapCanvas.getContext('2d');
+        if (!sctx) throw new Error('Canvas encoding unavailable');
+        sctx.drawImage(
+          renderedPage.canvas,
+          roi.x * renderedPage.width,
+          roi.y * renderedPage.height,
+          roi.w * renderedPage.width,
+          roi.h * renderedPage.height,
+          0,
+          0,
+          cropW,
+          cropH
+        );
+      }
+
+      // Highlight user's traced duct run + numbered P1..Pn vertices so Gemini focuses ONLY on this run
+      const sctx = snapCanvas.getContext('2d');
+      if (sctx) {
+        const toCx = (nx: number) => ((nx - roi.x) / Math.max(1e-6, roi.w)) * cropW;
+        const toCy = (ny: number) => ((ny - roi.y) / Math.max(1e-6, roi.h)) * cropH;
+        sctx.save();
+        sctx.strokeStyle = '#F59E0B';
+        sctx.lineWidth = 4;
+        sctx.setLineDash([8, 5]);
+        sctx.beginPath();
+        sctx.moveTo(toCx(activeDuctPoints[0].x), toCy(activeDuctPoints[0].y));
+        for (let k = 1; k < activeDuctPoints.length; k++) {
+          sctx.lineTo(toCx(activeDuctPoints[k].x), toCy(activeDuctPoints[k].y));
+        }
+        sctx.stroke();
+        sctx.setLineDash([]);
+        activeDuctPoints.forEach((p, idx) => {
+          const px = toCx(p.x);
+          const py = toCy(p.y);
+          sctx.fillStyle = '#00E5FF';
+          sctx.beginPath();
+          sctx.arc(px, py, 7, 0, Math.PI * 2);
+          sctx.fill();
+          sctx.fillStyle = '#0B0F14';
+          sctx.font = 'bold 11px monospace';
+          sctx.fillText(`P${idx + 1}`, px + 10, py - 8);
+        });
+        sctx.restore();
+      }
+
+      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
+      const imageBase64 = dataUrl.split(',')[1] || '';
+
+      const nearbyHints = renderedPage.textHints
+        .filter(
+          (h) =>
+            h.x >= roi.x &&
+            h.x <= roi.x + roi.w &&
+            h.y >= roi.y &&
+            h.y <= roi.y + roi.h
+        )
+        .slice(0, 40);
+
+      const resp = await fetch('/api/ai/read-duct-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          imageBase64,
+          mimeType: 'image/jpeg',
+          cropRoi: roi,
+          points: activeDuctPoints,
+          textHints: nearbyHints,
+          language,
+        }),
+      });
+
+      const payload = (await resp.json()) as {
+        summary?: string;
+        system?: HvacSystemCategory;
+        shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+        widthMm?: number;
+        heightMm?: number;
+        diameterMm?: number;
+        elevationMm?: number;
+        detectedEvents?: Array<{
+          vertexIndex: number;
+          fittingType: DuctVertexFittingType;
+          angleDeg?: number;
+          arcRadiusMm?: number;
+          offsetDepthMm?: number;
+          connectionSize?: string;
+          note?: string;
+        }>;
+        error?: string;
+      };
+      if (!resp.ok) {
+        throw new Error(payload?.error || `HTTP ${resp.status}`);
+      }
+
+      setDuctDraftMeta((prev) => ({
+        ...prev,
+        system: payload.system || prev.system,
+        shape: payload.shape || prev.shape,
+        widthMm:
+          payload.widthMm && payload.widthMm > 0 ? String(payload.widthMm) : prev.widthMm,
+        heightMm:
+          payload.heightMm && payload.heightMm > 0 ? String(payload.heightMm) : prev.heightMm,
+        diameterMm:
+          payload.diameterMm && payload.diameterMm > 0
+            ? String(payload.diameterMm)
+            : prev.diameterMm,
+        elevationMm:
+          payload.elevationMm && payload.elevationMm > 0
+            ? String(payload.elevationMm)
+            : prev.elevationMm,
+        sizeTagSource: 'AI',
+      }));
+
+      if (Array.isArray(payload.detectedEvents) && payload.detectedEvents.length > 0) {
+        setDuctVertexOverrides((prev) => {
+          const next = { ...prev };
+          for (const ev of payload.detectedEvents!) {
+            if (
+              typeof ev.vertexIndex === 'number' &&
+              ev.vertexIndex >= 0 &&
+              ev.vertexIndex < activeDuctPoints.length
+            ) {
+              next[ev.vertexIndex] = {
+                vertexIndex: ev.vertexIndex,
+                fittingType: ev.fittingType,
+                angleDeg: ev.angleDeg && ev.angleDeg > 0 ? ev.angleDeg : undefined,
+                arcRadiusMm: ev.arcRadiusMm && ev.arcRadiusMm > 0 ? ev.arcRadiusMm : undefined,
+                offsetDepthMm:
+                  ev.offsetDepthMm && ev.offsetDepthMm > 0 ? ev.offsetDepthMm : undefined,
+                connectionSize: ev.connectionSize || undefined,
+                note: ev.note || undefined,
+                detectedFromCad: false,
+              };
+            }
+          }
+          return next;
+        });
+      }
+
+      setAiReadDuctSummary(payload.summary || null);
+    } catch (err) {
+      setAiReadDuctError(err instanceof Error ? err.message : 'AI duct read failed');
+    } finally {
+      setIsAiReadingDuctRun(false);
     }
   };
 
@@ -5365,7 +6219,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         </div>
 
         {/* Mobile Compact Scale Pill (Visible only on < sm) */}
-        <div className="flex min-w-0 flex-1 items-center justify-center sm:hidden">
+        <div className="flex min-w-[88px] flex-1 items-center justify-center sm:hidden">
           {currentCalibration && pxPerDisplayUnit ? (
             <button
               type="button"
@@ -5376,27 +6230,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   isEditExisting: true,
                 })
               }
-              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2.5 text-[11px] font-semibold text-[#FFB300]"
+              className="flex min-h-[40px] w-full max-w-[164px] items-center justify-center gap-1 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-1.5 text-[10.5px] font-semibold text-[#FFB300]"
             >
               <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="font-mono-tabular truncate" dir="ltr">
-                1 {t.units[displayUnit].short} = {formatNumeric(pxPerDisplayUnit)}px
+              <span className="font-mono-tabular whitespace-nowrap" dir="ltr">
+                1{t.units[displayUnit].short}={formatNumeric(pxPerDisplayUnit)}px
               </span>
             </button>
           ) : renderedPage?.cadAutoScale ? (
             <button
               type="button"
               onClick={handleApplyCadAutoScale}
-              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2.5 text-[11px] font-semibold text-[#34D399]"
+              className="flex min-h-[40px] w-full max-w-[140px] items-center justify-center gap-1 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2 text-[11px] font-semibold text-[#34D399]"
             >
               <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="truncate">{t.cadScaleDetected(renderedPage.cadAutoScale.label)}</span>
+              <span className="truncate">{renderedPage.cadAutoScale.label}</span>
             </button>
           ) : renderedPage?.detectedPdfScale ? (
             <button
               type="button"
               onClick={() => handleApplyPdfRatio(renderedPage.detectedPdfScale!.ratio)}
-              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2.5 text-[11px] font-semibold text-[#34D399]"
+              className="flex min-h-[40px] w-full max-w-[140px] items-center justify-center gap-1 rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2 text-[11px] font-semibold text-[#34D399]"
             >
               <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{renderedPage.detectedPdfScale.label}</span>
@@ -5409,7 +6263,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 setDraftPoints([]);
                 setIsHintDismissed(false);
               }}
-              className="flex min-h-[40px] max-w-full items-center gap-1 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2.5 text-[11px] font-medium text-[#FFB300]"
+              className="flex min-h-[40px] w-full max-w-[140px] items-center justify-center gap-1 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2 text-[11px] font-medium text-[#FFB300]"
             >
               <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate">{t.toolScale}</span>
@@ -5637,14 +6491,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               }}
               aria-label={t.ductOrderBtn}
               aria-expanded={isDuctOrderOpen}
-              className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              className={`flex min-h-[40px] items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 ${
                 isDuctOrderOpen
                   ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
                   : 'border-[#F59E0B]/45 bg-[#1B2430] text-[#F59E0B] hover:border-[#F59E0B] hover:bg-[#F59E0B]/10'
               }`}
             >
               <Wind className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-              <span>{t.ductOrderBtn}</span>
+              <span className="sm:hidden">{language === 'ar' ? 'الدكت' : 'Duct'}</span>
+              <span className="hidden sm:inline">{t.ductOrderBtn}</span>
             </button>
           )}
 
@@ -5665,7 +6520,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               }}
               aria-label={t.layersBtn}
               aria-expanded={isLayersOpen}
-              className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              className={`flex min-h-[40px] items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 ${
                 isLayersOpen
                   ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                   : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9] hover:border-[#00E5FF]/60'
@@ -5694,7 +6549,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             }}
             aria-label={t.quantitiesBtn}
             aria-expanded={isQuantitiesOpen}
-            className={`flex min-h-[40px] items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+            className={`flex min-h-[40px] items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 ${
               isQuantitiesOpen
                 ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                 : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9] hover:border-[#00E5FF]/60'
@@ -5801,7 +6656,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         {isMobileMoreOpen && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute top-full end-2 z-50 mt-1.5 w-72 max-w-[92vw] space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
+            className="absolute top-full inset-x-2 z-50 mt-1.5 mx-auto max-w-sm space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
           >
             <div className="flex items-center justify-between border-b border-[#243040] pb-2">
               <span className="truncate text-xs font-semibold text-[#F1F5F9]">{project.title}</span>
@@ -5910,18 +6765,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
               <button
                 type="button"
-                onClick={() => {
-                  setIsMobileMoreOpen(false);
-                  onToggleLanguage();
-                }}
-                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2.5 text-xs font-semibold text-[#F1F5F9]"
-              >
-                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t.languageToggleLabel}</span>
-              </button>
-
-              <button
-                type="button"
                 disabled={undoStack.length === 0}
                 onClick={handleUndo}
                 className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 text-xs font-medium text-[#F1F5F9] disabled:opacity-35"
@@ -5938,6 +6781,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               >
                 <Redo2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t.redo}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  onToggleLanguage();
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2.5 text-xs font-semibold text-[#F1F5F9]"
+              >
+                <Globe className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.languageToggleLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setIsCommandsOpen(true);
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2.5 text-xs font-medium text-[#94A3B8]"
+              >
+                <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.commandsBtn}</span>
               </button>
 
               {project.sourceType === 'DWG' && activeDwgScene && (
@@ -6002,47 +6869,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               </select>
             )}
 
-            <div className="flex flex-wrap items-center gap-2 border-t border-[#243040] pt-2">
-              {currentCalibration && (
-                <>
-                  {project.pageCount > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        handleCopyScaleToAllPages();
-                        setIsMobileMoreOpen(false);
-                      }}
-                      className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-2 text-xs font-medium text-[#FFB300]"
-                    >
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>{t.copyScaleToAll}</span>
-                    </button>
-                  )}
+            {currentCalibration && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-[#243040] pt-2">
+                {project.pageCount > 1 && (
                   <button
                     type="button"
                     onClick={() => {
-                      handleClearCalibration(applyScaleToAllPages);
+                      handleCopyScaleToAllPages();
                       setIsMobileMoreOpen(false);
                     }}
-                    className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-2 text-xs font-semibold text-[#FB7185]"
+                    className="flex min-h-[42px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-2 text-xs font-medium text-[#FFB300] whitespace-nowrap"
                   >
-                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{t.cancelScale}</span>
+                    <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span className="truncate">{t.copyScaleToAll}</span>
                   </button>
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setIsMobileMoreOpen(false);
-                  setIsCommandsOpen(true);
-                }}
-                className="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2.5 text-xs font-medium text-[#94A3B8]"
-              >
-                <HelpCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>{t.commandsTitle}</span>
-              </button>
-            </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleClearCalibration(applyScaleToAllPages);
+                    setIsMobileMoreOpen(false);
+                  }}
+                  className="flex min-h-[42px] flex-1 items-center justify-center gap-1 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-2 text-xs font-semibold text-[#FB7185] whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.cancelScale}</span>
+                </button>
+              </div>
+            )}
           </div>
         )}
       </header>
@@ -6295,6 +7149,54 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     </g>
                   );
                 })()}
+
+                {isAiSelectOpen && aiScannedShapes.length > 0 && (
+                  <g data-testid="ai-recognized-shapes-overlay" className="pointer-events-none">
+                    {aiScannedShapes.map((shape) => {
+                      if (shape.points.length < 2) return null;
+                      const W = renderedPage.width;
+                      const H = renderedPage.height;
+                      const ptsStr = shape.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                      const col =
+                        shape.category === 'DUCT'
+                          ? '#F59E0B'
+                          : shape.closed
+                            ? '#34D399'
+                            : '#38BDF8';
+                      return (
+                        <g key={shape.id}>
+                          {shape.closed ? (
+                            <polygon
+                              points={ptsStr}
+                              fill={col}
+                              fillOpacity={0.14}
+                              stroke={col}
+                              strokeWidth={2.8 * inv}
+                              strokeLinejoin="round"
+                            />
+                          ) : (
+                            <polyline
+                              points={ptsStr}
+                              fill="none"
+                              stroke={col}
+                              strokeWidth={3.2 * inv}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          )}
+                          {renderCalloutSvg(
+                            shape.points[0].x * W,
+                            shape.points[0].y * H - 14 * inv,
+                            [shape.label],
+                            col,
+                            false,
+                            0.85
+                          )}
+                        </g>
+                      );
+                    })}
+                  </g>
+                )}
 
                 {inspectedTarget && inspectedTarget.points.length >= 2 && (() => {
                   const W = renderedPage.width;
@@ -6754,6 +7656,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                 strokeWidth={1.5 * inv}
                               />
                             ))}
+                            {isHighlighted &&
+                              item.ductMeta?.events?.map((ev) => {
+                                if (ev.fittingType === 'NONE') return null;
+                                const vp = item.points[ev.vertexIndex];
+                                if (!vp) return null;
+                                const tag = getDuctFittingEventShortLabel(ev, language);
+                                if (!tag) return null;
+                                return (
+                                  <React.Fragment key={`saved-ev-${ev.vertexIndex}`}>
+                                    {renderCalloutSvg(
+                                      vp.x * W,
+                                      vp.y * H + 18 * inv,
+                                      [tag],
+                                      '#34D399',
+                                      false,
+                                      0.8
+                                    )}
+                                  </React.Fragment>
+                                );
+                              })}
                             {renderCalloutSvg(
                               polyMetrics.labelAnchor.x * W,
                               polyMetrics.labelAnchor.y * H - 20 * inv,
@@ -7063,47 +7985,117 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   }
 
                   if (activeTool === 'DUCT') {
-                    const pts = [...draftPoints, crosshairTargetNorm];
+                    const hasPreviewTarget =
+                      Boolean(crosshairTargetNorm) &&
+                      (isCrosshairActive || ductDrawMode === 'P2P');
+                    const pts =
+                      hasPreviewTarget && crosshairTargetNorm
+                        ? [...draftPoints, crosshairTargetNorm]
+                        : draftPoints;
                     const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
-                    const pm = computePolylineMetrics(
-                      pts,
-                      W,
-                      H,
-                      currentCalibration,
-                      displayUnit,
-                      language
-                    );
+                    const pm =
+                      pts.length >= 2
+                        ? computePolylineMetrics(
+                            pts,
+                            W,
+                            H,
+                            currentCalibration,
+                            displayUnit,
+                            language
+                          )
+                        : null;
+                    const activeArcOverlay =
+                      hoveredCadArc ??
+                      (crosshairResolved.arcElbowHit
+                        ? {
+                            hit: crosshairResolved.arcElbowHit,
+                            label: `${Math.round(crosshairResolved.arcElbowHit.sweepDeg)}°`,
+                          }
+                        : null);
                     return (
-                      <g>
-                        <polyline
-                          points={ptsStr}
-                          fill="none"
-                          stroke="#F59E0B"
-                          strokeOpacity={0.28}
-                          strokeWidth={9 * inv}
-                          strokeLinejoin="round"
-                          strokeLinecap="round"
-                        />
-                        <polyline
-                          points={ptsStr}
-                          fill="none"
-                          stroke="#F59E0B"
-                          strokeWidth={2.8 * inv}
-                          strokeDasharray={`${6 * inv} ${4 * inv}`}
-                          strokeLinejoin="round"
-                        />
-                        {pts.map((p, i) => (
-                          <circle
-                            key={i}
-                            cx={p.x * W}
-                            cy={p.y * H}
-                            r={4.5 * inv}
-                            fill="#F59E0B"
-                            stroke="#0B0F14"
-                            strokeWidth={1.3 * inv}
-                          />
-                        ))}
-                        {pts.length >= 2 &&
+                      <g data-testid="smart-duct-draft-overlay">
+                        {activeArcOverlay && activeArcOverlay.hit.arcSamples.length >= 2 && (
+                          <g data-testid="cad-arc-elbow-hover-overlay">
+                            <polyline
+                              points={activeArcOverlay.hit.arcSamples
+                                .map((sp) => `${sp.x * W},${sp.y * H}`)
+                                .join(' ')}
+                              fill="none"
+                              stroke="#34D399"
+                              strokeWidth={5 * inv}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <circle
+                              cx={activeArcOverlay.hit.snapPoint.x * W}
+                              cy={activeArcOverlay.hit.snapPoint.y * H}
+                              r={6.5 * inv}
+                              fill="#34D399"
+                              stroke="#0B0F14"
+                              strokeWidth={1.6 * inv}
+                            />
+                            {renderCalloutSvg(
+                              activeArcOverlay.hit.snapPoint.x * W,
+                              activeArcOverlay.hit.snapPoint.y * H - 18 * inv,
+                              [`${t.ductArcDetectedTag} · ${activeArcOverlay.label}`],
+                              '#34D399',
+                              true,
+                              0.85
+                            )}
+                          </g>
+                        )}
+                        {pts.length >= 2 && (
+                          <>
+                            <polyline
+                              points={ptsStr}
+                              fill="none"
+                              stroke="#F59E0B"
+                              strokeOpacity={0.28}
+                              strokeWidth={9 * inv}
+                              strokeLinejoin="round"
+                              strokeLinecap="round"
+                            />
+                            <polyline
+                              points={ptsStr}
+                              fill="none"
+                              stroke="#F59E0B"
+                              strokeWidth={2.8 * inv}
+                              strokeDasharray={`${6 * inv} ${4 * inv}`}
+                              strokeLinejoin="round"
+                            />
+                          </>
+                        )}
+                        {pts.map((p, i) => {
+                          const ev = mergedDuctEvents[i];
+                          const isFitting = Boolean(ev && ev.fittingType !== 'NONE');
+                          const badgeText =
+                            ev && ev.fittingType !== 'NONE'
+                              ? `P${i + 1} · ${getDuctFittingEventShortLabel(ev, language)}`
+                              : `P${i + 1}`;
+                          return (
+                            <g key={i}>
+                              <circle
+                                cx={p.x * W}
+                                cy={p.y * H}
+                                r={(isFitting ? 5.5 : 4.5) * inv}
+                                fill={isFitting ? '#34D399' : '#F59E0B'}
+                                stroke="#0B0F14"
+                                strokeWidth={1.3 * inv}
+                              />
+                              {i < draftPoints.length &&
+                                renderCalloutSvg(
+                                  p.x * W,
+                                  p.y * H + 16 * inv,
+                                  [badgeText],
+                                  isFitting ? '#34D399' : '#F59E0B',
+                                  false,
+                                  0.78
+                                )}
+                            </g>
+                          );
+                        })}
+                        {pm &&
+                          pts.length >= 2 &&
                           renderCalloutSvg(
                             pm.labelAnchor.x * W,
                             pm.labelAnchor.y * H - 20 * inv,
@@ -7729,7 +8721,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         : activeTool === 'AREA'
                           ? `${t.plusAddVertex}${draftPoints.length > 0 ? ` (${draftPoints.length})` : ''}`
                           : activeTool === 'DUCT'
-                            ? draftPoints.length === 0 && crosshairResolved.giantDuctHit
+                            ? ductDrawMode === 'AUTO' &&
+                              draftPoints.length === 0 &&
+                              crosshairResolved.giantDuctHit
                               ? t.plusCaptureDuct
                               : `${t.plusAddVertex}${draftPoints.length > 0 ? ` (${draftPoints.length})` : ''}`
                             : t.plusPlaceNote}
@@ -7740,7 +8734,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 <button
                   type="button"
                   data-testid="finish-duct-run-btn"
-                  onClick={() => commitPolylineDistance(draftPoints, t.toolDuct, TOOL_COLORS.DUCT)}
+                  onClick={handleFinishSmartDuctRun}
                   className="flex min-h-[44px] items-center gap-1 rounded-xl bg-[#F59E0B] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] whitespace-nowrap shrink-0"
                 >
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -7866,12 +8860,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           )}
 
           {/* Shared Top HUD Stack: Row 1 = Contextual Hint + Zoom/Display Controls; Row 2 = Live Isolated Layer & Measurements HUD */}
-          <div className="pointer-events-none absolute inset-x-2.5 top-2.5 z-20 flex flex-col items-start gap-1.5 sm:inset-x-3 sm:top-3">
-            <div className="flex w-full items-start justify-between gap-2">
+          <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-col items-start gap-1.5 sm:inset-x-3 sm:top-3">
+            <div className="flex w-full flex-col-reverse items-stretch gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
               {!isHintDismissed && (
                 <div
                   data-testid="top-contextual-hint"
-                  className="pointer-events-auto flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/90 px-2 py-1 text-[11px] text-[#94A3B8] backdrop-blur-sm sm:max-w-lg sm:px-3 sm:py-1.5 sm:text-xs"
+                  className={`pointer-events-auto flex min-w-0 max-w-full items-center justify-between gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/90 px-2.5 py-1 text-[11px] text-[#94A3B8] backdrop-blur-sm sm:max-w-lg sm:px-3 sm:py-1.5 sm:text-xs ${
+                    (activeTool === 'PAN' && !pendingQuickScale && !isSymbolMatchMode) ||
+                    activeTool === 'DUCT' ||
+                    isAiSelectOpen
+                      ? 'hidden sm:flex'
+                      : 'flex'
+                  }`}
                 >
                   <span className="hidden sm:inline">
                     {isSymbolMatchMode
@@ -7893,9 +8893,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                 : activeTool === 'AREA'
                                   ? t.hintArea(draftPoints.length)
                                   : activeTool === 'DUCT'
-                                    ? geometrySnapEnabled
-                                      ? t.hintGeometrySnap
-                                      : t.hintDuctRun
+                                    ? ductDrawMode === 'P2P'
+                                      ? `${t.ductSmartModeP2P} · ${t.ductVertexEventsTitle}`
+                                      : geometrySnapEnabled
+                                        ? t.hintGeometrySnap
+                                        : t.hintDuctRun
                                     : t.hintNote}
                   </span>
                   <span className="truncate sm:hidden">
@@ -7913,9 +8915,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     type="button"
                     onClick={() => setIsHintDismissed(true)}
                     aria-label={t.cancel}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-[#64748B] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:hidden"
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#64748B] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:hidden"
                   >
-                    <X className="h-3 w-3" />
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
               )}
@@ -8227,16 +9229,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 </div>
               )}
 
-              {pageMeasurementsTotals && (
+              {pageMeasurementsTotals && activeTool !== 'DUCT' && (
                 <div
                   data-testid="canvas-measurements-hud"
-                  className="flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/94 px-2.5 py-1 text-[11px] text-[#F1F5F9] shadow-lg backdrop-blur-sm"
+                  className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-[#243040] bg-[#131A22]/94 px-2.5 py-1 text-[11px] text-[#F1F5F9] shadow-lg backdrop-blur-sm whitespace-nowrap"
                 >
                   <button
                     type="button"
                     data-testid="hud-quantities-btn"
                     onClick={() => setIsQuantitiesOpen(true)}
-                    className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[#34D399] transition-colors hover:bg-[#1B2430]"
+                    className="flex items-center gap-1.5 rounded px-1 py-0.5 text-[#34D399] transition-colors hover:bg-[#1B2430] whitespace-nowrap shrink-0"
                   >
                     <TableProperties className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                     <span className="font-semibold">
@@ -8258,7 +9260,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     data-testid="hud-labels-toggle-btn"
                     aria-pressed={showMeasurementLabels}
                     onClick={() => onUpdatePreferences({ showMeasurementLabels: !showMeasurementLabels })}
-                    className={`flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors ${
+                    className={`flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
                       showMeasurementLabels
                         ? 'bg-[#38BDF8]/18 text-[#38BDF8]'
                         : 'bg-[#1B2430] text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -8338,6 +9340,69 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           )}
 
+          {/* Floating Smart Point-to-Point Duct Run HUD */}
+          {renderedPage &&
+            !pendingQuickScale &&
+            !(
+              viewportSize.width < 640 &&
+              (isQuantitiesOpen || isDuctOrderOpen || isLayersOpen || isAiPanelOpen || isAiSelectOpen)
+            ) &&
+            ((activeTool === 'DUCT' && (!isQuantitiesOpen || activeDuctPoints.length > 0)) ||
+              editingDuctMeasurement !== null) && (
+              <SmartDuctRunHud
+                language={language}
+                drawMode={ductDrawMode}
+                onChangeDrawMode={setDuctDrawMode}
+                draftPoints={activeDuctPoints}
+                lengthText={
+                  activeDuctPoints.length >= 2
+                    ? computePolylineMetrics(
+                        activeDuctPoints,
+                        renderedPage.width,
+                        renderedPage.height,
+                        currentCalibration,
+                        displayUnit,
+                        language
+                      ).text
+                    : `P${activeDuctPoints.length}`
+                }
+                lengthMeters={smartDuctAnalysis?.netLengthMeters ?? 0}
+                giAreaSqM={smartDuctAnalysis?.surfaceAreaSqM ?? 0}
+                gaugeLabel={smartDuctAnalysis?.gaugeLabel ?? '—'}
+                draftMeta={ductDraftMeta}
+                onChangeDraftMeta={(patch) =>
+                  setDuctDraftMeta((prev) => ({ ...prev, ...patch }))
+                }
+                events={mergedDuctEvents}
+                onUpdateVertexEvent={handleUpdateDuctVertexEvent}
+                hoveredArcLabel={hoveredCadArc?.label ?? null}
+                isAiReading={isAiReadingDuctRun}
+                aiReadError={aiReadDuctError}
+                aiReadSummary={aiReadDuctSummary}
+                onAiReadRun={() => {
+                  void handleAiReadFocusedDuctRun();
+                }}
+                onUndoLastPoint={() => {
+                  if (draftPoints.length === 0) return;
+                  const remIdx = draftPoints.length - 1;
+                  setDraftPoints((prev) => prev.slice(0, -1));
+                  setDuctVertexOverrides((prev) => {
+                    const next = { ...prev };
+                    delete next[remIdx];
+                    return next;
+                  });
+                }}
+                onClearDraft={resetDuctDraftState}
+                onFinishRun={handleFinishSmartDuctRun}
+                isEditingExisting={Boolean(editingDuctMeasurement)}
+                onCloseEditor={() => {
+                  setEditingDuctMeasurementId(null);
+                  setDuctVertexOverrides({});
+                }}
+                displayUnit={displayUnit}
+              />
+            )}
+
           {/* Floating AI Prompt, Tap-Area & Disjointed Trace Path Selector Bar */}
           <AiSelectLineBar
             isOpen={isAiSelectOpen}
@@ -8346,6 +9411,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             isTapMode={isAiTapMode}
             isTraceMode={isAiTraceMode}
             isRunning={isAiSelecting}
+            isScanningView={isAiViewScanning}
+            scannedShapes={aiScannedShapes}
+            scannedSummary={aiScannedSummary}
             error={aiSelectError}
             result={aiSelectResult}
             onChangePrompt={setAiSelectPrompt}
@@ -8360,6 +9428,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onRunPrompt={() => {
               void handleRunAiLineSelection(null);
             }}
+            onScanView={() => {
+              void handleAiScanViewShapes('ALL');
+            }}
+            onInspectScannedShape={handleInspectAiScannedShape}
+            onAddAllScannedShapes={handleAddAllAiScannedShapes}
             onNextAlternative={handleCycleAiAlternative}
             onInspectResult={() => {
               if (!aiSelectResult) return;
@@ -8387,6 +9460,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               setAiSelectResult(null);
               setAiTraceHypotheses([]);
               setAiSelectError(null);
+              setAiScannedShapes([]);
+              setAiScannedSummary(null);
             }}
           />
 
@@ -8516,7 +9591,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             )}
 
           {/* Selected Measurement Inspector (Bottom Sheet on Mobile, Floating Inspector on Desktop) */}
-          {selectedMeasurement && renderedPage && !pendingQuickScale && (
+          {selectedMeasurement &&
+            renderedPage &&
+            !pendingQuickScale &&
+            editingDuctMeasurement === null && (
             <>
               <div
                 className={`fixed inset-0 z-30 bg-black/45 sm:hidden ${
@@ -8708,11 +9786,23 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   )}
                 </div>
 
-                <div className="mt-4 flex items-center justify-end border-t border-[#243040] pt-3">
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#243040] pt-3">
+                  {selectedMeasurement.type === 'DISTANCE' &&
+                    selectedMeasurement.points.length >= 2 && (
+                      <button
+                        type="button"
+                        data-testid="inspector-edit-duct-btn"
+                        onClick={() => handleOpenEditDuctMeta(selectedMeasurement)}
+                        className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#F59E0B]/50 bg-[#F59E0B]/15 px-3 py-1.5 text-xs font-semibold text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/25 sm:min-h-0"
+                      >
+                        <Wind className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t.ductEditDetailsBtn}</span>
+                      </button>
+                    )}
                   <button
                     type="button"
                     onClick={() => handleDeleteById(selectedMeasurement.id)}
-                    className="flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#FB7185]/15 px-3.5 py-1.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/25 sm:min-h-0 sm:px-3"
+                    className="ms-auto flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#FB7185]/15 px-3.5 py-1.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/25 sm:min-h-0 sm:px-3"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t.deleteMeasurement} (Del)</span>
@@ -9201,6 +10291,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             }
             hiddenLayerIndices={hiddenLayerIndices}
             shapeCountByLayer={shapeCountByLayer}
+            drawnDuctMeasurements={currentPageMeasurements.filter((m) => Boolean(m.ductMeta))}
             pageWidthPx={renderedPage.width}
             pageHeightPx={renderedPage.height}
             calibration={currentCalibration}
@@ -9226,11 +10317,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onApplyCadAutoScale={handleApplyCadAutoScale}
             onIsolateLayer={handleIsolateLayer}
             onHoverLayer={setHoveredLayerIndex}
+            onSelectMeasurement={(item) => {
+              setSelectedId(item.id);
+              setActiveTool('PAN');
+              focusMeasurementOnCanvas(item);
+              if (viewportSize.width < 640) {
+                setIsDuctOrderOpen(false);
+              }
+            }}
             onCaptureGiantRuns={handleCaptureDuctLayerRuns}
             onAiSnapDucts={handleAiSnapDucts}
             isAiDuctScanning={isAiDuctScanning}
             aiDuctError={aiDuctError}
             aiDuctSummary={aiDuctSummary}
+            aiRecognizedFittings={aiRecognizedFittings}
+            onAiScanFittings={() => {
+              void handleAiScanViewShapes('FITTINGS');
+            }}
+            isAiScanningFittings={isAiScanningFittings}
             onClose={() => {
               setHoveredLayerIndex(null);
               setIsDuctOrderOpen(false);
@@ -9301,7 +10405,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 aria-pressed={active}
                 onClick={() => {
                   setActiveTool(mode);
-                  setDraftPoints([]);
+                  resetDuctDraftState();
+                  setIsAiSelectOpen(false);
+                  setIsAiTapMode(false);
+                  setIsAiTraceMode(false);
                   setPendingQuickScale(null);
                   setSelectedId(null);
                   setIsScaleSelected(false);
@@ -9481,7 +10588,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         {isMobileAssistsOpen && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-full end-2 z-50 mb-2 w-72 max-w-[92vw] space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
+            className="absolute bottom-full inset-x-2 z-50 mb-2 mx-auto max-w-sm space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
           >
             <div className="flex items-center justify-between border-b border-[#243040] pb-2">
               <span className="text-xs font-semibold text-[#F1F5F9]">{t.assistsLabel}</span>

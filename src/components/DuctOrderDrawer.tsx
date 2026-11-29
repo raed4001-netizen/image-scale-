@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ClipboardCopy,
   Crosshair,
   Download,
   Eye,
@@ -8,8 +9,15 @@ import {
   Layers,
   ListPlus,
   Loader2,
+  MapPin,
+  Minus,
+  PackageCheck,
+  Plus,
+  RotateCcw,
   Ruler,
+  Search,
   Sparkles,
+  Trash2,
   Wind,
   Wrench,
   X,
@@ -21,9 +29,11 @@ import {
   CadGpuBlockInstances,
   CadLayerInfo,
   CadTextAnnotation,
+  DetectedDuctFitting,
   DuctFittingGroupRow,
   DuctWallMode,
   HvacSystemCategory,
+  MeasurementItem,
   MeasurementUnit,
   PageCalibration,
   PdfVectorSegment,
@@ -37,9 +47,16 @@ import {
   computeDuctSizeSchedule,
   detectDuctFittings,
 } from '../utils/hvacFittingsAndSizesEngine';
+import {
+  computeDuctProcurementOrder,
+  CustomOrderAccessoryItem,
+  extractDrawnDuctRuns,
+  formatSupplierOrderText,
+  STANDARD_GI_SHEET_AREA_SQM,
+} from '../utils/hvacProcurementOrder';
 import { triggerBlobDownload } from '../utils/exportEngine';
 
-export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS';
+export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER';
 
 interface DuctOrderDrawerProps {
   isOpen: boolean;
@@ -52,6 +69,7 @@ interface DuctOrderDrawerProps {
   textAnnotations?: CadTextAnnotation[];
   hiddenLayerIndices?: ReadonlySet<number>;
   shapeCountByLayer?: ReadonlyMap<number, number>;
+  drawnDuctMeasurements?: MeasurementItem[];
   pageWidthPx: number;
   pageHeightPx: number;
   calibration: PageCalibration | undefined;
@@ -72,16 +90,21 @@ interface DuctOrderDrawerProps {
   onApplyCadAutoScale?: () => void;
   onIsolateLayer?: (layerIndex: number) => void;
   onHoverLayer?: (layerIndex: number | null) => void;
+  onSelectMeasurement?: (item: MeasurementItem) => void;
   onCaptureGiantRuns: (layerIndices: number[], wallMode: DuctWallMode) => void;
   onAiSnapDucts?: () => void;
   isAiDuctScanning?: boolean;
   aiDuctError?: string | null;
   aiDuctSummary?: string | null;
+  aiRecognizedFittings?: DetectedDuctFitting[];
+  onAiScanFittings?: () => void;
+  isAiScanningFittings?: boolean;
   onClose: () => void;
 }
 
 const WASTE_OPTIONS = [0, 5, 10, 15] as const;
 const STICK_LENGTH_OPTIONS_M = [1.2, 1.5, 2.4, 3.0] as const;
+const HANGER_SPACING_OPTIONS_M = [1.5, 2.0, 2.5] as const;
 
 const SYSTEM_ACCENTS: Record<HvacSystemCategory, string> = {
   SUPPLY: '#38BDF8',
@@ -114,6 +137,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   textAnnotations = [],
   hiddenLayerIndices,
   shapeCountByLayer,
+  drawnDuctMeasurements = [],
   pageWidthPx,
   pageHeightPx,
   calibration,
@@ -134,11 +158,15 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   onApplyCadAutoScale,
   onIsolateLayer,
   onHoverLayer,
+  onSelectMeasurement,
   onCaptureGiantRuns,
   onAiSnapDucts,
   isAiDuctScanning = false,
   aiDuctError = null,
   aiDuctSummary = null,
+  aiRecognizedFittings = [],
+  onAiScanFittings,
+  isAiScanningFittings = false,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
@@ -147,7 +175,22 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   const [wastePercent, setWastePercent] = useState<number>(10);
   const [stickLengthMeters, setStickLengthMeters] = useState<number>(1.2);
   const [includeAllLayers, setIncludeAllLayers] = useState<boolean>(false);
+  const [layerSearchQuery, setLayerSearchQuery] = useState<string>('');
   const [deselectedIndices, setDeselectedIndices] = useState<Set<number>>(new Set());
+
+  // Procurement Order state
+  const [excludedDrawnRunIds, setExcludedDrawnRunIds] = useState<Set<string>>(new Set());
+  const [includeCadLayersInOrder, setIncludeCadLayersInOrder] = useState<boolean>(true);
+  const [includeDrawnRunsInOrder, setIncludeDrawnRunsInOrder] = useState<boolean>(true);
+  const [includeInsulation, setIncludeInsulation] = useState<boolean>(true);
+  const [includeHangersAndFlanges, setIncludeHangersAndFlanges] = useState<boolean>(true);
+  const [hangerSpacingMeters, setHangerSpacingMeters] = useState<number>(2.0);
+  const [fittingQtyOverrides, setFittingQtyOverrides] = useState<Record<string, number>>({});
+  const [customItems, setCustomItems] = useState<CustomOrderAccessoryItem[]>([]);
+  const [newCustomName, setNewCustomName] = useState<string>('');
+  const [newCustomQty, setNewCustomQty] = useState<string>('2');
+  const [newCustomUnit, setNewCustomUnit] = useState<string>('pcs');
+  const [orderCopied, setOrderCopied] = useState<boolean>(false);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -203,14 +246,21 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     if (!baseRowsSummary) return [];
     const present = new Set<HvacSystemCategory>();
     for (const r of baseRowsSummary.rows) present.add(r.system);
+    for (const m of drawnDuctMeasurements) {
+      if (m.ductMeta) present.add(m.ductMeta.system);
+    }
     return SYSTEM_ORDER.filter((s) => present.has(s));
-  }, [baseRowsSummary]);
+  }, [baseRowsSummary, drawnDuctMeasurements]);
 
   const filteredLayerRows = useMemo(() => {
     if (!baseRowsSummary) return [];
-    if (systemFilter === 'ALL') return baseRowsSummary.rows;
-    return baseRowsSummary.rows.filter((r) => r.system === systemFilter);
-  }, [baseRowsSummary, systemFilter]);
+    const q = layerSearchQuery.trim().toLowerCase();
+    return baseRowsSummary.rows.filter((r) => {
+      if (systemFilter !== 'ALL' && r.system !== systemFilter) return false;
+      if (q && !r.layerName.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [baseRowsSummary, systemFilter, layerSearchQuery]);
 
   const selectedLayerSet = useMemo(() => {
     const set = new Set<number>();
@@ -297,10 +347,44 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     };
   }, [symbolMatchResult, t.fittingKinds.CUSTOM_SYMBOL]);
 
+  const aiFittingGroups = useMemo<DuctFittingGroupRow[]>(() => {
+    if (!aiRecognizedFittings.length) return [];
+    const filtered =
+      systemFilter === 'ALL'
+        ? aiRecognizedFittings
+        : aiRecognizedFittings.filter((f) => f.system === systemFilter);
+    if (!filtered.length) return [];
+    const byKey = new Map<string, DetectedDuctFitting[]>();
+    for (const f of filtered) {
+      const k = `AI_VISION::${f.kind}::${f.system}`;
+      const arr = byKey.get(k);
+      if (arr) arr.push(f);
+      else byKey.set(k, [f]);
+    }
+    const groups: DuctFittingGroupRow[] = [];
+    for (const [key, items] of byKey.entries()) {
+      const first = items[0];
+      const sizes = Array.from(
+        new Set(items.map((x) => x.sizeTag).filter((s): s is string => Boolean(s)))
+      );
+      groups.push({
+        key,
+        kind: first.kind,
+        label: `AI · ${t.fittingKinds[first.kind]}`,
+        system: first.system,
+        count: items.length,
+        sizeBreakdown: sizes.slice(0, 3).join(', ') || 'AI Vision',
+        items,
+      });
+    }
+    return groups;
+  }, [aiRecognizedFittings, systemFilter, t.fittingKinds]);
+
   const combinedFittingGroups = useMemo(() => {
-    if (!customSymbolGroup) return fittingSummary.groups;
-    return [customSymbolGroup, ...fittingSummary.groups];
-  }, [customSymbolGroup, fittingSummary.groups]);
+    const base = [...aiFittingGroups, ...fittingSummary.groups];
+    if (!customSymbolGroup) return base;
+    return [customSymbolGroup, ...base];
+  }, [aiFittingGroups, customSymbolGroup, fittingSummary.groups]);
 
   const sizeSummary = useMemo(() => {
     if (!isOpen) return null;
@@ -342,7 +426,71 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     hiddenLayerIndices,
   ]);
 
-  if (!isOpen || !summary || !sizeSummary) return null;
+  const drawnRunRows = useMemo(() => {
+    if (!isOpen) return [];
+    return extractDrawnDuctRuns({
+      measurements: drawnDuctMeasurements,
+      pageWidthPx,
+      pageHeightPx,
+      calibration,
+      wastePercent,
+      stickLengthMeters,
+      systemFilter,
+      excludedRunIds: excludedDrawnRunIds,
+      language,
+    });
+  }, [
+    isOpen,
+    drawnDuctMeasurements,
+    pageWidthPx,
+    pageHeightPx,
+    calibration,
+    wastePercent,
+    stickLengthMeters,
+    systemFilter,
+    excludedDrawnRunIds,
+    language,
+  ]);
+
+  const procurementOrder = useMemo(() => {
+    if (!isOpen || !summary || !sizeSummary) return null;
+    return computeDuctProcurementOrder({
+      language,
+      displayUnit,
+      layerSummary: summary,
+      sizeSummary,
+      fittingGroups: combinedFittingGroups,
+      drawnRunRows,
+      wastePercent,
+      stickLengthMeters,
+      hangerSpacingMeters,
+      includeCadLayersInOrder,
+      includeDrawnRunsInOrder,
+      includeInsulation,
+      includeHangersAndFlanges,
+      fittingQtyOverrides,
+      customItems,
+    });
+  }, [
+    isOpen,
+    summary,
+    sizeSummary,
+    language,
+    displayUnit,
+    combinedFittingGroups,
+    drawnRunRows,
+    wastePercent,
+    stickLengthMeters,
+    hangerSpacingMeters,
+    includeCadLayersInOrder,
+    includeDrawnRunsInOrder,
+    includeInsulation,
+    includeHangersAndFlanges,
+    fittingQtyOverrides,
+    customItems,
+  ]);
+
+  if (!isOpen || !summary || !sizeSummary || !procurementOrder) return null;
 
   const toggleLayerChecked = (layerIndex: number) => {
     setDeselectedIndices((prev) => {
@@ -351,6 +499,68 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       else next.add(layerIndex);
       return next;
     });
+  };
+
+  const toggleDrawnRunIncluded = (id: string) => {
+    setExcludedDrawnRunIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const adjustFittingQty = (key: string, currentVal: number, delta: number) => {
+    const nextVal = Math.max(0, currentVal + delta);
+    setFittingQtyOverrides((prev) => ({
+      ...prev,
+      [key]: nextVal,
+    }));
+  };
+
+  const handleAddCustomItem = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newCustomName.trim();
+    const parsedQty = Number(newCustomQty);
+    if (!trimmed || !Number.isFinite(parsedQty) || parsedQty <= 0) return;
+    setCustomItems((prev) => [
+      ...prev,
+      {
+        id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: trimmed,
+        unit: newCustomUnit,
+        qty: parsedQty,
+      },
+    ]);
+    setNewCustomName('');
+    setNewCustomQty('2');
+  };
+
+  const handleCopySupplierOrder = async () => {
+    const text = formatSupplierOrderText({
+      projectTitle,
+      language,
+      order: procurementOrder,
+      sizeSummary,
+    });
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Fallback textarea copy
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+      } finally {
+        document.body.removeChild(ta);
+      }
+    }
+    setOrderCopied(true);
+    window.setTimeout(() => setOrderCopied(false), 2200);
   };
 
   const handleSelectAll = () => setDeselectedIndices(new Set());
@@ -366,18 +576,29 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       fittingSummary: {
         ...fittingSummary,
         groups: combinedFittingGroups,
-        totalCount: fittingSummary.totalCount + (customSymbolGroup?.count ?? 0),
+        totalCount: procurementOrder.totals.totalFittings,
       },
       selectedLayerIndices: selectedLayerSet,
       systemFilter,
+      procurementOrder,
     });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     triggerBlobDownload(blob, filename);
   };
 
   const selectedIndicesArr = Array.from(selectedLayerSet).filter((idx) => idx >= -1);
-  const totalFittingsDisplay =
-    fittingSummary.totalCount + (customSymbolGroup?.count ?? 0);
+  const hasFittingOverrides = Object.keys(fittingQtyOverrides).length > 0;
+  const fittingGroupMap = new Map<string, DuctFittingGroupRow>();
+  for (const grp of combinedFittingGroups) fittingGroupMap.set(grp.key, grp);
+
+  const totalFittingsDisplay = procurementOrder.totals.totalFittings;
+  const orderItemsBadgeCount =
+    procurementOrder.totals.totalSheets > 0
+      ? procurementOrder.totals.totalSheets
+      : procurementOrder.totals.includedDrawnRunsCount;
+
+  const drawnItemById = new Map<string, MeasurementItem>();
+  for (const m of drawnDuctMeasurements) drawnItemById.set(m.id, m);
 
   return (
     <>
@@ -390,7 +611,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       <aside
         data-testid="duct-order-drawer"
         aria-label={t.ductOrderTitle}
-        className="fixed inset-x-0 bottom-0 z-40 flex max-h-[82dvh] w-full shrink-0 flex-col rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:w-[420px] sm:max-w-[440px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
+        className="fixed inset-x-0 bottom-0 z-40 flex max-h-[85dvh] w-full shrink-0 flex-col rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:w-[440px] sm:max-w-[460px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
       >
         <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
           <div className="h-1 w-10 rounded-full bg-[#334155]" />
@@ -450,7 +671,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 data-testid="duct-ai-snap-btn"
                 disabled={isAiDuctScanning}
                 onClick={onAiSnapDucts}
-                className="flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/15 px-2.5 py-1.5 text-xs font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap"
+                className="flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/15 px-2.5 py-1.5 text-xs font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap"
               >
                 {isAiDuctScanning ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -466,7 +687,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               data-testid="duct-count-similar-btn"
               aria-pressed={isSymbolMatchMode}
               onClick={onToggleSymbolMatchMode}
-              className={`flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
                 isSymbolMatchMode
                   ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
                   : 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399] hover:bg-[#34D399]/20'
@@ -490,7 +711,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
         </div>
 
         {/* HVAC System Quick-Filter + System Isolation Strip */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-[#243040] bg-[#0B0F14]/60 px-4 py-2">
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-[#243040] bg-[#0B0F14]/60 px-4 py-2 sm:flex-wrap">
           <button
             type="button"
             data-testid="duct-sys-filter-all"
@@ -551,11 +772,11 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           )}
         </div>
 
-        {/* 3 Clean View Tabs: By Layer | Sizes & m² | Fittings */}
+        {/* 4 Scrollable Tabs: By Layer | Sizes & m² | Fittings | Purchase Order */}
         <div
           role="tablist"
           aria-label={t.ductOrderTitle}
-          className="grid grid-cols-3 gap-1 border-b border-[#243040] bg-[#0B0F14] px-4 py-1.5 text-[11px]"
+          className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-[#243040] bg-[#0B0F14] px-3 py-1.5 text-[11px] sm:px-4"
         >
           <button
             type="button"
@@ -563,13 +784,13 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             data-testid="duct-tab-layers"
             aria-selected={activeTab === 'LAYERS'}
             onClick={() => setActiveTab('LAYERS')}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-semibold transition-colors whitespace-nowrap ${
+            className={`flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap ${
               activeTab === 'LAYERS'
                 ? 'bg-[#1B2430] text-[#F59E0B]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
-            <Layers className="h-3.5 w-3.5" aria-hidden="true" />
+            <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t.ductTabLayers}</span>
             <span className="font-mono-tabular text-[10px] opacity-80">
               ({filteredLayerRows.length})
@@ -582,13 +803,13 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             data-testid="duct-tab-sizes"
             aria-selected={activeTab === 'SIZES'}
             onClick={() => setActiveTab('SIZES')}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-semibold transition-colors whitespace-nowrap ${
+            className={`flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap ${
               activeTab === 'SIZES'
                 ? 'bg-[#1B2430] text-[#38BDF8]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
-            <Ruler className="h-3.5 w-3.5" aria-hidden="true" />
+            <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t.ductTabSizes}</span>
             <span className="font-mono-tabular text-[10px] opacity-80">
               ({sizeSummary.rows.length})
@@ -601,21 +822,42 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             data-testid="duct-tab-fittings"
             aria-selected={activeTab === 'FITTINGS'}
             onClick={() => setActiveTab('FITTINGS')}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-semibold transition-colors whitespace-nowrap ${
+            className={`flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap ${
               activeTab === 'FITTINGS'
                 ? 'bg-[#1B2430] text-[#34D399]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
-            <Wrench className="h-3.5 w-3.5" aria-hidden="true" />
+            <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t.ductTabFittings}</span>
             <span className="font-mono-tabular text-[10px] opacity-80">
               ({totalFittingsDisplay})
             </span>
           </button>
+
+          <button
+            type="button"
+            role="tab"
+            data-testid="duct-tab-order"
+            aria-selected={activeTab === 'ORDER'}
+            onClick={() => setActiveTab('ORDER')}
+            className={`flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'ORDER'
+                ? 'bg-[#1B2430] text-[#00E5FF]'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <PackageCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t.ductTabOrder}</span>
+            {orderItemsBadgeCount > 0 && (
+              <span className="font-mono-tabular text-[10px] opacity-85">
+                ({orderItemsBadgeCount})
+              </span>
+            )}
+          </button>
         </div>
 
-        {/* TAB 1: BY LAYER (Estimator Controls + Duct Layers List) */}
+        {/* TAB 1: BY LAYER (Estimator Controls + Search + Duct Layers List) */}
         {activeTab === 'LAYERS' && (
           <>
             <div className="space-y-2.5 border-b border-[#243040] bg-[#0B0F14]/70 px-4 py-2.5 text-xs">
@@ -701,7 +943,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   type="button"
                   data-testid="duct-all-layers-toggle"
                   onClick={() => setIncludeAllLayers((v) => !v)}
-                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                     includeAllLayers
                       ? 'border-[#00E5FF]/60 bg-[#00E5FF]/15 text-[#00E5FF]'
                       : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#334155]'
@@ -729,6 +971,33 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                     {t.ductSelectNoneBtn}
                   </button>
                 </div>
+              </div>
+
+              {/* Layer search filter for huge DWG layer lists */}
+              <div className="relative flex items-center">
+                <Search
+                  className="pointer-events-none absolute start-2.5 h-3.5 w-3.5 text-[#64748B]"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  data-testid="duct-layer-search-input"
+                  value={layerSearchQuery}
+                  onChange={(e) => setLayerSearchQuery(e.target.value)}
+                  placeholder={t.ductLayerSearchPlaceholder}
+                  aria-label={t.ductLayerSearchPlaceholder}
+                  className="w-full rounded-lg border border-[#243040] bg-[#0B0F14] py-1.5 pe-7 ps-8 text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#00E5FF] focus:outline-none"
+                />
+                {layerSearchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setLayerSearchQuery('')}
+                    aria-label={t.cancel}
+                    className="absolute end-1.5 rounded p-0.5 text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -835,7 +1104,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </>
         )}
 
-        {/* TAB 2: SIZES & GI SHEET AREA (m²) */}
+        {/* TAB 2: SIZES & GI SHEET AREA (m² & Sheets) */}
         {activeTab === 'SIZES' && (
           <div
             data-testid="duct-sizes-panel"
@@ -846,11 +1115,31 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 {t.ductSizeCalibrateHint}
               </div>
             )}
+
+            {procurementOrder.giSheetRowsByGauge.length > 0 && (
+              <div className="flex items-center justify-between gap-2 bg-[#0B0F14]/85 px-4 py-2 text-[11px]">
+                <span className="font-medium text-[#CBD5E1]">{t.ductTotalSheetsLabel}:</span>
+                <div className="font-mono-tabular flex items-center gap-2 font-bold text-[#38BDF8]">
+                  <span>
+                    {procurementOrder.totals.totalSheets} {t.ductSheetCountUnit}
+                  </span>
+                  <span className="text-[#64748B]">·</span>
+                  <span className="text-[#F59E0B]">
+                    ~{Math.round(procurementOrder.totals.totalWeightKg)} kg
+                  </span>
+                </div>
+              </div>
+            )}
+
             {sizeSummary.rows.length === 0 ? (
               <div className="p-6 text-center text-xs text-[#94A3B8]">{t.ductNoSizesNotice}</div>
             ) : (
               sizeSummary.rows.map((s) => {
                 const sysColor = SYSTEM_ACCENTS[s.system];
+                const sheetCount =
+                  s.surfaceAreaSqM > 0
+                    ? Math.max(1, Math.ceil(s.surfaceAreaSqM / STANDARD_GI_SHEET_AREA_SQM))
+                    : 0;
                 return (
                   <div
                     key={s.sizeKey}
@@ -878,9 +1167,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                         <span className="font-mono-tabular">
                           {t.ductSegmentsLabel(s.segmentCount)}
                         </span>
-                        {s.fittingsCount > 0 && (
-                          <span className="font-mono-tabular text-[#34D399]">
-                            {s.fittingsCount} fit
+                        {sheetCount > 0 && (
+                          <span className="font-mono-tabular text-[#38BDF8]">
+                            {sheetCount} {t.ductSheetCountUnit}
                           </span>
                         )}
                       </div>
@@ -904,12 +1193,52 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
         )}
 
-        {/* TAB 3: AUTOMATIC FITTINGS & SYMBOL MATCHES */}
+        {/* TAB 3: AUTOMATIC & DRAWN FITTINGS + MANUAL QUANTITY OVERRIDES */}
         {activeTab === 'FITTINGS' && (
           <div
             data-testid="duct-fittings-panel"
             className="flex-1 divide-y divide-[#243040]/70 overflow-y-auto"
           >
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0F14]/80 px-4 py-2">
+              <span className="text-[11px] text-[#94A3B8]">
+                {t.ductTotalFittingsLabel}:{' '}
+                <strong className="font-mono-tabular text-[#34D399]">
+                  {totalFittingsDisplay}
+                </strong>
+              </span>
+              <div className="flex items-center gap-1.5">
+                {hasFittingOverrides && (
+                  <button
+                    type="button"
+                    data-testid="duct-reset-fittings-btn"
+                    onClick={() => setFittingQtyOverrides({})}
+                    className="flex items-center gap-1 rounded-md border border-[#243040] bg-[#131A22] px-2 py-1 text-[11px] font-medium text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                    <span>{t.ductResetOverridesBtn}</span>
+                  </button>
+                )}
+                {onAiScanFittings && (
+                  <button
+                    type="button"
+                    data-testid="duct-ai-scan-fittings-btn"
+                    disabled={isAiScanningFittings}
+                    onClick={onAiScanFittings}
+                    className="flex items-center gap-1 rounded-md border border-[#A78BFA]/55 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isAiScanningFittings ? (
+                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" aria-hidden="true" />
+                    )}
+                    <span>
+                      {isAiScanningFittings ? t.aiScanFittingsRunning : t.aiScanFittingsBtn}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+
             {symbolMatchResult && (
               <div className="flex items-center justify-between gap-2 bg-[#00E5FF]/10 px-4 py-2 text-[11px] text-[#00E5FF]">
                 <span className="truncate font-semibold">
@@ -928,19 +1257,22 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               </div>
             )}
 
-            {combinedFittingGroups.length === 0 ? (
+            {procurementOrder.mergedFittingRows.length === 0 ? (
               <div className="space-y-2 p-6 text-center text-xs text-[#94A3B8]">
                 <p>{t.ductNoFittingsNotice}</p>
                 <p className="text-[11px] text-[#64748B]">{t.ductSymbolMatchPrompt}</p>
               </div>
             ) : (
-              combinedFittingGroups.map((grp, idx) => {
-                const isActive = activeFittingGroupKey === grp.key;
-                const sysColor = SYSTEM_ACCENTS[grp.system];
+              procurementOrder.mergedFittingRows.map((row, idx) => {
+                const sourceGrp = row.sourceGroupKey
+                  ? fittingGroupMap.get(row.sourceGroupKey)
+                  : undefined;
+                const isActive = sourceGrp ? activeFittingGroupKey === sourceGrp.key : false;
+                const sysColor = SYSTEM_ACCENTS[row.system];
                 return (
                   <div
-                    key={grp.key}
-                    data-testid={`duct-fitting-row-${grp.kind.toLowerCase()}`}
+                    key={row.key}
+                    data-testid={`duct-fitting-row-${row.kind.toLowerCase()}`}
                     className={`flex items-center justify-between gap-2 px-4 py-2.5 transition-colors ${
                       isActive ? 'bg-[#1B2430]' : 'hover:bg-[#1B2430]/50'
                     }`}
@@ -953,38 +1285,71 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                           aria-hidden="true"
                         />
                         <span className="truncate text-xs font-semibold text-[#F1F5F9]">
-                          {grp.label}
+                          {row.label}
                         </span>
+                        {row.isOverridden && (
+                          <span className="rounded bg-[#F59E0B]/15 px-1 py-0.2 text-[9px] font-semibold text-[#F59E0B]">
+                            *
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[#94A3B8]">
-                        <span style={{ color: sysColor }}>{t.ductSystems[grp.system]}</span>
-                        {grp.sizeBreakdown && (
+                        <span style={{ color: sysColor }}>{t.ductSystems[row.system]}</span>
+                        {row.drawnCount > 0 && (
+                          <span className="font-mono-tabular text-[#00E5FF]">
+                            +{row.drawnCount} {t.ductIncludeDrawnLabel}
+                          </span>
+                        )}
+                        {row.sizeBreakdown && (
                           <span className="truncate font-mono-tabular text-[#64748B]">
-                            {grp.sizeBreakdown}
+                            {row.sizeBreakdown}
                           </span>
                         )}
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="font-mono-tabular rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-xs font-bold text-[#34D399]">
-                        ×{grp.count}
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid={`duct-fitting-minus-${row.kind.toLowerCase()}`}
+                        aria-label={`- ${row.label}`}
+                        onClick={() => adjustFittingQty(row.key, row.finalCount, -1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-md border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#F59E0B] hover:text-[#F59E0B]"
+                      >
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span
+                        data-testid={`duct-fitting-count-${row.kind.toLowerCase()}`}
+                        className="font-mono-tabular min-w-[36px] rounded-md border border-[#243040] bg-[#0B0F14] px-1.5 py-1 text-center text-xs font-bold text-[#34D399]"
+                      >
+                        ×{row.finalCount}
                       </span>
                       <button
                         type="button"
-                        data-testid={`duct-highlight-fitting-${idx}`}
-                        aria-pressed={isActive}
-                        onClick={() => onToggleFittingGroupHighlight(isActive ? null : grp)}
-                        title={t.ductHighlightOnCanvasBtn}
-                        aria-label={`${t.ductHighlightOnCanvasBtn} ${grp.label}`}
-                        className={`flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors ${
-                          isActive
-                            ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
-                            : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]'
-                        }`}
+                        data-testid={`duct-fitting-plus-${row.kind.toLowerCase()}`}
+                        aria-label={`+ ${row.label}`}
+                        onClick={() => adjustFittingQty(row.key, row.finalCount, 1)}
+                        className="flex h-8 w-8 items-center justify-center rounded-md border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#34D399] hover:text-[#34D399]"
                       >
-                        <Eye className="h-3 w-3" aria-hidden="true" />
+                        <Plus className="h-3 w-3" />
                       </button>
+                      {sourceGrp && (
+                        <button
+                          type="button"
+                          data-testid={`duct-highlight-fitting-${idx}`}
+                          aria-pressed={isActive}
+                          onClick={() => onToggleFittingGroupHighlight(isActive ? null : sourceGrp)}
+                          title={t.ductHighlightOnCanvasBtn}
+                          aria-label={`${t.ductHighlightOnCanvasBtn} ${row.label}`}
+                          className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
+                            isActive
+                              ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                              : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                          }`}
+                        >
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );
@@ -993,35 +1358,434 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
         )}
 
-        {/* Buy Length / Sheet Area / Fittings Summary & Actions Footer */}
-        <div className="space-y-3 border-t border-[#243040] bg-[#0B0F14] p-4 pb-safe">
+        {/* TAB 4: UNIFIED PURCHASE ORDER (GI Sheets by Gauge + Drawn Runs + Consumables + Custom Items) */}
+        {activeTab === 'ORDER' && (
+          <div
+            data-testid="duct-order-panel"
+            className="flex-1 space-y-3 overflow-y-auto p-3.5 sm:p-4"
+          >
+            {/* Order Source Toggles */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#243040] bg-[#0B0F14]/80 px-3 py-2">
+              <span className="text-[11px] font-semibold text-[#94A3B8]">
+                {t.ductSourcesHeader}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="duct-order-source-cad"
+                  aria-pressed={includeCadLayersInOrder}
+                  onClick={() => setIncludeCadLayersInOrder((v) => !v)}
+                  className={`flex min-h-[30px] items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    includeCadLayersInOrder
+                      ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
+                      : 'border-[#243040] bg-[#131A22] text-[#94A3B8]'
+                  }`}
+                >
+                  {includeCadLayersInOrder && <Check className="h-3 w-3" />}
+                  <span>{t.ductIncludeCadLabel}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="duct-order-source-drawn"
+                  aria-pressed={includeDrawnRunsInOrder}
+                  onClick={() => setIncludeDrawnRunsInOrder((v) => !v)}
+                  className={`flex min-h-[30px] items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    includeDrawnRunsInOrder
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                      : 'border-[#243040] bg-[#131A22] text-[#94A3B8]'
+                  }`}
+                >
+                  {includeDrawnRunsInOrder && <Check className="h-3 w-3" />}
+                  <span>
+                    {t.ductIncludeDrawnLabel} ({procurementOrder.totals.drawnRunsCount})
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {/* Section 1: Galvanized Steel Sheets by SMACNA Gauge */}
+            <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/75">
+              <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3 py-2">
+                <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductGiSheetsTitle}</h3>
+                {procurementOrder.totals.totalSheets > 0 && (
+                  <span className="font-mono-tabular text-[11px] font-bold text-[#38BDF8]">
+                    {procurementOrder.totals.totalSheets} {t.ductSheetCountUnit} · ~
+                    {Math.round(procurementOrder.totals.totalWeightKg)} kg
+                  </span>
+                )}
+              </div>
+
+              {procurementOrder.giSheetRowsByGauge.length === 0 ? (
+                <p className="p-3 text-[11px] leading-relaxed text-[#94A3B8]">
+                  {!procurementOrder.calibrated
+                    ? t.ductSizeCalibrateHint
+                    : t.ductNoOrderItemsNotice}
+                </p>
+              ) : (
+                <div className="divide-y divide-[#243040]/70">
+                  {procurementOrder.giSheetRowsByGauge.map((g) => (
+                    <div
+                      key={g.gaugeLabel}
+                      data-testid={`duct-order-gauge-${g.gaugeLabel.replace(/\s+/g, '-')}`}
+                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-tabular rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-1.5 py-0.5 text-[11px] font-bold text-[#38BDF8]">
+                            {g.gaugeLabel}
+                          </span>
+                          <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
+                            ({g.thicknessMm.toFixed(2)} mm)
+                          </span>
+                        </div>
+                        {g.sizesIncluded.length > 0 && (
+                          <p className="mt-0.5 truncate font-mono-tabular text-[10px] text-[#64748B]">
+                            {g.sizesIncluded.join(' · ')}
+                          </p>
+                        )}
+                      </div>
+                      <div className="shrink-0 text-end">
+                        <div className="font-mono-tabular text-xs font-bold text-[#F1F5F9]">
+                          {g.sheetCount} {t.ductSheetCountUnit}
+                        </div>
+                        <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                          {g.buyAreaSqM.toFixed(1)} m² · ~{Math.round(g.weightKg)} kg
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* Flex Duct summary card if applicable */}
+            {procurementOrder.flexTotalMeters > 0 && (
+              <div className="flex items-center justify-between rounded-xl border border-[#A78BFA]/40 bg-[#A78BFA]/10 px-3 py-2 text-xs">
+                <span className="font-semibold text-[#C4B5FD]">{t.ductFlexBoxesLabel}</span>
+                <span className="font-mono-tabular font-bold text-[#F1F5F9]">
+                  {procurementOrder.flexTotalMeters.toFixed(1)} m · {procurementOrder.flexBoxes10mCount} box
+                </span>
+              </div>
+            )}
+
+            {/* Section 2: User Drawn Smart Duct Runs */}
+            <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/75">
+              <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3 py-2">
+                <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductDrawnRunsTitle}</h3>
+                <span className="font-mono-tabular text-[11px] text-[#00E5FF]">
+                  {procurementOrder.totals.includedDrawnRunsCount} / {drawnRunRows.length}
+                </span>
+              </div>
+
+              {drawnRunRows.length === 0 ? (
+                <p className="p-3 text-[11px] leading-relaxed text-[#94A3B8]">
+                  {t.ductNoDrawnRunsNotice}
+                </p>
+              ) : (
+                <div className="divide-y divide-[#243040]/70">
+                  {drawnRunRows.map((run) => {
+                    const sysColor = SYSTEM_ACCENTS[run.system];
+                    const itemRef = drawnItemById.get(run.id);
+                    return (
+                      <div
+                        key={run.id}
+                        data-testid={`duct-order-drawn-run-${run.id}`}
+                        className={`flex items-center gap-2 px-3 py-2 transition-opacity ${
+                          run.included ? 'opacity-100' : 'opacity-45'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={run.included}
+                          onChange={() => toggleDrawnRunIncluded(run.id)}
+                          aria-label={run.label}
+                          className="h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: sysColor }}
+                            />
+                            <span className="truncate text-xs font-semibold text-[#F1F5F9]">
+                              {run.label}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-[#94A3B8]">
+                            <span className="font-mono-tabular text-[#CBD5E1]">{run.sizeText}</span>
+                            {run.elevationMm !== undefined && (
+                              <span className="font-mono-tabular">EL:{run.elevationMm}</span>
+                            )}
+                            {run.gaugeLabel !== '—' && (
+                              <span className="font-mono-tabular text-[#38BDF8]">
+                                {run.gaugeLabel}
+                              </span>
+                            )}
+                            {run.eventsSummary && (
+                              <span className="truncate text-[#34D399]">{run.eventsSummary}</span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-end">
+                          <div className="font-mono-tabular text-xs font-bold text-[#F59E0B]">
+                            {run.buyLengthMeters > 0 ? `${run.buyLengthMeters.toFixed(2)} m` : '—'}
+                          </div>
+                          <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                            {run.buyAreaSqM > 0 ? `${run.buyAreaSqM.toFixed(1)} m²` : ''}
+                            {run.stickCount > 0 ? ` · ${run.stickCount} pcs` : ''}
+                          </div>
+                        </div>
+                        {itemRef && onSelectMeasurement && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectMeasurement(itemRef)}
+                            title={t.ductJumpToRunBtn}
+                            aria-label={`${t.ductJumpToRunBtn} ${run.label}`}
+                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                          >
+                            <MapPin className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            {/* Section 3: Insulation, Hangers & Mounting Consumables */}
+            <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/75">
+              <div className="border-b border-[#243040] bg-[#131A22] px-3 py-2">
+                <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductConsumablesTitle}</h3>
+              </div>
+
+              <div className="space-y-2.5 p-3 text-xs">
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="duct-toggle-insulation"
+                    aria-pressed={includeInsulation}
+                    onClick={() => setIncludeInsulation((v) => !v)}
+                    className={`flex min-h-[32px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      includeInsulation
+                        ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
+                        : 'border-[#243040] bg-[#131A22] text-[#94A3B8]'
+                    }`}
+                  >
+                    {includeInsulation && <Check className="h-3 w-3" />}
+                    <span>{t.ductToggleInsulation}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="duct-toggle-hangers"
+                    aria-pressed={includeHangersAndFlanges}
+                    onClick={() => setIncludeHangersAndFlanges((v) => !v)}
+                    className={`flex min-h-[32px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                      includeHangersAndFlanges
+                        ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
+                        : 'border-[#243040] bg-[#131A22] text-[#94A3B8]'
+                    }`}
+                  >
+                    {includeHangersAndFlanges && <Check className="h-3 w-3" />}
+                    <span>{t.ductToggleHangers}</span>
+                  </button>
+                </div>
+
+                {includeHangersAndFlanges && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5">
+                    <span className="text-[11px] text-[#94A3B8]">{t.ductHangerSpacingLabel}</span>
+                    <div className="flex items-center gap-1">
+                      {HANGER_SPACING_OPTIONS_M.map((sp) => (
+                        <button
+                          key={sp}
+                          type="button"
+                          onClick={() => setHangerSpacingMeters(sp)}
+                          className={`font-mono-tabular rounded px-2 py-0.5 text-[11px] font-semibold ${
+                            hangerSpacingMeters === sp
+                              ? 'bg-[#F59E0B] text-[#0B0F14]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {sp}m
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  {procurementOrder.accessories.insulationSqM > 0 && (
+                    <div className="rounded-lg border border-[#243040] bg-[#131A22] p-2">
+                      <span className="block text-[10px] text-[#94A3B8]">
+                        {t.ductToggleInsulation}
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#34D399]">
+                        {procurementOrder.accessories.insulationSqM.toFixed(1)} m²
+                      </span>
+                    </div>
+                  )}
+                  {procurementOrder.accessories.hangerSetsCount > 0 && (
+                    <div className="rounded-lg border border-[#243040] bg-[#131A22] p-2">
+                      <span className="block text-[10px] text-[#94A3B8]">
+                        {t.ductHangerSetsLabel}
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#F1F5F9]">
+                        {procurementOrder.accessories.hangerSetsCount} sets ·{' '}
+                        {procurementOrder.accessories.threadedRodMeters}m rod
+                      </span>
+                    </div>
+                  )}
+                  {procurementOrder.accessories.flangeCornersCount > 0 && (
+                    <div className="rounded-lg border border-[#243040] bg-[#131A22] p-2">
+                      <span className="block text-[10px] text-[#94A3B8]">
+                        {t.ductFlangeCornersLabel}
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#F1F5F9]">
+                        {procurementOrder.accessories.flangeCornersCount} pcs
+                      </span>
+                    </div>
+                  )}
+                  {(procurementOrder.accessories.sealantTubesCount > 0 ||
+                    procurementOrder.accessories.foilTapeRollsCount > 0) && (
+                    <div className="rounded-lg border border-[#243040] bg-[#131A22] p-2">
+                      <span className="block text-[10px] text-[#94A3B8]">
+                        {t.ductSealantTubesLabel} / {t.ductFoilTapeLabel}
+                      </span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#F1F5F9]">
+                        {procurementOrder.accessories.sealantTubesCount} +{' '}
+                        {procurementOrder.accessories.foilTapeRollsCount}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* Custom items list + inline quick adder */}
+                {customItems.length > 0 && (
+                  <div className="divide-y divide-[#243040] rounded-lg border border-[#243040] bg-[#131A22]">
+                    {customItems.map((ci) => (
+                      <div
+                        key={ci.id}
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                      >
+                        <span className="truncate text-[#F1F5F9]">{ci.name}</span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="font-mono-tabular font-bold text-[#00E5FF]">
+                            {ci.qty} {ci.unit}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCustomItems((prev) => prev.filter((x) => x.id !== ci.id))
+                            }
+                            aria-label={`${t.deleteAction} ${ci.name}`}
+                            className="text-[#94A3B8] hover:text-[#FB7185]"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <form onSubmit={handleAddCustomItem} className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    data-testid="duct-custom-item-name"
+                    value={newCustomName}
+                    onChange={(e) => setNewCustomName(e.target.value)}
+                    placeholder={t.ductAddCustomItemPlaceholder}
+                    className="min-w-0 flex-1 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5 text-xs text-[#F1F5F9] placeholder-[#64748B] focus:border-[#00E5FF] focus:outline-none"
+                  />
+                  <input
+                    type="number"
+                    min="1"
+                    step="1"
+                    data-testid="duct-custom-item-qty"
+                    value={newCustomQty}
+                    onChange={(e) => setNewCustomQty(e.target.value)}
+                    aria-label="Qty"
+                    className="font-mono-tabular w-14 rounded-lg border border-[#243040] bg-[#131A22] px-2 py-1.5 text-center text-xs text-[#F1F5F9] focus:border-[#00E5FF] focus:outline-none"
+                  />
+                  <select
+                    value={newCustomUnit}
+                    onChange={(e) => setNewCustomUnit(e.target.value)}
+                    aria-label="Unit"
+                    className="rounded-lg border border-[#243040] bg-[#131A22] px-1.5 py-1.5 text-xs text-[#CBD5E1] focus:border-[#00E5FF] focus:outline-none"
+                  >
+                    <option value="pcs">pcs</option>
+                    <option value="m">m</option>
+                    <option value="m²">m²</option>
+                  </select>
+                  <button
+                    type="submit"
+                    data-testid="duct-custom-item-add"
+                    className="shrink-0 rounded-lg bg-[#1B2430] px-2.5 py-1.5 text-xs font-semibold text-[#00E5FF] hover:bg-[#243040]"
+                  >
+                    {t.ductAddCustomBtn}
+                  </button>
+                </form>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {/* Buy Length / Sheet Area / GI Sheets Summary & Actions Footer */}
+        <div className="space-y-2.5 border-t border-[#243040] bg-[#0B0F14] p-3.5 pb-safe sm:space-y-3 sm:p-4">
           <div className="grid grid-cols-3 gap-2">
-            <div>
-              <span className="block text-[10px] font-medium uppercase tracking-wider text-[#94A3B8]">
-                {t.ductNetLengthLabel}
+            <div className="min-w-0">
+              <span className="block truncate text-[10px] font-medium text-[#94A3B8]">
+                {activeTab === 'ORDER' ? t.ductBuyLengthLabel : t.ductNetLengthLabel}
               </span>
               <span
                 data-testid="duct-total-net-length"
                 className="font-mono-tabular text-sm font-semibold text-[#F1F5F9]"
               >
-                {formatNumeric(summary.totalNetValue)}{' '}
-                <span className="text-[11px] font-normal text-[#94A3B8]">
-                  {summary.unitShort}
-                </span>
+                {activeTab === 'ORDER'
+                  ? `${formatNumeric(procurementOrder.totals.totalBuyMeters)} m`
+                  : (
+                    <>
+                      {formatNumeric(summary.totalNetValue)}{' '}
+                      <span className="text-[11px] font-normal text-[#94A3B8]">
+                        {summary.unitShort}
+                      </span>
+                    </>
+                  )}
               </span>
             </div>
 
-            <div>
-              <span className="block text-[10px] font-medium uppercase tracking-wider text-[#F59E0B]">
-                {activeTab === 'SIZES'
-                  ? t.ductTotalSheetAreaLabel
-                  : `${t.ductBuyLengthLabel} (+${summary.wastePercent}%)`}
+            <div className="min-w-0">
+              <span className="block truncate text-[10px] font-medium text-[#F59E0B]">
+                {activeTab === 'ORDER' ? (
+                  t.ductTotalSheetsLabel
+                ) : activeTab === 'SIZES' ? (
+                  t.ductTotalSheetAreaLabel
+                ) : (
+                  <>
+                    <span className="sm:hidden">
+                      {language === 'ar'
+                        ? `شراء (+${summary.wastePercent}%)`
+                        : `Buy (+${summary.wastePercent}%)`}
+                    </span>
+                    <span className="hidden sm:inline">
+                      {`${t.ductBuyLengthLabel} (+${summary.wastePercent}%)`}
+                    </span>
+                  </>
+                )}
               </span>
               <span
                 data-testid="duct-total-buy-length"
-                className="font-mono-tabular text-base font-bold text-[#F59E0B]"
+                className="font-mono-tabular text-sm font-bold text-[#F59E0B] sm:text-base"
               >
-                {activeTab === 'SIZES' ? (
+                {activeTab === 'ORDER' ? (
+                  <>
+                    {procurementOrder.totals.totalSheets}{' '}
+                    <span className="text-[11px] font-normal text-[#F59E0B]/85">
+                      {t.ductSheetCountUnit}
+                    </span>
+                  </>
+                ) : activeTab === 'SIZES' ? (
                   <>
                     {sizeSummary.totalSurfaceAreaSqM > 0
                       ? sizeSummary.totalSurfaceAreaSqM.toFixed(1)
@@ -1039,9 +1803,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               </span>
             </div>
 
-            <div className="text-end">
-              <span className="block text-[10px] font-medium uppercase tracking-wider text-[#94A3B8]">
-                {activeTab === 'FITTINGS'
+            <div className="min-w-0 text-end">
+              <span className="block truncate text-[10px] font-medium text-[#94A3B8]">
+                {activeTab === 'FITTINGS' || activeTab === 'ORDER'
                   ? t.ductTotalFittingsLabel
                   : `${t.ductSticksCountLabel} (${stickLengthMeters}m)`}
               </span>
@@ -1049,7 +1813,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 data-testid="duct-total-pieces"
                 className="font-mono-tabular text-sm font-bold text-[#38BDF8]"
               >
-                {activeTab === 'FITTINGS'
+                {activeTab === 'FITTINGS' || activeTab === 'ORDER'
                   ? totalFittingsDisplay
                   : summary.calibrated
                     ? summary.totalStickCount
@@ -1059,21 +1823,45 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              data-testid="duct-capture-runs-btn"
-              disabled={selectedIndicesArr.length === 0}
-              onClick={() => onCaptureGiantRuns(selectedIndicesArr, wallMode)}
-              className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 py-2 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 whitespace-nowrap sm:min-h-0"
-            >
-              <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>{t.ductCaptureRunsBtn}</span>
-            </button>
+            {activeTab === 'ORDER' ? (
+              <button
+                type="button"
+                data-testid="duct-copy-order-btn"
+                onClick={() => void handleCopySupplierOrder()}
+                className={`flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap sm:min-h-0 ${
+                  orderCopied
+                    ? 'bg-[#34D399] text-[#0B0F14]'
+                    : 'bg-[#00E5FF] text-[#0B0F14] hover:bg-[#38BDF8]'
+                }`}
+              >
+                {orderCopied ? (
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                ) : (
+                  <ClipboardCopy className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                )}
+                <span>{orderCopied ? t.ductOrderCopiedBtn : t.ductCopyOrderBtn}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="duct-capture-runs-btn"
+                disabled={selectedIndicesArr.length === 0}
+                onClick={() => onCaptureGiantRuns(selectedIndicesArr, wallMode)}
+                className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 py-2 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 whitespace-nowrap sm:min-h-0"
+              >
+                <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.ductCaptureRunsBtn}</span>
+              </button>
+            )}
 
             <button
               type="button"
               data-testid="duct-export-csv-btn"
-              disabled={selectedLayerSet.size === 0 && combinedFittingGroups.length === 0}
+              disabled={
+                selectedLayerSet.size === 0 &&
+                combinedFittingGroups.length === 0 &&
+                drawnRunRows.length === 0
+              }
               onClick={handleExportBomCsv}
               className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-3 py-2 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#F59E0B] hover:text-[#F59E0B] disabled:opacity-40 whitespace-nowrap shrink-0 sm:min-h-0"
             >

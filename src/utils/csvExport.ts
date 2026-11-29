@@ -13,6 +13,8 @@ import {
   formatNumeric,
 } from './geometry';
 
+import { buildQuantitiesDuctCsvSection } from './smartDuctPathEngine';
+
 function csvEscape(val: string | number): string {
   const s = String(val ?? '');
   if (/[",\n\r]/.test(s)) {
@@ -143,7 +145,23 @@ export function buildMeasurementsCsv(
     '',
   ]);
 
-  const csvBody = rows.map((r) => r.map(csvEscape).join(',')).join('\r\n');
+  const baseBody = rows.map((r) => r.map(csvEscape).join(',')).join('\r\n');
+  const ductSection = buildQuantitiesDuctCsvSection(
+    filtered,
+    (idx) => {
+      const item = filtered[idx];
+      if (!item || item.points.length < 2) return 0;
+      const cal = calibrations[item.pageIndex];
+      const dims = pageDimensions[item.pageIndex] ?? {
+        width: cal?.pageWidthPx ?? 1000,
+        height: cal?.pageHeightPx ?? 1000,
+      };
+      const m = computePolylineMetrics(item.points, dims.width, dims.height, cal, 'm', language);
+      return m.calibrated ? m.totalValue : 0;
+    },
+    language
+  );
+  const csvBody = ductSection ? `${baseBody}\r\n${ductSection}` : baseBody;
   // UTF-8 BOM for clean Arabic support in Microsoft Excel
   const csvContent = '\uFEFF' + csvBody;
   const safeTitle =

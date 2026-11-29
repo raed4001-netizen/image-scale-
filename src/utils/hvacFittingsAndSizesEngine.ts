@@ -1378,6 +1378,7 @@ export function buildFullHvacBomCsv(input: {
   fittingSummary: DuctFittingScheduleSummary;
   selectedLayerIndices?: ReadonlySet<number>;
   systemFilter?: HvacSystemCategory | 'ALL';
+  procurementOrder?: import('./hvacProcurementOrder').HvacProcurementOrderSummary;
 }): { csvContent: string; filename: string } {
   const {
     projectTitle,
@@ -1387,6 +1388,7 @@ export function buildFullHvacBomCsv(input: {
     fittingSummary,
     selectedLayerIndices,
     systemFilter = 'ALL',
+    procurementOrder,
   } = input;
   const t = TRANSLATIONS[language];
   const lines: string[] = [];
@@ -1467,12 +1469,119 @@ export function buildFullHvacBomCsv(input: {
   lines.push('');
   lines.push(['=== DUCT FITTINGS & EQUIPMENT SCHEDULE ==='].map(escapeCsvCell).join(','));
   lines.push(['Fitting / Equipment', 'System', 'Count', 'Size Breakdown'].map(escapeCsvCell).join(','));
-  for (const g of fittingSummary.groups) {
-    lines.push(
-      [g.label, t.ductSystems[g.system], g.count, g.sizeBreakdown || '—']
-        .map(escapeCsvCell)
-        .join(',')
-    );
+  if (procurementOrder && procurementOrder.mergedFittingRows.length > 0) {
+    for (const f of procurementOrder.mergedFittingRows) {
+      if (f.finalCount <= 0) continue;
+      lines.push(
+        [f.label, t.ductSystems[f.system], f.finalCount, f.sizeBreakdown || '—']
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  } else {
+    for (const g of fittingSummary.groups) {
+      lines.push(
+        [g.label, t.ductSystems[g.system], g.count, g.sizeBreakdown || '—']
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  }
+
+  if (procurementOrder) {
+    if (procurementOrder.giSheetRowsByGauge.length > 0) {
+      lines.push('');
+      lines.push(['=== GI SHEETS PURCHASE SCHEDULE BY SMACNA GAUGE (1.22x2.44m) ==='].map(escapeCsvCell).join(','));
+      lines.push(
+        ['Gauge', 'Thickness (mm)', 'Net Area (m2)', 'Buy Area (m2)', 'Standard Sheets', 'Est. Weight (kg)', 'Sizes']
+          .map(escapeCsvCell)
+          .join(',')
+      );
+      for (const g of procurementOrder.giSheetRowsByGauge) {
+        lines.push(
+          [
+            g.gaugeLabel,
+            g.thicknessMm.toFixed(2),
+            g.netAreaSqM.toFixed(2),
+            g.buyAreaSqM.toFixed(2),
+            g.sheetCount,
+            g.weightKg.toFixed(1),
+            g.sizesIncluded.join(' | ') || '—',
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        );
+      }
+    }
+
+    const includedRuns = procurementOrder.drawnRunRows.filter((r) => r.included);
+    if (includedRuns.length > 0) {
+      lines.push('');
+      lines.push(['=== MEASURED SMART DUCT RUNS ==='].map(escapeCsvCell).join(','));
+      lines.push(
+        ['Run Label', 'System', 'Size', 'Elevation (mm)', 'Gauge', 'Net Length (m)', 'Buy Length (m)', 'Sticks', 'GI Area (m2)', 'Events / Fittings']
+          .map(escapeCsvCell)
+          .join(',')
+      );
+      for (const r of includedRuns) {
+        lines.push(
+          [
+            r.label,
+            t.ductSystems[r.system],
+            r.sizeText,
+            r.elevationMm ?? '—',
+            r.gaugeLabel,
+            r.netLengthMeters.toFixed(2),
+            r.buyLengthMeters.toFixed(2),
+            r.stickCount,
+            r.buyAreaSqM > 0 ? r.buyAreaSqM.toFixed(2) : '—',
+            r.eventsSummary || '—',
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        );
+      }
+    }
+
+    if (
+      procurementOrder.includeInsulation ||
+      procurementOrder.includeHangersAndFlanges ||
+      procurementOrder.customItems.length > 0 ||
+      procurementOrder.flexTotalMeters > 0
+    ) {
+      lines.push('');
+      lines.push(['=== CONSUMABLES, INSULATION & MOUNTING ==='].map(escapeCsvCell).join(','));
+      lines.push(['Item', 'Quantity', 'Unit'].map(escapeCsvCell).join(','));
+      if (procurementOrder.flexTotalMeters > 0) {
+        lines.push(['Flexible Duct (Total)', procurementOrder.flexTotalMeters.toFixed(1), 'm'].map(escapeCsvCell).join(','));
+        lines.push(['Flexible Duct Boxes (10m)', procurementOrder.flexBoxes10mCount, 'box'].map(escapeCsvCell).join(','));
+      }
+      if (procurementOrder.accessories.insulationSqM > 0) {
+        lines.push(['External Duct Insulation (+5%)', procurementOrder.accessories.insulationSqM.toFixed(1), 'm2'].map(escapeCsvCell).join(','));
+      }
+      if (procurementOrder.accessories.hangerSetsCount > 0) {
+        lines.push(
+          [`Trapeze Hanger Sets (@ ${procurementOrder.hangerSpacingMeters}m)`, procurementOrder.accessories.hangerSetsCount, 'set']
+            .map(escapeCsvCell)
+            .join(',')
+        );
+        lines.push(['Threaded Rods (M8/M10)', procurementOrder.accessories.threadedRodMeters, 'm'].map(escapeCsvCell).join(','));
+      }
+      if (procurementOrder.accessories.flangeCornersCount > 0) {
+        lines.push(['TDC Flange Corners', procurementOrder.accessories.flangeCornersCount, 'pcs'].map(escapeCsvCell).join(','));
+      }
+      if (procurementOrder.accessories.sealantTubesCount > 0) {
+        lines.push(['Duct Sealant Tubes', procurementOrder.accessories.sealantTubesCount, 'tube'].map(escapeCsvCell).join(','));
+      }
+      if (procurementOrder.accessories.foilTapeRollsCount > 0) {
+        lines.push(['Aluminum Foil Tape', procurementOrder.accessories.foilTapeRollsCount, 'roll'].map(escapeCsvCell).join(','));
+      }
+      for (const c of procurementOrder.customItems) {
+        if (c.qty > 0 && c.name.trim()) {
+          lines.push([c.name.trim(), c.qty, c.unit].map(escapeCsvCell).join(','));
+        }
+      }
+    }
   }
 
   const safeTitle = (projectTitle || 'blueprint').replace(/[^\w\u0600-\u06FF-]+/g, '_').slice(0, 44);
