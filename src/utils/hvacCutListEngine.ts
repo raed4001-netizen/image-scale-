@@ -190,6 +190,12 @@ export function buildHvacFabricationCutList(
         addFitting('TEE_CONNECTION', t.ductVertexTypes.TEE_CONNECTION, dm.system, detail, 0, 1);
       } else if (ev.fittingType === 'DAMPER') {
         addFitting('DAMPER', t.ductVertexTypes.DAMPER, dm.system, baseSize, 0, 1);
+      } else if (ev.fittingType === 'DIFFUSER') {
+        const detail = ev.connectionSize ? `${baseSize} (${ev.connectionSize})` : baseSize;
+        addFitting('DIFFUSER', t.ductVertexTypes.DIFFUSER, dm.system, detail, 0, 1);
+      } else if (ev.fittingType === 'VAV_EQUIPMENT') {
+        const detail = ev.connectionSize ? `${baseSize} (${ev.connectionSize})` : baseSize;
+        addFitting('VAV_EQUIPMENT', t.ductVertexTypes.VAV_EQUIPMENT, dm.system, detail, 0, 1);
       } else if (ev.fittingType === 'END_CAP') {
         addFitting('END_CAP', t.ductVertexTypes.END_CAP, dm.system, baseSize, 0, 1);
       }

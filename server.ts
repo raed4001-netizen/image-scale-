@@ -909,6 +909,214 @@ Tasks:
     }
   });
 
+  app.post('/api/ai/smart-duct-scan', async (req, res) => {
+    try {
+      const {
+        imageBase64,
+        mimeType,
+        textHints,
+        layerNames,
+        language,
+      } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        textHints?: Array<{ text: string; x: number; y: number }>;
+        layerNames?: string[];
+        language?: 'ar' | 'en';
+      };
+
+      if (!imageBase64 || typeof imageBase64 !== 'string' || imageBase64.length > 14_000_000) {
+        res.status(400).json({ error: 'Invalid or missing blueprint viewport image payload.' });
+        return;
+      }
+
+      const safeMime =
+        mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : 'image/jpeg';
+
+      const ai = getAiClient();
+      const targetLang = language === 'ar' ? 'Arabic' : 'English';
+      const hintsSnippet =
+        Array.isArray(textHints) && textHints.length > 0
+          ? `\nVisible text labels in crop (normalized 0..1): ${JSON.stringify(
+              textHints.slice(0, 50)
+            )}`
+          : '';
+      const layersSnippet =
+        Array.isArray(layerNames) && layerNames.length > 0
+          ? `\nKnown CAD layers: ${layerNames.slice(0, 25).join(', ')}`
+          : '';
+
+      const prompt = `Analyze this HVAC mechanical blueprint viewport crop (possibly a crowded PDF or layerless raster drawing without CAD block names).
+All returned coordinates (x, y) MUST be normalized [0.0, 1.0] within this cropped image (left=0, top=0, right=1, bottom=1).
+
+Tasks:
+1. Extract up to 18 visible HVAC duct runs in "ductLines":
+   - Classify "shape": strictly "RECTANGULAR" (parallel double-wall runs), "ROUND" (circular/single-line rigid ducts or Ø-tagged), or "FLEX" (wavy/corrugated/spiral branch flex connections to diffusers).
+   - Classify "system": strictly "SUPPLY", "RETURN", "EXHAUST", "FRESH", "FLEX", "MAIN_DUCT", or "OTHER".
+   - Provide centerline polyline vertices in "points" (x,y in 0..1) tracing straight legs, elbows, offsets, and transitions.
+   - Read nearby tags into optional "sizeTag" (e.g. "600x400", "Ø250"), integer "cfm" (0 if unseen), and integer "elevationMm" (0 if unseen).
+2. Extract up to 40 visible HVAC symbols in "symbols":
+   - "category": strictly one of "DIFFUSER" (square X-crossed ceiling diffusers, linear slot diffusers, grilles), "VAV" (VAV/CAV terminal boxes), "FCU" (FCU/AHU/fan coil units), "DAMPER" (VCD/FD/FSD dampers with slash/blade or tag), "REDUCER" (tapered transitions), "TEE" (branch tee takeoffs).
+   - Return short descriptive "label" in ${targetLang}, exact "center" {x,y}, optional "sizeTag", integer "cfm" (0 if unseen), and "confidence" (0..1).
+3. Write a concise 1-sentence "summary" in ${targetLang}.${hintsSnippet}${layersSnippet}`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: safeMime,
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              ductLines: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    shape: { type: Type.STRING },
+                    system: { type: Type.STRING },
+                    sizeTag: { type: Type.STRING },
+                    cfm: { type: Type.INTEGER },
+                    elevationMm: { type: Type.INTEGER },
+                    confidence: { type: Type.NUMBER },
+                    points: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          x: { type: Type.NUMBER },
+                          y: { type: Type.NUMBER },
+                        },
+                        required: ['x', 'y'],
+                      },
+                    },
+                  },
+                  required: ['shape', 'system', 'points', 'confidence'],
+                },
+              },
+              symbols: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    category: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    sizeTag: { type: Type.STRING },
+                    cfm: { type: Type.INTEGER },
+                    confidence: { type: Type.NUMBER },
+                    center: {
+                      type: Type.OBJECT,
+                      properties: {
+                        x: { type: Type.NUMBER },
+                        y: { type: Type.NUMBER },
+                      },
+                      required: ['x', 'y'],
+                    },
+                  },
+                  required: ['category', 'label', 'center', 'confidence'],
+                },
+              },
+            },
+            required: ['summary', 'ductLines', 'symbols'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText) as {
+        summary?: string;
+        ductLines?: Array<Record<string, unknown>>;
+        symbols?: Array<Record<string, unknown>>;
+      };
+
+      const validShapes = new Set(['RECTANGULAR', 'ROUND', 'FLEX']);
+      const validSystems = new Set([
+        'SUPPLY',
+        'RETURN',
+        'EXHAUST',
+        'FRESH',
+        'FLEX',
+        'MAIN_DUCT',
+        'OTHER',
+      ]);
+      const validCats = new Set(['DIFFUSER', 'VAV', 'FCU', 'DAMPER', 'REDUCER', 'TEE']);
+
+      const ductLines = Array.isArray(parsed.ductLines)
+        ? parsed.ductLines
+            .filter((d) => Array.isArray(d?.points) && d.points.length >= 2)
+            .slice(0, 24)
+            .map((d) => ({
+              shape: validShapes.has(String(d.shape)) ? String(d.shape) : 'RECTANGULAR',
+              system: validSystems.has(String(d.system)) ? String(d.system) : 'MAIN_DUCT',
+              sizeTag: typeof d.sizeTag === 'string' && d.sizeTag.trim() ? d.sizeTag.trim() : undefined,
+              cfm: typeof d.cfm === 'number' && d.cfm > 0 ? Math.round(d.cfm) : undefined,
+              elevationMm:
+                typeof d.elevationMm === 'number' && d.elevationMm !== 0
+                  ? Math.round(d.elevationMm)
+                  : undefined,
+              confidence: typeof d.confidence === 'number' ? d.confidence : 0.85,
+              points: (d.points as Array<{ x: number; y: number }>).map((p) => ({
+                x: Math.max(0, Math.min(1, Number(p.x) || 0)),
+                y: Math.max(0, Math.min(1, Number(p.y) || 0)),
+              })),
+            }))
+        : [];
+
+      const symbols = Array.isArray(parsed.symbols)
+        ? parsed.symbols
+            .filter((s) => s?.center && typeof (s.center as { x?: unknown }).x === 'number')
+            .slice(0, 60)
+            .map((s) => {
+              const c = s.center as { x: number; y: number };
+              return {
+                category: validCats.has(String(s.category)) ? String(s.category) : 'DIFFUSER',
+                label: typeof s.label === 'string' && s.label.trim() ? s.label.trim() : 'Symbol',
+                sizeTag:
+                  typeof s.sizeTag === 'string' && s.sizeTag.trim() ? s.sizeTag.trim() : undefined,
+                cfm: typeof s.cfm === 'number' && s.cfm > 0 ? Math.round(s.cfm) : undefined,
+                confidence: typeof s.confidence === 'number' ? s.confidence : 0.85,
+                center: {
+                  x: Math.max(0, Math.min(1, Number(c.x) || 0)),
+                  y: Math.max(0, Math.min(1, Number(c.y) || 0)),
+                },
+              };
+            })
+        : [];
+
+      res.json({
+        summary: typeof parsed.summary === 'string' ? parsed.summary : '',
+        ductLines,
+        symbols,
+      });
+    } catch (err: unknown) {
+      let message =
+        err instanceof Error ? err.message : 'Unexpected server error in smart duct scan.';
+      try {
+        const parsedErr = JSON.parse(message) as { error?: { message?: string } };
+        if (parsedErr?.error?.message) {
+          message = parsedErr.error.message;
+        }
+      } catch {
+        // Keep raw message
+      }
+      const statusCode =
+        message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

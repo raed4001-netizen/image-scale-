@@ -315,8 +315,10 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
 
   const half = loupeSize / 2;
   const clampedLeft = Math.max(12, Math.min(viewportWidth - loupeSize - 12, screenX - half));
-  const showBelow = screenY < loupeSize + 84;
-  const topPos = showBelow ? screenY + 46 : screenY - loupeSize - 42;
+  const clearanceAbove = isMobile ? 74 : 42;
+  const clearanceBelow = isMobile ? 54 : 46;
+  const showBelow = screenY < loupeSize + clearanceAbove + 18;
+  const topPos = showBelow ? screenY + clearanceBelow : screenY - loupeSize - clearanceAbove;
 
   const snapTag = snapInfo
     ? snapInfo.snappedArcSweepDeg !== undefined

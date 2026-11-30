@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   ChevronLeft,
   ChevronRight,
   Minus,
@@ -33,6 +37,7 @@ interface FloatingMeasurementEditBarProps {
   onSelectVertex: (vertexIndex: number) => void;
   onInsertMidpointAfterVertex: (vertexIndex: number) => void;
   onDeleteVertex: (vertexIndex: number) => void;
+  onNudgeVertex?: (vertexIndex: number, dxPx: number, dyPx: number) => void;
   onUpdateLabel: (id: string, label: string) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
@@ -53,6 +58,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
   onSelectVertex,
   onInsertMidpointAfterVertex,
   onDeleteVertex,
+  onNudgeVertex,
   onUpdateLabel,
   onUpdateStyle,
   onOpenEditDuctSpecs,
@@ -63,6 +69,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
 }) => {
   const t = TRANSLATIONS[language];
   const [styleOpen, setStyleOpen] = useState(false);
+  const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5>(1);
 
   const minVertices = item.type === 'AREA' || item.type === 'ANGLE' ? 3 : 2;
   const hasVertices = item.type !== 'NOTE' && item.points.length >= 2;
@@ -269,6 +276,59 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
               <Minus className="h-3 w-3" aria-hidden="true" />
               <span>{t.editBarDelPtBtn.replace(/^-\s*/, '')}</span>
             </button>
+
+            {onNudgeVertex && (
+              <div
+                data-testid="floating-edit-nudge-pad"
+                className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5"
+                dir="ltr"
+              >
+                <button
+                  type="button"
+                  data-testid="nudge-left-btn"
+                  aria-label={`${t.nudgeVertexTitle} Left`}
+                  onClick={() => onNudgeVertex(activePtIdx, -nudgeStepPx, 0)}
+                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="nudge-up-btn"
+                  aria-label={`${t.nudgeVertexTitle} Up`}
+                  onClick={() => onNudgeVertex(activePtIdx, 0, -nudgeStepPx)}
+                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                >
+                  <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="nudge-down-btn"
+                  aria-label={`${t.nudgeVertexTitle} Down`}
+                  onClick={() => onNudgeVertex(activePtIdx, 0, nudgeStepPx)}
+                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                >
+                  <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="nudge-right-btn"
+                  aria-label={`${t.nudgeVertexTitle} Right`}
+                  onClick={() => onNudgeVertex(activePtIdx, nudgeStepPx, 0)}
+                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                >
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="nudge-step-toggle"
+                  onClick={() => setNudgeStepPx((s) => (s === 1 ? 5 : 1))}
+                  className="font-mono-tabular min-h-[32px] rounded px-1.5 text-[10px] font-bold text-[#F59E0B] hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[26px]"
+                >
+                  {nudgeStepPx === 1 ? t.nudgeStepFine : t.nudgeStepCoarse}
+                </button>
+              </div>
+            )}
           </div>
         )}
 

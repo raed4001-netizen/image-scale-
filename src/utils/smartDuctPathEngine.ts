@@ -912,6 +912,8 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
   connections: number;
   reducers: number;
   dampers: number;
+  diffusers: number;
+  vavUnits: number;
   endCaps: number;
 } {
   let elbows90 = 0;
@@ -921,6 +923,8 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
   let connections = 0;
   let reducers = 0;
   let dampers = 0;
+  let diffusers = 0;
+  let vavUnits = 0;
   let endCaps = 0;
   for (const e of events) {
     switch (e.fittingType) {
@@ -945,6 +949,12 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
       case 'DAMPER':
         dampers++;
         break;
+      case 'DIFFUSER':
+        diffusers++;
+        break;
+      case 'VAV_EQUIPMENT':
+        vavUnits++;
+        break;
       case 'END_CAP':
         endCaps++;
         break;
@@ -952,7 +962,18 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
         break;
     }
   }
-  return { elbows90, elbows45, elbowsArc, offsets, connections, reducers, dampers, endCaps };
+  return {
+    elbows90,
+    elbows45,
+    elbowsArc,
+    offsets,
+    connections,
+    reducers,
+    dampers,
+    diffusers,
+    vavUnits,
+    endCaps,
+  };
 }
 
 export function getDuctFittingEventShortLabel(
@@ -1013,6 +1034,14 @@ export function getDuctFittingEventShortLabel(
         : `Reducer${ev.connectionSize ? ` →${ev.connectionSize}` : ''}`) + elTag;
     case 'DAMPER':
       return (ar ? 'دنبر' : 'Damper') + elTag;
+    case 'DIFFUSER':
+      return (ar
+        ? `ديفيوزر${ev.connectionSize ? ` (${ev.connectionSize})` : ''}`
+        : `Diffuser${ev.connectionSize ? ` (${ev.connectionSize})` : ''}`) + elTag;
+    case 'VAV_EQUIPMENT':
+      return (ar
+        ? `وحدة${ev.connectionSize ? ` ${ev.connectionSize}` : ' VAV/FCU'}`
+        : `Unit${ev.connectionSize ? ` ${ev.connectionSize}` : ' VAV/FCU'}`) + elTag;
     case 'END_CAP':
       return (ar ? 'طبة نهاية' : 'End Cap') + elTag;
     case 'NONE':
@@ -1086,6 +1115,12 @@ export function buildSmartDuctMeasurementLabel(
   if (c.dampers > 0) {
     parts.push(ar ? `${c.dampers} دنبر` : `${c.dampers} Damper`);
   }
+  if (c.diffusers > 0) {
+    parts.push(ar ? `${c.diffusers} ديفيوزر` : `${c.diffusers} Diff`);
+  }
+  if (c.vavUnits > 0) {
+    parts.push(ar ? `${c.vavUnits} وحدة` : `${c.vavUnits} Unit`);
+  }
 
   if (meta.notes?.trim()) {
     parts.push(meta.notes.trim());
@@ -1110,7 +1145,7 @@ export function buildQuantitiesDuctCsvSection(
       : '=== SMART POINT-TO-POINT DUCT RUNS ==='
   );
   rows.push(
-    'Run Label,System,Shape,Width (mm),Height/Dia (mm),Elevation (mm),Length (m),GI Area (m2),Elbows 90/45,Arc Elbows,Offsets,Connections,Reducers,Dampers,Notes'
+    'Run Label,System,Shape,Width (mm),Height/Dia (mm),Elevation (mm),Length (m),GI Area (m2),Elbows 90/45,Arc Elbows,Offsets,Connections,Reducers,Dampers,Diffusers,VAV/FCU,Notes'
   );
   items.forEach((item, idx) => {
     const dm = item.ductMeta;
@@ -1145,6 +1180,8 @@ export function buildQuantitiesDuctCsvSection(
         c.connections,
         c.reducers,
         c.dampers,
+        c.diffusers,
+        c.vavUnits,
         esc(dm.notes ?? ''),
       ].join(',')
     );

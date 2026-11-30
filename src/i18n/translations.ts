@@ -455,7 +455,17 @@ export interface TranslationDict {
   ductOffsetDepthMmLabel: string;
   ductVertexNotePlaceholder: string;
   ductVertexTypes: Record<
-    'NONE' | 'ELBOW_ARC' | 'ELBOW_90' | 'ELBOW_45' | 'OFFSET' | 'TEE_CONNECTION' | 'REDUCER' | 'DAMPER' | 'END_CAP',
+    | 'NONE'
+    | 'ELBOW_ARC'
+    | 'ELBOW_90'
+    | 'ELBOW_45'
+    | 'OFFSET'
+    | 'TEE_CONNECTION'
+    | 'REDUCER'
+    | 'DAMPER'
+    | 'DIFFUSER'
+    | 'VAV_EQUIPMENT'
+    | 'END_CAP',
     string
   >;
   ductEditDetailsBtn: string;
@@ -560,6 +570,40 @@ export interface TranslationDict {
   ductEndCapStopBadge: string;
   ductDamperStopBadge: string;
   ductCrossWallStopBadge: string;
+  ductLineInfoTitle: string;
+  ductLineLayerLabel: string;
+  ductLineSizeLabel: string;
+  ductLineSegTotalLabel: string;
+  ductLineTagsLabel: string;
+  ductLineAheadLabel: string;
+  ductLineAutoFillHint: string;
+  ductSizeSourceTag: string;
+  ductSizeSourceWall: string;
+  ductSizeSourceManual: string;
+  nudgeVertexTitle: string;
+  nudgeStepFine: string;
+  nudgeStepCoarse: string;
+  touchHoldAimHint: string;
+  mouseDirectAimHint: string;
+  smartDuctStripTitle: string;
+  smartToggleLines: string;
+  smartToggleSymbols: string;
+  smartToggleTags: string;
+  smartAiAssistBtn: string;
+  smartAiAssistRunning: string;
+  smartAutoProfileLabel: string;
+  smartLockedProfileLabel: string;
+  smartTraceLineBtn: string;
+  smartTraceLineBranchesBtn: string;
+  smartCountMatchingBtn: (count: number) => string;
+  smartAttachSymbolsBtn: (count: number) => string;
+  smartAttachRunBtn: string;
+  smartAttachedNotice: (count: number) => string;
+  smartTracedBranchesNotice: (mainSegs: number, branchCount: number, attachedCount: number) => string;
+  smartProfileSwitchedNotice: (shapeLabel: string) => string;
+  smartAiOverlayNotice: (lines: number, symbols: number) => string;
+  smartShapeShort: Record<'RECTANGULAR' | 'ROUND' | 'FLEX', string>;
+  smartSymbolLabels: Record<'DIFFUSER' | 'VAV' | 'FCU' | 'DAMPER' | 'REDUCER' | 'TEE', string>;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1090,6 +1134,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       TEE_CONNECTION: 'Connection / Tee',
       REDUCER: 'Reducer',
       DAMPER: 'Damper',
+      DIFFUSER: 'Diffuser / Grille',
+      VAV_EQUIPMENT: 'VAV / FCU Unit',
       END_CAP: 'End Cap',
     },
     ductEditDetailsBtn: 'Edit Duct Specs',
@@ -1197,6 +1243,52 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductEndCapStopBadge: 'End Cap Stop',
     ductDamperStopBadge: 'Damper / Seam',
     ductCrossWallStopBadge: 'Cross Line',
+    ductLineInfoTitle: 'Duct Line Info',
+    ductLineLayerLabel: 'Layer',
+    ductLineSizeLabel: 'Size',
+    ductLineSegTotalLabel: 'Seg / Run',
+    ductLineTagsLabel: 'CAD Tags',
+    ductLineAheadLabel: 'Ahead',
+    ductLineAutoFillHint: 'Click/tap line to snap centerline & auto-fill specs',
+    ductSizeSourceTag: 'CAD Tag',
+    ductSizeSourceWall: 'Wall Span',
+    ductSizeSourceManual: 'Manual',
+    nudgeVertexTitle: 'Nudge',
+    nudgeStepFine: '1px',
+    nudgeStepCoarse: '5px',
+    touchHoldAimHint: 'Tap to place · Hold & slide for loupe aim · Swipe to pan',
+    mouseDirectAimHint: 'Move cursor to aim · Click to place · Arrows nudge active point',
+    smartDuctStripTitle: 'Smart Detect',
+    smartToggleLines: 'Lines',
+    smartToggleSymbols: 'Symbols',
+    smartToggleTags: 'Tags',
+    smartAiAssistBtn: 'AI Assist',
+    smartAiAssistRunning: 'Scanning...',
+    smartAutoProfileLabel: 'Auto Profile',
+    smartLockedProfileLabel: 'Profile Locked',
+    smartTraceLineBtn: 'Trace Full Line',
+    smartTraceLineBranchesBtn: 'Line + Branches',
+    smartCountMatchingBtn: (count) => `Count All (${count})`,
+    smartAttachSymbolsBtn: (count) => `Attach (${count})`,
+    smartAttachRunBtn: 'Attach to Run',
+    smartAttachedNotice: (count) => `Attached ${count} detected HVAC symbol(s) to duct run`,
+    smartTracedBranchesNotice: (mainSegs, branchCount, attachedCount) =>
+      `Traced main run (${mainSegs} segs) + ${branchCount} branch(es)${attachedCount > 0 ? ` · ${attachedCount} symbol(s) attached` : ''}`,
+    smartProfileSwitchedNotice: (shapeLabel) => `Auto profile → ${shapeLabel}`,
+    smartAiOverlayNotice: (lines, symbols) => `AI Assist detected ${lines} duct line(s) & ${symbols} symbol(s)`,
+    smartShapeShort: {
+      RECTANGULAR: 'RECT',
+      ROUND: 'ROUND',
+      FLEX: 'FLEX',
+    },
+    smartSymbolLabels: {
+      DIFFUSER: 'Diffuser',
+      VAV: 'VAV Box',
+      FCU: 'FCU Unit',
+      DAMPER: 'Damper',
+      REDUCER: 'Reducer',
+      TEE: 'Branch Tee',
+    },
   },
   ar: {
     appName: 'ScaleMeter',
@@ -1728,6 +1820,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       TEE_CONNECTION: 'كونيكشن / تفريعة',
       REDUCER: 'نقّاص (Reducer)',
       DAMPER: 'دنبر (Damper)',
+      DIFFUSER: 'ديفيوزر / جريل',
+      VAV_EQUIPMENT: 'وحدة VAV / FCU',
       END_CAP: 'طبة نهاية',
     },
     ductEditDetailsBtn: 'تعديل مواصفات الدكت',
@@ -1835,5 +1929,52 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductEndCapStopBadge: 'نهاية دكت',
     ductDamperStopBadge: 'دنبر / فاصل',
     ductCrossWallStopBadge: 'خط قاطع',
+    ductLineInfoTitle: 'معلومات خط الدكت',
+    ductLineLayerLabel: 'الطبقة',
+    ductLineSizeLabel: 'المقاس',
+    ductLineSegTotalLabel: 'المقطع / الإجمالي',
+    ductLineTagsLabel: 'نصوص الكاد',
+    ductLineAheadLabel: 'أمام المسار',
+    ductLineAutoFillHint: 'انقر لالتقاط خط الوسط وتعبئة المواصفات تلقائياً',
+    ductSizeSourceTag: 'نص كاد',
+    ductSizeSourceWall: 'عرض الجدارين',
+    ductSizeSourceManual: 'يدوي',
+    nudgeVertexTitle: 'تحريك',
+    nudgeStepFine: '1px',
+    nudgeStepCoarse: '5px',
+    touchHoldAimHint: 'اضغط للوضع · اضغط مطولاً واسحب بالعدسة للتصويب · اسحب للتحريك',
+    mouseDirectAimHint: 'حرّك المؤشر للتصويب · انقر للوضع · الأسهم لتحريك النقطة بدقة',
+    smartDuctStripTitle: 'كشف ذكي',
+    smartToggleLines: 'المسارات',
+    smartToggleSymbols: 'الرموز',
+    smartToggleTags: 'النصوص',
+    smartAiAssistBtn: 'مساعد AI',
+    smartAiAssistRunning: 'جاري المسح...',
+    smartAutoProfileLabel: 'بروفايل تلقائي',
+    smartLockedProfileLabel: 'مقفل',
+    smartTraceLineBtn: 'تتبع الخط كامل',
+    smartTraceLineBranchesBtn: 'الخط + الفروع',
+    smartCountMatchingBtn: (count) => `عدّ الكل (\u2066${count}\u2069)`,
+    smartAttachSymbolsBtn: (count) => `ربط الرموز (\u2066${count}\u2069)`,
+    smartAttachRunBtn: 'ربط بالمسار',
+    smartAttachedNotice: (count) => `تم ربط \u2066${count}\u2069 رمز تكييف مكتشف بمسار الدكت`,
+    smartTracedBranchesNotice: (mainSegs, branchCount, attachedCount) =>
+      `تم تتبع الخط الرئيسي (\u2066${mainSegs}\u2069 قطعة) + \u2066${branchCount}\u2069 فرع${attachedCount > 0 ? ` · ربط \u2066${attachedCount}\u2069 رمز` : ''}`,
+    smartProfileSwitchedNotice: (shapeLabel) => `تحويل البروفايل تلقائياً → ${shapeLabel}`,
+    smartAiOverlayNotice: (lines, symbols) =>
+      `رصد مساعد AI \u2066${lines}\u2069 مسار دكت و\u2066${symbols}\u2069 رمز`,
+    smartShapeShort: {
+      RECTANGULAR: 'مربع',
+      ROUND: 'دائري',
+      FLEX: 'فلكسبل',
+    },
+    smartSymbolLabels: {
+      DIFFUSER: 'ديفيوزر',
+      VAV: 'صندوق VAV',
+      FCU: 'وحدة FCU',
+      DAMPER: 'دنبر',
+      REDUCER: 'نقّاص',
+      TEE: 'مشترك T',
+    },
   },
 };

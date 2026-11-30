@@ -59,7 +59,37 @@ export type DuctVertexFittingType =
   | 'TEE_CONNECTION'
   | 'REDUCER'
   | 'DAMPER'
+  | 'DIFFUSER'
+  | 'VAV_EQUIPMENT'
   | 'END_CAP';
+
+export type SmartDuctSymbolCategory =
+  | 'DIFFUSER'
+  | 'VAV'
+  | 'FCU'
+  | 'DAMPER'
+  | 'REDUCER'
+  | 'TEE';
+
+export type SmartDuctShapeSource =
+  | 'TAG'
+  | 'LAYER'
+  | 'DOUBLE_WALL'
+  | 'FLEX_WAVE'
+  | 'SINGLE_LINE'
+  | 'AI_VISION'
+  | 'MANUAL';
+
+export interface DuctAttachedSymbol {
+  id: string;
+  category: SmartDuctSymbolCategory;
+  label: string;
+  sizeTag?: string;
+  cfm?: number;
+  center: NormalizedPoint;
+  vertexIndex: number;
+  source: 'CAD_BLOCK' | 'GEOMETRY_TOPOLOGY' | 'TEXT_TAG' | 'AI_VISION';
+}
 
 export interface DuctVertexEvent {
   vertexIndex: number;
@@ -115,6 +145,7 @@ export interface DuctRunMetadata {
   notes?: string;
   events: DuctVertexEvent[];
   segmentCurves?: DuctSegmentCurve[];
+  attachedSymbols?: DuctAttachedSymbol[];
 }
 
 export interface CurveMeasurementMeta {
@@ -615,6 +646,10 @@ export interface GiantDuctTraceResult {
   segmentCurves?: DuctSegmentCurve[];
   events?: DuctVertexEvent[];
   widthNormIso?: number;
+  detectedShape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  shapeSource?: SmartDuctShapeSource;
+  reducersCount?: number;
+  branchTeesCount?: number;
 }
 
 export interface FastRecognizedLineResult {
@@ -992,4 +1027,133 @@ export interface DuctZoneNetworkResult {
   totalNormLengthIso: number;
 }
 
+export interface DuctLineInfoSnapshot {
+  sourceKind: 'CORRIDOR' | 'GIANT_RUN' | 'CAD_ARC' | 'ACTIVE_RUN';
+  layerIndex?: number;
+  layerName?: string;
+  system: HvacSystemCategory;
+  systemInferredFromCad: boolean;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  sizeLabel: string;
+  sizeSource: 'CAD_TAG' | 'WALL_WIDTH' | 'MANUAL' | 'NONE';
+  matchedSizeTag?: string;
+  elevationMm?: number;
+  matchedElevationTag?: string;
+  cfm?: number;
+  matchedCfmTag?: string;
+  velocityMs?: number;
+  velocityFpm?: number;
+  gaugeLabel: string;
+  corridorLengthMeters: number;
+  corridorLengthDisplayText: string;
+  totalRunLengthMeters: number;
+  totalRunLengthDisplayText: string;
+  corridorGiAreaSqM: number;
+  giAreaSqM: number;
+  wallWidthMm?: number;
+  stopKind?: DuctCorridorBoundaryKind;
+  stopLabel?: string;
+  offsetShiftMm?: number;
+  reducerNextSizeLabel?: string;
+  arcElbow?: {
+    sweepDeg: number;
+    radiusMm?: number;
+    heelRadiusMm?: number;
+    arcLengthMm?: number;
+    heelArcLengthMm?: number;
+  };
+  detectedFittingsSummary?: string;
+  shapeSource?: SmartDuctShapeSource;
+  shapeConfidence?: number;
+  nearbySymbolSummary?: string;
+  nearbyDiffusersCount?: number;
+  nearbyDampersCount?: number;
+  nearbyVavCount?: number;
+  nearbyTeesCount?: number;
+  snappedPoint: NormalizedPoint;
+  corridorSegment?: [NormalizedPoint, NormalizedPoint];
+}
+
+export interface SmartDetectedDuctLine {
+  id: string;
+  points: NormalizedPoint[];
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  shapeSource: SmartDuctShapeSource;
+  shapeConfidence: number;
+  system: HvacSystemCategory;
+  layerIndex?: number;
+  layerName?: string;
+  widthNormIso?: number;
+  sizeLabel?: string;
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  cfm?: number;
+  elevationMm?: number;
+  isDoubleWall: boolean;
+  elbowsCount: number;
+  reducersCount: number;
+  teesCount: number;
+  segmentCurves?: DuctSegmentCurve[];
+  events?: DuctVertexEvent[];
+  source: 'CAD_VECTOR' | 'AI_VISION';
+}
+
+export interface SmartDetectedHvacSymbol {
+  id: string;
+  category: SmartDuctSymbolCategory;
+  shortCode: 'DIFF' | 'VAV' | 'FCU' | 'DMP' | 'RED' | 'TEE';
+  label: string;
+  sizeTag?: string;
+  cfm?: number;
+  elevationMm?: number;
+  system: HvacSystemCategory;
+  layerIndex?: number;
+  layerName?: string;
+  center: NormalizedPoint;
+  radiusNorm: number;
+  boundsNorm?: NormalizedRect;
+  source: 'CAD_BLOCK' | 'GEOMETRY_TOPOLOGY' | 'TEXT_TAG' | 'AI_VISION';
+  confidence: number;
+}
+
+export interface SmartViewportDuctScan {
+  ductLines: SmartDetectedDuctLine[];
+  symbols: SmartDetectedHvacSymbol[];
+  shapeCounts: {
+    RECTANGULAR: number;
+    ROUND: number;
+    FLEX: number;
+  };
+  symbolCounts: Record<SmartDuctSymbolCategory, number>;
+  scanMs: number;
+}
+
+export interface SmartDuctAiAssistLine {
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  system: HvacSystemCategory;
+  sizeTag?: string;
+  cfm?: number;
+  elevationMm?: number;
+  points: NormalizedPoint[];
+  confidence: number;
+}
+
+export interface SmartDuctAiAssistSymbol {
+  category: SmartDuctSymbolCategory;
+  label: string;
+  sizeTag?: string;
+  cfm?: number;
+  center: NormalizedPoint;
+  confidence: number;
+}
+
+export interface SmartDuctAiAssistResponse {
+  summary: string;
+  ductLines: SmartDuctAiAssistLine[];
+  symbols: SmartDuctAiAssistSymbol[];
+}
 

@@ -1196,19 +1196,20 @@ export function traceGiantDuctLine(
     const extendWallCollinear = (
       startTip: NormalizedPoint,
       dir: { x: number; y: number },
-      wingVisited: Set<number>
+      wingVisited: Set<number>,
+      corridorW: number = W0
     ): { tip: NormalizedPoint; steps: number; gaps: number } => {
       let curTip = startTip;
       const curDir = dir;
       let st = 0;
-      const maxTrans = Math.min(0.002, Math.max(0.0008, W0 * 0.22));
+      const maxTrans = Math.min(0.002, Math.max(0.0008, corridorW * 0.22));
       const nx = -dir.y;
       const ny = dir.x;
       const ox = startTip.x * aspect;
       const oy = startTip.y;
 
       while (st < 60) {
-        const next = findNextSegment(curTip, curDir, wingVisited, null, 0, W0);
+        const next = findNextSegment(curTip, curDir, wingVisited, null, 0, corridorW);
         if (!next || next.gap > CONNECTED_GAP || next.dot < 0.985) break;
         const fx = next.farPt.x * aspect;
         const fy = next.farPt.y;
@@ -1228,6 +1229,7 @@ export function traceGiantDuctLine(
     ): {
       points: NormalizedPoint[];
       curves: Array<{ segmentOffset: number; apex: NormalizedPoint; angleDeg: number; arcRadiusMm?: number; heelRadiusMm?: number; arcLengthMm?: number; heelArcLengthMm?: number }>;
+      reducers: Array<{ pointOffset: number; startWidthIso: number; endWidthIso: number }>;
       gaps: number;
     } => {
       const outPts: NormalizedPoint[] = [];
@@ -1240,15 +1242,21 @@ export function traceGiantDuctLine(
         arcLengthMm?: number;
         heelArcLengthMm?: number;
       }> = [];
+      const outReducers: Array<{
+        pointOffset: number;
+        startWidthIso: number;
+        endWidthIso: number;
+      }> = [];
       let curTipA = initTipA;
       let curTipB = initTipB;
       let curDir = initDir;
+      let workingW = W0;
       let gaps = 0;
       let iter = 0;
 
       while (visited.size < maxSteps && iter++ < 80) {
-        const extA = extendWallCollinear(curTipA, curDir, visited);
-        const extB = extendWallCollinear(curTipB, curDir, visited);
+        const extA = extendWallCollinear(curTipA, curDir, visited, workingW);
+        const extB = extendWallCollinear(curTipB, curDir, visited, workingW);
         gaps += extA.gaps + extB.gaps;
         curTipA = extA.tip;
         curTipB = extB.tip;
@@ -1419,8 +1427,8 @@ export function traceGiantDuctLine(
         }
 
         // 2. Check paired tessellated curve chords or symmetric mitered turn on BOTH walls
-        const nextA = findNextSegment(curTipA, curDir, visited, null, 0, W0);
-        const nextB = findNextSegment(curTipB, curDir, visited, null, 0, W0);
+        const nextA = findNextSegment(curTipA, curDir, visited, null, 0, workingW);
+        const nextB = findNextSegment(curTipB, curDir, visited, null, 0, workingW);
         if (nextA && nextB && nextA.segIdx !== nextB.segIdx) {
           const dirA = dirVec(
             nextA.nearEnd === 0 ? layerSegs[nextA.segIdx].p1 : layerSegs[nextA.segIdx].p2,
@@ -1432,7 +1440,15 @@ export function traceGiantDuctLine(
           );
           const parallelTurnDot = dirA.x * dirB.x + dirA.y * dirB.y;
           const farDist = isotropicDistance(nextA.farPt, nextB.farPt, aspect);
-          const corridorWidthMatch = Math.abs(farDist - W0) <= Math.max(0.0035, W0 * 0.55);
+          const crossA = curDir.x * dirA.y - curDir.y * dirA.x;
+          const crossB = curDir.x * dirB.y - curDir.y * dirB.x;
+          const isConvergingOrDivergingReducer =
+            Math.abs(farDist - workingW) >= Math.max(0.0008, workingW * 0.14) &&
+            crossA * crossB <= 0.01 &&
+            (Math.abs(crossA) >= 0.05 || Math.abs(crossB) >= 0.05);
+          const corridorWidthMatch =
+            !isConvergingOrDivergingReducer &&
+            Math.abs(farDist - workingW) <= Math.max(0.0035, workingW * 0.55);
 
           if (parallelTurnDot >= 0.82 && corridorWidthMatch) {
             // Check if this is the start of a smooth tessellated curve (>=2 small chords)
@@ -1450,8 +1466,8 @@ export function traceGiantDuctLine(
               let chordSteps = 1;
 
               while (chordSteps < 28 && visited.size < maxSteps) {
-                const cNextA = findNextSegment(tA, d, visited, null, bendSign, W0);
-                const cNextB = findNextSegment(tB, d, visited, null, bendSign, W0);
+                const cNextA = findNextSegment(tA, d, visited, null, bendSign, workingW);
+                const cNextB = findNextSegment(tB, d, visited, null, bendSign, workingW);
                 if (!cNextA || !cNextB || cNextA.segIdx === cNextB.segIdx) break;
                 const cdA = dirVec(tA, cNextA.farPt);
                 const cdB = dirVec(tB, cNextB.farPt);
@@ -1459,7 +1475,7 @@ export function traceGiantDuctLine(
                 const turn = d.x * cdA.x + d.y * cdA.y;
                 if (turn < 0.62) break;
                 const wDist = isotropicDistance(cNextA.farPt, cNextB.farPt, aspect);
-                if (Math.abs(wDist - W0) > Math.max(0.0035, W0 * 0.55)) break;
+                if (Math.abs(wDist - workingW) > Math.max(0.0035, workingW * 0.55)) break;
 
                 visited.add(cNextA.segIdx);
                 visited.add(cNextB.segIdx);
@@ -1621,6 +1637,86 @@ export function traceGiantDuctLine(
           }
         }
 
+        // 2.6 Tapered Reducer / Concentric or Eccentric Transition Recovery:
+        // Bridge across two converging/diverging taper cheeks connecting W0 -> W1 and continue downstream!
+        const redSearchMaxLen = Math.max(workingW * 4.5, 0.025);
+        const redCandA = nextA && nextA.segIdx !== nextB?.segIdx ? nextA : findNextSegment(curTipA, curDir, visited, null, 0, workingW);
+        const redCandB = nextB && nextB.segIdx !== redCandA?.segIdx ? nextB : findNextSegment(curTipB, curDir, visited, null, 0, workingW);
+        if (
+          redCandA &&
+          redCandB &&
+          redCandA.segIdx !== redCandB.segIdx &&
+          redCandA.gap <= CONNECTED_GAP * 2.5 &&
+          redCandB.gap <= CONNECTED_GAP * 2.5
+        ) {
+          const segRA = layerSegs[redCandA.segIdx];
+          const segRB = layerSegs[redCandB.segIdx];
+          const startRA = redCandA.nearEnd === 0 ? segRA.p1 : segRA.p2;
+          const startRB = redCandB.nearEnd === 0 ? segRB.p1 : segRB.p2;
+          const lenRA = isotropicDistance(startRA, redCandA.farPt, aspect);
+          const lenRB = isotropicDistance(startRB, redCandB.farPt, aspect);
+          const dirRA = dirVec(startRA, redCandA.farPt);
+          const dirRB = dirVec(startRB, redCandB.farPt);
+          const fwdDotA = curDir.x * dirRA.x + curDir.y * dirRA.y;
+          const fwdDotB = curDir.x * dirRB.x + curDir.y * dirRB.y;
+          const hasSlant = fwdDotA < 0.992 || fwdDotB < 0.992;
+          const bothForward = fwdDotA >= 0.42 && fwdDotB >= 0.42;
+          const oppCross =
+            (curDir.x * dirRA.y - curDir.y * dirRA.x) *
+              (curDir.x * dirRB.y - curDir.y * dirRB.x) <=
+            0.03;
+          const newW = isotropicDistance(redCandA.farPt, redCandB.farPt, aspect);
+          const widthChanged =
+            Math.abs(newW - workingW) >= Math.max(0.0008, workingW * 0.12) &&
+            newW >= workingW * 0.25 &&
+            newW <= workingW * 2.6;
+
+          if (
+            hasSlant &&
+            bothForward &&
+            oppCross &&
+            widthChanged &&
+            lenRA >= 0.0012 &&
+            lenRB >= 0.0012 &&
+            lenRA <= redSearchMaxLen &&
+            lenRB <= redSearchMaxLen
+          ) {
+            // Confirm walls stay parallel (or meet a continuing corridor) after the reducer
+            const afterVisited = new Set(visited);
+            afterVisited.add(redCandA.segIdx);
+            afterVisited.add(redCandB.segIdx);
+            const postA = findNextSegment(redCandA.farPt, curDir, afterVisited, null, 0, newW);
+            const postB = findNextSegment(redCandB.farPt, curDir, afterVisited, null, 0, newW);
+            const hasDownstream =
+              (postA && postA.dot >= 0.85) || (postB && postB.dot >= 0.85);
+            if (hasDownstream || Math.abs(lenRA - lenRB) <= Math.max(0.003, workingW * 0.8)) {
+              visited.add(redCandA.segIdx);
+              visited.add(redCandB.segIdx);
+              if (
+                outPts.length === 0 ||
+                isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
+              ) {
+                outPts.push(midEnd);
+              }
+              const redMidEnd: NormalizedPoint = {
+                x: clamp01((redCandA.farPt.x + redCandB.farPt.x) * 0.5),
+                y: clamp01((redCandA.farPt.y + redCandB.farPt.y) * 0.5),
+              };
+              const pointOffset = outPts.length;
+              outPts.push(redMidEnd);
+              outReducers.push({
+                pointOffset,
+                startWidthIso: workingW,
+                endWidthIso: newW,
+              });
+              workingW = newW;
+              curTipA = redCandA.farPt;
+              curTipB = redCandB.farPt;
+              continue;
+            }
+          }
+        }
+
         // 2.8 Hard Transverse Stop-Line / End-Cap Check before bridging any air gap
         if (stopAtCrossLines) {
           const barrier = hasSolidTransverseStopAtTip({
@@ -1628,7 +1724,7 @@ export function traceGiantDuctLine(
             tipA: curTipA,
             tipB: curTipB,
             dir: curDir,
-            widthIso: W0,
+            widthIso: workingW,
             aspectRatio: aspect,
             layerIndex: targetLayer,
             hiddenLayerIndices: hidden,
@@ -1650,7 +1746,7 @@ export function traceGiantDuctLine(
           const adx = (nextB.farPt.x - nextA.farPt.x) * aspect;
           const ady = nextB.farPt.y - nextA.farPt.y;
           const gapCorridorW = Math.abs(adx * -curDir.y + ady * curDir.x);
-          if (Math.abs(gapCorridorW - W0) <= Math.max(0.003, W0 * 0.4)) {
+          if (Math.abs(gapCorridorW - workingW) <= Math.max(0.003, workingW * 0.4)) {
             visited.add(nextA.segIdx);
             visited.add(nextB.segIdx);
             if (nextA.gap > CONNECTED_GAP || nextB.gap > CONNECTED_GAP) gaps++;
@@ -1676,7 +1772,7 @@ export function traceGiantDuctLine(
         break;
       }
 
-      return { points: outPts, curves: outCurves, gaps };
+      return { points: outPts, curves: outCurves, reducers: outReducers, gaps };
     };
 
     const seedMid: NormalizedPoint = {
@@ -1770,8 +1866,43 @@ export function traceGiantDuctLine(
       }
     }
 
-    // If a straight single-leg run (no arcs/turns yet) crosses horizontal/transverse stop lines, clip cleanly to bracketed boundaries
-    if (stopAtCrossLines && points.length === 2 && segmentCurves.length === 0) {
+    for (const r of bwdRes.reducers) {
+      const cleanIdx = rawToCleanIdx[rawBwdCount - 1 - r.pointOffset];
+      if (cleanIdx !== undefined && cleanIdx >= 0 && cleanIdx < points.length) {
+        const endWidthMm =
+          mmPerHeight && mmPerHeight > 0
+            ? Math.max(50, Math.round((r.endWidthIso * mmPerHeight) / 25) * 25)
+            : undefined;
+        events.push({
+          vertexIndex: cleanIdx,
+          segmentIndex: Math.max(0, cleanIdx - 1),
+          fittingType: 'REDUCER',
+          endWidthMm,
+          detectedFromCad: true,
+        });
+      }
+    }
+    for (const r of fwdRes.reducers) {
+      const cleanIdx = rawToCleanIdx[fwdBaseIdx + r.pointOffset];
+      if (cleanIdx !== undefined && cleanIdx >= 0 && cleanIdx < points.length) {
+        const endWidthMm =
+          mmPerHeight && mmPerHeight > 0
+            ? Math.max(50, Math.round((r.endWidthIso * mmPerHeight) / 25) * 25)
+            : undefined;
+        events.push({
+          vertexIndex: cleanIdx,
+          segmentIndex: Math.max(0, cleanIdx - 1),
+          fittingType: 'REDUCER',
+          endWidthMm,
+          detectedFromCad: true,
+        });
+      }
+    }
+
+    const reducersCount = events.filter((ev) => ev.fittingType === 'REDUCER').length;
+
+    // If a straight single-leg run (no arcs/turns/reducers yet) crosses horizontal/transverse stop lines, clip cleanly to bracketed boundaries
+    if (stopAtCrossLines && points.length === 2 && segmentCurves.length === 0 && reducersCount === 0) {
       const boundTrim = analyzeCorridorTransverseBoundaries({
         allSegments,
         centerline: [points[0], points[1]],
@@ -1829,6 +1960,9 @@ export function traceGiantDuctLine(
           normLengthIso,
           isDoubleWallHint,
           widthNormIso: W0,
+          detectedShape: 'RECTANGULAR',
+          shapeSource: 'DOUBLE_WALL',
+          ...(reducersCount > 0 ? { reducersCount } : {}),
           ...(segmentCurves.length > 0 ? { segmentCurves } : {}),
           ...(events.length > 0 ? { events } : {}),
         };
@@ -2015,6 +2149,31 @@ export function traceGiantDuctLine(
     }
   }
 
+  // Classify oscillating flex waveform vs round single-line duct
+  let alternatingTurns = 0;
+  let shortFlexChords = 0;
+  if (points.length >= 5) {
+    let prevSign = 0;
+    for (let i = 1; i < points.length - 1; i++) {
+      const d1x = (points[i].x - points[i - 1].x) * aspect;
+      const d1y = points[i].y - points[i - 1].y;
+      const d2x = (points[i + 1].x - points[i].x) * aspect;
+      const d2y = points[i + 1].y - points[i].y;
+      const l1 = Math.hypot(d1x, d1y);
+      const l2 = Math.hypot(d2x, d2y);
+      if (l1 > 1e-5 && l2 > 1e-5 && l1 <= 0.025 && l2 <= 0.025) {
+        shortFlexChords++;
+        const cross = (d1x * d2y - d1y * d2x) / (l1 * l2);
+        const sign = Math.abs(cross) > 0.14 ? Math.sign(cross) : 0;
+        if (sign !== 0) {
+          if (prevSign !== 0 && sign !== prevSign) alternatingTurns++;
+          prevSign = sign;
+        }
+      }
+    }
+  }
+  const isFlexWave = alternatingTurns >= 3 && shortFlexChords >= 4;
+
   return {
     points,
     segmentCount: visited.size,
@@ -2022,6 +2181,8 @@ export function traceGiantDuctLine(
     layerIndex: targetLayer,
     normLengthIso,
     isDoubleWallHint,
+    detectedShape: isFlexWave ? 'FLEX' : 'ROUND',
+    shapeSource: isFlexWave ? 'FLEX_WAVE' : 'SINGLE_LINE',
     ...(segmentCurves.length > 0 ? { segmentCurves } : {}),
     ...(events.length > 0 ? { events } : {}),
   };

@@ -191,6 +191,10 @@ function mapVertexTypeToOrderKind(fittingType: DuctVertexFittingType): OrderFitt
       return 'REDUCER';
     case 'DAMPER':
       return 'DAMPER';
+    case 'DIFFUSER':
+      return 'DIFFUSER';
+    case 'VAV_EQUIPMENT':
+      return 'VAV_EQUIPMENT';
     case 'END_CAP':
       return 'END_CAP';
     default:

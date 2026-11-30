@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronUp,
   CornerUpRight,
   Gauge,
   GitBranch,
+  Info,
   Loader2,
   SlidersHorizontal,
   Sparkles,
@@ -18,6 +23,7 @@ import {
 import {
   AppLanguage,
   DuctElbowRadiusRef,
+  DuctLineInfoSnapshot,
   DuctPlacementMode,
   DuctVertexEvent,
   DuctVertexFittingType,
@@ -98,6 +104,13 @@ interface SmartDuctRunHudProps {
   upcomingStopLabel?: string | null;
   canSnapToStop?: boolean;
   onSnapToStopLine?: () => void;
+  ductLineInfo?: DuctLineInfoSnapshot | null;
+  onNudgeVertex?: (vertexIndex: number, dxPx: number, dyPx: number) => void;
+  shapeManuallyLocked?: boolean;
+  onToggleShapeLock?: () => void;
+  onTraceLineWithBranches?: () => void;
+  onAttachNearbySymbols?: () => void;
+  nearbySymbolsCount?: number;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -108,6 +121,8 @@ const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
   'TEE_CONNECTION',
   'REDUCER',
   'DAMPER',
+  'DIFFUSER',
+  'VAV_EQUIPMENT',
   'END_CAP',
   'NONE',
 ];
@@ -136,6 +151,10 @@ function getEventAccentColor(type: DuctVertexFittingType): string {
       return '#38BDF8';
     case 'DAMPER':
       return '#FB7185';
+    case 'DIFFUSER':
+      return '#22D3EE';
+    case 'VAV_EQUIPMENT':
+      return '#34D399';
     default:
       return '#64748B';
   }
@@ -180,10 +199,18 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   upcomingStopLabel = null,
   canSnapToStop = false,
   onSnapToStopLine,
+  ductLineInfo = null,
+  onNudgeVertex,
+  shapeManuallyLocked = false,
+  onToggleShapeLock,
+  onTraceLineWithBranches,
+  onAttachNearbySymbols,
+  nearbySymbolsCount = 0,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5>(1);
   const [localSelectedVertexIdx, setLocalSelectedVertexIdx] = useState<number | null>(null);
   const selectedVertexIdx =
     focusedVertexIndex !== undefined ? focusedVertexIndex : localSelectedVertexIdx;
@@ -231,11 +258,154 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
       return `${draftMeta.widthMm}×${draftMeta.heightMm}`;
     }
     if (!isRoundOrFlex && draftMeta.widthMm) return `${draftMeta.widthMm}`;
+    if (ductLineInfo && ductLineInfo.sizeLabel !== '—') {
+      return ductLineInfo.sizeLabel.replace(/\s*mm$/i, '');
+    }
     return t.ductSpecsShort;
-  }, [isRoundOrFlex, draftMeta.diameterMm, draftMeta.widthMm, draftMeta.heightMm, t.ductSpecsShort]);
+  }, [
+    isRoundOrFlex,
+    draftMeta.diameterMm,
+    draftMeta.widthMm,
+    draftMeta.heightMm,
+    ductLineInfo,
+    t.ductSpecsShort,
+  ]);
+
+  const sizeSourceLabel = useMemo(() => {
+    if (!ductLineInfo) return null;
+    if (ductLineInfo.sizeSource === 'CAD_TAG') return t.ductSizeSourceTag;
+    if (ductLineInfo.sizeSource === 'WALL_WIDTH') return t.ductSizeSourceWall;
+    if (ductLineInfo.sizeSource === 'MANUAL') return t.ductSizeSourceManual;
+    return null;
+  }, [ductLineInfo, t.ductSizeSourceTag, t.ductSizeSourceWall, t.ductSizeSourceManual]);
 
   const renderDuctFormBody = () => (
     <div className="space-y-2 p-2.5 sm:p-2.5">
+      {/* Instant Duct Line Info Card */}
+      {ductLineInfo && (
+        <div
+          data-testid="duct-line-info-card"
+          className="space-y-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#0B0F14]/95 p-2 text-[11px]"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-[#243040] pb-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Info className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
+              <span className="font-semibold text-[#F1F5F9] truncate">{t.ductLineInfoTitle}</span>
+            </div>
+            <span className="font-mono-tabular shrink-0 text-[10px] font-semibold text-[#F59E0B]">
+              {t.ductSystems[ductLineInfo.system]}
+              {ductLineInfo.layerName ? ` · ${ductLineInfo.layerName}` : ''}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-x-2.5 gap-y-1 text-[10.5px]">
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[#94A3B8] shrink-0">{t.ductLineSizeLabel}</span>
+              <span className="font-mono-tabular truncate font-bold text-[#F1F5F9]">
+                {ductLineInfo.sizeLabel}
+                {sizeSourceLabel ? ` · ${sizeSourceLabel}` : ''}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[#94A3B8] shrink-0">{t.ductGaugeShort}</span>
+              <span className="font-mono-tabular font-semibold text-[#38BDF8]">
+                {ductLineInfo.gaugeLabel} · {ductLineInfo.giAreaSqM.toFixed(2)} m²
+              </span>
+            </div>
+
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[#94A3B8] shrink-0">{t.ductLineSegTotalLabel}</span>
+              <span className="font-mono-tabular font-semibold text-[#F59E0B]">
+                {ductLineInfo.corridorLengthDisplayText}
+                {ductLineInfo.totalRunLengthMeters > 0 &&
+                Math.abs(ductLineInfo.totalRunLengthMeters - ductLineInfo.corridorLengthMeters) > 0.02
+                  ? ` · ${ductLineInfo.totalRunLengthDisplayText}`
+                  : ''}
+              </span>
+            </div>
+            <div className="flex items-baseline justify-between gap-1">
+              <span className="text-[#94A3B8] shrink-0">{t.ductCfmLabel}</span>
+              <span className="font-mono-tabular truncate font-semibold text-[#A78BFA]">
+                {ductLineInfo.cfm
+                  ? `${ductLineInfo.cfm} CFM${ductLineInfo.velocityMs ? ` · ${ductLineInfo.velocityMs.toFixed(1)} m/s` : ''}`
+                  : '—'}
+              </span>
+            </div>
+
+            {(ductLineInfo.matchedSizeTag ||
+              ductLineInfo.elevationMm !== undefined ||
+              ductLineInfo.matchedCfmTag) && (
+              <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#243040]/70 pt-1">
+                <span className="text-[#94A3B8] shrink-0">{t.ductLineTagsLabel}</span>
+                <span className="font-mono-tabular truncate text-[#CBD5E1]">
+                  {[
+                    ductLineInfo.matchedSizeTag,
+                    ductLineInfo.elevationMm !== undefined
+                      ? `EL ${ductLineInfo.elevationMm >= 0 ? '+' : ''}${ductLineInfo.elevationMm} mm`
+                      : null,
+                    ductLineInfo.matchedCfmTag,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
+
+            {(ductLineInfo.detectedFittingsSummary ||
+              ductLineInfo.arcElbow ||
+              ductLineInfo.stopLabel ||
+              ductLineInfo.nearbySymbolSummary) && (
+              <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#243040]/70 pt-1">
+                <span className="text-[#94A3B8] shrink-0">{t.ductLineAheadLabel}</span>
+                <span className="font-mono-tabular truncate font-semibold text-[#34D399]">
+                  {[
+                    ductLineInfo.detectedFittingsSummary ??
+                      ductLineInfo.stopLabel ??
+                      (ductLineInfo.arcElbow
+                        ? `${ductLineInfo.arcElbow.sweepDeg}°${
+                            ductLineInfo.arcElbow.radiusMm ? ` · R${ductLineInfo.arcElbow.radiusMm}` : ''
+                          }`
+                        : null),
+                    ductLineInfo.nearbySymbolSummary,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {draftPoints.length === 0 && (
+              <span className="text-[10px] text-[#7DD3FC]">
+                {t.smartShapeShort[ductLineInfo.shape]} · {t.ductLineAutoFillHint}
+              </span>
+            )}
+            <div className="ms-auto flex items-center gap-1">
+              {onTraceLineWithBranches && draftPoints.length === 0 && (
+                <button
+                  type="button"
+                  data-testid="smart-duct-line-branches-btn"
+                  onClick={onTraceLineWithBranches}
+                  className="rounded border border-[#00E5FF]/55 bg-[#00E5FF]/15 px-2 py-0.5 text-[10px] font-bold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/25 whitespace-nowrap"
+                >
+                  {t.smartTraceLineBranchesBtn}
+                </button>
+              )}
+              {onAttachNearbySymbols && nearbySymbolsCount > 0 && draftPoints.length >= 2 && (
+                <button
+                  type="button"
+                  data-testid="smart-duct-attach-symbols-btn"
+                  onClick={onAttachNearbySymbols}
+                  className="rounded border border-[#34D399]/55 bg-[#34D399]/15 px-2 py-0.5 text-[10px] font-bold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap"
+                >
+                  {t.smartAttachSymbolsBtn(nearbySymbolsCount)}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
       {!isEditingExisting && (
         <div className="flex w-full items-center gap-1">
           <div className="flex flex-1 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
@@ -482,6 +652,21 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               {sh.label}
             </button>
           ))}
+          {onToggleShapeLock && (
+            <button
+              type="button"
+              data-testid="smart-duct-shape-lock-btn"
+              onClick={onToggleShapeLock}
+              title={shapeManuallyLocked ? t.smartLockedProfileLabel : t.smartAutoProfileLabel}
+              className={`ms-0.5 min-h-[34px] rounded px-1.5 py-0.5 text-[9px] font-bold transition-colors sm:min-h-0 ${
+                shapeManuallyLocked
+                  ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
+                  : 'bg-[#34D399]/15 text-[#34D399]'
+              }`}
+            >
+              {shapeManuallyLocked ? t.smartLockedProfileLabel : t.smartAutoProfileLabel}
+            </button>
+          )}
         </div>
 
         <div className="flex w-full items-center gap-1.5 sm:w-auto">
@@ -783,6 +968,60 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   </button>
                 )}
               </div>
+
+              {onNudgeVertex && (
+                <div
+                  data-testid="duct-vertex-nudge-pad"
+                  className="flex items-center justify-between gap-1 rounded border border-[#243040] bg-[#131A22] px-1.5 py-1"
+                  dir="ltr"
+                >
+                  <span className="text-[10px] font-medium text-[#94A3B8]">
+                    {t.nudgeVertexTitle} P{activeVertexEvent.vertexIndex + 1}
+                  </span>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      data-testid="duct-nudge-left"
+                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, -nudgeStepPx, 0)}
+                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="duct-nudge-up"
+                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, 0, -nudgeStepPx)}
+                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="duct-nudge-down"
+                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, 0, nudgeStepPx)}
+                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="duct-nudge-right"
+                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, nudgeStepPx, 0)}
+                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                    >
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="duct-nudge-step-toggle"
+                      onClick={() => setNudgeStepPx((s) => (s === 1 ? 5 : 1))}
+                      className="font-mono-tabular min-h-[30px] rounded px-1.5 text-[10px] font-bold text-[#F59E0B] hover:bg-[#1B2430] sm:min-h-[24px]"
+                    >
+                      {nudgeStepPx === 1 ? t.nudgeStepFine : t.nudgeStepCoarse}
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-1.5">
                 {(activeVertexEvent.fittingType === 'ELBOW_ARC' ||
