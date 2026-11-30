@@ -286,4 +286,138 @@ test('extractVectorSegmentsFromGpuBuffers & scanBulkDuctPolylinesAndCenterlines 
   assert.ok(scanRes.totalSurfaceAreaSqM > 14);
 });
 
+test('traceGiantDuctLine does not jump laterally onto adjacent parallel duct and follows concentric CAD ARC elbows', () => {
+  const cal: PageCalibration = {
+    id: 'p:0',
+    projectId: 'p',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10000, // 10,000mm height
+    unit: 'mm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+
+  // Double-wall main duct going right (x=0.10..0.35) along centerline y=0.22 (walls at y=0.20 and y=0.24 -> W=400mm),
+  // turning 90° downward through concentric CAD ARC elbow centered at (0.35, 0.28):
+  //   inner throat R = 0.04 (400mm), outer heel R = 0.08 (800mm), centerline R = 0.06 (600mm),
+  //   angles 0..PI/2 in DWG world Y-up => top tangent (0.35, 0.20/0.24) to right tangent (0.39/0.43, 0.28)
+  //   continuing downward (x=0.39 & x=0.43, y=0.28..0.55).
+  // Plus a staggered/parallel neighbor duct on the SAME layer separated by a 0.006 horizontal gap at x=0.356..0.60
+  // which older gap logic could accidentally jump onto!
+  const segs: PdfVectorSegment[] = [
+    // Horizontal double-wall trunk (y=0.20, y=0.24)
+    { p1: { x: 0.1, y: 0.2 }, p2: { x: 0.35, y: 0.2 }, lengthNorm: 0.25, layerIndex: 5 },
+    { p1: { x: 0.1, y: 0.24 }, p2: { x: 0.35, y: 0.24 }, lengthNorm: 0.25, layerIndex: 5 },
+    // Vertical continuation after 90-deg arc elbow (x=0.39 inner, x=0.43 outer)
+    { p1: { x: 0.39, y: 0.28 }, p2: { x: 0.39, y: 0.55 }, lengthNorm: 0.27, layerIndex: 5 },
+    { p1: { x: 0.43, y: 0.28 }, p2: { x: 0.43, y: 0.55 }, lengthNorm: 0.27, layerIndex: 5 },
+    // Adjacent parallel/staggered neighbor duct on SAME layer (must NOT be jumped to)
+    { p1: { x: 0.1, y: 0.247 }, p2: { x: 0.35, y: 0.247 }, lengthNorm: 0.25, layerIndex: 5 },
+    { p1: { x: 0.356, y: 0.20 }, p2: { x: 0.70, y: 0.20 }, lengthNorm: 0.344, layerIndex: 5 },
+    { p1: { x: 0.356, y: 0.24 }, p2: { x: 0.70, y: 0.24 }, lengthNorm: 0.344, layerIndex: 5 },
+  ];
+
+  const curves = [
+    {
+      kind: 'ARC' as const,
+      cx: 0.35,
+      cy: 0.28,
+      rx: 0.04,
+      ry: 0.04,
+      startAngle: 0,
+      endAngle: Math.PI / 2,
+      layerIndex: 5,
+    },
+    {
+      kind: 'ARC' as const,
+      cx: 0.35,
+      cy: 0.28,
+      rx: 0.08,
+      ry: 0.08,
+      startAngle: 0,
+      endAngle: Math.PI / 2,
+      layerIndex: 5,
+    },
+  ];
+
+  // Click near the upper trunk at x=0.22, y=0.201
+  const trace = traceGiantDuctLine(segs, { x: 0.22, y: 0.201 }, {
+    aspectRatio: 1,
+    curvePrimitives: curves,
+    calibration: cal,
+    preferCenterline: true,
+  });
+
+  assert.ok(trace);
+  assert.equal(trace.isDoubleWallHint, true);
+  // Must stay on our trunk (max x <= 0.43, NEVER jump to neighbor x=0.70)
+  const maxX = Math.max(...trace.points.map((p) => p.x));
+  assert.ok(maxX <= 0.435, `Expected duct NOT to jump to neighbor x=0.70, got maxX=${maxX}`);
+  // Must follow elbow downward to y ~ 0.55
+  const maxY = Math.max(...trace.points.map((p) => p.y));
+  assert.ok(maxY >= 0.54, `Expected duct to follow arc elbow to y=0.55, got maxY=${maxY}`);
+  // Must emit ELBOW_ARC curve & event with CL=600mm, Heel=800mm, and total elbow arc lengths
+  assert.ok(trace.segmentCurves && trace.segmentCurves.length >= 1);
+  const arcCurve = trace.segmentCurves.find((c) => c.kind === 'ELBOW_ARC');
+  assert.ok(arcCurve);
+  assert.equal(arcCurve.arcRadiusMm, 600);
+  assert.equal(arcCurve.heelRadiusMm, 800);
+  const expectedClArc = Math.round(600 * (Math.PI / 2)); // ~942mm
+  const expectedHeelArc = Math.round(800 * (Math.PI / 2)); // ~1257mm
+  assert.ok(Math.abs((arcCurve.arcLengthMm ?? 0) - expectedClArc) <= 2);
+  assert.ok(Math.abs((arcCurve.heelArcLengthMm ?? 0) - expectedHeelArc) <= 2);
+
+  // Clicking directly on the concentric outer heel arc also seeds and traces the full duct run
+  const arcSeedTrace = traceGiantDuctLine(
+    segs,
+    { x: 0.35 + 0.08 * Math.SQRT1_2, y: 0.28 - 0.08 * Math.SQRT1_2 },
+    {
+      aspectRatio: 1,
+      curvePrimitives: curves,
+      calibration: cal,
+      preferCenterline: true,
+    }
+  );
+  assert.ok(arcSeedTrace);
+  assert.ok(arcSeedTrace.segmentCurves?.some((c) => c.kind === 'ELBOW_ARC'));
+  assert.ok(Math.max(...arcSeedTrace.points.map((p) => p.y)) >= 0.54);
+});
+
+test('traceGiantDuctLine stops cleanly at horizontal cross-line barrier and recovers staggered miter corners', () => {
+  // 1. Vertical duct capped/crossed by a horizontal line at y=0.50 with an adjacent duct 0.005 below
+  const cappedSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.3, y: 0.15 }, p2: { x: 0.3, y: 0.5 }, lengthNorm: 0.35, layerIndex: 2 },
+    { p1: { x: 0.34, y: 0.15 }, p2: { x: 0.34, y: 0.5 }, lengthNorm: 0.35, layerIndex: 2 },
+    // Horizontal stop bar
+    { p1: { x: 0.28, y: 0.5 }, p2: { x: 0.36, y: 0.5 }, lengthNorm: 0.08, layerIndex: 2 },
+    // Separate duct below gap (must NOT jump past horizontal stop line)
+    { p1: { x: 0.3, y: 0.505 }, p2: { x: 0.3, y: 0.8 }, lengthNorm: 0.295, layerIndex: 2 },
+    { p1: { x: 0.34, y: 0.505 }, p2: { x: 0.34, y: 0.8 }, lengthNorm: 0.295, layerIndex: 2 },
+  ];
+
+  const stopped = traceGiantDuctLine(cappedSegs, { x: 0.32, y: 0.3 }, { aspectRatio: 1 });
+  assert.ok(stopped);
+  const maxY = Math.max(...stopped.points.map((p) => p.y));
+  assert.ok(maxY <= 0.505, `Expected trace to stop at y=0.50 horizontal line, got maxY=${maxY}`);
+
+  // 2. Staggered 90° elbow (inner wall ends at x=0.40, outer wall extends to x=0.44 -> stagger = W0 = 0.04)
+  const staggeredSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.1, y: 0.2 }, p2: { x: 0.44, y: 0.2 }, lengthNorm: 0.34, layerIndex: 4 },
+    { p1: { x: 0.1, y: 0.24 }, p2: { x: 0.4, y: 0.24 }, lengthNorm: 0.3, layerIndex: 4 },
+    // Vertical continuation (inner at x=0.40 from y=0.24..0.55, outer at x=0.44 from y=0.20..0.55)
+    { p1: { x: 0.4, y: 0.24 }, p2: { x: 0.4, y: 0.55 }, lengthNorm: 0.31, layerIndex: 4 },
+    { p1: { x: 0.44, y: 0.2 }, p2: { x: 0.44, y: 0.55 }, lengthNorm: 0.35, layerIndex: 4 },
+  ];
+
+  const turned = traceGiantDuctLine(staggeredSegs, { x: 0.25, y: 0.22 }, { aspectRatio: 1 });
+  assert.ok(turned);
+  assert.ok(Math.max(...turned.points.map((p) => p.y)) >= 0.54, 'Expected staggered elbow to continue downward to y=0.55');
+});
+
+
+
+
 

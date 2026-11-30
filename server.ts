@@ -787,6 +787,7 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
         points,
         textHints,
         language,
+        elbowRadiusMode,
       } = req.body as {
         imageBase64?: string;
         mimeType?: string;
@@ -794,6 +795,7 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
         points?: Array<{ x: number; y: number }>;
         textHints?: Array<{ text: string; x: number; y: number }>;
         language?: 'ar' | 'en';
+        elbowRadiusMode?: 'CENTERLINE' | 'HEEL';
       };
 
       if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -815,6 +817,10 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
         Array.isArray(textHints) && textHints.length > 0
           ? `\nText labels inside this crop: ${JSON.stringify(textHints.slice(0, 40))}`
           : '';
+      const radiusPrefNote =
+        elbowRadiusMode === 'HEEL'
+          ? 'User prefers outer HEEL radius (R_Heel = R_Centerline + W/2); return both "arcRadiusMm" (centerline R) and "heelRadiusMm" (outer heel R) plus "arcLengthMm" (total centerline arc length R_CL * rad) whenever visible or inferable from duct width.'
+          : 'Return "arcRadiusMm" (centerline radius), "heelRadiusMm" (outer heel radius = R_CL + W/2 when width is known), and "arcLengthMm" (total arc length along the elbow) whenever visible or inferable.';
 
       const prompt = `You are a senior HVAC MEP estimator reading ONLY the specific duct run highlighted in amber/cyan (vertices P1..Pn) on this crowded blueprint crop.
 ${roiInfo}
@@ -826,10 +832,11 @@ Tasks:
    - For rectangular duct (e.g., "600x400", "500/300"): return integer "widthMm" and "heightMm".
    - For round/flex duct (e.g., "Ø250"): return integer "diameterMm".
    - If a bottom/centerline elevation height tag is visible (e.g., "EL+3200", "BOP 2800", "FFL+3.20m"): return integer "elevationMm" (else 0).
-3. Inspect each vertex (0-based vertexIndex) along P1..Pn and list visible fittings/events in "detectedEvents":
+3. Inspect each vertex/turn (0-based vertexIndex) along P1..Pn and list visible fittings/events in "detectedEvents":
    - "fittingType": strictly one of "ELBOW_90", "ELBOW_45", "ELBOW_ARC", "OFFSET", "TEE_CONNECTION", "REDUCER", "DAMPER", "END_CAP"
    - Look closely for curved arc elbows ("ELBOW_ARC"), miter elbows, Z/S offsets ("OFFSET"), branch takeoffs/tees ("TEE_CONNECTION" with "connectionSize" if labeled), reducers/transitions ("REDUCER"), and dampers ("DAMPER").
-   - Set "angleDeg" (e.g., 90 or 45), "arcRadiusMm" (0 if unknown), "offsetDepthMm" (0 if unknown), and a short "note" in ${targetLang}.
+   - Set "angleDeg" (e.g., 90 or 45), "arcRadiusMm" (0 if unknown), "heelRadiusMm" (0 if unknown), "arcLengthMm" (total elbow arc length in mm, 0 if unknown), "offsetDepthMm" (0 if unknown), and a short "note" in ${targetLang}.
+   - ${radiusPrefNote}
 4. Write a concise 1-sentence "summary" in ${targetLang}.`;
 
       const response = await ai.models.generateContent({
@@ -867,6 +874,8 @@ Tasks:
                     fittingType: { type: Type.STRING },
                     angleDeg: { type: Type.INTEGER },
                     arcRadiusMm: { type: Type.INTEGER },
+                    heelRadiusMm: { type: Type.INTEGER },
+                    arcLengthMm: { type: Type.INTEGER },
                     offsetDepthMm: { type: Type.INTEGER },
                     connectionSize: { type: Type.STRING },
                     note: { type: Type.STRING },

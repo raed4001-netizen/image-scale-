@@ -1,9 +1,12 @@
 import {
   AppLanguage,
+  CadCurvePrimitive,
   CadGpuBlockInstances,
   CadLayerInfo,
   DuctBuySummary,
   DuctLayerOrderRow,
+  DuctSegmentCurve,
+  DuctVertexEvent,
   DuctWallMode,
   FastRecognizedLineResult,
   GiantDuctTraceResult,
@@ -21,7 +24,12 @@ import {
   formatNumeric,
   getScaleFactorPerHeight,
   isotropicDistance,
+  solveCircularArcFromThreePoints,
 } from './geometry';
+import {
+  analyzeCorridorTransverseBoundaries,
+  hasSolidTransverseStopAtTip,
+} from './hvacCorridorBoundaryEngine';
 
 export function classifyHvacLayerSystem(layerName: string): HvacSystemCategory {
   const upper = (layerName || '').toUpperCase();
@@ -389,9 +397,175 @@ export interface TraceGiantDuctOptions {
   aspectRatio: number;
   hiddenLayerIndices?: ReadonlySet<number>;
   spatialIndex?: SpatialIndexLike;
+  curvePrimitives?: CadCurvePrimitive[];
+  calibration?: PageCalibration;
+  preferCenterline?: boolean;
   maxPickDistIso?: number;
   maxGapIso?: number;
   maxSteps?: number;
+  /** Stop cleanly at horizontal/transverse cross-lines (end caps, dampers, offset transitions) instead of bridging past them. Default true. */
+  stopAtCrossLines?: boolean;
+}
+
+interface IndexedArcInfo {
+  index: number;
+  curve: CadCurvePrimitive;
+  rIso: number;
+  sweepRad: number;
+  sweepDeg: number;
+  startPt: NormalizedPoint;
+  midPt: NormalizedPoint;
+  endPt: NormalizedPoint;
+  startDirIso: { x: number; y: number }; // tangent going CCW from startPt into arc
+  endDirIso: { x: number; y: number };   // tangent going CCW out of endPt
+  concentricMateIdx: number;
+}
+
+interface CachedCurveGrid {
+  cellSize: number;
+  arcs: IndexedArcInfo[];
+  endpointBuckets: Map<string, { arcIdx: number; endIdx: 0 | 1 }[]>;
+}
+
+const CURVE_GRID_CACHE = new WeakMap<CadCurvePrimitive[], Map<string, CachedCurveGrid>>();
+
+function sampleArcEndpointLocal(
+  c: CadCurvePrimitive,
+  aspect: number
+): Omit<IndexedArcInfo, 'index' | 'concentricMateIdx'> | null {
+  if (c.kind !== 'ARC') return null;
+  const rIso = (c.rx * aspect + c.ry) * 0.5;
+  if (rIso < 0.001 || rIso > 0.18) return null;
+  const TWO_PI = Math.PI * 2;
+  let sweepRad = ((c.endAngle - c.startAngle) % TWO_PI + TWO_PI) % TWO_PI;
+  if (sweepRad < 1e-4) sweepRad = TWO_PI;
+  const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
+  if (sweepDeg < 15 || sweepDeg > 150) return null;
+
+  const ptAt = (a: number): NormalizedPoint => ({
+    x: Math.max(0, Math.min(1, c.cx + Math.cos(a) * c.rx)),
+    y: Math.max(0, Math.min(1, c.cy - Math.sin(a) * c.ry)),
+  });
+  const dirAt = (a: number) => {
+    const dx = -Math.sin(a) * c.rx * aspect;
+    const dy = -Math.cos(a) * c.ry;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: dx / len, y: dy / len };
+  };
+
+  const endAng = c.startAngle + sweepRad;
+  return {
+    curve: c,
+    rIso,
+    sweepRad,
+    sweepDeg,
+    startPt: ptAt(c.startAngle),
+    midPt: ptAt(c.startAngle + sweepRad * 0.5),
+    endPt: ptAt(endAng),
+    startDirIso: dirAt(c.startAngle),
+    endDirIso: dirAt(endAng),
+  };
+}
+
+function getCachedCurveGrid(
+  curvePrimitives: CadCurvePrimitive[],
+  aspectRatio: number
+): CachedCurveGrid {
+  let byAspect = CURVE_GRID_CACHE.get(curvePrimitives);
+  if (!byAspect) {
+    byAspect = new Map();
+    CURVE_GRID_CACHE.set(curvePrimitives, byAspect);
+  }
+  const key = aspectRatio.toFixed(3);
+  const existing = byAspect.get(key);
+  if (existing) return existing;
+
+  const arcs: IndexedArcInfo[] = [];
+  const cellSize = 0.015;
+  const endpointBuckets = new Map<string, { arcIdx: number; endIdx: 0 | 1 }[]>();
+  const centerBuckets = new Map<string, number[]>();
+
+  const addEp = (pt: NormalizedPoint, arcIdx: number, endIdx: 0 | 1) => {
+    const cx = Math.floor((pt.x * aspectRatio) / cellSize);
+    const cy = Math.floor(pt.y / cellSize);
+    const k = `${cx},${cy}`;
+    let list = endpointBuckets.get(k);
+    if (!list) {
+      list = [];
+      endpointBuckets.set(k, list);
+    }
+    list.push({ arcIdx, endIdx });
+  };
+
+  for (let i = 0; i < curvePrimitives.length; i++) {
+    const sampled = sampleArcEndpointLocal(curvePrimitives[i], aspectRatio);
+    if (!sampled) continue;
+    const arcIdx = arcs.length;
+    const info: IndexedArcInfo = {
+      index: arcIdx,
+      ...sampled,
+      concentricMateIdx: -1,
+    };
+    arcs.push(info);
+    addEp(info.startPt, arcIdx, 0);
+    addEp(info.endPt, arcIdx, 1);
+
+    const ccx = Math.floor((info.curve.cx * aspectRatio) / cellSize);
+    const ccy = Math.floor(info.curve.cy / cellSize);
+    const ck = `${ccx},${ccy}`;
+    let cl = centerBuckets.get(ck);
+    if (!cl) {
+      cl = [];
+      centerBuckets.set(ck, cl);
+    }
+    cl.push(arcIdx);
+  }
+
+  // Pair concentric inner/outer arc elbows
+  for (let i = 0; i < arcs.length; i++) {
+    if (arcs[i].concentricMateIdx >= 0) continue;
+    const a = arcs[i];
+    const centerTol = Math.max(0.0022, a.rIso * 0.14);
+    const ccx = Math.floor((a.curve.cx * aspectRatio) / cellSize);
+    const ccy = Math.floor(a.curve.cy / cellSize);
+    let bestMate = -1;
+    let bestDiff = Infinity;
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dy = -1; dy <= 1; dy++) {
+        const cl = centerBuckets.get(`${ccx + dx},${ccy + dy}`);
+        if (!cl) continue;
+        for (let k = 0; k < cl.length; k++) {
+          const j = cl[k];
+          if (j <= i) continue;
+          const b = arcs[j];
+          if (
+            a.curve.layerIndex !== undefined &&
+            b.curve.layerIndex !== undefined &&
+            a.curve.layerIndex !== b.curve.layerIndex
+          ) {
+            continue;
+          }
+          const cDist = Math.hypot((b.curve.cx - a.curve.cx) * aspectRatio, b.curve.cy - a.curve.cy);
+          if (cDist > centerTol) continue;
+          const dr = Math.abs(b.rIso - a.rIso);
+          if (dr < 0.0005 || dr > 0.065) continue;
+          if (Math.abs(b.sweepDeg - a.sweepDeg) > 15) continue;
+          if (dr < bestDiff) {
+            bestDiff = dr;
+            bestMate = j;
+          }
+        }
+      }
+    }
+    if (bestMate >= 0) {
+      arcs[i].concentricMateIdx = bestMate;
+      arcs[bestMate].concentricMateIdx = i;
+    }
+  }
+
+  const grid: CachedCurveGrid = { cellSize, arcs, endpointBuckets };
+  byAspect.set(key, grid);
+  return grid;
 }
 
 function findNearestVisibleSegment(
@@ -401,7 +575,7 @@ function findNearestVisibleSegment(
   maxPickDistIso: number,
   hidden?: ReadonlySet<number>,
   spatialIndex?: SpatialIndexLike
-): PdfVectorSegment | null {
+): { seg: PdfVectorSegment; dist: number } | null {
   const seedIsoX = seedNorm.x * aspect;
   const seedIsoY = seedNorm.y;
 
@@ -449,12 +623,118 @@ function findNearestVisibleSegment(
       bestSeg = s;
     }
   }
-  return bestSeg;
+  return bestSeg ? { seg: bestSeg, dist: bestDist } : null;
+}
+
+function findOpposingWallPairIndex(
+  segIdx: number,
+  segs: PdfVectorSegment[],
+  aspectRatio: number,
+  bucketMap: Map<string, number[]>,
+  cellSize: number,
+  seedNorm?: NormalizedPoint
+): { mateIdx: number; widthIso: number; enclosingSeed: boolean } | null {
+  const s = segs[segIdx];
+  if (!s) return null;
+  const ax = s.p1.x * aspectRatio;
+  const ay = s.p1.y;
+  const bx = s.p2.x * aspectRatio;
+  const by = s.p2.y;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const len = Math.hypot(dx, dy);
+  if (len < 0.0005) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  const nx = -uy;
+  const ny = ux;
+  const mx = (ax + bx) * 0.5;
+  const my = (ay + by) * 0.5;
+
+  const padCells = Math.max(2, Math.ceil(0.058 / Math.max(0.005, cellSize)));
+  const minCx = Math.floor(Math.min(ax, bx) / cellSize) - padCells;
+  const maxCx = Math.floor(Math.max(ax, bx) / cellSize) + padCells;
+  const minCy = Math.floor(Math.min(ay, by) / cellSize) - padCells;
+  const maxCy = Math.floor(Math.max(ay, by) / cellSize) + padCells;
+
+  let bestMate = -1;
+  let bestWidth = 0;
+  let bestEnclosing = false;
+  let bestScore = Infinity;
+  const seen = new Set<number>();
+
+  for (let cx = minCx; cx <= maxCx; cx++) {
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      const list = bucketMap.get(`${cx},${cy}`);
+      if (!list) continue;
+      for (let k = 0; k < list.length; k++) {
+        const j = list[k];
+        if (j === segIdx || seen.has(j)) continue;
+        seen.add(j);
+        const o = segs[j];
+        const oax = o.p1.x * aspectRatio;
+        const oay = o.p1.y;
+        const obx = o.p2.x * aspectRatio;
+        const oby = o.p2.y;
+        const odx = obx - oax;
+        const ody = oby - oay;
+        const olen = Math.hypot(odx, ody);
+        if (olen < 0.0005) continue;
+        const oux = odx / olen;
+        const ouy = ody / olen;
+
+        const cosTheta = Math.abs(ux * oux + uy * ouy);
+        if (cosTheta < 0.96) continue;
+
+        const omx = (oax + obx) * 0.5;
+        const omy = (oay + oby) * 0.5;
+        const signedPerp = (omx - ax) * nx + (omy - ay) * ny;
+        const perpDist = Math.abs(signedPerp);
+        if (perpDist < 0.0004 || perpDist > 0.055) continue;
+        if (perpDist > Math.max(len, olen) * 2.5) continue;
+
+        const p2a = (oax - ax) * ux + (oay - ay) * uy;
+        const p2b = (obx - ax) * ux + (oby - ay) * uy;
+        const overlap = Math.min(len, Math.max(p2a, p2b)) - Math.max(0, Math.min(p2a, p2b));
+        const minLen = Math.min(len, olen);
+        if (overlap < Math.max(minLen * 0.35, perpDist * 0.45)) continue;
+
+        if (Math.hypot(omx - mx, omy - my) > Math.max(len, olen) * 1.45 + perpDist * 1.25) {
+          continue;
+        }
+
+        let enclosing = false;
+        if (seedNorm) {
+          const sx = seedNorm.x * aspectRatio;
+          const sy = seedNorm.y;
+          const sPerp = (sx - ax) * nx + (sy - ay) * ny;
+          enclosing =
+            signedPerp >= 0
+              ? sPerp >= -perpDist * 0.25 && sPerp <= perpDist * 1.25
+              : sPerp <= perpDist * 0.25 && sPerp >= -perpDist * 1.25;
+        }
+
+        const lenDiff = Math.abs(len - olen) / Math.max(len, olen);
+        const score = (enclosing ? 0 : 1) + perpDist * 12 + lenDiff * 0.4 + (1 - cosTheta) * 10;
+        if (score < bestScore) {
+          bestScore = score;
+          bestMate = j;
+          bestWidth = perpDist;
+          bestEnclosing = enclosing;
+        }
+      }
+    }
+  }
+
+  return bestMate >= 0
+    ? { mateIdx: bestMate, widthIso: bestWidth, enclosingSeed: bestEnclosing }
+    : null;
 }
 
 /**
- * Traces a continuous giant duct run starting from the CAD segment nearest `seedNorm`.
- * Stays on the same layer, bridges small fitting/damper breaks, and prefers smooth continuations.
+ * Traces a continuous giant duct run starting from the CAD duct nearest `seedNorm`.
+ * Follows double-wall centerlines, concentric/single CAD `ARC` elbows, and tessellated curves,
+ * while strictly preventing lateral jumping across air gaps onto adjacent parallel duct lines.
  */
 export function traceGiantDuctLine(
   allSegments: PdfVectorSegment[],
@@ -467,8 +747,26 @@ export function traceGiantDuctLine(
   const maxGapIso = options.maxGapIso ?? 0.008;
   const maxSteps = options.maxSteps ?? 180;
   const hidden = options.hiddenLayerIndices;
+  const preferCenterline = options.preferCenterline !== false;
+  const stopAtCrossLines = options.stopAtCrossLines !== false;
+  const mmPerHeight = options.calibration
+    ? getScaleFactorPerHeight(options.calibration, 'mm')
+    : null;
 
-  const bestSeg = findNearestVisibleSegment(
+  const curveGrid =
+    options.curvePrimitives && options.curvePrimitives.length > 0
+      ? getCachedCurveGrid(options.curvePrimitives, aspect)
+      : null;
+
+  const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+  const dirVec = (from: NormalizedPoint, to: NormalizedPoint) => {
+    const dx = (to.x - from.x) * aspect;
+    const dy = to.y - from.y;
+    const len = Math.hypot(dx, dy) || 1;
+    return { x: dx / len, y: dy / len };
+  };
+
+  let segHit = findNearestVisibleSegment(
     allSegments,
     seedNorm,
     aspect,
@@ -476,8 +774,158 @@ export function traceGiantDuctLine(
     hidden,
     options.spatialIndex
   );
-  if (!bestSeg) return null;
 
+  // If clicking dead-center inside a wide double-wall duct, widen search to catch its enclosing walls
+  if (!segHit && preferCenterline) {
+    const wideHit = findNearestVisibleSegment(
+      allSegments,
+      seedNorm,
+      aspect,
+      Math.max(maxPickDistIso * 2.4, 0.042),
+      hidden,
+      options.spatialIndex
+    );
+    if (wideHit) {
+      const wg = getCachedLayerGraph(allSegments, wideHit.seg.layerIndex, aspect);
+      const wi = wg.segToIdx.get(wideHit.seg) ?? -1;
+      if (wi >= 0) {
+        const pair = findOpposingWallPairIndex(
+          wi,
+          wg.layerSegs,
+          aspect,
+          wg.spatialGrid,
+          0.03,
+          seedNorm
+        );
+        if (pair && pair.enclosingSeed) {
+          segHit = wideHit;
+        }
+      }
+    }
+  }
+
+  // Also check if cursor is hovering directly on a CAD ARC elbow (when no segment hit or arc is closer)
+  let seedArc: { info: IndexedArcInfo; dist: number } | null = null;
+  if (curveGrid && curveGrid.arcs.length > 0) {
+    const arcSearchTol = Math.max(maxPickDistIso * 1.4, 0.024);
+    for (let i = 0; i < curveGrid.arcs.length; i++) {
+      const a = curveGrid.arcs[i];
+      if (hidden && a.curve.layerIndex !== undefined && hidden.has(a.curve.layerIndex)) continue;
+      const d = Math.min(
+        isotropicDistance(seedNorm, a.midPt, aspect),
+        isotropicDistance(seedNorm, a.startPt, aspect),
+        isotropicDistance(seedNorm, a.endPt, aspect)
+      );
+      if (d < arcSearchTol && (!seedArc || d < seedArc.dist)) {
+        seedArc = { info: a, dist: d };
+      }
+    }
+  }
+
+  if (!segHit && !seedArc) return null;
+
+  // If seeded directly on a CAD ARC (or concentric double-wall elbow arc is closer than a straight chord), probe tangent straight legs
+  if (seedArc && (!segHit || (seedArc.info.concentricMateIdx >= 0 && seedArc.dist < segHit.dist * 1.15))) {
+    const a = seedArc.info;
+    const gArc = getCachedLayerGraph(allSegments, a.curve.layerIndex, aspect);
+    const probeEnds = [a.startPt, a.endPt];
+    let tangentSegHit: { seg: PdfVectorSegment; dist: number } | null = null;
+    for (const ep of probeEnds) {
+      const hit = findNearestVisibleSegment(
+        gArc.layerSegs,
+        ep,
+        aspect,
+        Math.max(maxPickDistIso, a.rIso * 0.45),
+        hidden
+      );
+      if (hit && (!tangentSegHit || hit.dist < tangentSegHit.dist)) {
+        tangentSegHit = hit;
+      }
+    }
+    if (tangentSegHit) {
+      segHit = tangentSegHit;
+    }
+    if (!segHit) {
+      // Pure curved arc with no vector wall chords yet: return clean 1-segment ELBOW_ARC
+      const mate = a.concentricMateIdx >= 0 ? curveGrid!.arcs[a.concentricMateIdx] : null;
+      let clCurve = a;
+      let widthNormIso: number | undefined;
+      let arcRadiusMm: number | undefined;
+      let heelRadiusMm: number | undefined;
+      if (mate) {
+        const rIn = Math.min(a.rIso, mate.rIso);
+        const rOut = Math.max(a.rIso, mate.rIso);
+        const rMid = (rIn + rOut) * 0.5;
+        widthNormIso = rOut - rIn;
+        const avg = sampleArcEndpointLocal(
+          {
+            kind: 'ARC',
+            cx: (a.curve.cx + mate.curve.cx) * 0.5,
+            cy: (a.curve.cy + mate.curve.cy) * 0.5,
+            rx: rMid / aspect,
+            ry: rMid,
+            startAngle: a.curve.startAngle,
+            endAngle: a.curve.endAngle,
+            layerIndex: a.curve.layerIndex,
+          },
+          aspect
+        );
+        if (avg) {
+          clCurve = { index: a.index, concentricMateIdx: mate.index, ...avg };
+        }
+        if (mmPerHeight && mmPerHeight > 0) {
+          arcRadiusMm = Math.round(rMid * mmPerHeight);
+          heelRadiusMm = Math.round(rOut * mmPerHeight);
+        }
+      } else if (mmPerHeight && mmPerHeight > 0) {
+        arcRadiusMm = Math.round(a.rIso * mmPerHeight);
+      }
+      const arcSol = solveCircularArcFromThreePoints(clCurve.startPt, clCurve.midPt, clCurve.endPt, aspect);
+      const arcLengthMm = arcRadiusMm
+        ? Math.max(1, Math.round(arcRadiusMm * ((clCurve.sweepDeg * Math.PI) / 180)))
+        : undefined;
+      const heelArcLengthMm = heelRadiusMm
+        ? Math.max(1, Math.round(heelRadiusMm * ((clCurve.sweepDeg * Math.PI) / 180)))
+        : undefined;
+      return {
+        points: [clCurve.startPt, clCurve.endPt],
+        segmentCount: mate ? 2 : 1,
+        bridgedGaps: 0,
+        layerIndex: a.curve.layerIndex,
+        normLengthIso: arcSol.arcLengthIso,
+        isDoubleWallHint: Boolean(mate),
+        widthNormIso,
+        segmentCurves: [
+          {
+            segmentIndex: 0,
+            kind: 'ELBOW_ARC',
+            apex: clCurve.midPt,
+            angleDeg: clCurve.sweepDeg,
+            arcRadiusMm,
+            heelRadiusMm,
+            arcLengthMm,
+            heelArcLengthMm,
+          },
+        ],
+        events: [
+          {
+            vertexIndex: 1,
+            segmentIndex: 0,
+            fittingType: 'ELBOW_ARC',
+            angleDeg: clCurve.sweepDeg,
+            arcRadiusMm,
+            heelRadiusMm,
+            arcLengthMm,
+            heelArcLengthMm,
+            detectedFromCad: true,
+          },
+        ],
+      };
+    }
+  }
+
+  if (!segHit) return null;
+  const bestSeg = segHit.seg;
   const targetLayer = bestSeg.layerIndex;
   if (hidden && targetLayer !== undefined && hidden.has(targetLayer)) return null;
 
@@ -486,7 +934,6 @@ export function traceGiantDuctLine(
   const seedIndex = graph.segToIdx.get(bestSeg) ?? -1;
 
   if (seedIndex < 0) {
-    // Fallback if segment was tiny or beyond cap
     const normLen = isotropicDistance(bestSeg.p1, bestSeg.p2, aspect);
     return normLen > 1e-6
       ? {
@@ -500,39 +947,155 @@ export function traceGiantDuctLine(
       : null;
   }
 
-  const isDoubleWallHint = hasParallelMateInList(
+  const wallPair = findOpposingWallPairIndex(
     seedIndex,
     layerSegs,
     aspect,
     graph.spatialGrid,
-    0.03
+    0.03,
+    seedNorm
   );
-
-  const visited = new Set<number>([seedIndex]);
-  let bridgedGaps = 0;
+  const isDoubleWallHint = wallPair !== null;
   const cellSpan = Math.max(1, Math.ceil(maxGapIso / graph.cellSize));
+  const CONNECTED_GAP = 0.00075;
 
-  const dirVec = (from: NormalizedPoint, to: NormalizedPoint) => {
-    const dx = (to.x - from.x) * aspect;
-    const dy = to.y - from.y;
-    const len = Math.hypot(dx, dy) || 1;
-    return { x: dx / len, y: dy / len };
+  // Shared helper: find CAD ARC matching tip and incoming direction on the target layer
+  const usedArcIndices = new Set<number>();
+  const findMatchingCadArc = (
+    tip: NormalizedPoint,
+    inDir: { x: number; y: number },
+    searchTol: number
+  ): {
+    arc: IndexedArcInfo;
+    mate: IndexedArcInfo | null;
+    fromEnd: 0 | 1;
+    entryPt: NormalizedPoint;
+    exitPt: NormalizedPoint;
+    exitDir: { x: number; y: number };
+    dist: number;
+  } | null => {
+    if (!curveGrid || curveGrid.arcs.length === 0) return null;
+    const cx = Math.floor((tip.x * aspect) / curveGrid.cellSize);
+    const cy = Math.floor(tip.y / curveGrid.cellSize);
+    const span = Math.max(1, Math.ceil(searchTol / curveGrid.cellSize));
+    let bestHit: {
+      arc: IndexedArcInfo;
+      mate: IndexedArcInfo | null;
+      fromEnd: 0 | 1;
+      entryPt: NormalizedPoint;
+      exitPt: NormalizedPoint;
+      exitDir: { x: number; y: number };
+      dist: number;
+    } | null = null;
+
+    for (let dx = -span; dx <= span; dx++) {
+      for (let dy = -span; dy <= span; dy++) {
+        const list = curveGrid.endpointBuckets.get(`${cx + dx},${cy + dy}`);
+        if (!list) continue;
+        for (let k = 0; k < list.length; k++) {
+          const item = list[k];
+          if (usedArcIndices.has(item.arcIdx)) continue;
+          const a = curveGrid.arcs[item.arcIdx];
+          if (
+            targetLayer !== undefined &&
+            a.curve.layerIndex !== undefined &&
+            a.curve.layerIndex !== targetLayer
+          ) {
+            continue;
+          }
+          if (hidden && a.curve.layerIndex !== undefined && hidden.has(a.curve.layerIndex)) {
+            continue;
+          }
+          const entryPt = item.endIdx === 0 ? a.startPt : a.endPt;
+          const exitPt = item.endIdx === 0 ? a.endPt : a.startPt;
+          const dist = isotropicDistance(tip, entryPt, aspect);
+          if (dist > searchTol) continue;
+
+          // Tangent entering arc must align forward with incoming leg
+          const tangentIn =
+            item.endIdx === 0
+              ? a.startDirIso
+              : { x: -a.endDirIso.x, y: -a.endDirIso.y };
+          const align = inDir.x * tangentIn.x + inDir.y * tangentIn.y;
+          if (align < 0.78) continue;
+
+          const exitDir =
+            item.endIdx === 0
+              ? a.endDirIso
+              : { x: -a.startDirIso.x, y: -a.startDirIso.y };
+          const mate =
+            a.concentricMateIdx >= 0 ? curveGrid.arcs[a.concentricMateIdx] : null;
+          if (!bestHit || dist < bestHit.dist) {
+            bestHit = { arc: a, mate, fromEnd: item.endIdx, entryPt, exitPt, exitDir, dist };
+          }
+        }
+      }
+    }
+    return bestHit;
   };
 
+  // Mark short vector chord segments lying along an arc curve visited so they aren't re-walked
+  const markArcChordsVisited = (
+    arc: IndexedArcInfo,
+    visitedSet: Set<number>
+  ) => {
+    const cxIso = arc.curve.cx * aspect;
+    const cyIso = arc.curve.cy;
+    const tol = Math.max(0.0018, arc.rIso * 0.12);
+    const minCx = Math.floor((cxIso - arc.rIso - tol) / 0.03);
+    const maxCx = Math.floor((cxIso + arc.rIso + tol) / 0.03);
+    const minCy = Math.floor((cyIso - arc.rIso - tol) / 0.03);
+    const maxCy = Math.floor((cyIso + arc.rIso + tol) / 0.03);
+    for (let gx = minCx; gx <= maxCx; gx++) {
+      for (let gy = minCy; gy <= maxCy; gy++) {
+        const list = graph.spatialGrid.get(`${gx},${gy}`);
+        if (!list) continue;
+        for (let i = 0; i < list.length; i++) {
+          const sIdx = list[i];
+          if (visitedSet.has(sIdx)) continue;
+          const s = layerSegs[sIdx];
+          const mx = ((s.p1.x + s.p2.x) * 0.5) * aspect;
+          const my = (s.p1.y + s.p2.y) * 0.5;
+          const rDist = Math.abs(Math.hypot(mx - cxIso, my - cyIso) - arc.rIso);
+          if (rDist <= tol && isotropicDistance(s.p1, s.p2, aspect) <= arc.rIso * 1.45) {
+            visitedSet.add(sIdx);
+          }
+        }
+      }
+    }
+  };
+
+  // Forward-guarded continuation finder: prevents sideways jumps onto parallel neighbor ducts
   const findNextSegment = (
     tip: NormalizedPoint,
-    prevDir: { x: number; y: number }
-  ): { segIdx: number; nearEnd: 0 | 1; farPt: NormalizedPoint; gap: number } | null => {
+    prevDir: { x: number; y: number },
+    visitedSet: Set<number>,
+    excludeSet: Set<number> | null,
+    bendSignHint: number,
+    lockedWidthIso?: number
+  ): {
+    segIdx: number;
+    nearEnd: 0 | 1;
+    farPt: NormalizedPoint;
+    gap: number;
+    dot: number;
+    cross: number;
+  } | null => {
     const tipX = tip.x * aspect;
     const tipY = tip.y;
     const cx = Math.floor(tipX / graph.cellSize);
     const cy = Math.floor(tipY / graph.cellSize);
+    const maxTransForGap = lockedWidthIso
+      ? Math.min(0.0022, Math.max(0.0009, lockedWidthIso * 0.25))
+      : 0.0018;
 
     let bestChoice: {
       segIdx: number;
       nearEnd: 0 | 1;
       farPt: NormalizedPoint;
       gap: number;
+      dot: number;
+      cross: number;
       score: number;
     } | null = null;
 
@@ -542,24 +1105,68 @@ export function traceGiantDuctLine(
         if (!list) continue;
         for (let i = 0; i < list.length; i++) {
           const item = list[i];
-          if (visited.has(item.segIdx)) continue;
+          if (visitedSet.has(item.segIdx)) continue;
+          if (excludeSet && excludeSet.has(item.segIdx)) continue;
           const cand = layerSegs[item.segIdx];
           if (hidden && cand.layerIndex !== undefined && hidden.has(cand.layerIndex)) continue;
           const nearPt = item.endIdx === 0 ? cand.p1 : cand.p2;
           const farPt = item.endIdx === 0 ? cand.p2 : cand.p1;
-          const gap = Math.hypot((nearPt.x - tip.x) * aspect, nearPt.y - tip.y);
+          const gapDx = (nearPt.x - tip.x) * aspect;
+          const gapDy = nearPt.y - tip.y;
+          const gap = Math.hypot(gapDx, gapDy);
           if (gap > maxGapIso) continue;
 
           const candDir = dirVec(nearPt, farPt);
           const dot = prevDir.x * candDir.x + prevDir.y * candDir.y;
-          // Reject sharp U-turns (likely adjacent parallel duct wall!)
-          if (dot < -0.25) continue;
+          // Reject U-turns (almost always reversing onto adjacent wall or neighbor duct)
+          if (dot < -0.15) continue;
 
-          const gapPenalty = gap > 0.0006 ? gap * 120 : 0;
-          const turnPenalty = (1 - Math.max(0, dot)) * 1.4;
-          const score = gapPenalty + turnPenalty;
-          if (!bestChoice || score < bestChoice.score) {
-            bestChoice = { segIdx: item.segIdx, nearEnd: item.endIdx, farPt, gap, score };
+          const cross = prevDir.x * candDir.y - prevDir.y * candDir.x;
+
+          if (gap > CONNECTED_GAP) {
+            // Bridging an air gap (damper/branch break): MUST lie strictly forward along incoming ray!
+            // Never jump sideways onto an adjacent parallel or staggered neighbor duct line.
+            const gapForward = (gapDx * prevDir.x + gapDy * prevDir.y) / gap;
+            const gapTransverse = Math.abs(gapDx * -prevDir.y + gapDy * prevDir.x);
+            if (gapForward < 0.80) continue;
+            if (gapTransverse > maxTransForGap) continue;
+            if (dot < 0.82) continue;
+
+            const farDx = (farPt.x - tip.x) * aspect;
+            const farDy = farPt.y - tip.y;
+            if (farDx * prevDir.x + farDy * prevDir.y <= gap * 0.9) continue;
+
+            // Tier +10 guarantees any connected joint/elbow beats jumping an air gap!
+            const score = 10 + gap * 120 + gapTransverse * 220 + (1 - dot) * 3;
+            if (!bestChoice || score < bestChoice.score) {
+              bestChoice = {
+                segIdx: item.segIdx,
+                nearEnd: item.endIdx,
+                farPt,
+                gap,
+                dot,
+                cross,
+                score,
+              };
+            }
+          } else {
+            // Directly connected vertex
+            const isSmoothCurve =
+              bendSignHint !== 0 && dot >= 0.65 && dot <= 0.996 && cross * bendSignHint > 0;
+            const curveBonus = isSmoothCurve ? -0.35 : 0;
+            const turnPenalty = (1 - Math.max(0, dot)) * 1.45;
+            const score = gap * 20 + turnPenalty + curveBonus;
+            if (!bestChoice || score < bestChoice.score) {
+              bestChoice = {
+                segIdx: item.segIdx,
+                nearEnd: item.endIdx,
+                farPt,
+                gap,
+                dot,
+                cross,
+                score,
+              };
+            }
           }
         }
       }
@@ -567,68 +1174,845 @@ export function traceGiantDuctLine(
     return bestChoice;
   };
 
-  // Walk forward from seed.p2
-  const forwardPts: NormalizedPoint[] = [];
-  let fTip = bestSeg.p2;
-  let fDir = dirVec(bestSeg.p1, bestSeg.p2);
-  let steps = 1;
-  while (steps < maxSteps) {
-    const next = findNextSegment(fTip, fDir);
-    if (!next) break;
-    visited.add(next.segIdx);
-    const cand = layerSegs[next.segIdx];
-    const nearPt = next.nearEnd === 0 ? cand.p1 : cand.p2;
-    if (next.gap > 0.0005) {
-      bridgedGaps++;
-      forwardPts.push({ ...nearPt });
+  // =========================================================================================
+  // PATH 1: DOUBLE-WALL CORRIDOR CENTERLINE TRACER (when paired parallel duct walls detected)
+  // =========================================================================================
+  if (preferCenterline && wallPair) {
+    const W0 = wallPair.widthIso;
+    const visited = new Set<number>([seedIndex, wallPair.mateIdx]);
+    let bridgedGaps = 0;
+
+    // Orient seedA & seedB in same +u0 direction
+    const segA0 = layerSegs[seedIndex];
+    const segB0 = layerSegs[wallPair.mateIdx];
+    const u0 = dirVec(segA0.p1, segA0.p2);
+    const bDot = ((segB0.p2.x - segB0.p1.x) * aspect * u0.x + (segB0.p2.y - segB0.p1.y) * u0.y);
+    const aStart0 = segA0.p1;
+    const aEnd0 = segA0.p2;
+    const bStart0 = bDot >= 0 ? segB0.p1 : segB0.p2;
+    const bEnd0 = bDot >= 0 ? segB0.p2 : segB0.p1;
+
+    // Helper: extend one wall strictly through directly connected collinear pieces first (no premature gap jump past elbows/arcs)
+    const extendWallCollinear = (
+      startTip: NormalizedPoint,
+      dir: { x: number; y: number },
+      wingVisited: Set<number>
+    ): { tip: NormalizedPoint; steps: number; gaps: number } => {
+      let curTip = startTip;
+      const curDir = dir;
+      let st = 0;
+      const maxTrans = Math.min(0.002, Math.max(0.0008, W0 * 0.22));
+      const nx = -dir.y;
+      const ny = dir.x;
+      const ox = startTip.x * aspect;
+      const oy = startTip.y;
+
+      while (st < 60) {
+        const next = findNextSegment(curTip, curDir, wingVisited, null, 0, W0);
+        if (!next || next.gap > CONNECTED_GAP || next.dot < 0.985) break;
+        const fx = next.farPt.x * aspect;
+        const fy = next.farPt.y;
+        if (Math.abs((fx - ox) * nx + (fy - oy) * ny) > maxTrans) break;
+        wingVisited.add(next.segIdx);
+        curTip = next.farPt;
+        st++;
+      }
+      return { tip: curTip, steps: st, gaps: 0 };
+    };
+
+    // Walk corridor in one direction starting from (tipA, tipB) with initial unit direction dir
+    const walkCorridorHalf = (
+      initTipA: NormalizedPoint,
+      initTipB: NormalizedPoint,
+      initDir: { x: number; y: number }
+    ): {
+      points: NormalizedPoint[];
+      curves: Array<{ segmentOffset: number; apex: NormalizedPoint; angleDeg: number; arcRadiusMm?: number; heelRadiusMm?: number; arcLengthMm?: number; heelArcLengthMm?: number }>;
+      gaps: number;
+    } => {
+      const outPts: NormalizedPoint[] = [];
+      const outCurves: Array<{
+        segmentOffset: number;
+        apex: NormalizedPoint;
+        angleDeg: number;
+        arcRadiusMm?: number;
+        heelRadiusMm?: number;
+        arcLengthMm?: number;
+        heelArcLengthMm?: number;
+      }> = [];
+      let curTipA = initTipA;
+      let curTipB = initTipB;
+      let curDir = initDir;
+      let gaps = 0;
+      let iter = 0;
+
+      while (visited.size < maxSteps && iter++ < 80) {
+        const extA = extendWallCollinear(curTipA, curDir, visited);
+        const extB = extendWallCollinear(curTipB, curDir, visited);
+        gaps += extA.gaps + extB.gaps;
+        curTipA = extA.tip;
+        curTipB = extB.tip;
+
+        const midEnd: NormalizedPoint = {
+          x: clamp01((curTipA.x + curTipB.x) * 0.5),
+          y: clamp01((curTipA.y + curTipB.y) * 0.5),
+        };
+
+        // 1. Check CAD ARC elbow attached to curTipA or curTipB in curDir
+        const arcSearchTol = Math.max(maxGapIso * 0.85, W0 * 0.65);
+        const arcHitA = findMatchingCadArc(curTipA, curDir, arcSearchTol);
+        const arcHitB = findMatchingCadArc(curTipB, curDir, arcSearchTol);
+        const arcHit = arcHitA ?? arcHitB;
+
+        if (arcHit) {
+          usedArcIndices.add(arcHit.arc.index);
+          if (arcHit.mate) usedArcIndices.add(arcHit.mate.index);
+          markArcChordsVisited(arcHit.arc, visited);
+          if (arcHit.mate) markArcChordsVisited(arcHit.mate, visited);
+
+          // Compute exact centerline entry, apex, exit & exit corridor points
+          let clEntry: NormalizedPoint;
+          let clApex: NormalizedPoint;
+          let clExit: NormalizedPoint;
+          let rCenterIso: number;
+          let rHeelIso: number;
+          let nextWallTipA: NormalizedPoint;
+          let nextWallTipB: NormalizedPoint;
+
+          const matchedArc = arcHit.arc;
+          const mateArc = arcHit.mate;
+          const otherWallTip = arcHitA ? curTipB : curTipA;
+          const matchedTip = arcHitA ? curTipA : curTipB;
+
+          const twoPi = Math.PI * 2;
+          const sweep = matchedArc.sweepRad;
+          const startAng = matchedArc.curve.startAngle;
+          const midAng = startAng + sweep * 0.5;
+          const endAng = startAng + sweep;
+
+          if (mateArc) {
+            const rIn = Math.min(matchedArc.rIso, mateArc.rIso);
+            const rOut = Math.max(matchedArc.rIso, mateArc.rIso);
+            rCenterIso = (rIn + rOut) * 0.5;
+            rHeelIso = rOut;
+            const cx = (matchedArc.curve.cx + mateArc.curve.cx) * 0.5;
+            const cy = (matchedArc.curve.cy + mateArc.curve.cy) * 0.5;
+            const ptOnCenter = (a: number): NormalizedPoint => ({
+              x: clamp01(cx + Math.cos(a) * (rCenterIso / aspect)),
+              y: clamp01(cy - Math.sin(a) * rCenterIso),
+            });
+            const pStartCL = ptOnCenter(startAng);
+            const pExitCL = ptOnCenter(endAng);
+            clEntry = arcHit.fromEnd === 0 ? pStartCL : pExitCL;
+            clExit = arcHit.fromEnd === 0 ? pExitCL : pStartCL;
+            clApex = ptOnCenter(midAng);
+            nextWallTipA = arcHit.exitPt;
+            nextWallTipB =
+              arcHit.fromEnd === 0 ? mateArc.endPt : mateArc.startPt;
+          } else {
+            // Single CAD arc on one wall: determine if inner throat or outer heel
+            const cxIso = matchedArc.curve.cx * aspect;
+            const cyIso = matchedArc.curve.cy;
+            const dMatchCenter = Math.hypot(matchedTip.x * aspect - cxIso, matchedTip.y - cyIso);
+            const dOtherCenter = Math.hypot(otherWallTip.x * aspect - cxIso, otherWallTip.y - cyIso);
+            const isOuterArc = dMatchCenter > dOtherCenter;
+            rCenterIso = isOuterArc
+              ? Math.max(W0 * 0.55, matchedArc.rIso - W0 * 0.5)
+              : matchedArc.rIso + W0 * 0.5;
+            rHeelIso = isOuterArc ? matchedArc.rIso : matchedArc.rIso + W0;
+
+            const ptOnCenter = (a: number): NormalizedPoint => ({
+              x: clamp01(matchedArc.curve.cx + Math.cos(a) * (rCenterIso / aspect)),
+              y: clamp01(matchedArc.curve.cy - Math.sin(a) * rCenterIso),
+            });
+            const pStartCL = ptOnCenter(startAng);
+            const pExitCL = ptOnCenter(endAng);
+            clEntry = arcHit.fromEnd === 0 ? pStartCL : pExitCL;
+            clExit = arcHit.fromEnd === 0 ? pExitCL : pStartCL;
+            clApex = ptOnCenter(midAng);
+
+            // Derive second wall exit across exitNormal
+            const exitN = { x: -arcHit.exitDir.y, y: arcHit.exitDir.x };
+            const toOther = {
+              x: (otherWallTip.x - matchedTip.x) * aspect,
+              y: otherWallTip.y - matchedTip.y,
+            };
+            const inN = { x: -curDir.y, y: curDir.x };
+            const sideSign = toOther.x * inN.x + toOther.y * inN.y >= 0 ? 1 : -1;
+            nextWallTipA = arcHit.exitPt;
+            nextWallTipB = {
+              x: clamp01(arcHit.exitPt.x + (exitN.x * sideSign * W0) / aspect),
+              y: clamp01(arcHit.exitPt.y + exitN.y * sideSign * W0),
+            };
+          }
+
+          if (
+            outPts.length === 0 ||
+            isotropicDistance(outPts[outPts.length - 1], clEntry, aspect) > 1e-4
+          ) {
+            outPts.push(clEntry);
+          }
+          const segOffset = outPts.length - 1;
+          outPts.push(clExit);
+          const rClMm =
+            mmPerHeight && mmPerHeight > 0 ? Math.round(rCenterIso * mmPerHeight) : undefined;
+          const rHeelMm =
+            mmPerHeight && mmPerHeight > 0 ? Math.round(rHeelIso * mmPerHeight) : undefined;
+          const arcLenMm = rClMm
+            ? Math.max(1, Math.round(rClMm * ((matchedArc.sweepDeg * Math.PI) / 180)))
+            : undefined;
+          const heelLenMm = rHeelMm
+            ? Math.max(1, Math.round(rHeelMm * ((matchedArc.sweepDeg * Math.PI) / 180)))
+            : undefined;
+          outCurves.push({
+            segmentOffset: segOffset,
+            apex: clApex,
+            angleDeg: matchedArc.sweepDeg,
+            arcRadiusMm: rClMm,
+            heelRadiusMm: rHeelMm,
+            arcLengthMm: arcLenMm,
+            heelArcLengthMm: heelLenMm,
+          });
+
+          curDir = arcHit.exitDir;
+          // Find outgoing straight wall pair near (nextWallTipA, nextWallTipB) along curDir
+          const nextSegA = findNextSegment(nextWallTipA, curDir, visited, null, 0, W0);
+          const nextSegB = findNextSegment(nextWallTipB, curDir, visited, null, 0, W0);
+          if (
+            nextSegA &&
+            nextSegB &&
+            nextSegA.segIdx !== nextSegB.segIdx &&
+            nextSegA.dot >= 0.85 &&
+            nextSegB.dot >= 0.85
+          ) {
+            visited.add(nextSegA.segIdx);
+            visited.add(nextSegB.segIdx);
+            curTipA = nextSegA.farPt;
+            curTipB = nextSegB.farPt;
+            curDir = dirVec(nextWallTipA, nextSegA.farPt);
+            continue;
+          }
+          // Even if only one wall segment continues right after the arc
+          if (nextSegA && nextSegA.dot >= 0.85) {
+            visited.add(nextSegA.segIdx);
+            const mateAfter = findOpposingWallPairIndex(
+              nextSegA.segIdx,
+              layerSegs,
+              aspect,
+              graph.spatialGrid,
+              0.03
+            );
+            if (mateAfter) {
+              visited.add(mateAfter.mateIdx);
+              curTipA = nextSegA.farPt;
+              const mb = layerSegs[mateAfter.mateIdx];
+              curTipB =
+                isotropicDistance(nextWallTipB, mb.p1, aspect) >
+                isotropicDistance(nextWallTipB, mb.p2, aspect)
+                  ? mb.p1
+                  : mb.p2;
+              curDir = dirVec(nextWallTipA, nextSegA.farPt);
+              continue;
+            }
+          }
+          break;
+        }
+
+        // 2. Check paired tessellated curve chords or symmetric mitered turn on BOTH walls
+        const nextA = findNextSegment(curTipA, curDir, visited, null, 0, W0);
+        const nextB = findNextSegment(curTipB, curDir, visited, null, 0, W0);
+        if (nextA && nextB && nextA.segIdx !== nextB.segIdx) {
+          const dirA = dirVec(
+            nextA.nearEnd === 0 ? layerSegs[nextA.segIdx].p1 : layerSegs[nextA.segIdx].p2,
+            nextA.farPt
+          );
+          const dirB = dirVec(
+            nextB.nearEnd === 0 ? layerSegs[nextB.segIdx].p1 : layerSegs[nextB.segIdx].p2,
+            nextB.farPt
+          );
+          const parallelTurnDot = dirA.x * dirB.x + dirA.y * dirB.y;
+          const farDist = isotropicDistance(nextA.farPt, nextB.farPt, aspect);
+          const corridorWidthMatch = Math.abs(farDist - W0) <= Math.max(0.0035, W0 * 0.55);
+
+          if (parallelTurnDot >= 0.82 && corridorWidthMatch) {
+            // Check if this is the start of a smooth tessellated curve (>=2 small chords)
+            const aTurnDot = curDir.x * dirA.x + curDir.y * dirA.y;
+            if (aTurnDot < 0.992 && aTurnDot >= 0.65) {
+              // Walk smooth tessellated double-wall curve chords!
+              const curvePts: NormalizedPoint[] = [midEnd];
+              const bendSign = Math.sign(curDir.x * dirA.y - curDir.y * dirA.x) || 1;
+              visited.add(nextA.segIdx);
+              visited.add(nextB.segIdx);
+              let tA = nextA.farPt;
+              let tB = nextB.farPt;
+              let d = dirA;
+              curvePts.push({ x: clamp01((tA.x + tB.x) * 0.5), y: clamp01((tA.y + tB.y) * 0.5) });
+              let chordSteps = 1;
+
+              while (chordSteps < 28 && visited.size < maxSteps) {
+                const cNextA = findNextSegment(tA, d, visited, null, bendSign, W0);
+                const cNextB = findNextSegment(tB, d, visited, null, bendSign, W0);
+                if (!cNextA || !cNextB || cNextA.segIdx === cNextB.segIdx) break;
+                const cdA = dirVec(tA, cNextA.farPt);
+                const cdB = dirVec(tB, cNextB.farPt);
+                if (cdA.x * cdB.x + cdA.y * cdB.y < 0.80) break;
+                const turn = d.x * cdA.x + d.y * cdA.y;
+                if (turn < 0.62) break;
+                const wDist = isotropicDistance(cNextA.farPt, cNextB.farPt, aspect);
+                if (Math.abs(wDist - W0) > Math.max(0.0035, W0 * 0.55)) break;
+
+                visited.add(cNextA.segIdx);
+                visited.add(cNextB.segIdx);
+                tA = cNextA.farPt;
+                tB = cNextB.farPt;
+                d = cdA;
+                curvePts.push({
+                  x: clamp01((tA.x + tB.x) * 0.5),
+                  y: clamp01((tA.y + tB.y) * 0.5),
+                });
+                chordSteps++;
+                // Stop curve fitting once walls enter a long straight leg (last chord >> W0)
+                if (turn > 0.996 && isotropicDistance(cNextA.farPt, tA, aspect) > W0 * 2.5) break;
+              }
+
+              if (curvePts.length >= 3) {
+                const pCStart = curvePts[0];
+                const pCMid = curvePts[Math.floor(curvePts.length / 2)];
+                const pCEnd = curvePts[curvePts.length - 1];
+                const arcSol = solveCircularArcFromThreePoints(pCStart, pCMid, pCEnd, aspect);
+                if (
+                  !arcSol.isCollinear &&
+                  arcSol.sweepDeg >= 15 &&
+                  arcSol.sweepDeg <= 140 &&
+                  arcSol.radiusIso >= W0 * 0.4
+                ) {
+                  if (
+                    outPts.length === 0 ||
+                    isotropicDistance(outPts[outPts.length - 1], pCStart, aspect) > 1e-4
+                  ) {
+                    outPts.push(pCStart);
+                  }
+                  const segOffset = outPts.length - 1;
+                  outPts.push(pCEnd);
+                  const rClMm =
+                    mmPerHeight && mmPerHeight > 0
+                      ? Math.round(arcSol.radiusIso * mmPerHeight)
+                      : undefined;
+                  const rHeelMm =
+                    mmPerHeight && mmPerHeight > 0
+                      ? Math.round((arcSol.radiusIso + W0 * 0.5) * mmPerHeight)
+                      : undefined;
+                  const arcLenMm = rClMm
+                    ? Math.max(1, Math.round(rClMm * ((arcSol.sweepDeg * Math.PI) / 180)))
+                    : undefined;
+                  const heelLenMm = rHeelMm
+                    ? Math.max(1, Math.round(rHeelMm * ((arcSol.sweepDeg * Math.PI) / 180)))
+                    : undefined;
+                  outCurves.push({
+                    segmentOffset: segOffset,
+                    apex: arcSol.midPoint,
+                    angleDeg: arcSol.sweepDeg,
+                    arcRadiusMm: rClMm,
+                    heelRadiusMm: rHeelMm,
+                    arcLengthMm: arcLenMm,
+                    heelArcLengthMm: heelLenMm,
+                  });
+                } else {
+                  for (const cp of curvePts) outPts.push(cp);
+                }
+              } else {
+                for (const cp of curvePts) outPts.push(cp);
+              }
+              curTipA = tA;
+              curTipB = tB;
+              curDir = d;
+              continue;
+            }
+
+            // Symmetric mitered bend (e.g. 90° or 45° elbow)
+            visited.add(nextA.segIdx);
+            visited.add(nextB.segIdx);
+            if (
+              outPts.length === 0 ||
+              isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
+            ) {
+              outPts.push(midEnd);
+            }
+            const nextMid = {
+              x: clamp01((nextA.farPt.x + nextB.farPt.x) * 0.5),
+              y: clamp01((nextA.farPt.y + nextB.farPt.y) * 0.5),
+            };
+            outPts.push(nextMid);
+            curTipA = nextA.farPt;
+            curTipB = nextB.farPt;
+            curDir = dirVec(midEnd, nextMid);
+            continue;
+          }
+        }
+
+        // 2.5 Staggered Inner/Outer Corner or Z/S-Offset Recovery:
+        // In CAD 90°/45° elbows or Z-offsets, the inner throat wall often terminates W0 before the outer heel wall.
+        const tipStaggerAlong =
+          ((curTipA.x - curTipB.x) * aspect * curDir.x + (curTipA.y - curTipB.y) * curDir.y);
+        if (
+          Math.abs(tipStaggerAlong) >= W0 * 0.25 &&
+          Math.abs(tipStaggerAlong) <= W0 * 1.7
+        ) {
+          const innerIsA = tipStaggerAlong < 0;
+          const innerTip = innerIsA ? curTipA : curTipB;
+          const nextInner = findNextSegment(innerTip, curDir, visited, null, 0, W0);
+          if (nextInner && nextInner.gap <= CONNECTED_GAP && nextInner.dot >= -0.15 && nextInner.dot <= 0.88) {
+            const innerStart =
+              nextInner.nearEnd === 0
+                ? layerSegs[nextInner.segIdx].p1
+                : layerSegs[nextInner.segIdx].p2;
+            const outDir = dirVec(innerStart, nextInner.farPt);
+            const turnMate = findOpposingWallPairIndex(
+              nextInner.segIdx,
+              layerSegs,
+              aspect,
+              graph.spatialGrid,
+              0.03,
+              nextInner.farPt
+            );
+            if (turnMate && !visited.has(turnMate.mateIdx)) {
+              const mateSeg = layerSegs[turnMate.mateIdx];
+              const mDot =
+                (mateSeg.p2.x - mateSeg.p1.x) * aspect * outDir.x +
+                (mateSeg.p2.y - mateSeg.p1.y) * outDir.y;
+              const farInner = nextInner.farPt;
+              const farOuter = mDot >= 0 ? mateSeg.p2 : mateSeg.p1;
+              const outMidEnd: NormalizedPoint = {
+                x: clamp01((farInner.x + farOuter.x) * 0.5),
+                y: clamp01((farInner.y + farOuter.y) * 0.5),
+              };
+
+              // Intersect incoming centerline ray (through midEnd along curDir) with outgoing centerline ray (through outMidEnd along outDir)
+              const ax = midEnd.x * aspect;
+              const ay = midEnd.y;
+              const bx = outMidEnd.x * aspect;
+              const by = outMidEnd.y;
+              const denom = curDir.x * outDir.y - curDir.y * outDir.x;
+              let miterPt: NormalizedPoint = midEnd;
+              if (Math.abs(denom) > 0.12) {
+                const tMiter = ((bx - ax) * outDir.y - (by - ay) * outDir.x) / denom;
+                if (tMiter >= -W0 * 1.5 && tMiter <= W0 * 2.2) {
+                  miterPt = {
+                    x: clamp01((ax + curDir.x * tMiter) / aspect),
+                    y: clamp01(ay + curDir.y * tMiter),
+                  };
+                }
+              }
+
+              visited.add(nextInner.segIdx);
+              visited.add(turnMate.mateIdx);
+              if (
+                outPts.length === 0 ||
+                isotropicDistance(outPts[outPts.length - 1], miterPt, aspect) > 1e-4
+              ) {
+                outPts.push(miterPt);
+              }
+              outPts.push(outMidEnd);
+              curTipA = farInner;
+              curTipB = farOuter;
+              curDir = outDir;
+              continue;
+            }
+          }
+        }
+
+        // 2.8 Hard Transverse Stop-Line / End-Cap Check before bridging any air gap
+        if (stopAtCrossLines) {
+          const barrier = hasSolidTransverseStopAtTip({
+            allSegments,
+            tipA: curTipA,
+            tipB: curTipB,
+            dir: curDir,
+            widthIso: W0,
+            aspectRatio: aspect,
+            layerIndex: targetLayer,
+            hiddenLayerIndices: hidden,
+            spatialIndex: options.spatialIndex,
+          });
+          if (barrier) {
+            if (
+              outPts.length === 0 ||
+              isotropicDistance(outPts[outPts.length - 1], barrier.stopMidPoint, aspect) > 1e-4
+            ) {
+              outPts.push(barrier.stopMidPoint);
+            }
+            break;
+          }
+        }
+
+        // 3. No connected arc or connected elbow found: allow forward collinear air-gap bridge on BOTH walls (e.g., damper break)
+        if (nextA && nextB && nextA.segIdx !== nextB.segIdx && nextA.dot >= 0.96 && nextB.dot >= 0.96) {
+          const adx = (nextB.farPt.x - nextA.farPt.x) * aspect;
+          const ady = nextB.farPt.y - nextA.farPt.y;
+          const gapCorridorW = Math.abs(adx * -curDir.y + ady * curDir.x);
+          if (Math.abs(gapCorridorW - W0) <= Math.max(0.003, W0 * 0.4)) {
+            visited.add(nextA.segIdx);
+            visited.add(nextB.segIdx);
+            if (nextA.gap > CONNECTED_GAP || nextB.gap > CONNECTED_GAP) gaps++;
+            if (
+              outPts.length === 0 ||
+              isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
+            ) {
+              outPts.push(midEnd);
+            }
+            curTipA = nextA.farPt;
+            curTipB = nextB.farPt;
+            continue;
+          }
+        }
+
+        // End of double-wall corridor leg
+        if (
+          outPts.length === 0 ||
+          isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
+        ) {
+          outPts.push(midEnd);
+        }
+        break;
+      }
+
+      return { points: outPts, curves: outCurves, gaps };
+    };
+
+    const seedMid: NormalizedPoint = {
+      x: clamp01((aStart0.x + bStart0.x + aEnd0.x + bEnd0.x) * 0.25),
+      y: clamp01((aStart0.y + bStart0.y + aEnd0.y + bEnd0.y) * 0.25),
+    };
+
+    const fwdRes = walkCorridorHalf(aEnd0, bEnd0, u0);
+    const bwdRes = walkCorridorHalf(aStart0, bStart0, { x: -u0.x, y: -u0.y });
+    bridgedGaps = fwdRes.gaps + bwdRes.gaps;
+
+    const backwardReversed = [...bwdRes.points].reverse();
+    const rawPts: NormalizedPoint[] = [
+      ...backwardReversed,
+      ...(fwdRes.points.length === 0 && bwdRes.points.length === 0 ? [seedMid] : []),
+      ...fwdRes.points,
+    ];
+
+    // Deduplicate while tracking segment index map for curves
+    const points: NormalizedPoint[] = [];
+    const rawToCleanIdx: number[] = [];
+    for (let i = 0; i < rawPts.length; i++) {
+      const p = rawPts[i];
+      const prev = points[points.length - 1];
+      if (!prev || isotropicDistance(prev, p, aspect) > 1e-4) {
+        points.push(p);
+      }
+      rawToCleanIdx[i] = points.length - 1;
     }
-    forwardPts.push({ ...next.farPt });
-    fDir = dirVec(nearPt, next.farPt);
-    fTip = next.farPt;
-    steps++;
+
+    const bwdOffset = backwardReversed.length;
+    const rawBwdCount = bwdRes.points.length;
+    const segmentCurves: DuctSegmentCurve[] = [];
+    const events: DuctVertexEvent[] = [];
+
+    for (const c of bwdRes.curves) {
+      // Backward points reversed: segment [k -> k+1] becomes [rawBwdCount - 2 - k -> rawBwdCount - 1 - k]
+      const cleanStart = rawToCleanIdx[rawBwdCount - 1 - (c.segmentOffset + 1)];
+      const cleanEnd = rawToCleanIdx[rawBwdCount - 1 - c.segmentOffset];
+      if (cleanStart !== undefined && cleanEnd !== undefined && cleanEnd === cleanStart + 1) {
+        segmentCurves.push({
+          segmentIndex: cleanStart,
+          kind: 'ELBOW_ARC',
+          apex: c.apex,
+          angleDeg: c.angleDeg,
+          arcRadiusMm: c.arcRadiusMm,
+          heelRadiusMm: c.heelRadiusMm,
+          arcLengthMm: c.arcLengthMm,
+          heelArcLengthMm: c.heelArcLengthMm,
+        });
+        events.push({
+          vertexIndex: cleanEnd,
+          segmentIndex: cleanStart,
+          fittingType: 'ELBOW_ARC',
+          angleDeg: c.angleDeg,
+          arcRadiusMm: c.arcRadiusMm,
+          heelRadiusMm: c.heelRadiusMm,
+          arcLengthMm: c.arcLengthMm,
+          heelArcLengthMm: c.heelArcLengthMm,
+          detectedFromCad: true,
+        });
+      }
+    }
+
+    const fwdBaseIdx = bwdOffset + (fwdRes.points.length === 0 && bwdRes.points.length === 0 ? 1 : 0);
+    for (const c of fwdRes.curves) {
+      const cleanStart = rawToCleanIdx[fwdBaseIdx + c.segmentOffset];
+      const cleanEnd = rawToCleanIdx[fwdBaseIdx + c.segmentOffset + 1];
+      if (cleanStart !== undefined && cleanEnd !== undefined && cleanEnd === cleanStart + 1) {
+        segmentCurves.push({
+          segmentIndex: cleanStart,
+          kind: 'ELBOW_ARC',
+          apex: c.apex,
+          angleDeg: c.angleDeg,
+          arcRadiusMm: c.arcRadiusMm,
+          heelRadiusMm: c.heelRadiusMm,
+          arcLengthMm: c.arcLengthMm,
+          heelArcLengthMm: c.heelArcLengthMm,
+        });
+        events.push({
+          vertexIndex: cleanEnd,
+          segmentIndex: cleanStart,
+          fittingType: 'ELBOW_ARC',
+          angleDeg: c.angleDeg,
+          arcRadiusMm: c.arcRadiusMm,
+          heelRadiusMm: c.heelRadiusMm,
+          arcLengthMm: c.arcLengthMm,
+          heelArcLengthMm: c.heelArcLengthMm,
+          detectedFromCad: true,
+        });
+      }
+    }
+
+    // If a straight single-leg run (no arcs/turns yet) crosses horizontal/transverse stop lines, clip cleanly to bracketed boundaries
+    if (stopAtCrossLines && points.length === 2 && segmentCurves.length === 0) {
+      const boundTrim = analyzeCorridorTransverseBoundaries({
+        allSegments,
+        centerline: [points[0], points[1]],
+        wall1: [aStart0, aEnd0],
+        wall2: [bStart0, bEnd0],
+        seedNorm,
+        widthIso: W0,
+        aspectRatio: aspect,
+        layerIndex: targetLayer,
+        hiddenLayerIndices: hidden,
+        spatialIndex: options.spatialIndex,
+      });
+      if (boundTrim.stopClipped) {
+        points[0] = boundTrim.trimmedCenterline[0];
+        points[1] = boundTrim.trimmedCenterline[1];
+        if (boundTrim.endBoundary?.kind === 'END_CAP') {
+          events.push({
+            vertexIndex: 1,
+            fittingType: 'END_CAP',
+            detectedFromCad: true,
+          });
+        } else if (boundTrim.endBoundary?.kind === 'OFFSET_STEP') {
+          events.push({
+            vertexIndex: 1,
+            fittingType: 'OFFSET',
+            detectedFromCad: true,
+          });
+        }
+      }
+    }
+
+    if (points.length >= 2) {
+      const curveBySeg = new Map<number, DuctSegmentCurve>();
+      for (const sc of segmentCurves) curveBySeg.set(sc.segmentIndex, sc);
+      let normLengthIso = 0;
+      for (let i = 0; i < points.length - 1; i++) {
+        const sc = curveBySeg.get(i);
+        if (sc?.kind === 'ELBOW_ARC' && sc.apex) {
+          normLengthIso += solveCircularArcFromThreePoints(
+            points[i],
+            sc.apex,
+            points[i + 1],
+            aspect
+          ).arcLengthIso;
+        } else {
+          normLengthIso += isotropicDistance(points[i], points[i + 1], aspect);
+        }
+      }
+      if (normLengthIso > 1e-5) {
+        return {
+          points,
+          segmentCount: visited.size,
+          bridgedGaps,
+          layerIndex: targetLayer,
+          normLengthIso,
+          isDoubleWallHint,
+          widthNormIso: W0,
+          ...(segmentCurves.length > 0 ? { segmentCurves } : {}),
+          ...(events.length > 0 ? { events } : {}),
+        };
+      }
+    }
   }
 
-  // Walk backward from seed.p1
-  const backwardPts: NormalizedPoint[] = [];
-  let bTip = bestSeg.p1;
-  let bDir = dirVec(bestSeg.p2, bestSeg.p1);
-  while (steps < maxSteps) {
-    const next = findNextSegment(bTip, bDir);
-    if (!next) break;
-    visited.add(next.segIdx);
-    const cand = layerSegs[next.segIdx];
-    const nearPt = next.nearEnd === 0 ? cand.p1 : cand.p2;
-    if (next.gap > 0.0005) {
-      bridgedGaps++;
-      backwardPts.push({ ...nearPt });
-    }
-    backwardPts.push({ ...next.farPt });
-    bDir = dirVec(nearPt, next.farPt);
-    bTip = next.farPt;
-    steps++;
-  }
+  // =========================================================================================
+  // PATH 2: SINGLE-LINE / FALLBACK WALKER (anti-jump + CAD ARC elbow following)
+  // =========================================================================================
+  const visited = new Set<number>([seedIndex]);
+  let bridgedGaps = 0;
 
+  const walkSingleSide = (
+    initTip: NormalizedPoint,
+    initDir: { x: number; y: number }
+  ): {
+    pts: NormalizedPoint[];
+    curves: Array<{ segmentOffset: number; apex: NormalizedPoint; angleDeg: number; arcRadiusMm?: number; arcLengthMm?: number }>;
+  } => {
+    const outPts: NormalizedPoint[] = [];
+    const outCurves: Array<{
+      segmentOffset: number;
+      apex: NormalizedPoint;
+      angleDeg: number;
+      arcRadiusMm?: number;
+      arcLengthMm?: number;
+    }> = [];
+    let tip = initTip;
+    let dir = initDir;
+    let bendSignHint = 0;
+
+    while (visited.size < maxSteps) {
+      // Check if a CAD ARC attaches right at tip moving in `dir`
+      const arcHit = findMatchingCadArc(tip, dir, Math.max(0.0018, maxGapIso * 0.45));
+      if (arcHit) {
+        usedArcIndices.add(arcHit.arc.index);
+        markArcChordsVisited(arcHit.arc, visited);
+        if (
+          outPts.length === 0 ||
+          isotropicDistance(outPts[outPts.length - 1], arcHit.entryPt, aspect) > 1e-4
+        ) {
+          outPts.push({ ...arcHit.entryPt });
+        }
+        const entryIdx = outPts.length - 1;
+        outPts.push({ ...arcHit.exitPt });
+        const rClMm =
+          mmPerHeight && mmPerHeight > 0
+            ? Math.round(arcHit.arc.rIso * mmPerHeight)
+            : undefined;
+        const arcLenMm = rClMm
+          ? Math.max(1, Math.round(rClMm * ((arcHit.arc.sweepDeg * Math.PI) / 180)))
+          : undefined;
+        outCurves.push({
+          segmentOffset: entryIdx,
+          apex: { ...arcHit.arc.midPt },
+          angleDeg: arcHit.arc.sweepDeg,
+          arcRadiusMm: rClMm,
+          arcLengthMm: arcLenMm,
+        });
+        tip = arcHit.exitPt;
+        dir = arcHit.exitDir;
+        bendSignHint = 0;
+        continue;
+      }
+
+      const next = findNextSegment(tip, dir, visited, null, bendSignHint);
+      if (!next) break;
+      visited.add(next.segIdx);
+      const cand = layerSegs[next.segIdx];
+      const nearPt = next.nearEnd === 0 ? cand.p1 : cand.p2;
+      if (next.gap > CONNECTED_GAP) {
+        bridgedGaps++;
+        outPts.push({ ...nearPt });
+      }
+      outPts.push({ ...next.farPt });
+      if (next.dot < 0.995 && next.dot >= 0.6) {
+        bendSignHint = Math.sign(next.cross) || bendSignHint;
+      } else if (next.dot >= 0.995) {
+        bendSignHint = 0;
+      }
+      dir = dirVec(nearPt, next.farPt);
+      tip = next.farPt;
+    }
+
+    return { pts: outPts, curves: outCurves };
+  };
+
+  const fwdSide = walkSingleSide(bestSeg.p2, dirVec(bestSeg.p1, bestSeg.p2));
+  const bwdSide = walkSingleSide(bestSeg.p1, dirVec(bestSeg.p2, bestSeg.p1));
+
+  const bwdRev = [...bwdSide.pts].reverse();
   const rawPoints: NormalizedPoint[] = [
-    ...backwardPts.reverse(),
+    ...bwdRev,
     { ...bestSeg.p1 },
     { ...bestSeg.p2 },
-    ...forwardPts,
+    ...fwdSide.pts,
   ];
 
-  // Deduplicate near-identical consecutive points
+  // Deduplicate near-identical consecutive points and map curve indices cleanly
   const points: NormalizedPoint[] = [];
+  const rawToClean: number[] = [];
   for (let i = 0; i < rawPoints.length; i++) {
     const p = rawPoints[i];
     const prev = points[points.length - 1];
     if (!prev || isotropicDistance(prev, p, aspect) > 1e-5) {
       points.push(p);
     }
+    rawToClean[i] = points.length - 1;
   }
   if (points.length < 2) return null;
 
+  const segmentCurves: DuctSegmentCurve[] = [];
+  const events: DuctVertexEvent[] = [];
+
+  const bwdRawLast = bwdRev.length;
+  for (const c of bwdSide.curves) {
+    // In bwdSide.pts, segment goes from c.segmentOffset to c.segmentOffset + 1; reversed into bwdRev:
+    const rawFromBwd = c.segmentOffset + 1;
+    const rawToBwd = c.segmentOffset;
+    const idxStart = rawToClean[bwdRawLast - 1 - rawFromBwd];
+    const idxEnd = rawToClean[bwdRawLast - 1 - rawToBwd];
+    if (idxStart !== undefined && idxEnd !== undefined && idxEnd === idxStart + 1) {
+      segmentCurves.push({
+        segmentIndex: idxStart,
+        kind: 'ELBOW_ARC',
+        apex: c.apex,
+        angleDeg: c.angleDeg,
+        arcRadiusMm: c.arcRadiusMm,
+        arcLengthMm: c.arcLengthMm,
+      });
+      events.push({
+        vertexIndex: idxEnd,
+        segmentIndex: idxStart,
+        fittingType: 'ELBOW_ARC',
+        angleDeg: c.angleDeg,
+        arcRadiusMm: c.arcRadiusMm,
+        arcLengthMm: c.arcLengthMm,
+        detectedFromCad: true,
+      });
+    }
+  }
+
+  const fwdRawStart = bwdRev.length + 2; // index of fwdSide.pts[0] in rawPoints
+  for (const c of fwdSide.curves) {
+    const idxStart = rawToClean[fwdRawStart + c.segmentOffset];
+    const idxEnd = rawToClean[fwdRawStart + c.segmentOffset + 1];
+    if (idxStart !== undefined && idxEnd !== undefined && idxEnd === idxStart + 1) {
+      segmentCurves.push({
+        segmentIndex: idxStart,
+        kind: 'ELBOW_ARC',
+        apex: c.apex,
+        angleDeg: c.angleDeg,
+        arcRadiusMm: c.arcRadiusMm,
+        arcLengthMm: c.arcLengthMm,
+      });
+      events.push({
+        vertexIndex: idxEnd,
+        segmentIndex: idxStart,
+        fittingType: 'ELBOW_ARC',
+        angleDeg: c.angleDeg,
+        arcRadiusMm: c.arcRadiusMm,
+        arcLengthMm: c.arcLengthMm,
+        detectedFromCad: true,
+      });
+    }
+  }
+
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  for (const sc of segmentCurves) curveBySeg.set(sc.segmentIndex, sc);
+
   let normLengthIso = 0;
   for (let i = 0; i < points.length - 1; i++) {
-    normLengthIso += isotropicDistance(points[i], points[i + 1], aspect);
+    const sc = curveBySeg.get(i);
+    if (sc?.kind === 'ELBOW_ARC' && sc.apex) {
+      normLengthIso += solveCircularArcFromThreePoints(
+        points[i],
+        sc.apex,
+        points[i + 1],
+        aspect
+      ).arcLengthIso;
+    } else {
+      normLengthIso += isotropicDistance(points[i], points[i + 1], aspect);
+    }
   }
 
   return {
@@ -638,6 +2022,8 @@ export function traceGiantDuctLine(
     layerIndex: targetLayer,
     normLengthIso,
     isDoubleWallHint,
+    ...(segmentCurves.length > 0 ? { segmentCurves } : {}),
+    ...(events.length > 0 ? { events } : {}),
   };
 }
 
@@ -681,7 +2067,8 @@ export function recognizeFastLineChain(
       maxPickDistIso,
       hidden,
       options.spatialIndex
-    );
+    )?.seg ??
+    null;
   if (!bestSeg) return null;
   if (hidden && bestSeg.layerIndex !== undefined && hidden.has(bestSeg.layerIndex)) {
     return null;

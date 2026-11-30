@@ -646,14 +646,7 @@ export function packDwgSceneGpuBuffers(
   };
 }
 
-/**
- * Filters packed WebGL2 line and fill buffers by visible DWG layers.
- * Zero-copy passthrough when no layers are hidden.
- */
-export function filterDwgGpuBuffersByLayers(
-  scene: DwgScene,
-  hiddenLayers?: ReadonlySet<number>
-): {
+type FilteredGpuBuffers = {
   gpuLineCoords: Float32Array;
   gpuLineColors: Uint8Array;
   gpuLineDashes?: Float32Array;
@@ -661,7 +654,18 @@ export function filterDwgGpuBuffersByLayers(
   gpuFillCoords: Float32Array;
   gpuFillColors: Uint8Array;
   gpuFillVertexCount: number;
-} {
+};
+
+const filteredDwgGpuCache = new WeakMap<DwgScene, Map<string, FilteredGpuBuffers>>();
+
+/**
+ * Filters packed WebGL2 line and fill buffers by visible DWG layers.
+ * Zero-copy passthrough when no layers are hidden, with per-scene WeakMap caching for instant mobile toggles.
+ */
+export function filterDwgGpuBuffersByLayers(
+  scene: DwgScene,
+  hiddenLayers?: ReadonlySet<number>
+): FilteredGpuBuffers {
   if (!hiddenLayers || hiddenLayers.size === 0 || (!scene.gpuLineLayers && !scene.gpuFillLayers)) {
     return {
       gpuLineCoords: scene.gpuLineCoords,
@@ -673,6 +677,11 @@ export function filterDwgGpuBuffersByLayers(
       gpuFillVertexCount: scene.gpuFillVertexCount,
     };
   }
+
+  const cacheKey = Array.from(hiddenLayers).sort((a, b) => a - b).join(',');
+  let sceneCache = filteredDwgGpuCache.get(scene);
+  const cached = sceneCache?.get(cacheKey);
+  if (cached) return cached;
 
   let outLineCoords = scene.gpuLineCoords;
   let outLineColors = scene.gpuLineColors;
@@ -750,7 +759,7 @@ export function filterDwgGpuBuffersByLayers(
     }
   }
 
-  return {
+  const filteredResult: FilteredGpuBuffers = {
     gpuLineCoords: outLineCoords,
     gpuLineColors: outLineColors,
     gpuLineDashes: outLineDashes,
@@ -759,6 +768,16 @@ export function filterDwgGpuBuffersByLayers(
     gpuFillColors: outFillColors,
     gpuFillVertexCount: outFillVerts,
   };
+  if (!sceneCache) {
+    sceneCache = new Map();
+    filteredDwgGpuCache.set(scene, sceneCache);
+  }
+  if (sceneCache.size >= 24) {
+    const oldest = sceneCache.keys().next().value;
+    if (oldest !== undefined) sceneCache.delete(oldest);
+  }
+  sceneCache.set(cacheKey, filteredResult);
+  return filteredResult;
 }
 
 /**
@@ -1094,6 +1113,7 @@ export function buildDwgSceneFromDatabaseProgressive(
     fileSizeBytes?: number;
     layoutIndex?: number;
     buildSecondaryLayouts?: boolean;
+    isMobileProfile?: boolean;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): { scene: DwgScene; deferredSnapInputs?: DwgDeferredSnapInputs } {
@@ -4286,7 +4306,8 @@ export function buildDwgSceneFromDatabaseProgressive(
       rawNativeShapes,
       paddedBounds,
       undefined,
-      blockInstances
+      blockInstances,
+      { isMobileProfile: options?.isMobileProfile }
     );
     vectorSegments = snapResult.vectorSegments;
     vectorShapes = snapResult.vectorShapes;
@@ -4514,7 +4535,8 @@ export function buildDwgSceneFromDatabaseProgressive(
 export function buildDwgSecondaryLayouts(
   db: DwgDatabase,
   layouts: CadLayoutMeta[],
-  primaryLayoutIndex: number
+  primaryLayoutIndex: number,
+  options?: { isMobileProfile?: boolean }
 ): Record<number, DwgScene> {
   const out: Record<number, DwgScene> = {};
   for (const lay of layouts) {
@@ -4524,6 +4546,7 @@ export function buildDwgSecondaryLayouts(
       deferSnapAndShapes: false,
       layoutIndex: lay.index,
       buildSecondaryLayouts: false,
+      isMobileProfile: options?.isMobileProfile,
     }).scene;
   }
   return out;
@@ -4539,13 +4562,15 @@ export function extractDwgSnapAndShapesPhase(
   rawNativeShapes: DwgNativeShapeInput[],
   paddedBounds: CadWorldBounds,
   onProgress?: (percent: number, snapSegmentCount: number, intersectionCount: number) => void,
-  blockInstances?: CadGpuBlockInstances
+  blockInstances?: CadGpuBlockInstances,
+  options?: { isMobileProfile?: boolean }
 ): {
   vectorSegments: PdfVectorSegment[];
   vectorShapes: CadDetectedShape[];
   intersections: { x: number; y: number }[];
   curvePrimitives: CadCurvePrimitive[];
 } {
+  const isMobile = Boolean(options?.isMobileProfile);
   const invPbW = 1 / Math.max(1e-9, paddedBounds.width);
   const invPbH = 1 / Math.max(1e-9, paddedBounds.height);
   const pbMinX = paddedBounds.minX;
@@ -4557,8 +4582,8 @@ export function extractDwgSnapAndShapesPhase(
 
   const vectorSegments: PdfVectorSegment[] = [];
   const curvePrimitives: CadCurvePrimitive[] = [];
-  const MAX_SNAP_SEGMENTS = 100000;
-  const MAX_CURVE_PRIMITIVES = 24000;
+  const MAX_SNAP_SEGMENTS = isMobile ? 45000 : 100000;
+  const MAX_CURVE_PRIMITIVES = isMobile ? 10000 : 24000;
   const MIN_SNAP_NORM = 0.00025;
   const CIRCLE_SNAP_STEPS = 8;
   const ARC_SNAP_STEPS = 8;
@@ -4793,13 +4818,17 @@ export function extractDwgSnapAndShapesPhase(
 
   const vectorShapes = extractConnectedVectorShapes(vectorSegments, {
     existingShapes: nativeShapes,
-    maxShapes: 16000,
-    maxScanSegments: 160000,
+    maxShapes: isMobile ? 6500 : 16000,
+    maxScanSegments: isMobile ? 65000 : 160000,
   });
 
   onProgress?.(76, vectorSegments.length, 0);
 
-  const intersections = computeSegmentIntersectionsFast(vectorSegments, 8000, 4000);
+  const intersections = computeSegmentIntersectionsFast(
+    vectorSegments,
+    isMobile ? 3000 : 8000,
+    isMobile ? 1800 : 4000
+  );
   onProgress?.(94, vectorSegments.length, intersections.length);
 
   return {
@@ -5334,6 +5363,7 @@ export async function executeDwgPipelineWithProgress(
   options?: {
     skipSpatialIndex?: boolean;
     deferSnapAndShapes?: boolean;
+    isMobileProfile?: boolean;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): Promise<DwgScene> {
@@ -5348,6 +5378,7 @@ export async function executeDwgPipelineProgressive(
   options?: {
     skipSpatialIndex?: boolean;
     deferSnapAndShapes?: boolean;
+    isMobileProfile?: boolean;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): Promise<{ scene: DwgScene; deferredSnapInputs?: DwgDeferredSnapInputs }> {
@@ -5494,6 +5525,7 @@ export async function executeDwgPipelineProgressive(
       skipSpatialIndex: options?.skipSpatialIndex,
       deferSnapAndShapes: options?.deferSnapAndShapes,
       fileSizeBytes,
+      isMobileProfile: options?.isMobileProfile,
       onProgress,
     });
 
@@ -5519,11 +5551,13 @@ export async function parseDwgBufferToScene(
   buffer: ArrayBuffer,
   filename?: string,
   wasmBasePath = '/wasm',
-  onProgress?: (p: EngineLoadProgress) => void
+  onProgress?: (p: EngineLoadProgress) => void,
+  options?: { isMobileProfile?: boolean }
 ): Promise<DwgScene> {
   const scene = await executeDwgPipelineWithProgress(buffer, filename, wasmBasePath, {
     skipSpatialIndex: false,
     deferSnapAndShapes: false,
+    isMobileProfile: options?.isMobileProfile,
     onProgress,
   });
   onProgress?.({
@@ -5763,21 +5797,32 @@ export async function parseDwgBufferFast(
   buffer: ArrayBuffer,
   filename?: string,
   wasmBasePath = '/wasm',
-  onProgress?: (p: EngineLoadProgress) => void
+  onProgress?: (p: EngineLoadProgress) => void,
+  options?: { isMobileProfile?: boolean }
 ): Promise<DwgScene> {
   const worker = getOrCreateDwgWorker();
   if (!worker) {
-    return parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress);
+    return parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress, options);
   }
 
   const id = dwgWorkerSeq++;
   return new Promise<DwgScene>((resolve, reject) => {
     dwgWorkerPending.set(id, { resolve, reject, onProgress });
     try {
-      worker.postMessage({ type: 'parse', id, buffer, filename, wasmBasePath }, [buffer]);
+      worker.postMessage(
+        {
+          type: 'parse',
+          id,
+          buffer,
+          filename,
+          wasmBasePath,
+          isMobileProfile: Boolean(options?.isMobileProfile),
+        },
+        [buffer]
+      );
     } catch {
       dwgWorkerPending.delete(id);
-      parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress).then(resolve, reject);
+      parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress, options).then(resolve, reject);
     }
   });
 }

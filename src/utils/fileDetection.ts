@@ -80,8 +80,7 @@ export function sniffBlueprintSourceTypeFromHeader(headBytes?: Uint8Array): Proj
     /^(?:\s*999\r?\n[^\r\n]*\r?\n)*\s*0\r?\n\s*(?:SECTION|EOF|HEADER|TABLES|BLOCKS|ENTITIES)\b/i.test(
       asciiHead
     ) ||
-    /\b0\r?\n\s*SECTION\b/i.test(asciiHead) ||
-    asciiHead.includes('SECTION')
+    /(?:^|\r?\n)\s*0\r?\n\s*SECTION\b/i.test(asciiHead)
   ) {
     return 'DWG';
   }
@@ -113,8 +112,7 @@ export function isDxfBuffer(buffer: ArrayBuffer, filename?: string): boolean {
       /^(?:\s*999\r?\n[^\r\n]*\r?\n)*\s*0\r?\n\s*(?:SECTION|EOF|LINE|LWPOLYLINE|CIRCLE)\b/i.test(
         headText
       ) ||
-      /\b0\r?\n\s*SECTION\b/i.test(headText) ||
-      headText.includes('SECTION')
+      /(?:^|\r?\n)\s*0\r?\n\s*SECTION\b/i.test(headText)
     ) {
       return true;
     }

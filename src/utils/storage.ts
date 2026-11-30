@@ -17,7 +17,7 @@ import type { DwgScene } from './dwgEngine';
 import { computeNormalizedFocusBounds } from './cadGeometry';
 import { SpatialGridIndex } from './spatialIndex';
 
-const SCENE_CACHE_SCHEMA_VERSION = 4;
+const SCENE_CACHE_SCHEMA_VERSION = 5;
 
 export interface CachedBlockInstancesPayload {
   templates: CadGpuBlockTemplate[];

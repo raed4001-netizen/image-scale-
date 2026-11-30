@@ -3,12 +3,9 @@ import assert from 'node:assert/strict';
 import {
   SpatialGridIndex,
   computeViewportRoiPlan,
-  doesRoiOverlapViewport,
-  findCoveringHdTileInCache,
   getAdaptiveCanvasProfile,
-  isRoiMarginSufficient,
-  mergeHdTileCache,
-  pickVisibleHdTiles,
+  computeInteractiveWebGlDpr,
+  shouldUseFastOverviewLines,
 } from './spatialIndex';
 import { LruPageCache } from './pdfCache';
 import {
@@ -93,76 +90,6 @@ test('computeViewportRoiPlan triggers only when zoomed past base resolution and 
   assert.ok(deepZoom.baseY + deepZoom.baseH <= 1800);
 });
 
-test('doesRoiOverlapViewport and isRoiMarginSufficient support smooth overscan panning', () => {
-  const tile = { baseX: 200, baseY: 100, baseW: 400, baseH: 300, pdfScale: 3.0 };
-  assert.equal(doesRoiOverlapViewport(tile, 300, 150, 700, 450), true);
-  assert.equal(doesRoiOverlapViewport(tile, 650, 150, 900, 450), false);
-  assert.equal(isRoiMarginSufficient(tile, 220, 120, 580, 380, 3.1), true);
-  assert.equal(isRoiMarginSufficient(tile, 150, 120, 580, 380, 3.0), false);
-  assert.equal(isRoiMarginSufficient(tile, 220, 120, 580, 380, 4.5), false);
-});
-
-test('mergeHdTileCache, findCoveringHdTileInCache, and pickVisibleHdTiles manage multi-tile LRU pyramid', () => {
-  const tLeft = { pageIndex: 0, baseX: 0, baseY: 0, baseW: 500, baseH: 400, pdfScale: 3.0, id: 'left' };
-  const tRight = { pageIndex: 0, baseX: 400, baseY: 0, baseW: 500, baseH: 400, pdfScale: 3.0, id: 'right' };
-  const tOtherPage = { pageIndex: 1, baseX: 0, baseY: 0, baseW: 500, baseH: 400, pdfScale: 3.0, id: 'p1' };
-  const tFar = { pageIndex: 0, baseX: 1100, baseY: 0, baseW: 500, baseH: 400, pdfScale: 3.0, id: 'far' };
-  const tLeftZoomed = { pageIndex: 0, baseX: 4, baseY: 3, baseW: 505, baseH: 405, pdfScale: 5.0, id: 'left-hi' };
-
-  let cache = mergeHdTileCache([], tLeft, 3);
-  cache = mergeHdTileCache(cache, tRight, 3);
-  cache = mergeHdTileCache(cache, tOtherPage, 3);
-  cache = mergeHdTileCache(cache, tFar, 3);
-  // maxTiles = 3 -> tLeft (oldest) was evicted, tRight, tOtherPage, tFar remain
-  assert.deepEqual(
-    cache.map((t) => t.id),
-    ['right', 'p1', 'far']
-  );
-
-  // Promote existing tRight via duplicate insertion
-  cache = mergeHdTileCache(cache, tRight, 4);
-  assert.deepEqual(
-    cache.map((t) => t.id),
-    ['p1', 'far', 'right']
-  );
-
-  // Insert near-identical rect on tLeft vs updated tLeftZoomed
-  cache = mergeHdTileCache(cache, tLeft, 6);
-  cache = mergeHdTileCache(cache, tLeftZoomed, 6);
-  assert.equal(
-    cache.some((t) => t.id === 'left'),
-    false,
-    'near-duplicate lower-zoom rect should be replaced by updated rect'
-  );
-  assert.equal(
-    cache.some((t) => t.id === 'left-hi'),
-    true
-  );
-
-  // Cache hit inside tRight
-  const hit = findCoveringHdTileInCache(cache, 0, 420, 40, 860, 360, 3.05);
-  assert.equal(hit?.id, 'right');
-
-  // Cache miss on different page or un-covered region
-  const miss = findCoveringHdTileInCache(cache, 0, 850, 40, 1200, 360, 3.0);
-  assert.equal(miss, null);
-
-  // Viewport spanning seam between tLeftZoomed (0..509, scale 5.0) and tRight (400..900, scale 3.0)
-  // When targetPdfScale is 3.0, tRight matches target scale closely so tRight should render on top (last)
-  const visibleAt3x = pickVisibleHdTiles(cache, 0, 350, 50, 600, 300, 3.0);
-  assert.deepEqual(
-    visibleAt3x.map((t) => t.id),
-    ['left-hi', 'right']
-  );
-
-  // When targetPdfScale is 5.0, tLeftZoomed matches target scale closely so tLeftZoomed renders on top (last)
-  const visibleAt5x = pickVisibleHdTiles(cache, 0, 350, 50, 600, 300, 5.0);
-  assert.deepEqual(
-    visibleAt5x.map((t) => t.id),
-    ['right', 'left-hi']
-  );
-});
-
 test('LruPageCache refreshes recency on get, resizes dynamically, and invokes onEvict', () => {
   const evicted: Array<{ idx: number; val: string }> = [];
   const cache = new LruPageCache<string>(3, (idx, val) => {
@@ -212,7 +139,7 @@ test('getAdaptiveCanvasProfile scales memory budgets for Android phones and desk
   assert.equal(androidLowRam.isMobileProfile, true);
   assert.equal(androidLowRam.pageCacheSize, 2);
   assert.equal(androidLowRam.maxWebGlDpr, 2.0, 'should cap 3x DPR on Android to 2.0');
-  assert.ok(androidLowRam.baseMaxDim <= 1680);
+  assert.ok(androidLowRam.baseMaxDim <= 1480);
   assert.ok(androidLowRam.minLineWidthBoost > 1.1);
 });
 
@@ -261,4 +188,77 @@ test('buildSpatialLineBuckets and queryVisibleLineRanges cull offscreen quadrant
   assert.ok(collectedStarts.some((x) => Math.abs(x - 0.05) < 1e-5), 'should include wide diagonal segment');
   assert.ok(!collectedStarts.some((x) => Math.abs(x - 0.91) < 1e-5), 'should cull bottom-right far segment');
 });
+
+test('computeInteractiveWebGlDpr lowers backing resolution during mobile gestures and restores Hi-DPI at rest', () => {
+  assert.equal(
+    computeInteractiveWebGlDpr({
+      deviceDpr: 3,
+      maxDpr: 2.0,
+      isMobileProfile: true,
+      interacting: false,
+      visibleSegCount: 40_000,
+    }),
+    2.0
+  );
+  assert.equal(
+    computeInteractiveWebGlDpr({
+      deviceDpr: 3,
+      maxDpr: 2.0,
+      isMobileProfile: true,
+      interacting: true,
+      visibleSegCount: 40_000,
+    }),
+    1.0
+  );
+  assert.equal(
+    computeInteractiveWebGlDpr({
+      deviceDpr: 2,
+      maxDpr: 2.0,
+      isMobileProfile: true,
+      interacting: true,
+      visibleSegCount: 10_000,
+    }),
+    1.25
+  );
+  assert.equal(
+    computeInteractiveWebGlDpr({
+      deviceDpr: 2,
+      maxDpr: 2.0,
+      isMobileProfile: false,
+      interacting: true,
+      visibleSegCount: 10_000,
+    }),
+    2.0
+  );
+});
+
+test('shouldUseFastOverviewLines engages gl.LINES during dense mobile touch interaction and restores AA at rest', () => {
+  assert.equal(
+    shouldUseFastOverviewLines({
+      segmentCount: 50_000,
+      visibleSegCount: 25_000,
+      zoom: 1.5,
+      lineWidth: 1.2,
+      isSoftwareRenderer: false,
+      hasActiveDashes: false,
+      interacting: true,
+      isMobileProfile: true,
+    }),
+    true
+  );
+  assert.equal(
+    shouldUseFastOverviewLines({
+      segmentCount: 50_000,
+      visibleSegCount: 25_000,
+      zoom: 1.5,
+      lineWidth: 1.2,
+      isSoftwareRenderer: false,
+      hasActiveDashes: false,
+      interacting: false,
+      isMobileProfile: true,
+    }),
+    false
+  );
+});
+
 

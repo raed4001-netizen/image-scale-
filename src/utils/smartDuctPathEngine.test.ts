@@ -4,8 +4,14 @@ import {
   analyzeDuctDraftPath,
   buildQuantitiesDuctCsvSection,
   buildSmartDuctMeasurementLabel,
+  centerlineToHeelRadiusMm,
+  computeElbowArcLengthMm,
   computeTurnAngleSignedDeg,
   findNearestCadArcElbow,
+  getDuctFittingEventShortLabel,
+  heelToCenterlineRadiusMm,
+  refineDuctRunWithCadGeometry,
+  solveArcApexFromRadius,
   summarizeDuctVertexEvents,
 } from './smartDuctPathEngine';
 import {
@@ -38,8 +44,8 @@ describe('smartDuctPathEngine', () => {
         cy: 0.4,
         rx: 0.04,
         ry: 0.04, // 0.04 * 10000mm = 400mm radius
-        startAngle: -Math.PI / 2,
-        endAngle: 0,
+        startAngle: 0,
+        endAngle: Math.PI / 2,
         layerIndex: 1,
       },
     ];
@@ -302,5 +308,212 @@ describe('smartDuctPathEngine', () => {
         curvedAndTapered.rightWallPath.includes('420.00')
     );
   });
+
+  it('detects concentric throat/heel CAD arcs, converts Heel <-> Centerline radii, and solves apex from radius', async () => {
+    const { solveCircularArcFromThreePoints } = await import('./geometry');
+
+    // Duct width 600mm (0.06 norm), inner throat R = 300mm (0.03), outer heel R = 900mm (0.09) -> CL R = 600mm
+    const concentricCurves: CadCurvePrimitive[] = [
+      {
+        kind: 'ARC',
+        cx: 0.3,
+        cy: 0.5,
+        rx: 0.03,
+        ry: 0.03,
+        startAngle: 0,
+        endAngle: Math.PI / 2,
+        layerIndex: 2,
+      },
+      {
+        kind: 'ARC',
+        cx: 0.3,
+        cy: 0.5,
+        rx: 0.09,
+        ry: 0.09,
+        startAngle: 0,
+        endAngle: Math.PI / 2,
+        layerIndex: 2,
+      },
+    ];
+
+    // Cursor right on outer heel arc at 45 deg top-right
+    const hit = findNearestCadArcElbow(
+      { x: 0.3 + 0.09 * Math.SQRT1_2, y: 0.5 - 0.09 * Math.SQRT1_2 },
+      concentricCurves,
+      {
+        aspectRatio: 1,
+        calibration: cal,
+        maxDistIso: 0.03,
+        ductWidthMm: 600,
+        radiusRef: 'HEEL',
+      }
+    );
+    assert.ok(hit);
+    assert.ok(hit.concentricMate);
+    assert.equal(hit.sweepDeg, 90);
+    assert.equal(hit.radiusMm, 600);
+    assert.equal(hit.heelRadiusMm, 900);
+
+    // Pure conversion math
+    assert.equal(centerlineToHeelRadiusMm(600, 600), 900);
+    assert.equal(heelToCenterlineRadiusMm(900, 600), 600);
+
+    // solveArcApexFromRadius round-trips accurately through solveCircularArcFromThreePoints
+    const p1 = { x: 0.2, y: 0.4 };
+    const p2 = { x: 0.3, y: 0.3 };
+    const targetClIso = 0.085; // 850mm
+    const apex = solveArcApexFromRadius(p1, p2, targetClIso, 1, { x: 0.21, y: 0.31 });
+    const roundTrip = solveCircularArcFromThreePoints(p1, apex, p2, 1);
+    assert.ok(!roundTrip.isCollinear);
+    assert.ok(Math.abs(roundTrip.radiusIso - targetClIso) < 0.002);
+
+    // Label renders RH in HEEL mode and R in CENTERLINE mode, plus Total Arc Length (L...mm)
+    const ev = { vertexIndex: 1, fittingType: 'ELBOW_ARC' as const, angleDeg: 90, arcRadiusMm: 600, heelRadiusMm: 900 };
+    assert.ok(getDuctFittingEventShortLabel(ev, 'en', 'HEEL').includes('RH900'));
+    assert.ok(getDuctFittingEventShortLabel(ev, 'en', 'CENTERLINE').includes('R600'));
+    assert.ok(getDuctFittingEventShortLabel(ev, 'en', 'CENTERLINE').includes(`L${computeElbowArcLengthMm(600, 90)}mm`));
+    assert.ok(getDuctFittingEventShortLabel(ev, 'en', 'HEEL').includes(`L${computeElbowArcLengthMm(900, 90)}mm`));
+  });
+
+  it('computes total elbow arc lengths on explicit segmentCurves and aligns crooked runs via refineDuctRunWithCadGeometry', () => {
+    const pStart = { x: 0.2, y: 0.2 };
+    const pEnd = { x: 0.4, y: 0.4 };
+    const pApex = {
+      x: 0.2 + 0.2 * Math.SQRT1_2,
+      y: 0.4 - 0.2 * Math.SQRT1_2,
+    };
+    const explicitAnalysis = analyzeDuctDraftPath({
+      points: [pStart, pEnd],
+      segments: [],
+      calibration: cal,
+      displayUnit: 'm',
+      aspectRatio: 1,
+      manualMeta: {
+        shape: 'RECTANGULAR',
+        widthMm: 600,
+        heightMm: 400,
+        elbowRadiusMode: 'CENTERLINE',
+      },
+      segmentCurves: [
+        {
+          segmentIndex: 0,
+          kind: 'ELBOW_ARC',
+          apex: pApex,
+        },
+      ],
+    });
+    assert.equal(explicitAnalysis.autoEvents.length, 1);
+    const explicitArcEv = explicitAnalysis.autoEvents[0];
+    assert.equal(explicitArcEv.fittingType, 'ELBOW_ARC');
+    assert.ok(Math.abs((explicitArcEv.arcRadiusMm ?? 0) - 2000) <= 20);
+    assert.ok(Math.abs((explicitArcEv.heelRadiusMm ?? 0) - 2300) <= 20);
+    assert.ok(Math.abs((explicitArcEv.arcLengthMm ?? 0) - 3142) <= 30);
+    assert.ok(Math.abs((explicitArcEv.heelArcLengthMm ?? 0) - 3613) <= 35);
+
+    // refineDuctRunWithCadGeometry snaps slightly off-center vertices onto CAD double-wall centerline
+    // and converts a sharp corner near concentric CAD ARCs into a curved ELBOW_ARC segment
+    const doubleWallSegs: PdfVectorSegment[] = [
+      // Horizontal duct centerline at y=0.20 (walls at 0.18 & 0.22 -> 400mm wide)
+      { p1: { x: 0.1, y: 0.18 }, p2: { x: 0.36, y: 0.18 }, lengthNorm: 0.26, layerIndex: 1 },
+      { p1: { x: 0.1, y: 0.22 }, p2: { x: 0.36, y: 0.22 }, lengthNorm: 0.26, layerIndex: 1 },
+      // Vertical duct centerline at x=0.40 (walls at 0.38 & 0.42)
+      { p1: { x: 0.38, y: 0.24 }, p2: { x: 0.38, y: 0.55 }, lengthNorm: 0.31, layerIndex: 1 },
+      { p1: { x: 0.42, y: 0.24 }, p2: { x: 0.42, y: 0.55 }, lengthNorm: 0.31, layerIndex: 1 },
+    ];
+    const cornerCurves: CadCurvePrimitive[] = [
+      {
+        kind: 'ARC',
+        cx: 0.36,
+        cy: 0.24,
+        rx: 0.02,
+        ry: 0.02,
+        startAngle: 0,
+        endAngle: Math.PI / 2,
+        layerIndex: 1,
+      },
+      {
+        kind: 'ARC',
+        cx: 0.36,
+        cy: 0.24,
+        rx: 0.06,
+        ry: 0.06,
+        startAngle: 0,
+        endAngle: Math.PI / 2,
+        layerIndex: 1,
+      },
+    ];
+
+    const refined = refineDuctRunWithCadGeometry({
+      points: [
+        { x: 0.12, y: 0.208 }, // slightly crooked off centerline y=0.20
+        { x: 0.388, y: 0.212 }, // near concentric CAD ARC elbow at (0.36, 0.24)
+        { x: 0.407, y: 0.50 }, // slightly crooked off centerline x=0.40
+      ],
+      segments: doubleWallSegs,
+      curvePrimitives: cornerCurves,
+      calibration: cal,
+      aspectRatio: 1,
+    });
+
+    assert.ok(refined.snappedVerticesCount >= 2);
+    assert.equal(refined.detectedArcsCount, 1);
+    assert.equal(refined.inferredWidthMm, 400);
+    assert.ok(Math.abs(refined.points[0].y - 0.2) < 0.004);
+    assert.ok(Math.abs(refined.points[refined.points.length - 1].x - 0.4) < 0.004);
+    assert.equal(refined.segmentCurves.length, 1);
+    assert.equal(refined.segmentCurves[0].kind, 'ELBOW_ARC');
+    assert.equal(refined.segmentCurves[0].arcRadiusMm, 400);
+    assert.equal(refined.segmentCurves[0].heelRadiusMm, 600);
+    assert.ok(Math.abs((refined.segmentCurves[0].arcLengthMm ?? 0) - 628) <= 5);
+    assert.ok(Math.abs((refined.segmentCurves[0].heelArcLengthMm ?? 0) - 942) <= 5);
+  });
+
+  it('includes vertical ΔEL riser length and riser GI area in live analyzeDuctDraftPath results', () => {
+    const basePts = [
+      { x: 0.1, y: 0.2 },
+      { x: 0.4, y: 0.2 }, // 3.0m horizontal run
+    ];
+
+    const flat = analyzeDuctDraftPath({
+      points: basePts,
+      segments: [],
+      calibration: cal,
+      displayUnit: 'm',
+      aspectRatio: 1,
+      manualMeta: {
+        shape: 'RECTANGULAR',
+        widthMm: 600,
+        heightMm: 400,
+        elevationMm: 3200,
+      },
+    });
+
+    const withRiser = analyzeDuctDraftPath({
+      points: basePts,
+      segments: [],
+      calibration: cal,
+      displayUnit: 'm',
+      aspectRatio: 1,
+      manualMeta: {
+        shape: 'RECTANGULAR',
+        widthMm: 600,
+        heightMm: 400,
+        elevationMm: 3200,
+      },
+      manualEvents: [
+        {
+          vertexIndex: 0,
+          fittingType: 'NONE',
+          downstreamElevationMm: 2400, // 800mm vertical drop -> +0.80m riser, +1.6 m² GI
+        },
+      ],
+    });
+
+    assert.ok(Math.abs(flat.netLengthMeters - 3.0) < 0.01);
+    assert.ok(Math.abs(withRiser.netLengthMeters - 3.8) < 0.01);
+    assert.ok(Math.abs(withRiser.surfaceAreaSqM - flat.surfaceAreaSqM - 1.6) < 0.02);
+  });
 });
+
+
 

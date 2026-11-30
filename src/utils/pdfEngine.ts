@@ -107,11 +107,14 @@ function applyMatrix(m: number[], x: number, y: number): [number, number] {
   return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
-function computeSegmentIntersections(segments: PdfVectorSegment[]): NormalizedPoint[] {
+function computeSegmentIntersections(
+  segments: PdfVectorSegment[],
+  isMobileProfile = false
+): NormalizedPoint[] {
   return computeSegmentIntersectionsFast(
     segments,
-    MAX_INTERSECTION_SOURCE_SEGMENTS,
-    MAX_INTERSECTIONS
+    isMobileProfile ? 4500 : MAX_INTERSECTION_SOURCE_SEGMENTS,
+    isMobileProfile ? 2500 : MAX_INTERSECTIONS
   );
 }
 
@@ -123,12 +126,16 @@ async function extractPdfVectorSegments(
   canvasWidth: number,
   canvasHeight: number,
   signal?: AbortSignal,
-  onProgress?: (p: EngineLoadProgress) => void
+  onProgress?: (p: EngineLoadProgress) => void,
+  isMobileProfile = false
 ): Promise<{
   vectorSegments: PdfVectorSegment[];
   vectorShapes: CadDetectedShape[];
   intersections: NormalizedPoint[];
 }> {
+  const maxExtractedSegments = isMobileProfile ? 12000 : MAX_EXTRACTED_SEGMENTS;
+  const maxShapes = isMobileProfile ? 1500 : 3000;
+  const yieldStride = isMobileProfile ? 1500 : 3000;
   const segments: PdfVectorSegment[] = [];
   const nativeShapes: CadDetectedShape[] = [];
   const OPS = pdfjsLib.OPS;
@@ -233,7 +240,7 @@ async function extractPdfVectorSegments(
       },
     });
     for (let i = 0; i < totalOps; i++) {
-      if (i > 0 && i % 3000 === 0) {
+      if (i > 0 && i % yieldStride === 0) {
         if (signal?.aborted) return { vectorSegments: [], vectorShapes: [], intersections: [] };
         onProgress?.({
           percent: Math.min(82, 18 + Math.round((i / Math.max(1, totalOps)) * 64)),
@@ -387,7 +394,7 @@ async function extractPdfVectorSegments(
         flushActivePath(false);
       }
 
-      if (segments.length >= MAX_EXTRACTED_SEGMENTS) break;
+      if (segments.length >= maxExtractedSegments) break;
     }
     flushActivePath(false);
   } catch {
@@ -410,10 +417,10 @@ async function extractPdfVectorSegments(
   const deduped = Array.from(uniqueMap.values()).sort(
     (a, b) => b.lengthNorm - a.lengthNorm
   );
-  const intersections = computeSegmentIntersections(deduped);
+  const intersections = computeSegmentIntersections(deduped, isMobileProfile);
   const vectorShapes = extractConnectedVectorShapes(deduped, {
     existingShapes: nativeShapes,
-    maxShapes: 3000,
+    maxShapes,
   });
 
   return { vectorSegments: deduped, vectorShapes, intersections };
@@ -510,6 +517,7 @@ export async function loadDocumentFromBlob(
   options?: {
     projectId?: string;
     onProgress?: (p: EngineLoadProgress) => void;
+    isMobileProfile?: boolean;
   }
 ): Promise<LoadedDocument> {
   const onProgress = options?.onProgress;
@@ -538,7 +546,9 @@ export async function loadDocumentFromBlob(
       metrics: { fileSizeBytes: blob.size },
     });
     const buffer = await blob.arrayBuffer();
-    const dwgScene = await parseDwgBufferFast(buffer, filename, '/wasm', onProgress);
+    const dwgScene = await parseDwgBufferFast(buffer, filename, '/wasm', onProgress, {
+      isMobileProfile: options?.isMobileProfile,
+    });
     const pageLabels =
       dwgScene.layouts && dwgScene.layouts.length > 0
         ? dwgScene.layouts.map((l) => l.name)
@@ -799,7 +809,8 @@ export async function extractPageCadIntelligence(
   doc: LoadedDocument,
   rendered: RenderedPage,
   signal?: AbortSignal,
-  onProgress?: (p: EngineLoadProgress) => void
+  onProgress?: (p: EngineLoadProgress) => void,
+  isMobileProfile = false
 ): Promise<Partial<RenderedPage>> {
   if (doc.sourceType !== 'PDF' || !doc.pdfDoc) {
     return { cadReady: true };
@@ -902,7 +913,8 @@ export async function extractPageCadIntelligence(
     rendered.width,
     rendered.height,
     signal,
-    onProgress
+    onProgress,
+    isMobileProfile
   );
 
   if (signal?.aborted) return {};

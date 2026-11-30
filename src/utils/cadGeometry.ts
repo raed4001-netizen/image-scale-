@@ -654,6 +654,16 @@ export function interpolateCatmullRom(
       cleanPts.push(points[i]);
     }
   }
+  if (
+    closed &&
+    cleanPts.length >= 3 &&
+    Math.hypot(
+      cleanPts[cleanPts.length - 1].x - cleanPts[0].x,
+      cleanPts[cleanPts.length - 1].y - cleanPts[0].y
+    ) <= 1e-8
+  ) {
+    cleanPts.pop();
+  }
   const m = cleanPts.length;
   if (m <= 2) return cleanPts;
 
@@ -1204,6 +1214,232 @@ export function mapInsUnitsToUnit(
   }
 }
 
+export interface CadDimensionScaleSample {
+  worldSpan: number;
+  measuredValue?: number;
+  rawText?: string;
+}
+
+export interface CadInferredScaleResult {
+  unit: MeasurementUnit;
+  multiplierToUnit: number;
+  scaleLabel: string;
+}
+
+const EXPLICIT_DIM_UNIT_RE =
+  /(\d+(?:[.,]\d+)?)\s*(mm|cm|m|in|ft|مم|سم|م|بوصة|قدم)\b/i;
+
+function normalizeExplicitUnitToken(token: string): MeasurementUnit | null {
+  const low = token.trim().toLowerCase();
+  if (low === 'mm' || low === 'مم') return 'mm';
+  if (low === 'cm' || low === 'سم') return 'cm';
+  if (low === 'm' || low === 'م') return 'm';
+  if (low === 'in' || low === 'بوصة') return 'in';
+  if (low === 'ft' || low === 'قدم') return 'ft';
+  return null;
+}
+
+/**
+ * Infers real-world CAD unit and scale ratio for DWG/DXF files, including Paper Space
+ * viewport magnification (`dominantVpScale`) and unitless (`$INSUNITS === 0`) drawings.
+ */
+export function inferCadUnitAndScale(params: {
+  insUnitsCode?: number;
+  measurementFlag?: number;
+  dimLfac?: number;
+  boundsWidth: number;
+  boundsHeight: number;
+  isPaperSpace?: boolean;
+  dominantVpScale?: number | null;
+  dimensionSamples?: CadDimensionScaleSample[];
+  explicitTextUnits?: MeasurementUnit[];
+}): CadInferredScaleResult | null {
+  const {
+    insUnitsCode = 0,
+    measurementFlag,
+    dimLfac,
+    boundsWidth,
+    boundsHeight,
+    isPaperSpace = false,
+    dominantVpScale = null,
+    dimensionSamples = [],
+    explicitTextUnits = [],
+  } = params;
+
+  const formatRatioLabel = (vpScale: number | null, unit: MeasurementUnit): string => {
+    if (!vpScale || !Number.isFinite(vpScale) || vpScale <= 0 || Math.abs(vpScale - 1) <= 1e-4) {
+      return `CAD 1:1 (${unit})`;
+    }
+    if (vpScale < 1) {
+      const inv = 1 / vpScale;
+      const roundedInv = Math.round(inv);
+      const ratioStr = Math.abs(inv - roundedInv) < 0.05 ? String(roundedInv) : inv.toFixed(2);
+      return `CAD 1:${ratioStr} (${unit})`;
+    }
+    const rounded = Math.round(vpScale);
+    const ratioStr = Math.abs(vpScale - rounded) < 0.05 ? String(rounded) : vpScale.toFixed(2);
+    return `CAD ${ratioStr}:1 (${unit})`;
+  };
+
+  // 1. Authoritative $INSUNITS when explicitly defined (> 0)
+  if (insUnitsCode > 0) {
+    const direct = mapInsUnitsToUnit(insUnitsCode, measurementFlag);
+    if (!direct) return null;
+    const effVpScale =
+      isPaperSpace && dominantVpScale && Number.isFinite(dominantVpScale) && dominantVpScale > 1e-6
+        ? dominantVpScale
+        : null;
+    const multiplierToUnit = effVpScale
+      ? direct.multiplierToUnit / effVpScale
+      : direct.multiplierToUnit;
+    return {
+      unit: direct.unit,
+      multiplierToUnit,
+      scaleLabel: formatRatioLabel(effVpScale, direct.unit),
+    };
+  }
+
+  // 2. Unitless ($INSUNITS === 0): infer from DIMENSION entities, text unit hints, $DIMLFAC, $MEASUREMENT & span
+  const effVpScale =
+    isPaperSpace && dominantVpScale && Number.isFinite(dominantVpScale) && dominantVpScale > 1e-6
+      ? dominantVpScale
+      : null;
+
+  // 2a. Explicit unit tokens inside DIMENSION override texts give both unit and ratio directly
+  const explicitVotes = new Map<MeasurementUnit, number[]>();
+  const dimMagnitudes: number[] = [];
+  const ratioVotes: number[] = [];
+
+  for (const s of dimensionSamples) {
+    if (s.worldSpan > 1e-6 && Number.isFinite(s.worldSpan)) {
+      dimMagnitudes.push(s.worldSpan);
+    }
+    if (
+      s.measuredValue &&
+      Number.isFinite(s.measuredValue) &&
+      s.measuredValue > 1e-6 &&
+      s.worldSpan > 1e-6 &&
+      Number.isFinite(s.worldSpan)
+    ) {
+      ratioVotes.push(s.measuredValue / s.worldSpan);
+    }
+    if (s.rawText) {
+      const m = EXPLICIT_DIM_UNIT_RE.exec(s.rawText);
+      if (m) {
+        const u = normalizeExplicitUnitToken(m[2]);
+        const val = Number.parseFloat(m[1].replace(',', '.'));
+        if (u && Number.isFinite(val) && val > 0 && s.worldSpan > 1e-6) {
+          const list = explicitVotes.get(u) ?? [];
+          list.push(val / s.worldSpan);
+          explicitVotes.set(u, list);
+        }
+      }
+    }
+  }
+
+  let chosenUnit: MeasurementUnit | null = null;
+  let extraFactor = 1;
+
+  if (explicitVotes.size > 0) {
+    let bestU: MeasurementUnit | null = null;
+    let bestRatios: number[] = [];
+    for (const [u, arr] of explicitVotes.entries()) {
+      if (arr.length > bestRatios.length) {
+        bestU = u;
+        bestRatios = arr;
+      }
+    }
+    if (bestU && bestRatios.length > 0) {
+      chosenUnit = bestU;
+      const sorted = [...bestRatios].sort((a, b) => a - b);
+      const med = sorted[Math.floor(sorted.length / 2)];
+      if (Number.isFinite(med) && med > 1e-4 && med < 1e4) {
+        extraFactor = med;
+      }
+    }
+  }
+
+  // 2b. Check explicit unit tokens from annotation texts (MTEXT / TEXT)
+  if (!chosenUnit && explicitTextUnits.length >= 2) {
+    const counts = new Map<MeasurementUnit, number>();
+    for (const u of explicitTextUnits) {
+      counts.set(u, (counts.get(u) ?? 0) + 1);
+    }
+    let bestU: MeasurementUnit | null = null;
+    let bestCount = 0;
+    for (const [u, c] of counts.entries()) {
+      if (c > bestCount) {
+        bestU = u;
+        bestCount = c;
+      }
+    }
+    if (bestU && bestCount >= 2) {
+      chosenUnit = bestU;
+    }
+  }
+
+  // 2c. Infer unit from DIMENSION magnitudes & world drawing span + $MEASUREMENT
+  const maxSpan = Math.max(boundsWidth, boundsHeight);
+  const effectiveSpan = effVpScale ? maxSpan / effVpScale : maxSpan;
+  const medianDim =
+    dimMagnitudes.length > 0
+      ? [...dimMagnitudes].sort((a, b) => a - b)[Math.floor(dimMagnitudes.length / 2)]
+      : 0;
+
+  if (!chosenUnit) {
+    if (measurementFlag === 0) {
+      // Imperial unitless drawing
+      if (medianDim > 0) {
+        chosenUnit = medianDim >= 36 ? 'in' : 'ft';
+      } else {
+        chosenUnit = effectiveSpan >= 500 ? 'in' : 'ft';
+      }
+    } else if (medianDim > 0) {
+      if (medianDim >= 250) chosenUnit = 'mm';
+      else if (medianDim >= 30) chosenUnit = 'cm';
+      else chosenUnit = 'm';
+    } else if (measurementFlag === 1) {
+      if (effectiveSpan >= 2000) chosenUnit = 'mm';
+      else if (effectiveSpan >= 350) chosenUnit = 'cm';
+      else if (effectiveSpan > 1e-4) chosenUnit = 'm';
+      else chosenUnit = 'mm';
+    } else if (effectiveSpan > 1e-4) {
+      if (effectiveSpan >= 2500) chosenUnit = 'mm';
+      else if (effectiveSpan >= 350) chosenUnit = 'cm';
+      else chosenUnit = 'm';
+    }
+  }
+
+  if (!chosenUnit) return null;
+
+  // Apply clean $DIMLFAC only if consistent with dimension ratio or unitless model drawing
+  if (extraFactor === 1 && !effVpScale && ratioVotes.length > 0) {
+    const sortedR = [...ratioVotes].sort((a, b) => a - b);
+    const medR = sortedR[Math.floor(sortedR.length / 2)];
+    if (
+      Number.isFinite(medR) &&
+      Math.abs(medR - 1) > 1e-3 &&
+      dimLfac &&
+      Number.isFinite(dimLfac) &&
+      dimLfac > 0 &&
+      Math.abs(medR - dimLfac) < 0.05
+    ) {
+      extraFactor = dimLfac;
+    }
+  } else if (extraFactor === 1 && !effVpScale && dimLfac && Number.isFinite(dimLfac) && dimLfac > 0 && Math.abs(dimLfac - 1) > 1e-3 && dimensionSamples.length === 0) {
+    extraFactor = dimLfac;
+  }
+
+  const combinedVpRatio = effVpScale ? effVpScale / extraFactor : extraFactor !== 1 ? 1 / extraFactor : null;
+  const multiplierToUnit = effVpScale ? extraFactor / effVpScale : extraFactor;
+
+  return {
+    unit: chosenUnit,
+    multiplierToUnit,
+    scaleLabel: formatRatioLabel(combinedVpRatio, chosenUnit),
+  };
+}
+
 /**
  * Strips AutoCAD MTEXT formatting tags (`\A1;`, `{\f...;...}`, `\P`, `%%d`) into clean text.
  */
@@ -1622,8 +1858,8 @@ export function computeNormalizedFocusBounds(
 
   const rawW = exMaxX - exMinX;
   const rawH = exMaxY - exMinY;
-  const padX = Math.max(0.015, rawW * 0.05);
-  const padY = Math.max(0.015, rawH * 0.05);
+  const padX = Math.max(0.008, rawW * 0.018);
+  const padY = Math.max(0.008, rawH * 0.018);
 
   const fx0 = Math.max(0, exMinX - padX);
   const fy0 = Math.max(0, exMinY - padY);
@@ -1734,7 +1970,8 @@ export function buildDetectedShapeFromNormPoints(
   rawPoints: NormalizedPoint[],
   closed: boolean,
   layerIndex?: number,
-  sourceKind?: CadShapeSourceKind
+  sourceKind?: CadShapeSourceKind,
+  allowFullBoundsBorder = false
 ): CadDetectedShape | null {
   if (rawPoints.length < 2) return null;
 
@@ -1815,8 +2052,8 @@ export function buildDetectedShapeFromNormPoints(
     return null;
   }
 
-  // Ignore giant outer drawing border rectangles framing almost the entire viewport
-  if (isClosed && spanX > 0.93 && spanY > 0.93 && deduped.length <= 6) {
+  // Ignore giant outer drawing border rectangles framing almost the entire viewport on dense multi-entity sheets
+  if (!allowFullBoundsBorder && isClosed && spanX > 0.93 && spanY > 0.93 && deduped.length <= 6) {
     return null;
   }
 
@@ -1857,7 +2094,17 @@ export function extractConnectedVectorShapes(
   let shapeSeq = 0;
 
   if (options?.existingShapes) {
+    const denseSheet = (segments?.length ?? 0) >= 24 || options.existingShapes.length >= 5;
     for (const s of options.existingShapes) {
+      if (
+        denseSheet &&
+        s.closed &&
+        s.points.length <= 6 &&
+        s.maxX - s.minX > 0.93 &&
+        s.maxY - s.minY > 0.93
+      ) {
+        continue;
+      }
       const sig = getCanonicalShapeSignature(s.points, s.closed);
       if (sig && !seenSignatures.has(sig)) {
         seenSignatures.add(sig);

@@ -4,7 +4,7 @@ export type MeasurementUnit = 'mm' | 'cm' | 'm' | 'in' | 'ft';
 
 export type ProjectSourceType = 'PDF' | 'IMAGE' | 'DWG';
 
-export type MeasurementType = 'DISTANCE' | 'ANGLE' | 'AREA' | 'NOTE';
+export type MeasurementType = 'DISTANCE' | 'ANGLE' | 'AREA' | 'CURVE' | 'NOTE';
 
 export type ToolMode = 'PAN' | 'SCALE' | 'DISTANCE' | 'ANGLE' | 'AREA' | 'NOTE' | 'DUCT';
 
@@ -48,6 +48,8 @@ export interface PageCalibration {
 
 export type DuctPlacementMode = 'STRAIGHT' | 'ELBOW_ARC' | 'REDUCER' | 'OFFSET';
 
+export type DuctElbowRadiusRef = 'CENTERLINE' | 'HEEL';
+
 export type DuctVertexFittingType =
   | 'NONE'
   | 'ELBOW_90'
@@ -65,11 +67,17 @@ export interface DuctVertexEvent {
   fittingType: DuctVertexFittingType;
   angleDeg?: number;
   arcRadiusMm?: number;
+  heelRadiusMm?: number;
+  arcLengthMm?: number;
+  heelArcLengthMm?: number;
   offsetDepthMm?: number;
   endWidthMm?: number;
   endHeightMm?: number;
   endDiameterMm?: number;
   connectionSize?: string;
+  downstreamElevationMm?: number;
+  downstreamCfm?: number;
+  parentBranchId?: string;
   note?: string;
   detectedFromCad?: boolean;
 }
@@ -84,6 +92,9 @@ export interface DuctSegmentCurve {
   offsetDepthMm?: number;
   angleDeg?: number;
   arcRadiusMm?: number;
+  heelRadiusMm?: number;
+  arcLengthMm?: number;
+  heelArcLengthMm?: number;
 }
 
 export interface DuctRunMetadata {
@@ -93,9 +104,28 @@ export interface DuctRunMetadata {
   heightMm?: number;
   diameterMm?: number;
   elevationMm?: number;
+  cfm?: number;
+  connectorStyle?: 'TDC' | 'SLIP_DRIVE';
+  turnVanes?: boolean;
+  parentRunId?: string;
+  branchVertexIndex?: number;
+  branchLabel?: string;
+  elbowRadiusMode?: DuctElbowRadiusRef;
+  defaultElbowRadiusMm?: number;
   notes?: string;
   events: DuctVertexEvent[];
   segmentCurves?: DuctSegmentCurve[];
+}
+
+export interface CurveMeasurementMeta {
+  kind?: 'ARC' | 'CIRCLE' | 'ELLIPSE' | 'SPLINE' | 'POLYLINE';
+  closed?: boolean;
+  lengthIso?: number;
+  radiusIso?: number;
+  areaIso?: number;
+  sweepDeg?: number;
+  chordIso?: number;
+  center?: NormalizedPoint;
 }
 
 export interface MeasurementItem {
@@ -107,6 +137,9 @@ export interface MeasurementItem {
   label: string;
   color: string;
   strokeWidth?: number;
+  cadLayerName?: string;
+  cadLayerIndex?: number;
+  curveMeta?: CurveMeasurementMeta;
   createdAt: number;
   ductMeta?: DuctRunMetadata;
 }
@@ -152,6 +185,14 @@ export interface CadLayerInfo {
   color: string;
   defaultVisible: boolean;
   entityCount: number;
+  lineCount?: number;
+  polylineCount?: number;
+  curveCount?: number;
+}
+
+export interface LayerVisibilityFilter {
+  hiddenLayers?: ReadonlySet<number>;
+  focusedLayers?: ReadonlySet<number>;
 }
 
 export type CadLayerFilterTab = 'ALL' | 'VISIBLE' | 'HIDDEN' | 'NON_EMPTY';
@@ -220,6 +261,19 @@ export interface CadDetectedShape {
   points: NormalizedPoint[];
   closed: boolean;
   totalLengthNorm: number;
+  layerIndex?: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+export interface CadPickableEntity {
+  id?: string;
+  kind?: string;
+  sourceKind?: CadShapeSourceKind;
+  points: NormalizedPoint[];
+  closed: boolean;
   layerIndex?: number;
   minX: number;
   minY: number;
@@ -445,6 +499,7 @@ export interface SnapResult {
   kind: SnapKind;
   snappedSegment?: PdfVectorSegment;
   centerlineResult?: DuctCenterlineSnapResult;
+  stopBoundary?: DuctCorridorBoundary;
   snappedArcSamples?: NormalizedPoint[];
   snappedArcSweepDeg?: number;
 }
@@ -557,6 +612,9 @@ export interface GiantDuctTraceResult {
   layerIndex: number | undefined;
   normLengthIso: number;
   isDoubleWallHint: boolean;
+  segmentCurves?: DuctSegmentCurve[];
+  events?: DuctVertexEvent[];
+  widthNormIso?: number;
 }
 
 export interface FastRecognizedLineResult {
@@ -571,6 +629,31 @@ export interface FastRecognizedLineResult {
   isDoubleWallHint?: boolean;
 }
 
+export type DuctCorridorBoundaryKind =
+  | 'END_CAP'
+  | 'DAMPER_OR_SEAM'
+  | 'OFFSET_STEP'
+  | 'REDUCER_NECK'
+  | 'CROSS_WALL';
+
+export interface DuctCorridorBoundary {
+  kind: DuctCorridorBoundaryKind;
+  /** Exact intersection of the duct centerline and the transverse/horizontal stop line */
+  stopPoint: NormalizedPoint;
+  /** The transverse crossing line segment for canvas highlight */
+  lineSegment: [NormalizedPoint, NormalizedPoint];
+  /** Longitudinal position along the corridor axis in isotropic units */
+  alongIso: number;
+  /** Fraction of corridor width W0 spanned by the crossing line (0..1+) */
+  spanRatio: number;
+  /** Lateral shift in isotropic units if an offset corridor continues past this boundary */
+  offsetShiftIso?: number;
+  /** Shifted continuation centerline when an offset step exists past the boundary */
+  offsetNextCenterline?: [NormalizedPoint, NormalizedPoint];
+  /** Shifted corridor width when a reducer/transition exists past the boundary */
+  nextWidthNormIso?: number;
+}
+
 export interface DuctCenterlineSnapResult {
   centerline: [NormalizedPoint, NormalizedPoint];
   polylinePoints: NormalizedPoint[];
@@ -583,6 +666,33 @@ export interface DuctCenterlineSnapResult {
   segmentCount: number;
   wall1?: [NormalizedPoint, NormalizedPoint];
   wall2?: [NormalizedPoint, NormalizedPoint];
+  startBoundary?: DuctCorridorBoundary;
+  endBoundary?: DuctCorridorBoundary;
+  stopClipped?: boolean;
+}
+
+export interface DuctSmartCursorGuide {
+  /** Final cursor-snapped point (locks to stop line intersection when close, otherwise corridor centerline) */
+  snappedPoint: NormalizedPoint;
+  snapMode: 'STOP_LINE' | 'OFFSET_TARGET' | 'CENTERLINE';
+  /** Trimmed centerline of the corridor under the cursor */
+  corridorCenterline: [NormalizedPoint, NormalizedPoint];
+  wall1?: [NormalizedPoint, NormalizedPoint];
+  wall2?: [NormalizedPoint, NormalizedPoint];
+  widthNormIso: number;
+  layerIndex?: number;
+  /** Next boundary stop line ahead of last placed anchor (or toward cursor) */
+  upcomingStop: DuctCorridorBoundary | null;
+  /** Start boundary behind cursor (for 1-click full bounded corridor capture when draft is empty) */
+  startBoundary: DuctCorridorBoundary | null;
+  /** Optional 2-point offset jog continuation when an offset transition sits right past the stop line */
+  offsetJogPreview?: {
+    stopPoint: NormalizedPoint;
+    jogPoint: NormalizedPoint;
+    nextPoint: NormalizedPoint;
+    shiftIso: number;
+    shiftMm?: number;
+  };
 }
 
 export interface AiDuctTakeoffRun {
@@ -749,4 +859,137 @@ export interface DuctBoxScanResult {
   totalSurfaceAreaSqM: number;
   unitShort: string;
 }
+
+export type DuctVelocityStatus = 'OK' | 'HIGH_VEL' | 'LOW_VEL' | 'UNRATED';
+
+export interface DuctSectionSizingSegment {
+  segmentIndex: number;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  sizeText: string;
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  elevationMm?: number;
+  riserDeltaMm: number;
+  riserLengthMeters: number;
+  riserElbowsAdded: number;
+  horizontalLengthMeters: number;
+  totalLengthMeters: number;
+  surfaceAreaSqM: number;
+  gaugeLabel: string;
+  cfm?: number;
+  velocityMs?: number;
+  velocityFpm?: number;
+  frictionPaPerM?: number;
+  velocityStatus: DuctVelocityStatus;
+}
+
+export interface DuctSectionSizingSummary {
+  sections: DuctSectionSizingSegment[];
+  horizontalLengthMeters: number;
+  riserLengthMeters: number;
+  totalLengthMeters: number;
+  riserElbowsCount: number;
+  totalSurfaceAreaSqM: number;
+  maxVelocityMs: number;
+  maxFrictionPaPerM: number;
+  hasSizeChanges: boolean;
+  hasElevationChanges: boolean;
+}
+
+export interface DuctBranchTreeNode {
+  runId: string;
+  label: string;
+  branchCode: string;
+  system: HvacSystemCategory;
+  sizeText: string;
+  elevationMm?: number;
+  parentRunId?: string;
+  branchVertexIndex?: number;
+  riserFromParentMm: number;
+  ownCfm: number;
+  rolledUpCfm: number;
+  netLengthMeters: number;
+  surfaceAreaSqM: number;
+  velocityMs?: number;
+  velocityStatus: DuctVelocityStatus;
+  children: DuctBranchTreeNode[];
+}
+
+export type DuctConnectorStyle = 'TDC' | 'SLIP_DRIVE';
+
+export interface DuctFabricationStraightSpec {
+  key: string;
+  system: HvacSystemCategory;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  sizeText: string;
+  gaugeLabel: string;
+  totalMeters: number;
+  fullJointsCount: number;
+  standardJointMm: number;
+  cutRemnantsMm: number[];
+  tdcFlangeFramesCount: number;
+  tdcCornersCount: number;
+  slipDriveCleatsCount: number;
+}
+
+export interface DuctFabricationFittingSpec {
+  key: string;
+  kind: string;
+  label: string;
+  system: HvacSystemCategory;
+  sizeDetail: string;
+  count: number;
+  turningVaneBladesCount: number;
+  notes?: string;
+}
+
+export interface DuctFabricationSummary {
+  standardJointMm: number;
+  connectorStyle: DuctConnectorStyle;
+  straightSpecs: DuctFabricationStraightSpec[];
+  fittingSpecs: DuctFabricationFittingSpec[];
+  totals: {
+    straightLengthMeters: number;
+    fullJointsCount: number;
+    cutPiecesCount: number;
+    tdcFlangeFramesCount: number;
+    tdcCornersCount: number;
+    tdcCleatsCount: number;
+    slipDriveCleatsCount: number;
+    turningVaneBladesCount: number;
+    gasketMeters: number;
+    sealantTubes: number;
+    totalFittingsCount: number;
+  };
+}
+
+export interface DuctZoneNetworkRun {
+  localId: string;
+  parentLocalId?: string;
+  branchVertexIndex?: number;
+  system: HvacSystemCategory;
+  shape: 'RECTANGULAR' | 'ROUND';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  cfm?: number;
+  points: NormalizedPoint[];
+  segmentCurves: DuctSegmentCurve[];
+  events: DuctVertexEvent[];
+  segmentCount: number;
+  layerIndex?: number;
+}
+
+export interface DuctZoneNetworkResult {
+  runs: DuctZoneNetworkRun[];
+  trunksCount: number;
+  branchesCount: number;
+  teesLinkedCount: number;
+  arcsDetectedCount: number;
+  sizeTagsMatchedCount: number;
+  cfmTagsMatchedCount: number;
+  totalNormLengthIso: number;
+}
+
 

@@ -14,6 +14,7 @@ type WorkerRequest =
       buffer: ArrayBuffer;
       filename?: string;
       wasmBasePath: string;
+      isMobileProfile?: boolean;
     };
 
 function cloneBlockInstances(src: CadGpuBlockInstances | undefined): CadGpuBlockInstances | undefined {
@@ -75,6 +76,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         {
           skipSpatialIndex: true,
           deferSnapAndShapes: true,
+          isMobileProfile: Boolean(msg.isMobileProfile),
           onProgress: postProgress,
         }
       );
@@ -160,6 +162,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             });
             return;
           }
+          const isMobile = Boolean(msg.isMobileProfile);
           const snapResult = extractDwgSnapAndShapesPhase(
             deferredSnapInputs.primitives,
             deferredSnapInputs.rawNativeShapes,
@@ -178,7 +181,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
                 },
               });
             },
-            clonedDeferredBlocks
+            clonedDeferredBlocks,
+            { isMobileProfile: isMobile }
           );
           // Release heavy intermediate arrays for GC
           deferredSnapInputs.primitives.length = 0;
@@ -194,7 +198,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             const rawSecondary = buildDwgSecondaryLayouts(
               deferredSnapInputs.db,
               deferredSnapInputs.layouts,
-              deferredSnapInputs.activeLayoutIndex ?? 0
+              deferredSnapInputs.activeLayoutIndex ?? 0,
+              { isMobileProfile: isMobile }
             );
             serializedSecondary = {};
             for (const [k, sec] of Object.entries(rawSecondary)) {

@@ -1,5 +1,4 @@
-import type { ShxFont } from '@mlightcad/shx-parser';
-import { ShxFont as ShxFontRuntime } from '@mlightcad/shx-parser/dist/index.es.js';
+import { ShxFont } from '@mlightcad/shx-parser';
 
 /**
  * Browser-resident registry for AutoCAD `.shx` vector fonts powered by `@mlightcad/shx-parser`,
@@ -74,7 +73,7 @@ export function registerShxFontBuffer(
       // ignore release failure
     }
   }
-  const font = new (ShxFontRuntime as unknown as new (buf: ArrayBuffer) => ShxFont)(buffer);
+  const font = new ShxFont(buffer);
   loadedShxFonts.set(key, font);
   const meta: RegisteredShxFontMeta = {
     key,

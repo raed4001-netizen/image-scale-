@@ -4,16 +4,20 @@ import {
   ChevronDown,
   ChevronUp,
   CornerUpRight,
+  Gauge,
+  GitBranch,
   Loader2,
   SlidersHorizontal,
   Sparkles,
   Trash2,
   Undo2,
+  Wand2,
   Wind,
   X,
 } from 'lucide-react';
 import {
   AppLanguage,
+  DuctElbowRadiusRef,
   DuctPlacementMode,
   DuctVertexEvent,
   DuctVertexFittingType,
@@ -22,7 +26,13 @@ import {
   NormalizedPoint,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
-import { getDuctFittingEventShortLabel } from '../utils/smartDuctPathEngine';
+import {
+  centerlineToHeelRadiusMm,
+  computeElbowArcLengthMm,
+  getDuctFittingEventShortLabel,
+  getEffectiveElbowWidthMm,
+} from '../utils/smartDuctPathEngine';
+import { computeDuctAirflowMetrics } from '../utils/hvacSectionSizingEngine';
 
 export interface SmartDuctDraftMetaState {
   system: HvacSystemCategory;
@@ -31,8 +41,14 @@ export interface SmartDuctDraftMetaState {
   heightMm: string;
   diameterMm: string;
   elevationMm: string;
+  cfm: string;
   notes: string;
   sizeTagSource?: 'AUTO_TEXT' | 'AUTO_WALL_WIDTH' | 'MANUAL' | 'AI';
+  elbowRadiusMode: DuctElbowRadiusRef;
+  defaultElbowRadiusMm: string;
+  parentRunId?: string;
+  branchVertexIndex?: number;
+  branchLabel?: string;
 }
 
 export interface ReducerEndMetaState {
@@ -53,6 +69,7 @@ interface SmartDuctRunHudProps {
   focusedVertexIndex?: number | null;
   onSelectVertex?: (vertexIndex: number | null) => void;
   onDeleteVertex?: (vertexIndex: number) => void;
+  onBranchFromVertex?: (vertexIndex: number) => void;
   draftPoints: NormalizedPoint[];
   lengthText: string;
   lengthMeters: number;
@@ -67,6 +84,7 @@ interface SmartDuctRunHudProps {
   aiReadError: string | null;
   aiReadSummary: string | null;
   onAiReadRun: () => void;
+  onAutoAlignRun?: () => void;
   onUndoLastPoint: () => void;
   onClearDraft: () => void;
   onFinishRun: () => void;
@@ -75,6 +93,11 @@ interface SmartDuctRunHudProps {
   displayUnit?: MeasurementUnit;
   isMobileViewport?: boolean;
   openSheetSignal?: number;
+  stopAtCrossLines?: boolean;
+  onToggleStopAtCrossLines?: () => void;
+  upcomingStopLabel?: string | null;
+  canSnapToStop?: boolean;
+  onSnapToStopLine?: () => void;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -130,6 +153,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   focusedVertexIndex,
   onSelectVertex,
   onDeleteVertex,
+  onBranchFromVertex,
   draftPoints,
   lengthText,
   giAreaSqM,
@@ -143,6 +167,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   aiReadError,
   aiReadSummary,
   onAiReadRun,
+  onAutoAlignRun,
   onUndoLastPoint,
   onClearDraft,
   onFinishRun,
@@ -150,6 +175,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   onCloseEditor,
   isMobileViewport = false,
   openSheetSignal = 0,
+  stopAtCrossLines = true,
+  onToggleStopAtCrossLines,
+  upcomingStopLabel = null,
+  canSnapToStop = false,
+  onSnapToStopLine,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
@@ -180,6 +210,21 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
 
   const isRoundOrFlex = draftMeta.shape === 'ROUND' || draftMeta.shape === 'FLEX';
 
+  const airflowMetrics = useMemo(() => {
+    const cfmNum = Number(draftMeta.cfm);
+    if (!Number.isFinite(cfmNum) || cfmNum <= 0) return null;
+    const wNum = Number(draftMeta.widthMm);
+    const hNum = Number(draftMeta.heightMm);
+    const dNum = Number(draftMeta.diameterMm);
+    return computeDuctAirflowMetrics(
+      draftMeta.shape,
+      wNum > 0 ? wNum : undefined,
+      hNum > 0 ? hNum : undefined,
+      dNum > 0 ? dNum : undefined,
+      cfmNum
+    );
+  }, [draftMeta.shape, draftMeta.widthMm, draftMeta.heightMm, draftMeta.diameterMm, draftMeta.cfm]);
+
   const compactSizeSummary = useMemo(() => {
     if (isRoundOrFlex && draftMeta.diameterMm) return `Ø${draftMeta.diameterMm}`;
     if (!isRoundOrFlex && draftMeta.widthMm && draftMeta.heightMm) {
@@ -192,33 +237,51 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   const renderDuctFormBody = () => (
     <div className="space-y-2 p-2.5 sm:p-2.5">
       {!isEditingExisting && (
-        <div className="flex w-full items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
-          <button
-            type="button"
-            data-testid="duct-mode-p2p-btn"
-            aria-pressed={drawMode === 'P2P'}
-            onClick={() => onChangeDrawMode('P2P')}
-            className={`min-h-[32px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
-              drawMode === 'P2P'
-                ? 'bg-[#F59E0B] text-[#0B0F14]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            {t.ductSmartModeP2P}
-          </button>
-          <button
-            type="button"
-            data-testid="duct-mode-auto-btn"
-            aria-pressed={drawMode === 'AUTO'}
-            onClick={() => onChangeDrawMode('AUTO')}
-            className={`min-h-[32px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
-              drawMode === 'AUTO'
-                ? 'bg-[#00E5FF] text-[#0B0F14]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            {t.ductSmartModeAuto}
-          </button>
+        <div className="flex w-full items-center gap-1">
+          <div className="flex flex-1 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+            <button
+              type="button"
+              data-testid="duct-mode-p2p-btn"
+              aria-pressed={drawMode === 'P2P'}
+              onClick={() => onChangeDrawMode('P2P')}
+              className={`min-h-[32px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                drawMode === 'P2P'
+                  ? 'bg-[#F59E0B] text-[#0B0F14]'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              {t.ductSmartModeP2P}
+            </button>
+            <button
+              type="button"
+              data-testid="duct-mode-auto-btn"
+              aria-pressed={drawMode === 'AUTO'}
+              onClick={() => onChangeDrawMode('AUTO')}
+              className={`min-h-[32px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                drawMode === 'AUTO'
+                  ? 'bg-[#00E5FF] text-[#0B0F14]'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              {t.ductSmartModeAuto}
+            </button>
+          </div>
+          {onToggleStopAtCrossLines && (
+            <button
+              type="button"
+              data-testid="duct-stop-crosslines-toggle"
+              aria-pressed={stopAtCrossLines}
+              onClick={onToggleStopAtCrossLines}
+              title={t.ductStopCrossLinesLabel}
+              className={`min-h-[32px] shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                stopAtCrossLines
+                  ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#38BDF8]'
+                  : 'border-[#243040] bg-[#0B0F14] text-[#64748B] hover:text-[#F1F5F9]'
+              }`}
+            >
+              ⊥ {t.ductStopLineBadge}
+            </button>
+          )}
         </div>
       )}
 
@@ -254,18 +317,37 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         </div>
       )}
 
-      {/* Contextual Placement Guidance: Elbow Arc (3-pt / CAD snap) or Conical Reducer end dims */}
+      {/* Contextual Placement Guidance: Elbow Arc (3-pt / CAD snap / Heel Radius lock) or Conical Reducer end dims */}
       {placementMode === 'ELBOW_ARC' && (drawMode === 'P2P' || isEditingExisting) && (
         <div
           data-testid="duct-arc-mode-hint"
-          className="flex items-center justify-between gap-2 rounded-md border border-[#34D399]/40 bg-[#34D399]/10 px-2 py-1 text-[10px] font-medium text-[#34D399]"
+          className="space-y-1.5 rounded-md border border-[#34D399]/40 bg-[#34D399]/10 px-2 py-1.5 text-[10px] font-medium text-[#34D399]"
         >
-          <span className="truncate">{t.ductArcApexHint}</span>
-          {pendingArcApex && (
-            <span className="font-mono-tabular shrink-0 rounded bg-[#34D399]/25 px-1.5 py-0.5 text-[10px] font-bold">
-              2/3
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate">{t.ductArcApexHint}</span>
+            {pendingArcApex && (
+              <span className="font-mono-tabular shrink-0 rounded bg-[#34D399]/25 px-1.5 py-0.5 text-[10px] font-bold">
+                2/3
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="shrink-0 text-[10px] text-[#A7F3D0]">
+              {draftMeta.elbowRadiusMode === 'HEEL'
+                ? t.ductHeelRadiusMmLabel
+                : t.ductRadiusMmLabel}
             </span>
-          )}
+            <input
+              type="number"
+              min={0}
+              step={50}
+              data-testid="duct-elbow-target-radius-input"
+              value={draftMeta.defaultElbowRadiusMm}
+              placeholder={t.ductTargetRadiusPlaceholder}
+              onChange={(e) => onChangeDraftMeta({ defaultElbowRadiusMm: e.target.value })}
+              className="font-mono-tabular min-h-[30px] flex-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#34D399] sm:min-h-0"
+            />
+          </div>
         </div>
       )}
 
@@ -340,6 +422,26 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         </div>
       )}
 
+      {/* Live Transverse Stop-Line / Offset Recognition Indicator + 1-Click Advance */}
+      {upcomingStopLabel && (
+        <div
+          data-testid="smart-duct-stop-badge"
+          className="flex items-center justify-between gap-2 rounded-md border border-[#38BDF8]/50 bg-[#38BDF8]/12 px-2 py-1 text-[11px] font-semibold text-[#38BDF8]"
+        >
+          <span className="truncate">⊥ {upcomingStopLabel}</span>
+          {canSnapToStop && onSnapToStopLine && (
+            <button
+              type="button"
+              data-testid="duct-snap-to-stop-btn"
+              onClick={onSnapToStopLine}
+              className="shrink-0 rounded bg-[#38BDF8] px-2 py-0.5 text-[10px] font-bold text-[#0B0F14] transition-colors hover:bg-[#7DD3FC]"
+            >
+              {draftPoints.length === 0 ? t.ductCaptureBoundedSegBtn : t.ductSnapToStopBtn}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* System & Shape Quick Row + AI Read Run */}
       <div className="flex flex-wrap items-center gap-1.5">
         <select
@@ -382,24 +484,38 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           ))}
         </div>
 
-        <button
-          type="button"
-          data-testid="duct-ai-read-run-btn"
-          disabled={isAiReading || draftPoints.length < 2}
-          onClick={onAiReadRun}
-          className="flex min-h-[38px] w-full items-center justify-center gap-1 rounded-md border border-[#A78BFA]/55 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:w-auto sm:justify-start sm:px-2"
-        >
-          {isAiReading ? (
-            <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-          ) : (
-            <Sparkles className="h-3 w-3" aria-hidden="true" />
+        <div className="flex w-full items-center gap-1.5 sm:w-auto">
+          {onAutoAlignRun && (
+            <button
+              type="button"
+              data-testid="duct-auto-align-btn"
+              disabled={isAiReading || draftPoints.length < 2}
+              onClick={onAutoAlignRun}
+              className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-md border border-[#34D399]/55 bg-[#34D399]/12 px-2 py-1 text-[11px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:flex-none"
+            >
+              <Wand2 className="h-3 w-3" aria-hidden="true" />
+              <span>{t.ductAutoAlignBtn}</span>
+            </button>
           )}
-          <span>{isAiReading ? t.ductAiReadingRun : t.ductAiReadRunBtn}</span>
-        </button>
+          <button
+            type="button"
+            data-testid="duct-ai-read-run-btn"
+            disabled={isAiReading || draftPoints.length < 2}
+            onClick={onAiReadRun}
+            className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-md border border-[#A78BFA]/55 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:flex-none sm:px-2"
+          >
+            {isAiReading ? (
+              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+            ) : (
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
+            )}
+            <span>{isAiReading ? t.ductAiReadingRun : t.ductAiReadRunBtn}</span>
+          </button>
+        </div>
       </div>
 
-      {/* Width / Height / Diameter / Elevation */}
-      <div className="grid grid-cols-3 gap-1.5">
+      {/* Width / Height / Diameter / Elevation / CFM */}
+      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
         {isRoundOrFlex ? (
           <label className="col-span-2 block">
             <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
@@ -472,6 +588,100 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
           />
         </label>
+
+        <label className="block">
+          <span className="mb-0.5 block text-[10px] text-[#A78BFA]">
+            {t.ductCfmLabel}
+          </span>
+          <input
+            type="number"
+            min={0}
+            step={50}
+            data-testid="smart-duct-cfm-input"
+            value={draftMeta.cfm}
+            placeholder="1200"
+            onChange={(e) => onChangeDraftMeta({ cfm: e.target.value })}
+            className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#A78BFA] sm:min-h-0"
+          />
+        </label>
+      </div>
+
+      {/* Live Airflow Velocity & Branch Hierarchy Pill */}
+      {(airflowMetrics?.velocityMs !== undefined || draftMeta.branchLabel) && (
+        <div
+          data-testid="smart-duct-airflow-status"
+          className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-[#243040] bg-[#0B0F14]/90 px-2 py-1 text-[10px]"
+        >
+          {draftMeta.branchLabel && (
+            <span
+              data-testid="smart-duct-branch-badge"
+              className="font-mono-tabular inline-flex items-center gap-1 rounded bg-[#00E5FF]/15 px-1.5 py-0.5 font-bold text-[#00E5FF]"
+            >
+              <GitBranch className="h-3 w-3" aria-hidden="true" />
+              {draftMeta.branchLabel}
+            </span>
+          )}
+          {airflowMetrics?.velocityMs !== undefined && (
+            <div className="ms-auto flex items-center gap-1.5">
+              <Gauge className="h-3 w-3 text-[#A78BFA]" aria-hidden="true" />
+              <span className="text-[#94A3B8]">{t.ductVelocityLabel}:</span>
+              <span
+                dir="ltr"
+                data-testid="smart-duct-velocity-badge"
+                className={`font-mono-tabular rounded px-1.5 py-0.5 font-bold ${
+                  airflowMetrics.velocityStatus === 'HIGH_VEL'
+                    ? 'bg-[#FB7185]/20 text-[#FB7185]'
+                    : airflowMetrics.velocityStatus === 'LOW_VEL'
+                      ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
+                      : 'bg-[#34D399]/18 text-[#34D399]'
+                }`}
+              >
+                {airflowMetrics.velocityMs.toFixed(1)} m/s
+                {airflowMetrics.frictionPaPerM !== undefined
+                  ? ` · ${airflowMetrics.frictionPaPerM.toFixed(1)} Pa/m`
+                  : ''}
+                {airflowMetrics.velocityStatus === 'HIGH_VEL'
+                  ? ` · ${t.ductVelocityHighBadge}`
+                  : ''}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Elbow Radius Mode Selector: Centerline R vs Heel Radius (R_Heel = R_CL + W/2) */}
+      <div className="flex items-center justify-between gap-2 rounded-md border border-[#243040] bg-[#0B0F14]/80 px-2 py-1 text-[10px]">
+        <span className="shrink-0 font-semibold text-[#94A3B8]">
+          {t.ductElbowRadiusModeLabel}
+        </span>
+        <div className="flex flex-1 items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+          <button
+            type="button"
+            data-testid="duct-radius-mode-centerline"
+            aria-pressed={draftMeta.elbowRadiusMode !== 'HEEL'}
+            onClick={() => onChangeDraftMeta({ elbowRadiusMode: 'CENTERLINE' })}
+            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              draftMeta.elbowRadiusMode !== 'HEEL'
+                ? 'bg-[#1B2430] text-[#34D399]'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            {t.ductRadiusModeCenterline}
+          </button>
+          <button
+            type="button"
+            data-testid="duct-radius-mode-heel"
+            aria-pressed={draftMeta.elbowRadiusMode === 'HEEL'}
+            onClick={() => onChangeDraftMeta({ elbowRadiusMode: 'HEEL' })}
+            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              draftMeta.elbowRadiusMode === 'HEEL'
+                ? 'bg-[#34D399] text-[#0B0F14]'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            {t.ductRadiusModeHeel}
+          </button>
+        </div>
       </div>
 
       {/* Vertex Fitting Chips */}
@@ -490,7 +700,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             {events.map((ev) => {
               const accent = getEventAccentColor(ev.fittingType);
               const isSelected = selectedVertexIdx === ev.vertexIndex;
-              const shortText = getDuctFittingEventShortLabel(ev, language);
+              const shortText = getDuctFittingEventShortLabel(
+                ev,
+                language,
+                draftMeta.elbowRadiusMode
+              );
               return (
                 <button
                   key={ev.vertexIndex}
@@ -539,6 +753,20 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     </option>
                   ))}
                 </select>
+                {onBranchFromVertex && draftPoints.length >= 2 && (
+                  <button
+                    type="button"
+                    data-testid="duct-branch-here-btn"
+                    onClick={() => {
+                      onBranchFromVertex(activeVertexEvent.vertexIndex);
+                      setMobileSheetOpen(false);
+                    }}
+                    className="flex min-h-[34px] items-center gap-1 rounded border border-[#00E5FF]/50 bg-[#00E5FF]/15 px-2 py-0.5 text-[10px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/25 whitespace-nowrap sm:min-h-0 sm:px-1.5"
+                  >
+                    <GitBranch className="h-3 w-3" aria-hidden="true" />
+                    <span>{t.ductBranchHereBtn}</span>
+                  </button>
+                )}
                 {onDeleteVertex && draftPoints.length > 2 && (
                   <button
                     type="button"
@@ -577,22 +805,95 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   />
                 )}
 
-                {activeVertexEvent.fittingType === 'ELBOW_ARC' && (
-                  <input
-                    type="number"
-                    step={50}
-                    data-testid="duct-vertex-radius-input"
-                    value={activeVertexEvent.arcRadiusMm ?? ''}
-                    placeholder={t.ductRadiusMmLabel}
-                    onChange={(e) =>
-                      onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
-                        arcRadiusMm: e.target.value ? Number(e.target.value) : undefined,
-                        detectedFromCad: false,
-                      })
-                    }
-                    className="font-mono-tabular min-h-[34px] rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-0"
-                  />
-                )}
+                {activeVertexEvent.fittingType === 'ELBOW_ARC' && (() => {
+                  const effW = getEffectiveElbowWidthMm({
+                    shape: draftMeta.shape,
+                    widthMm: Number(draftMeta.widthMm) || undefined,
+                    diameterMm: Number(draftMeta.diameterMm) || undefined,
+                  });
+                  const resolvedHeel =
+                    activeVertexEvent.heelRadiusMm &&
+                    (!effW ||
+                      !activeVertexEvent.arcRadiusMm ||
+                      activeVertexEvent.heelRadiusMm !== activeVertexEvent.arcRadiusMm)
+                      ? activeVertexEvent.heelRadiusMm
+                      : activeVertexEvent.arcRadiusMm && effW
+                        ? centerlineToHeelRadiusMm(activeVertexEvent.arcRadiusMm, effW)
+                        : activeVertexEvent.heelRadiusMm;
+                  const displayedHeel = resolvedHeel;
+                  const displayedArcLenMm =
+                    activeVertexEvent.arcLengthMm ??
+                    computeElbowArcLengthMm(
+                      activeVertexEvent.arcRadiusMm,
+                      activeVertexEvent.angleDeg
+                    );
+                  const displayedHeelArcLenMm =
+                    (resolvedHeel === activeVertexEvent.heelRadiusMm
+                      ? activeVertexEvent.heelArcLengthMm
+                      : undefined) ??
+                    computeElbowArcLengthMm(displayedHeel, activeVertexEvent.angleDeg);
+                  return (
+                    <>
+                      <label className="block">
+                        <span className="mb-0.5 block text-[9px] text-[#94A3B8]">
+                          {t.ductRadiusMmLabel}
+                        </span>
+                        <input
+                          type="number"
+                          step={50}
+                          data-testid="duct-vertex-radius-input"
+                          value={activeVertexEvent.arcRadiusMm ?? ''}
+                          placeholder={t.ductRadiusMmLabel}
+                          onChange={(e) =>
+                            onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
+                              arcRadiusMm: e.target.value ? Number(e.target.value) : undefined,
+                              heelRadiusMm: undefined,
+                              detectedFromCad: false,
+                            })
+                          }
+                          className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-0"
+                        />
+                      </label>
+                      <label className="col-span-2 block">
+                        <span className="mb-0.5 block text-[9px] text-[#34D399]">
+                          {t.ductHeelRadiusMmLabel}
+                        </span>
+                        <input
+                          type="number"
+                          step={50}
+                          data-testid="duct-vertex-heel-radius-input"
+                          value={displayedHeel ?? ''}
+                          placeholder={t.ductHeelRadiusMmLabel}
+                          onChange={(e) =>
+                            onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
+                              heelRadiusMm: e.target.value ? Number(e.target.value) : undefined,
+                              arcRadiusMm: undefined,
+                              detectedFromCad: false,
+                            })
+                          }
+                          className="font-mono-tabular min-h-[34px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-0"
+                        />
+                      </label>
+                      {(displayedArcLenMm || displayedHeelArcLenMm) && (
+                        <div
+                          data-testid="duct-vertex-total-arc-readout"
+                          className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 rounded border border-[#34D399]/35 bg-[#34D399]/10 px-2 py-1 text-[10px]"
+                        >
+                          {displayedArcLenMm && (
+                            <span className="font-mono-tabular font-semibold text-[#A7F3D0]">
+                              {t.ductTotalArcLengthLabel}: {displayedArcLenMm} mm ({(displayedArcLenMm / 1000).toFixed(2)} m)
+                            </span>
+                          )}
+                          {displayedHeelArcLenMm && (
+                            <span className="font-mono-tabular text-[#34D399]">
+                              {t.ductHeelArcLengthLabel}: {displayedHeelArcLenMm} mm
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {activeVertexEvent.fittingType === 'OFFSET' && (
                   <input
@@ -611,8 +912,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   />
                 )}
 
-                {(activeVertexEvent.fittingType === 'TEE_CONNECTION' ||
-                  activeVertexEvent.fittingType === 'REDUCER') && (
+                {activeVertexEvent.fittingType === 'TEE_CONNECTION' && (
                   <input
                     type="text"
                     data-testid="duct-vertex-branch-input"
@@ -627,6 +927,131 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     className="font-mono-tabular col-span-2 min-h-[34px] rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0"
                   />
                 )}
+
+                {activeVertexEvent.fittingType === 'REDUCER' && (
+                  <div className="col-span-2 space-y-1.5 rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 p-1.5">
+                    <div className="text-[10px] font-semibold text-[#7DD3FC]">
+                      {t.ductDownstreamSizeHint}
+                    </div>
+                    {isRoundOrFlex ? (
+                      <input
+                        type="number"
+                        min={0}
+                        step={25}
+                        data-testid="duct-vertex-reducer-dia-input"
+                        value={activeVertexEvent.endDiameterMm ?? ''}
+                        placeholder={t.ductReducerEndDiaLabel}
+                        onChange={(e) => {
+                          const val = e.target.value ? Number(e.target.value) : undefined;
+                          onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
+                            endDiameterMm: val,
+                            connectionSize: val ? `Ø${val}` : undefined,
+                            detectedFromCad: false,
+                          });
+                        }}
+                        className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                      />
+                    ) : (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <label className="block">
+                          <span className="mb-0.5 block text-[9px] text-[#7DD3FC]">
+                            {t.ductReducerEndWidthLabel}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={50}
+                            data-testid="duct-vertex-reducer-width-input"
+                            value={activeVertexEvent.endWidthMm ?? ''}
+                            placeholder={t.ductReducerEndWidthLabel}
+                            onChange={(e) => {
+                              const wVal = e.target.value ? Number(e.target.value) : undefined;
+                              const hVal = activeVertexEvent.endHeightMm;
+                              onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
+                                endWidthMm: wVal,
+                                connectionSize: wVal
+                                  ? `${wVal}×${hVal ?? (Number(draftMeta.heightMm) || wVal)}`
+                                  : undefined,
+                                detectedFromCad: false,
+                              });
+                            }}
+                            className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                          />
+                        </label>
+                        <label className="block">
+                          <span className="mb-0.5 block text-[9px] text-[#7DD3FC]">
+                            {t.ductReducerEndHeightLabel}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={50}
+                            data-testid="duct-vertex-reducer-height-input"
+                            value={activeVertexEvent.endHeightMm ?? ''}
+                            placeholder={t.ductReducerEndHeightLabel}
+                            onChange={(e) => {
+                              const hVal = e.target.value ? Number(e.target.value) : undefined;
+                              const wVal = activeVertexEvent.endWidthMm;
+                              onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
+                                endHeightMm: hVal,
+                                connectionSize:
+                                  wVal || hVal
+                                    ? `${wVal ?? (Number(draftMeta.widthMm) || 300)}×${hVal ?? 300}`
+                                    : undefined,
+                                detectedFromCad: false,
+                              });
+                            }}
+                            className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                          />
+                        </label>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Downstream Elevation Drop / Riser ΔEL (mm) */}
+                <div className="col-span-2 space-y-1">
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-[9px] text-[#38BDF8]">{t.ductVertexNextElLabel}</span>
+                    <input
+                      type="number"
+                      step={100}
+                      data-testid="duct-vertex-next-el-input"
+                      value={activeVertexEvent.downstreamElevationMm ?? ''}
+                      placeholder="2400"
+                      onChange={(e) =>
+                        onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
+                          downstreamElevationMm: e.target.value !== '' ? Number(e.target.value) : undefined,
+                          detectedFromCad: false,
+                        })
+                      }
+                      className="font-mono-tabular min-h-[32px] w-24 rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#38BDF8] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                    />
+                  </label>
+                  {(() => {
+                    const baseEl = Number(draftMeta.elevationMm);
+                    const nextEl = activeVertexEvent.downstreamElevationMm;
+                    if (
+                      draftMeta.elevationMm.trim() !== '' &&
+                      Number.isFinite(baseEl) &&
+                      nextEl !== undefined &&
+                      Number.isFinite(nextEl)
+                    ) {
+                      const deltaMm = Math.abs(Math.round(nextEl - baseEl));
+                      if (deltaMm >= 50) {
+                        return (
+                          <div
+                            data-testid="duct-vertex-riser-readout"
+                            className="font-mono-tabular rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 px-2 py-0.5 text-[10px] font-semibold text-[#7DD3FC]"
+                          >
+                            {t.ductRiserReadout((deltaMm / 1000).toFixed(2), 2)}
+                          </div>
+                        );
+                      }
+                    }
+                    return null;
+                  })()}
+                </div>
               </div>
 
               <input

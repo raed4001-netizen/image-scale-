@@ -6,6 +6,8 @@ import {
   Download,
   Eye,
   Focus,
+  GitBranch,
+  Hammer,
   Layers,
   ListPlus,
   Loader2,
@@ -58,8 +60,9 @@ import {
   STANDARD_GI_SHEET_AREA_SQM,
 } from '../utils/hvacProcurementOrder';
 import { triggerBlobDownload } from '../utils/exportEngine';
+import { DuctFabricationTab } from './DuctFabricationTab';
 
-export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER';
+export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER' | 'CUT_LIST';
 
 interface DuctOrderDrawerProps {
   isOpen: boolean;
@@ -104,6 +107,8 @@ interface DuctOrderDrawerProps {
   isAiScanningFittings?: boolean;
   isBoxScanMode?: boolean;
   onToggleBoxScanMode?: () => void;
+  isZoneNetworkMode?: boolean;
+  onToggleZoneNetworkMode?: () => void;
   onFastScanLayerRuns?: (
     layerIndices: number[],
     wallMode: DuctWallMode,
@@ -182,6 +187,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   isAiScanningFittings = false,
   isBoxScanMode = false,
   onToggleBoxScanMode,
+  isZoneNetworkMode = false,
+  onToggleZoneNetworkMode,
   onFastScanLayerRuns,
   latestScanLayerSizeGroups = [],
   latestScanSummaryText = null,
@@ -684,8 +691,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
 
         {/* Rapid Bulk Double-Wall Scan, Box Scan, AI Snap & Symbol Count Bar */}
         <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/90 px-4 py-2.5">
-          {(onToggleBoxScanMode || onFastScanLayerRuns) && (
-            <div className="flex items-center gap-2">
+          {(onToggleBoxScanMode || onFastScanLayerRuns || onToggleZoneNetworkMode) && (
+            <div className="flex flex-wrap items-center gap-1.5">
               {onFastScanLayerRuns && (
                 <button
                   type="button"
@@ -719,6 +726,22 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 >
                   <Scan className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                   <span>{isBoxScanMode ? t.ductBoxScanExitBtn : t.ductBoxScanBtn}</span>
+                </button>
+              )}
+              {onToggleZoneNetworkMode && (
+                <button
+                  type="button"
+                  data-testid="duct-zone-network-btn"
+                  aria-pressed={isZoneNetworkMode}
+                  onClick={onToggleZoneNetworkMode}
+                  className={`flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    isZoneNetworkMode
+                      ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
+                      : 'border-[#A78BFA]/50 bg-[#A78BFA]/12 text-[#C4B5FD] hover:bg-[#A78BFA]/22'
+                  }`}
+                >
+                  <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{isZoneNetworkMode ? t.ductBoxScanExitBtn : t.ductZoneNetworkBtn}</span>
                 </button>
               )}
             </div>
@@ -919,6 +942,22 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 ({orderItemsBadgeCount})
               </span>
             )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            data-testid="duct-tab-cutlist"
+            aria-selected={activeTab === 'CUT_LIST'}
+            onClick={() => setActiveTab('CUT_LIST')}
+            className={`flex min-h-[36px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap ${
+              activeTab === 'CUT_LIST'
+                ? 'bg-[#1B2430] text-[#A78BFA]'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Hammer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t.ductTabCutList}</span>
           </button>
         </div>
 
@@ -1841,6 +1880,21 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 </form>
               </div>
             </section>
+          </div>
+        )}
+
+        {/* TAB 5: SHOP CUT LIST, TDC / SLIP-DRIVE, TURNING VANES & BRANCH TREE */}
+        {activeTab === 'CUT_LIST' && (
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4">
+            <DuctFabricationTab
+              language={language}
+              projectTitle={projectTitle}
+              drawnDuctMeasurements={drawnDuctMeasurements}
+              pageWidthPx={pageWidthPx}
+              pageHeightPx={pageHeightPx}
+              calibration={calibration}
+              onSelectMeasurement={onSelectMeasurement}
+            />
           </div>
         )}
 

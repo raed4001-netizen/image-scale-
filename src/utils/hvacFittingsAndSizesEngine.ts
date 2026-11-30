@@ -661,18 +661,20 @@ export function detectDuctFittings(
     const rIso = Math.max(c.rx * aspect, c.ry);
     if (rIso < 0.0012 || rIso > 0.055) continue;
 
-    let sweep = Math.abs(c.endAngle - c.startAngle);
-    if (sweep > Math.PI * 2) sweep %= Math.PI * 2;
+    const TWO_PI = Math.PI * 2;
+    let sweep = ((c.endAngle - c.startAngle) % TWO_PI + TWO_PI) % TWO_PI;
+    if (sweep < 1e-4) sweep = TWO_PI;
+    if (sweep > Math.PI * 1.15) sweep = TWO_PI - sweep;
     const deg = (sweep * 180) / Math.PI;
     let kind: DuctFittingKind | null = null;
     if (deg >= 32 && deg <= 62) kind = 'ELBOW_45';
     else if (deg >= 72 && deg <= 112) kind = 'ELBOW_90';
     if (!kind) continue;
 
-    const midAng = (c.startAngle + c.endAngle) * 0.5;
+    const midAng = c.startAngle + sweep * 0.5;
     const center: NormalizedPoint = {
       x: Math.max(0, Math.min(1, c.cx + Math.cos(midAng) * c.rx * 0.6)),
-      y: Math.max(0, Math.min(1, c.cy + Math.sin(midAng) * c.ry * 0.6)),
+      y: Math.max(0, Math.min(1, c.cy - Math.sin(midAng) * c.ry * 0.6)),
     };
     const nearSize = findNearestSizeTag(center, aspect, sizeGrid, 0.045);
     rawCandidates.push({

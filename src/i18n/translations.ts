@@ -261,6 +261,7 @@ export interface TranslationDict {
   pickLayerActiveHint: string;
   layerPickedNotice: (name: string) => string;
   layerNotFoundAtTap: string;
+  layerTagLabel: string;
   layerTakeoffAllBtn: string;
   layerTakeoffLayerTitle: (layerName: string, count: number) => string;
   layerTakeoffNotice: (count: number, layerName: string) => string;
@@ -417,6 +418,7 @@ export interface TranslationDict {
     DISTANCE: string;
     ANGLE: string;
     AREA: string;
+    CURVE: string;
     NOTE: string;
   };
   sampleNotes: {
@@ -513,6 +515,51 @@ export interface TranslationDict {
   editBarDelPtBtn: string;
   editBarStyleBtn: string;
   editBarDuctShortBtn: string;
+  ductElbowRadiusModeLabel: string;
+  ductRadiusModeCenterline: string;
+  ductRadiusModeHeel: string;
+  ductHeelRadiusMmLabel: string;
+  ductTargetRadiusPlaceholder: string;
+  ductApplyHeelRadiusHint: string;
+  ductTotalArcLengthLabel: string;
+  ductHeelArcLengthLabel: string;
+  ductAutoAlignBtn: string;
+  ductAutoAlignNotice: (snapped: number, arcs: number) => string;
+  ductCfmLabel: string;
+  ductVelocityLabel: string;
+  ductVelocityHighBadge: string;
+  ductBranchHereBtn: string;
+  ductBranchStartedNotice: (code: string) => string;
+  ductVertexNextElLabel: string;
+  ductRiserReadout: (riserM: string, elbows: number) => string;
+  ductDownstreamSizeHint: string;
+  ductTabCutList: string;
+  ductCutListStandardJointLabel: string;
+  ductConnectorTdc: string;
+  ductConnectorSlipDrive: string;
+  ductFabricationStraightTitle: string;
+  ductFabricationFittingsTitle: string;
+  ductBranchTreeTitle: string;
+  ductFullJointsShort: string;
+  ductCutRemnantsShort: string;
+  ductTurningVanesShort: string;
+  ductTdcCornersShort: string;
+  ductCleatsShort: string;
+  ductGasketShort: string;
+  ductCopyCutListBtn: string;
+  ductExportCutListCsvBtn: string;
+  ductZoneNetworkBtn: string;
+  ductZoneNetworkHint: string;
+  ductZoneNetworkSuccessNotice: (trunks: number, branches: number, tees: number, cfmCount: number) => string;
+  ductZoneNetworkEmptyNotice: string;
+  ductStopCrossLinesLabel: string;
+  ductSnapToStopBtn: string;
+  ductCaptureBoundedSegBtn: string;
+  ductStopLineBadge: string;
+  ductOffsetStopBadge: string;
+  ductEndCapStopBadge: string;
+  ductDamperStopBadge: string;
+  ductCrossWallStopBadge: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -805,6 +852,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     pickLayerActiveHint: 'Tap any line or shape on the drawing to pick its layer',
     layerPickedNotice: (name) => `Picked layer: ${name}`,
     layerNotFoundAtTap: 'No CAD geometry at that spot — zoom in or tap directly on a line',
+    layerTagLabel: 'CAD Layer',
     layerTakeoffAllBtn: 'Order Layer',
     layerTakeoffLayerTitle: (layerName, count) => `Order all ${count} detected shapes on ${layerName}`,
     layerTakeoffNotice: (count, layerName) => `Added ${count} items from "${layerName}" to Quantities`,
@@ -997,6 +1045,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       DISTANCE: 'Distance',
       ANGLE: 'Angle',
       AREA: 'Area Polygon',
+      CURVE: 'Curve / Arc',
       NOTE: 'Note',
     },
     sampleNotes: {
@@ -1101,6 +1150,53 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     editBarDelPtBtn: '- Pt',
     editBarStyleBtn: 'Style',
     editBarDuctShortBtn: 'Duct',
+    ductElbowRadiusModeLabel: 'Elbow R',
+    ductRadiusModeCenterline: 'Centerline R',
+    ductRadiusModeHeel: 'Heel Radius',
+    ductHeelRadiusMmLabel: 'Heel R (mm)',
+    ductTargetRadiusPlaceholder: 'Target R (mm)',
+    ductApplyHeelRadiusHint: 'Optional Heel R lock (R_Heel = R_CL + W/2)',
+    ductTotalArcLengthLabel: 'Elbow Total Arc',
+    ductHeelArcLengthLabel: 'Heel Arc',
+    ductAutoAlignBtn: 'Align Lines',
+    ductAutoAlignNotice: (snapped, arcs) =>
+      `CAD Align: ${snapped} point(s) snapped · ${arcs} elbow arc(s) fitted`,
+    ductCfmLabel: 'CFM',
+    ductVelocityLabel: 'Velocity',
+    ductVelocityHighBadge: 'High Vel',
+    ductBranchHereBtn: 'Branch From Here',
+    ductBranchStartedNotice: (code) => `Branch ${code} started at tee — tap next point along branch`,
+    ductVertexNextElLabel: 'Next Elevation ΔEL (mm)',
+    ductRiserReadout: (riserM, elbows) => `Vertical Riser: +${riserM} m (${elbows} elbows)`,
+    ductDownstreamSizeHint: 'Applies downstream from this vertex',
+    ductTabCutList: 'Cut List',
+    ductCutListStandardJointLabel: 'Std Joint',
+    ductConnectorTdc: 'TDC Flange',
+    ductConnectorSlipDrive: 'Slip & Drive',
+    ductFabricationStraightTitle: 'Shop Straight Cut-List & Remnants',
+    ductFabricationFittingsTitle: 'Fabricated Fittings & Turning Vanes',
+    ductBranchTreeTitle: 'Branch Tree & Airflow Rollup',
+    ductFullJointsShort: 'Full Joints',
+    ductCutRemnantsShort: 'Cut Pieces',
+    ductTurningVanesShort: 'Turning Vanes',
+    ductTdcCornersShort: 'TDC Corners',
+    ductCleatsShort: 'Cleats',
+    ductGasketShort: 'Gasket',
+    ductCopyCutListBtn: 'Copy Cut List',
+    ductExportCutListCsvBtn: 'Export Cut CSV',
+    ductZoneNetworkBtn: 'Zone Network',
+    ductZoneNetworkHint: 'Drag box across a zone to capture linked trunks, branches, arcs & CFM tags.',
+    ductZoneNetworkSuccessNotice: (trunks, branches, tees, cfmCount) =>
+      `Zone Network: ${trunks} trunk(s), ${branches} branch(es), ${tees} tee(s)${cfmCount > 0 ? `, ${cfmCount} CFM tags` : ''}`,
+    ductZoneNetworkEmptyNotice: 'No connected duct network found inside that zone.',
+    ductStopCrossLinesLabel: 'Stop @ Cross Lines',
+    ductSnapToStopBtn: 'To Stop Line',
+    ductCaptureBoundedSegBtn: 'Snap Segment',
+    ductStopLineBadge: 'Stop Line',
+    ductOffsetStopBadge: 'Offset Step',
+    ductEndCapStopBadge: 'End Cap Stop',
+    ductDamperStopBadge: 'Damper / Seam',
+    ductCrossWallStopBadge: 'Cross Line',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -1391,6 +1487,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     pickLayerActiveHint: 'انقر على أي خط أو شكل في المخطط لتحديد طبقته',
     layerPickedNotice: (name) => `تم تحديد الطبقة: ${name}`,
     layerNotFoundAtTap: 'لا يوجد عنصر CAD في هذه النقطة — قرّب العرض أو انقر على الخط مباشرة',
+    layerTagLabel: 'طبقة CAD',
     layerTakeoffAllBtn: 'حصر الطبقة',
     layerTakeoffLayerTitle: (layerName, count) => `إضافة كل الأشكال (${count}) في طبقة ${layerName} للكميات`,
     layerTakeoffNotice: (count, layerName) => `تمت إضافة \u2066${count}\u2069 عنصر من "${layerName}" إلى جدول الكميات`,
@@ -1586,6 +1683,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       DISTANCE: 'مسافة',
       ANGLE: 'زاوية',
       AREA: 'مساحة مضلع',
+      CURVE: 'منحنى / قوس',
       NOTE: 'ملاحظة',
     },
     sampleNotes: {
@@ -1690,5 +1788,52 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     editBarDelPtBtn: '- حذف',
     editBarStyleBtn: 'لون',
     editBarDuctShortBtn: 'الدكت',
+    ductElbowRadiusModeLabel: 'نصف القطر',
+    ductRadiusModeCenterline: 'سنترلاين R',
+    ductRadiusModeHeel: 'نصف قطر خارجي (Heel)',
+    ductHeelRadiusMmLabel: 'نصف قطر خارجي (mm)',
+    ductTargetRadiusPlaceholder: 'نصف القطر (mm)',
+    ductApplyHeelRadiusHint: 'تثبيت نصف القطر الخارجي (R_Heel = R_CL + W/2)',
+    ductTotalArcLengthLabel: 'طول القوس الكلي',
+    ductHeelArcLengthLabel: 'طول القوس الخارجي',
+    ductAutoAlignBtn: 'محاذاة الخطوط',
+    ductAutoAlignNotice: (snapped, arcs) =>
+      `محاذاة CAD: ضبط \u2066${snapped}\u2069 نقطة · \u2066${arcs}\u2069 كوع آرك`,
+    ductCfmLabel: 'CFM التدفق',
+    ductVelocityLabel: 'السرعة',
+    ductVelocityHighBadge: 'سرعة عالية',
+    ductBranchHereBtn: 'تفريع من هنا',
+    ductBranchStartedNotice: (code) => `تم بدء فرع ${code} من نقطة الكونيكشن — حدّد نقاط الفرع`,
+    ductVertexNextElLabel: 'المنسوب التالي ΔEL (mm)',
+    ductRiserReadout: (riserM, elbows) => `رايزر رأسي: +\u2066${riserM}\u2069 م (\u2066${elbows}\u2069 كوع)`,
+    ductDownstreamSizeHint: 'يمتد المقاس الجديد لما بعد هذه النقطة',
+    ductTabCutList: 'قصّ التصنيع',
+    ductCutListStandardJointLabel: 'طول الوصلة',
+    ductConnectorTdc: 'فلانشة TDC',
+    ductConnectorSlipDrive: 'Slip & Drive',
+    ductFabricationStraightTitle: 'جدول قص القطع المستقيمة والفضلات',
+    ductFabricationFittingsTitle: 'تفصيل الأكواع والريش التوجيهية',
+    ductBranchTreeTitle: 'شجرة التفريعات وتجميع التدفق CFM',
+    ductFullJointsShort: 'وصلات كاملة',
+    ductCutRemnantsShort: 'قصّات',
+    ductTurningVanesShort: 'ريش توجيه',
+    ductTdcCornersShort: 'زوايا TDC',
+    ductCleatsShort: 'كليتس',
+    ductGasketShort: 'جوان عزل',
+    ductCopyCutListBtn: 'نسخ قائمة القص',
+    ductExportCutListCsvBtn: 'تصدير CSV القص',
+    ductZoneNetworkBtn: 'شبكة المنطقة',
+    ductZoneNetworkHint: 'اسحب مربعاً على منطقة لالتقاط الرئيسي والفروع والكونيكشن والأقواس وCFM دفعة واحدة.',
+    ductZoneNetworkSuccessNotice: (trunks, branches, tees, cfmCount) =>
+      `شبكة المنطقة: \u2066${trunks}\u2069 رئيسي · \u2066${branches}\u2069 فرع · \u2066${tees}\u2069 كونيكشن${cfmCount > 0 ? ` · \u2066${cfmCount}\u2069 CFM` : ''}`,
+    ductZoneNetworkEmptyNotice: 'لم يتم العثور على شبكة دكت متصلة داخل هذه المنطقة.',
+    ductStopCrossLinesLabel: 'توقف عند الخطوط العرضية',
+    ductSnapToStopBtn: 'مد لخط الإيقاف',
+    ductCaptureBoundedSegBtn: 'التقاط المقطع',
+    ductStopLineBadge: 'خط إيقاف',
+    ductOffsetStopBadge: 'بداية أوفست',
+    ductEndCapStopBadge: 'نهاية دكت',
+    ductDamperStopBadge: 'دنبر / فاصل',
+    ductCrossWallStopBadge: 'خط قاطع',
   },
 };

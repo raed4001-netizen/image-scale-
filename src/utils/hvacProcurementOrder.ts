@@ -1,6 +1,7 @@
 import {
   AppLanguage,
   DuctBuySummary,
+  DuctElbowRadiusRef,
   DuctFittingGroupRow,
   DuctFittingKind,
   DuctLayerSizeGroupRow,
@@ -60,6 +61,7 @@ export interface DrawnDuctRunOrderRow {
   gaugeLabel: string;
   eventsSummary: string;
   fittingsCount: number;
+  elbowRadiusMode?: DuctElbowRadiusRef;
   events: NonNullable<MeasurementItem['ductMeta']>['events'];
   included: boolean;
 }
@@ -271,7 +273,7 @@ export function extractDrawnDuctRuns(input: {
     const eventChips: string[] = [];
     for (const ev of dm.events) {
       if (ev.fittingType === 'NONE') continue;
-      const short = getDuctFittingEventShortLabel(ev, language);
+      const short = getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode);
       if (short) eventChips.push(short);
     }
 
@@ -290,6 +292,7 @@ export function extractDrawnDuctRuns(input: {
       gaugeLabel,
       eventsSummary: eventChips.slice(0, 4).join(' · '),
       fittingsCount,
+      elbowRadiusMode: dm.elbowRadiusMode,
       events: dm.events,
       included: !(excludedRunIds && excludedRunIds.has(m.id)),
     });
@@ -503,7 +506,24 @@ export function computeDuctProcurementOrder(
       entry.drawnCount += 1;
       const sizeDetail =
         ev.connectionSize ||
-        (kind === 'ELBOW_ARC' && ev.arcRadiusMm ? `${run.sizeText} R${ev.arcRadiusMm}` : run.sizeText);
+        (kind === 'ELBOW_ARC'
+          ? (() => {
+              const rTag =
+                run.elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
+                  ? `RH${ev.heelRadiusMm}`
+                  : ev.arcRadiusMm
+                    ? `R${ev.arcRadiusMm}`
+                    : ev.heelRadiusMm
+                      ? `RH${ev.heelRadiusMm}`
+                      : '';
+              const arcLen =
+                run.elbowRadiusMode === 'HEEL' && ev.heelArcLengthMm
+                  ? ev.heelArcLengthMm
+                  : ev.arcLengthMm;
+              const lTag = arcLen ? `L${arcLen}mm` : '';
+              return [run.sizeText !== '—' ? run.sizeText : '', rTag, lTag].filter(Boolean).join(' ') || run.sizeText;
+            })()
+          : run.sizeText);
       if (sizeDetail && sizeDetail !== '—') entry.sizes.add(sizeDetail);
     }
   }

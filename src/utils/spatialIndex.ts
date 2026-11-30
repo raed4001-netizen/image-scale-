@@ -492,3 +492,67 @@ export function pickVisibleHdTiles<T extends HdTileBounds>(
 
   return indexed.map((item) => item.tile);
 }
+
+/**
+ * Dynamically lowers WebGL backing DPR during active mobile touch gestures on dense scenes
+ * to preserve smooth 60fps pan/pinch motion, then restores full Hi-DPI sharpness at rest.
+ */
+export function computeInteractiveWebGlDpr(params: {
+  deviceDpr: number;
+  maxDpr: number;
+  isMobileProfile: boolean;
+  interacting: boolean;
+  visibleSegCount: number;
+}): number {
+  const baseDpr = Math.max(1, Math.min(params.maxDpr, params.deviceDpr || 1));
+  if (!params.isMobileProfile || !params.interacting) {
+    return baseDpr;
+  }
+  if (params.visibleSegCount >= 25_000) {
+    return Math.min(baseDpr, 1.0);
+  }
+  if (params.visibleSegCount >= 6_000) {
+    return Math.min(baseDpr, 1.25);
+  }
+  return Math.min(baseDpr, 1.5);
+}
+
+/**
+ * Uses fast native `gl.LINES` overview path during active mobile interaction on dense drawings
+ * or zoomed-out software rasterization when dashed linetypes are not active.
+ */
+export function shouldUseFastOverviewLines(params: {
+  segmentCount: number;
+  visibleSegCount: number;
+  zoom: number;
+  lineWidth: number;
+  isSoftwareRenderer: boolean;
+  hasActiveDashes: boolean;
+  interacting: boolean;
+  isMobileProfile: boolean;
+  fastOverview?: boolean;
+}): boolean {
+  if (params.fastOverview && params.visibleSegCount >= 40_000) {
+    return true;
+  }
+  if (params.isMobileProfile && params.interacting && params.visibleSegCount >= 18_000) {
+    return true;
+  }
+  if (
+    params.isSoftwareRenderer &&
+    params.zoom < 1.35 &&
+    params.visibleSegCount >= 35_000
+  ) {
+    return true;
+  }
+  if (params.hasActiveDashes || params.lineWidth > 1.6) return false;
+  if (
+    params.isMobileProfile &&
+    params.zoom <= 1.25 &&
+    params.visibleSegCount >= 120_000
+  ) {
+    return true;
+  }
+  return false;
+}
+

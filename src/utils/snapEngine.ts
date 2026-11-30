@@ -210,7 +210,8 @@ export function findMagneticSnap(
   hiddenLayerIndices?: ReadonlySet<number>,
   curvePrimitives?: CadCurvePrimitive[],
   geometrySnapEnabled = false,
-  centerlineSegmentsPool?: PdfVectorSegment[]
+  centerlineSegmentsPool?: PdfVectorSegment[],
+  stopAtCrossLines = true
 ): SnapResult | null {
   const rawScreenX = rawNorm.x * pageWidthScreenPx;
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
@@ -246,7 +247,7 @@ export function findMagneticSnap(
     }
   }
 
-  if (bestVertex && (!geometrySnapEnabled || bestVertexDist <= 7)) {
+  if (bestVertex && (!geometrySnapEnabled || bestVertexDist <= 6)) {
     return { point: bestVertex, kind: 'VERTEX' };
   }
 
@@ -262,12 +263,34 @@ export function findMagneticSnap(
       spatialIndex: pool === vectorSegments ? spatialIndex : undefined,
       sourceCanvas,
       maxSearchIso: Math.max(0.025, (screenTolerancePx * 2.4) / Math.max(1, pageHeightScreenPx)),
+      disableBoundaryTrim: !stopAtCrossLines,
     });
     if (clResult) {
+      let finalPoint = clResult.snappedPoint;
+      let stopBoundary = undefined;
+      if (stopAtCrossLines) {
+        const stopTolPx = Math.max(16, screenTolerancePx * 1.15);
+        const candidates = [clResult.startBoundary, clResult.endBoundary].filter(
+          (b): b is NonNullable<typeof b> => Boolean(b)
+        );
+        let bestStopDist = stopTolPx;
+        for (const b of candidates) {
+          const d = Math.hypot(
+            rawScreenX - b.stopPoint.x * pageWidthScreenPx,
+            rawScreenY - b.stopPoint.y * pageHeightScreenPx
+          );
+          if (d <= bestStopDist) {
+            bestStopDist = d;
+            finalPoint = b.stopPoint;
+            stopBoundary = b;
+          }
+        }
+      }
       return {
-        point: clResult.snappedPoint,
+        point: finalPoint,
         kind: 'CENTERLINE',
         centerlineResult: clResult,
+        ...(stopBoundary ? { stopBoundary } : {}),
       };
     }
   }
@@ -972,7 +995,7 @@ export function findHoveredVectorShape(
       rawNorm.x <= shape.maxX &&
       rawNorm.y >= shape.minY &&
       rawNorm.y <= shape.maxY &&
-      bboxArea < 0.88 &&
+      (bboxArea < 0.88 || vectorShapes.length < 6) &&
       isPointInPolygonNorm(rawNorm, pts)
     ) {
       if (bboxArea < bestInteriorArea) {

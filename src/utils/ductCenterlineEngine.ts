@@ -6,6 +6,7 @@ import {
   SpatialIndexLike,
 } from '../types/scalemeter';
 import { isotropicDistance } from './geometry';
+import { analyzeCorridorTransverseBoundaries } from './hvacCorridorBoundaryEngine';
 
 export interface DetectVectorCenterlineOptions {
   aspectRatio: number;
@@ -14,6 +15,7 @@ export interface DetectVectorCenterlineOptions {
   maxSearchIso?: number;
   minWidthIso?: number;
   maxWidthIso?: number;
+  disableBoundaryTrim?: boolean;
 }
 
 interface CachedCenterlineSegGrid {
@@ -327,6 +329,46 @@ export function detectVectorDuctCenterline(
           ],
         };
       }
+    }
+  }
+
+  if (bestResult && !options.disableBoundaryTrim && bestResult.wall1 && bestResult.wall2) {
+    const boundaryRes = analyzeCorridorTransverseBoundaries({
+      allSegments,
+      centerline: bestResult.centerline,
+      wall1: bestResult.wall1,
+      wall2: bestResult.wall2,
+      seedNorm,
+      widthIso: bestResult.widthNormIso,
+      aspectRatio: aspect,
+      layerIndex: bestResult.layerIndex,
+      hiddenLayerIndices: hidden,
+      spatialIndex: options.spatialIndex,
+    });
+    if (boundaryRes.startBoundary || boundaryRes.endBoundary) {
+      const [tc1, tc2] = boundaryRes.trimmedCenterline;
+      const reSnapped = closestPointIso(
+        seedX,
+        seedY,
+        tc1.x * aspect,
+        tc1.y,
+        tc2.x * aspect,
+        tc2.y
+      );
+      bestResult = {
+        ...bestResult,
+        centerline: boundaryRes.trimmedCenterline,
+        polylinePoints: boundaryRes.trimmedCenterline,
+        wall1: boundaryRes.trimmedWall1,
+        wall2: boundaryRes.trimmedWall2,
+        snappedPoint: {
+          x: clamp01(reSnapped.x / aspect),
+          y: clamp01(reSnapped.y),
+        },
+        ...(boundaryRes.startBoundary ? { startBoundary: boundaryRes.startBoundary } : {}),
+        ...(boundaryRes.endBoundary ? { endBoundary: boundaryRes.endBoundary } : {}),
+        stopClipped: boundaryRes.stopClipped,
+      };
     }
   }
 

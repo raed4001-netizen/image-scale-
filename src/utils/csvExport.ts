@@ -8,6 +8,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
+  computeCurveMeasurementMetrics,
   computePolygonMetrics,
   computePolylineMetrics,
   formatNumeric,
@@ -46,6 +47,7 @@ export function buildMeasurementsCsv(
     language === 'ar' ? 'الصفحة' : 'Page',
     t.quantitiesColType,
     t.quantitiesColLabel,
+    t.layerTagLabel,
     t.quantitiesColPrimary,
     t.quantitiesColSecondary,
     language === 'ar' ? 'الحالة' : 'Calibration',
@@ -103,6 +105,29 @@ export function buildMeasurementsCsv(
         totalArea += m.areaValue;
         calibratedAreaCount++;
       }
+    } else if (item.type === 'CURVE' && item.points.length >= 2) {
+      const cm = computeCurveMeasurementMetrics(
+        item,
+        dims.width,
+        dims.height,
+        cal,
+        displayUnit,
+        language
+      );
+      primary = cm.lengthText;
+      const parts: string[] = [];
+      if (cm.radiusText) parts.push(`R: ${cm.radiusText}`);
+      if (cm.sweepDeg !== undefined) parts.push(`${cm.sweepDeg.toFixed(1)}°`);
+      if (cm.areaText) parts.push(cm.areaText);
+      secondary = parts.length > 0 ? parts.join(' | ') : '—';
+      if (cm.calibrated) {
+        totalLength += cm.lengthValue;
+        calibratedDistCount++;
+        if (cm.areaValue !== undefined && cm.areaValue > 0) {
+          totalArea += cm.areaValue;
+          calibratedAreaCount++;
+        }
+      }
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
       const deg = computeAngleDegrees(
         item.points[0],
@@ -120,6 +145,7 @@ export function buildMeasurementsCsv(
       String(item.pageIndex + 1),
       t.typeNames[item.type],
       item.label || '—',
+      item.cadLayerName || '—',
       primary,
       secondary,
       calState,
@@ -135,6 +161,7 @@ export function buildMeasurementsCsv(
     '',
     t.quantitiesTotalLength,
     String(calibratedDistCount),
+    '',
     `${formatNumeric(totalLength)} ${lenUnit}`,
     '',
     '',
@@ -144,6 +171,7 @@ export function buildMeasurementsCsv(
     '',
     t.quantitiesTotalArea,
     String(calibratedAreaCount),
+    '',
     `${formatNumeric(totalArea)} ${areaUnit}`,
     '',
     '',

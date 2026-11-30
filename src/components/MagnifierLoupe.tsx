@@ -19,6 +19,8 @@ interface MagnifierLoupeProps {
   screenY: number;
   viewportWidth: number;
   docked?: boolean;
+  interacting?: boolean;
+  isMobileProfile?: boolean;
 }
 
 const DESKTOP_LOUPE_SIZE = 148;
@@ -37,23 +39,34 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
   screenY,
   viewportWidth,
   docked = false,
+  interacting = false,
+  isMobileProfile = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasDrawnRef = useRef(false);
   const t = TRANSLATIONS[language];
-  const isMobile = viewportWidth < 640;
+  const isMobile = viewportWidth < 640 || isMobileProfile;
   const loupeSize = isMobile ? MOBILE_LOUPE_SIZE : DESKTOP_LOUPE_SIZE;
 
   useEffect(() => {
-    if (!visible || !sourceCanvas || !normPoint || !canvasRef.current) return;
+    if (!visible || !sourceCanvas || !normPoint || !canvasRef.current) {
+      hasDrawnRef.current = false;
+      return;
+    }
+    if (interacting && isMobileProfile && hasDrawnRef.current) {
+      return;
+    }
     const ctx = canvasRef.current.getContext('2d');
     if (!ctx) return;
 
-    const dpr = window.devicePixelRatio || 1;
-    const size = loupeSize * dpr;
+    const rawDpr = window.devicePixelRatio || 1;
+    const dpr = isMobileProfile ? Math.min(1.5, rawDpr) : Math.min(2, rawDpr);
+    const size = Math.round(loupeSize * dpr);
     if (canvasRef.current.width !== size || canvasRef.current.height !== size) {
       canvasRef.current.width = size;
       canvasRef.current.height = size;
     }
+    hasDrawnRef.current = true;
 
     ctx.save();
     ctx.clearRect(0, 0, size, size);
@@ -296,7 +309,7 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
       ctx.stroke();
     }
     ctx.restore();
-  }, [visible, sourceCanvas, normPoint, snapInfo, accentColor, loupeSize, isMobile]);
+  }, [visible, sourceCanvas, normPoint, snapInfo, accentColor, loupeSize, isMobile, interacting, isMobileProfile]);
 
   if (!visible || !normPoint || !sourceCanvas) return null;
 

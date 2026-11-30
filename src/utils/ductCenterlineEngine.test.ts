@@ -153,4 +153,20 @@ describe('ductCenterlineEngine', () => {
     assert.ok(hit.wall1[1].x > hit.wall1[0].x);
     assert.ok(hit.wall2[1].x > hit.wall2[0].x);
   });
+
+  it('stops vertical duct centerline cleanly at horizontal crossing line & detects lateral offset', () => {
+    const segments: PdfVectorSegment[] = [
+      { p1: { x: 0.3, y: 0.1 }, p2: { x: 0.3, y: 0.8 }, lengthNorm: 0.7, layerIndex: 2 },
+      { p1: { x: 0.34, y: 0.1 }, p2: { x: 0.34, y: 0.8 }, lengthNorm: 0.7, layerIndex: 2 },
+      // Horizontal crossing line at y=0.45
+      { p1: { x: 0.28, y: 0.45 }, p2: { x: 0.36, y: 0.45 }, lengthNorm: 0.08, layerIndex: 2 },
+    ];
+
+    const res = detectVectorDuctCenterline(segments, { x: 0.322, y: 0.28 }, { aspectRatio: 1.0 });
+    assert.ok(res);
+    assert.equal(res.stopClipped, true);
+    assert.ok(res.endBoundary);
+    assert.ok(Math.abs(res.centerline[1].y - 0.45) < 1e-4);
+    assert.ok(Math.abs(res.endBoundary.stopPoint.y - 0.45) < 1e-4);
+  });
 });

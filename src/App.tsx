@@ -153,7 +153,13 @@ export default function App() {
         }
 
         const sourceType: ProjectSourceType = detectedType;
+        const isMobileProfile =
+          typeof window !== 'undefined' &&
+          (window.innerWidth < 768 ||
+            Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) ||
+            ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4);
         const loadedDoc = await loadDocumentFromBlob(file, sourceType, file.name, {
+          isMobileProfile,
           onProgress: (p) => {
             const scaledPct = Math.max(5, Math.min(88, 5 + Math.round((p.percent / 100) * 83)));
             setImportProgress({
@@ -222,9 +228,18 @@ export default function App() {
         }
 
         if (sourceType === 'DWG' && hasRenderableDwgGeometry(loadedDoc.dwgScene)) {
-          // Persist GPU buffers + spatial snap vectors once post-paint hydration completes
+          // Persist GPU buffers + spatial snap vectors once post-paint hydration completes,
+          // deferred and size-capped so mega-DWGs never stall UI opening or mobile storage.
+          const maxCacheVerts = isMobileProfile ? 450_000 : 1_200_000;
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
-            void saveProjectDwgSceneCache(project.id, hydratedScene);
+            const totalVerts =
+              (hydratedScene.gpuLineVertexCount ?? 0) +
+              (hydratedScene.gpuFillVertexCount ?? 0);
+            if (totalVerts <= maxCacheVerts) {
+              setTimeout(() => {
+                void saveProjectDwgSceneCache(project.id, hydratedScene);
+              }, 1600);
+            }
           });
         }
 

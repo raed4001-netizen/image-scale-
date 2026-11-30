@@ -61,6 +61,10 @@ void main() {
 `;
 
 import type { CadGpuBlockInstances } from '../types/scalemeter';
+import {
+  computeInteractiveWebGlDpr,
+  shouldUseFastOverviewLines,
+} from './spatialIndex';
 
 const INSTANCED_AA_LINE_VS = `#version 300 es
 layout(location = 0) in vec2 a_quad;
@@ -367,12 +371,12 @@ const SHEET_QUAD_LIGHT_COLORS = new Uint8Array([
 ]);
 
 const SHEET_QUAD_DARK_COLORS = new Uint8Array([
-  14, 21, 32, 255,
-  14, 21, 32, 255,
-  14, 21, 32, 255,
-  14, 21, 32, 255,
-  14, 21, 32, 255,
-  14, 21, 32, 255,
+  11, 15, 20, 255,
+  11, 15, 20, 255,
+  11, 15, 20, 255,
+  11, 15, 20, 255,
+  11, 15, 20, 255,
+  11, 15, 20, 255,
 ]);
 
 // Subtle border around drafting sheet (8 vertices = 4 lines)
@@ -391,10 +395,10 @@ const SHEET_BORDER_LIGHT_COLORS = new Uint8Array([
 ]);
 
 const SHEET_BORDER_DARK_COLORS = new Uint8Array([
-  51, 65, 85, 255, 51, 65, 85, 255,
-  51, 65, 85, 255, 51, 65, 85, 255,
-  51, 65, 85, 255, 51, 65, 85, 255,
-  51, 65, 85, 255, 51, 65, 85, 255,
+  36, 48, 64, 96, 36, 48, 64, 96,
+  36, 48, 64, 96, 36, 48, 64, 96,
+  36, 48, 64, 96, 36, 48, 64, 96,
+  36, 48, 64, 96, 36, 48, 64, 96,
 ]);
 
 /**
@@ -820,6 +824,9 @@ export interface WebGLCadViewportFrame {
   dpr: number;
   darkMode?: boolean;
   lineWidth?: number;
+  interacting?: boolean;
+  mobileProfile?: boolean;
+  fastOverview?: boolean;
 }
 
 export interface WebGLCadViewportController {
@@ -1718,7 +1725,7 @@ export function createWebGLCadViewport(
           }
         }
 
-        if (segmentCount >= 16_000) {
+        if (segmentCount >= 16_000 && !preserveDrawingBuffer) {
           spatialBuckets = buildSpatialLineBuckets(lineCoords, lineColors, segmentCount, lineDashes);
           uploadedGpuCoords = spatialBuckets.packedCoords;
           uploadedGpuColors = spatialBuckets.packedColors;
@@ -1820,13 +1827,23 @@ export function createWebGLCadViewport(
       dpr,
       darkMode = false,
       lineWidth = 1.0,
+      interacting = false,
+      mobileProfile = false,
+      fastOverview = false,
     }) => {
       if (disposed || gl.isContextLost() || !res) return;
       if (viewportWidth <= 0 || viewportHeight <= 0 || stageWidth <= 0 || stageHeight <= 0) return;
 
-      const safeDpr = Math.max(1, Math.min(2.5, dpr || 1));
+      const segmentCountTotal = uploadedVertexCount >> 1;
+      const safeDpr = computeInteractiveWebGlDpr({
+        deviceDpr: dpr || 1,
+        maxDpr: mobileProfile ? 2.0 : 2.5,
+        isMobileProfile: mobileProfile,
+        interacting,
+        visibleSegCount: segmentCountTotal,
+      });
       const clampedLineW = Math.max(0.75, Math.min(3.5, lineWidth));
-      const renderSig = `${geometryRev}|${stageWidth}|${stageHeight}|${panX.toFixed(2)}|${panY.toFixed(2)}|${zoom.toFixed(4)}|${viewportWidth}|${viewportHeight}|${safeDpr.toFixed(2)}|${darkMode ? 1 : 0}|${clampedLineW.toFixed(2)}`;
+      const renderSig = `${geometryRev}|${stageWidth}|${stageHeight}|${panX.toFixed(2)}|${panY.toFixed(2)}|${zoom.toFixed(4)}|${viewportWidth}|${viewportHeight}|${safeDpr.toFixed(2)}|${darkMode ? 1 : 0}|${clampedLineW.toFixed(2)}|${interacting ? 1 : 0}|${mobileProfile ? 1 : 0}|${fastOverview ? 1 : 0}`;
       if (renderSig === lastRenderSig && canvas.width > 0 && canvas.height > 0) {
         return;
       }
@@ -1982,11 +1999,17 @@ export function createWebGLCadViewport(
           visibleSegCount = segmentCount;
         }
 
-        const megaOverviewFastPath =
-          (isSoftwareRenderer && visibleSegCount > 15_000 && zoom < 2.2) ||
-          (!hasActiveDashes &&
-            (visibleSegCount > 150_000 ||
-              (segmentCount > 120_000 && (zoom < 1.25 || (clampedLineW <= 1.15 && zoom < 1.6)))));
+        const megaOverviewFastPath = shouldUseFastOverviewLines({
+          segmentCount,
+          visibleSegCount,
+          zoom,
+          lineWidth: clampedLineW,
+          isSoftwareRenderer,
+          hasActiveDashes,
+          interacting,
+          isMobileProfile: mobileProfile,
+          fastOverview,
+        });
 
         if (drawSlices.length > 0) {
           if (
@@ -2039,7 +2062,11 @@ export function createWebGLCadViewport(
         isWebGL2Context(gl)
       ) {
         const useFastBlockLines = Boolean(
-          isSoftwareRenderer && zoom < 2.2 && res.blockFillShader && res.blkFastLineVao
+          ((isSoftwareRenderer && zoom < 2.2) ||
+            (mobileProfile && interacting) ||
+            fastOverview) &&
+          res.blockFillShader &&
+          res.blkFastLineVao
         );
         if (useFastBlockLines && res.blockFillShader && res.blkFastLineVao) {
           gl.useProgram(res.blockFillShader.program);
@@ -2237,6 +2264,7 @@ export function renderDwgLinesWithWebGLOffscreen(
       dpr: 1,
       darkMode: Boolean(options?.darkMode),
       lineWidth: options?.lineWidth ?? 1.0,
+      fastOverview: !roi && (vertexCount >> 1) >= 40_000,
     });
 
     if (offscreenCanvas) {

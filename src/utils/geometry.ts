@@ -742,6 +742,296 @@ export function computePolygonMetrics(
   };
 }
 
+export interface ThreePointArcResult {
+  valid: boolean;
+  centerIso: { x: number; y: number } | null;
+  centerNorm: NormalizedPoint | null;
+  radiusIso: number;
+  startAngle: number;
+  sweepRad: number;
+  sweepDeg: number;
+  largeArcFlag: 0 | 1;
+  sweepFlag: 0 | 1;
+  arcLengthIso: number;
+  chordIso: number;
+  sagittaIso: number;
+}
+
+/**
+ * Fits a circular arc passing sequentially through p1 -> mid -> p2 in isotropic normalized coordinates.
+ * Handles screen Y-down orientation cleanly for SVG `A` flags.
+ */
+export function computeArcFromThreePoints(
+  p1: NormalizedPoint,
+  mid: NormalizedPoint,
+  p2: NormalizedPoint,
+  aspectRatio: number
+): ThreePointArcResult {
+  const aspect = Math.max(1e-6, aspectRatio);
+  const ax = p1.x * aspect;
+  const ay = p1.y;
+  const bx = mid.x * aspect;
+  const by = mid.y;
+  const cx = p2.x * aspect;
+  const cy = p2.y;
+
+  const chordIso = Math.hypot(cx - ax, cy - ay);
+  const d = 2 * (ax * (by - cy) + bx * (cy - ay) + cx * (ay - by));
+
+  if (Math.abs(d) < 1e-8) {
+    return {
+      valid: false,
+      centerIso: null,
+      centerNorm: null,
+      radiusIso: 0,
+      startAngle: 0,
+      sweepRad: 0,
+      sweepDeg: 0,
+      largeArcFlag: 0,
+      sweepFlag: 1,
+      arcLengthIso: Math.hypot(bx - ax, by - ay) + Math.hypot(cx - bx, cy - by),
+      chordIso,
+      sagittaIso: 0,
+    };
+  }
+
+  const aSq = ax * ax + ay * ay;
+  const bSq = bx * bx + by * by;
+  const cSq = cx * cx + cy * cy;
+  const ux = (aSq * (by - cy) + bSq * (cy - ay) + cSq * (ay - by)) / d;
+  const uy = (aSq * (cx - bx) + bSq * (ax - cx) + cSq * (bx - ax)) / d;
+  const radiusIso = Math.hypot(ax - ux, ay - uy);
+
+  if (!Number.isFinite(radiusIso) || radiusIso > 250 || radiusIso < 1e-7) {
+    return {
+      valid: false,
+      centerIso: null,
+      centerNorm: null,
+      radiusIso: 0,
+      startAngle: 0,
+      sweepRad: 0,
+      sweepDeg: 0,
+      largeArcFlag: 0,
+      sweepFlag: 1,
+      arcLengthIso: Math.hypot(bx - ax, by - ay) + Math.hypot(cx - bx, cy - by),
+      chordIso,
+      sagittaIso: 0,
+    };
+  }
+
+  const TWO_PI = Math.PI * 2;
+  const normAng = (ang: number) => ((ang % TWO_PI) + TWO_PI) % TWO_PI;
+  const a1 = Math.atan2(ay - uy, ax - ux);
+  const aM = Math.atan2(by - uy, bx - ux);
+  const a2 = Math.atan2(cy - uy, cx - ux);
+
+  const dM = normAng(aM - a1);
+  const d2 = normAng(a2 - a1);
+
+  const goesPositive = dM <= d2;
+  const signedSweep = goesPositive ? d2 : d2 - TWO_PI;
+  const sweepRad = Math.abs(signedSweep);
+  const largeArcFlag: 0 | 1 = sweepRad > Math.PI ? 1 : 0;
+  const sweepFlag: 0 | 1 = goesPositive ? 1 : 0;
+  const arcLengthIso = radiusIso * sweepRad;
+  const halfChord = Math.min(radiusIso, chordIso * 0.5);
+  const sagittaIso = radiusIso - Math.sqrt(Math.max(0, radiusIso * radiusIso - halfChord * halfChord));
+
+  return {
+    valid: true,
+    centerIso: { x: ux, y: uy },
+    centerNorm: { x: ux / aspect, y: uy },
+    radiusIso,
+    startAngle: a1,
+    sweepRad: signedSweep,
+    sweepDeg: (sweepRad * 180) / Math.PI,
+    largeArcFlag,
+    sweepFlag,
+    arcLengthIso,
+    chordIso,
+    sagittaIso,
+  };
+}
+
+export function sampleThreePointArcNorm(
+  p1: NormalizedPoint,
+  mid: NormalizedPoint,
+  p2: NormalizedPoint,
+  aspectRatio: number,
+  steps = 28
+): NormalizedPoint[] {
+  const arc = computeArcFromThreePoints(p1, mid, p2, aspectRatio);
+  if (!arc.valid || !arc.centerIso) {
+    return [p1, mid, p2];
+  }
+  const aspect = Math.max(1e-6, aspectRatio);
+  const pts: NormalizedPoint[] = [];
+  const count = Math.max(6, steps);
+  for (let i = 0; i <= count; i++) {
+    const ang = arc.startAngle + (arc.sweepRad * i) / count;
+    pts.push({
+      x: (arc.centerIso.x + Math.cos(ang) * arc.radiusIso) / aspect,
+      y: arc.centerIso.y + Math.sin(ang) * arc.radiusIso,
+    });
+  }
+  return pts;
+}
+
+export function computePolylineMetricsIso(
+  points: NormalizedPoint[],
+  closed: boolean,
+  aspectRatio: number
+): { lengthIso: number; areaIso: number; centroid: NormalizedPoint } {
+  if (points.length === 0) {
+    return { lengthIso: 0, areaIso: 0, centroid: { x: 0.5, y: 0.5 } };
+  }
+  if (points.length === 1) {
+    return { lengthIso: 0, areaIso: 0, centroid: { ...points[0] } };
+  }
+  const aspect = Math.max(1e-6, aspectRatio);
+  let lengthIso = 0;
+  let doubleAreaIso = 0;
+  let cx = 0;
+  let cy = 0;
+  const limit = closed ? points.length : points.length - 1;
+  for (let i = 0; i < points.length; i++) {
+    cx += points[i].x;
+    cy += points[i].y;
+    if (i < limit) {
+      const a = points[i];
+      const b = points[(i + 1) % points.length];
+      const ax = a.x * aspect;
+      const ay = a.y;
+      const bx = b.x * aspect;
+      const by = b.y;
+      lengthIso += Math.hypot(bx - ax, by - ay);
+      if (closed && points.length >= 3) {
+        doubleAreaIso += ax * by - bx * ay;
+      }
+    }
+  }
+  return {
+    lengthIso,
+    areaIso: closed && points.length >= 3 ? Math.abs(doubleAreaIso) / 2 : 0,
+    centroid: { x: cx / points.length, y: cy / points.length },
+  };
+}
+
+export interface ComputedCurveMetrics {
+  lengthValue: number;
+  lengthText: string;
+  radiusValue?: number;
+  radiusText?: string;
+  diameterText?: string;
+  areaValue?: number;
+  areaText?: string;
+  sweepDeg?: number;
+  chordText?: string;
+  centerNorm: NormalizedPoint;
+  labelAnchorNorm: NormalizedPoint;
+  calibrated: boolean;
+}
+
+export function computeCurveMeasurementMetrics(
+  item: MeasurementItem,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  calibration: PageCalibration | undefined,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage
+): ComputedCurveMetrics {
+  const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+  const meta = item.curveMeta;
+  const pts = item.points;
+
+  let lengthIso = meta?.lengthIso;
+  let radiusIso = meta?.radiusIso;
+  let areaIso = meta?.areaIso;
+  let sweepDeg = meta?.sweepDeg;
+  let chordIso = meta?.chordIso;
+  let centerNorm: NormalizedPoint = meta?.center ?? pts[0] ?? { x: 0.5, y: 0.5 };
+  let labelAnchorNorm: NormalizedPoint = pts[Math.floor(pts.length / 2)] ?? centerNorm;
+
+  const isManualThreePtArc =
+    pts.length === 3 && (!meta || (meta.kind === 'ARC' && meta.lengthIso === undefined));
+
+  if (isManualThreePtArc) {
+    const arc = computeArcFromThreePoints(pts[0], pts[1], pts[2], aspect);
+    lengthIso = arc.arcLengthIso;
+    chordIso = arc.chordIso;
+    if (arc.valid) {
+      radiusIso = arc.radiusIso;
+      sweepDeg = arc.sweepDeg;
+      if (arc.centerNorm) centerNorm = arc.centerNorm;
+    }
+    labelAnchorNorm = pts[1];
+  } else if (lengthIso === undefined) {
+    const poly = computePolylineMetricsIso(pts, Boolean(meta?.closed), aspect);
+    lengthIso = poly.lengthIso;
+    areaIso = poly.areaIso > 0 ? poly.areaIso : undefined;
+    labelAnchorNorm = meta?.closed ? poly.centroid : pts[Math.floor(pts.length / 2)] ?? poly.centroid;
+  } else if (pts.length >= 2 && meta?.kind === 'CIRCLE' && meta.center) {
+    labelAnchorNorm = meta.center;
+  } else if (pts.length >= 2) {
+    if (meta?.closed) {
+      let sx = 0;
+      let sy = 0;
+      for (const p of pts) {
+        sx += p.x;
+        sy += p.y;
+      }
+      labelAnchorNorm = { x: sx / pts.length, y: sy / pts.length };
+    } else {
+      labelAnchorNorm = pts[Math.floor(pts.length / 2)];
+    }
+  }
+
+  const safeLenIso = lengthIso ?? 0;
+  const scalePerHeight = calibration ? getScaleFactorPerHeight(calibration, displayUnit) : null;
+  const lenUnit = TRANSLATIONS[language].units[displayUnit].short;
+  const areaUnit = TRANSLATIONS[language].areaUnits[displayUnit];
+
+  if (scalePerHeight !== null) {
+    const lengthValue = safeLenIso * scalePerHeight;
+    const radiusValue = radiusIso !== undefined ? radiusIso * scalePerHeight : undefined;
+    const areaValue = areaIso !== undefined && areaIso > 0 ? areaIso * scalePerHeight * scalePerHeight : undefined;
+    const chordVal = chordIso !== undefined ? chordIso * scalePerHeight : undefined;
+    return {
+      lengthValue,
+      lengthText: `${formatNumeric(lengthValue)} ${lenUnit}`,
+      radiusValue,
+      radiusText: radiusValue !== undefined ? `${formatNumeric(radiusValue)} ${lenUnit}` : undefined,
+      diameterText: radiusValue !== undefined ? `${formatNumeric(radiusValue * 2)} ${lenUnit}` : undefined,
+      areaValue,
+      areaText: areaValue !== undefined ? `${formatNumeric(areaValue)} ${areaUnit}` : undefined,
+      sweepDeg,
+      chordText: chordVal !== undefined ? `${formatNumeric(chordVal)} ${lenUnit}` : undefined,
+      centerNorm,
+      labelAnchorNorm,
+      calibrated: true,
+    };
+  }
+
+  const lengthPx = safeLenIso * pageHeightPx;
+  const radiusPx = radiusIso !== undefined ? radiusIso * pageHeightPx : undefined;
+  const areaPx = areaIso !== undefined && areaIso > 0 ? areaIso * pageHeightPx * pageHeightPx : undefined;
+  const chordPx = chordIso !== undefined ? chordIso * pageHeightPx : undefined;
+  return {
+    lengthValue: lengthPx,
+    lengthText: `${Math.round(lengthPx)} px`,
+    radiusValue: radiusPx,
+    radiusText: radiusPx !== undefined ? `${Math.round(radiusPx)} px` : undefined,
+    diameterText: radiusPx !== undefined ? `${Math.round(radiusPx * 2)} px` : undefined,
+    areaValue: areaPx,
+    areaText: areaPx !== undefined ? `${Math.round(areaPx).toLocaleString()} px²` : undefined,
+    sweepDeg,
+    chordText: chordPx !== undefined ? `${Math.round(chordPx)} px` : undefined,
+    centerNorm,
+    labelAnchorNorm,
+    calibrated: false,
+  };
+}
+
 export function pointToSegmentDistancePx(
   px: number,
   py: number,
@@ -893,6 +1183,30 @@ export function findHitTarget(
       for (let i = 0; i < item.points.length; i++) {
         const a = item.points[i];
         const b = item.points[(i + 1) % item.points.length];
+        const d = pointToSegmentDistancePx(
+          sx,
+          sy,
+          a.x * pageWidthScreenPx,
+          a.y * pageHeightScreenPx,
+          b.x * pageWidthScreenPx,
+          b.y * pageHeightScreenPx
+        );
+        if (d <= tolerancePx) {
+          return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+        }
+      }
+    } else if (item.type === 'CURVE' && item.points.length >= 2) {
+      const aspect = pageWidthScreenPx / Math.max(1, pageHeightScreenPx);
+      const isThreePt =
+        item.points.length === 3 &&
+        (!item.curveMeta || (item.curveMeta.kind === 'ARC' && item.curveMeta.lengthIso === undefined));
+      const hitPts = isThreePt
+        ? sampleThreePointArcNorm(item.points[0], item.points[1], item.points[2], aspect, 24)
+        : item.points;
+      const limit = item.curveMeta?.closed ? hitPts.length : hitPts.length - 1;
+      for (let i = 0; i < limit; i++) {
+        const a = hitPts[i];
+        const b = hitPts[(i + 1) % hitPts.length];
         const d = pointToSegmentDistancePx(
           sx,
           sy,

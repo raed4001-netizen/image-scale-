@@ -3,6 +3,7 @@ import {
   CadCurvePrimitive,
   CadLayerInfo,
   CadTextAnnotation,
+  DuctElbowRadiusRef,
   DuctRunMetadata,
   DuctSegmentCurve,
   DuctVertexEvent,
@@ -15,7 +16,6 @@ import {
   SpatialIndexLike,
 } from '../types/scalemeter';
 import {
-  convertLength,
   getScaleFactorPerHeight,
   isotropicDistance,
   solveCircularArcFromThreePoints,
@@ -23,18 +23,33 @@ import {
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from './ductCenterlineEngine';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
+import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
 
 export interface CadArcElbowHit {
   curve: CadCurvePrimitive;
   sweepDeg: number;
   radiusIso: number;
   radiusMm?: number;
+  heelRadiusMm?: number;
+  arcLengthMm?: number;
+  heelArcLengthMm?: number;
+  concentricMate?: CadCurvePrimitive;
+  centerlineSamples?: NormalizedPoint[];
   midPoint: NormalizedPoint;
   startPoint: NormalizedPoint;
   endPoint: NormalizedPoint;
   arcSamples: NormalizedPoint[];
   snapPoint: NormalizedPoint;
   distIso: number;
+}
+
+export function computeElbowArcLengthMm(
+  radiusMm: number | undefined,
+  angleDeg: number | undefined
+): number | undefined {
+  if (!radiusMm || !Number.isFinite(radiusMm) || radiusMm <= 0) return undefined;
+  const deg = angleDeg && Number.isFinite(angleDeg) && angleDeg > 0 ? angleDeg : 90;
+  return Math.max(1, Math.round(radiusMm * ((deg * Math.PI) / 180)));
 }
 
 export interface SmartDuctDraftAnalysis {
@@ -55,50 +70,147 @@ export interface SmartDuctDraftAnalysis {
   gaugeLabel: string;
 }
 
-function normalizeAngleSweep(startAngle: number, endAngle: number): number {
-  let sweep = endAngle - startAngle;
-  while (sweep < 0) sweep += Math.PI * 2;
-  while (sweep > Math.PI * 2) sweep -= Math.PI * 2;
-  if (sweep > Math.PI) sweep = Math.PI * 2 - sweep;
+export function getEffectiveElbowWidthMm(meta: {
+  shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  diameterMm?: number;
+}): number | undefined {
+  const isRound = meta.shape === 'ROUND' || meta.shape === 'FLEX';
+  const w = isRound
+    ? meta.diameterMm && meta.diameterMm > 0
+      ? meta.diameterMm
+      : meta.widthMm
+    : meta.widthMm && meta.widthMm > 0
+      ? meta.widthMm
+      : meta.diameterMm;
+  return w && w > 0 ? w : undefined;
+}
+
+export function centerlineToHeelRadiusMm(
+  arcRadiusMm: number,
+  ductWidthMm?: number
+): number {
+  if (ductWidthMm && ductWidthMm > 0) {
+    return Math.round(arcRadiusMm + ductWidthMm * 0.5);
+  }
+  return Math.round(arcRadiusMm);
+}
+
+export function heelToCenterlineRadiusMm(
+  heelRadiusMm: number,
+  ductWidthMm?: number
+): number {
+  if (ductWidthMm && ductWidthMm > 0) {
+    return Math.max(10, Math.round(heelRadiusMm - ductWidthMm * 0.5));
+  }
+  return Math.round(heelRadiusMm);
+}
+
+/**
+ * Given chord endpoints `p1 -> p2` and a desired centerline arc radius in isotropic space (`targetRadiusIso`),
+ * computes the unique minor-arc midpoint (`apex`) on the same bulge side as `hintApex` (or `turnSignFallback`).
+ */
+export function solveArcApexFromRadius(
+  p1: NormalizedPoint,
+  p2: NormalizedPoint,
+  targetRadiusIso: number,
+  aspectRatio: number,
+  hintApex?: NormalizedPoint | null,
+  turnSignFallback: 1 | -1 = 1
+): NormalizedPoint {
+  const aspect = Math.max(0.1, aspectRatio || 1);
+  const x1 = p1.x * aspect;
+  const y1 = p1.y;
+  const x2 = p2.x * aspect;
+  const y2 = p2.y;
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const chord = Math.hypot(dx, dy);
+  const mx = (x1 + x2) * 0.5;
+  const my = (y1 + y2) * 0.5;
+  if (chord < 1e-6 || !Number.isFinite(targetRadiusIso) || targetRadiusIso <= 0) {
+    return hintApex ? { ...hintApex } : { x: mx / aspect, y: my };
+  }
+
+  const ux = dx / chord;
+  const uy = dy / chord;
+  const nx = -uy;
+  const ny = ux;
+
+  let side: 1 | -1 = turnSignFallback;
+  if (hintApex) {
+    const hx = hintApex.x * aspect - mx;
+    const hy = hintApex.y - my;
+    const dot = hx * nx + hy * ny;
+    if (Math.abs(dot) > 1e-7) {
+      side = dot >= 0 ? 1 : -1;
+    }
+  }
+
+  const halfChord = chord * 0.5;
+  const rClamped = Math.max(halfChord + 1e-6, targetRadiusIso);
+  const centerDist = Math.sqrt(Math.max(0, rClamped * rClamped - halfChord * halfChord));
+  const sagitta = Math.max(1e-5, rClamped - centerDist);
+  const axIso = mx + nx * side * sagitta;
+  const ayIso = my + ny * side * sagitta;
+
+  return {
+    x: Math.max(0, Math.min(1, axIso / aspect)),
+    y: Math.max(0, Math.min(1, ayIso)),
+  };
+}
+
+const TWO_PI = Math.PI * 2;
+
+export function getCadArcSweepCCW(startAngle: number, endAngle: number): number {
+  let sweep = ((endAngle - startAngle) % TWO_PI + TWO_PI) % TWO_PI;
+  if (sweep < 1e-4) sweep = TWO_PI;
   return sweep;
 }
 
-function sampleCadArcPoints(
+/**
+ * Samples points along a `CadCurvePrimitive` `'ARC'` using DWG world Y-up CCW angle convention:
+ * `x = cx + cos(a) * rx`, `y = cy - sin(a) * ry`.
+ */
+export function sampleCadArcPoints(
   curve: CadCurvePrimitive,
   steps = 7
 ): {
   midPoint: NormalizedPoint;
   startPoint: NormalizedPoint;
   endPoint: NormalizedPoint;
+  startWorldAngle: number;
+  endWorldAngle: number;
+  midWorldAngle: number;
   samples: NormalizedPoint[];
   sweepRad: number;
 } {
-  let delta = curve.endAngle - curve.startAngle;
-  while (delta < -Math.PI) delta += Math.PI * 2;
-  while (delta > Math.PI) delta -= Math.PI * 2;
-  if (Math.abs(delta) < 1e-4) {
-    delta = normalizeAngleSweep(curve.startAngle, curve.endAngle);
-  }
+  const sweep = getCadArcSweepCCW(curve.startAngle, curve.endAngle);
   const samples: NormalizedPoint[] = [];
   for (let i = 0; i <= steps; i++) {
-    const a = curve.startAngle + (delta * i) / steps;
+    const a = curve.startAngle + (sweep * i) / steps;
     samples.push({
       x: Math.max(0, Math.min(1, curve.cx + Math.cos(a) * curve.rx)),
-      y: Math.max(0, Math.min(1, curve.cy + Math.sin(a) * curve.ry)),
+      y: Math.max(0, Math.min(1, curve.cy - Math.sin(a) * curve.ry)),
     });
   }
+  const midWorldAngle = curve.startAngle + sweep * 0.5;
   return {
     startPoint: samples[0],
     endPoint: samples[samples.length - 1],
     midPoint: samples[Math.floor(samples.length / 2)],
+    startWorldAngle: curve.startAngle,
+    endWorldAngle: curve.startAngle + sweep,
+    midWorldAngle,
     samples,
-    sweepRad: Math.abs(delta),
+    sweepRad: sweep,
   };
 }
 
 /**
  * Finds the nearest CAD `ARC` primitive around a cursor or vertex — ideal for detecting
- * curved HVAC elbow arcs (`كوع آرك`) and reading their sweep angle and centerline radius.
+ * curved HVAC elbow arcs (`كوع آرك`), matching concentric inner/outer arc pairs,
+ * and reporting both Centerline Radius and Heel Radius (`R_Heel = R_CL + W/2`).
  */
 export function findNearestCadArcElbow(
   pt: NormalizedPoint,
@@ -108,6 +220,8 @@ export function findNearestCadArcElbow(
     calibration?: PageCalibration;
     hiddenLayerIndices?: ReadonlySet<number>;
     maxDistIso?: number;
+    ductWidthMm?: number;
+    radiusRef?: DuctElbowRadiusRef;
   }
 ): CadArcElbowHit | null {
   if (!curvePrimitives || curvePrimitives.length === 0) return null;
@@ -127,13 +241,12 @@ export function findNearestCadArcElbow(
     if (hidden && c.layerIndex !== undefined && hidden.has(c.layerIndex)) continue;
 
     const rIso = (c.rx * aspect + c.ry) * 0.5;
-    if (rIso < 0.0015 || rIso > 0.14) continue;
+    if (rIso < 0.0012 || rIso > 0.16) continue;
 
     const { midPoint, startPoint, endPoint, samples, sweepRad } = sampleCadArcPoints(c, 8);
     const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
-    if (sweepDeg < 20 || sweepDeg > 135) continue;
+    if (sweepDeg < 18 || sweepDeg > 140) continue;
 
-    // Measure closest distance to any sampled point on arc OR arc center bounding region
     let closestPt = midPoint;
     let minD = isotropicDistance(pt, midPoint, aspect);
     for (let s = 0; s < samples.length; s++) {
@@ -144,23 +257,105 @@ export function findNearestCadArcElbow(
       }
     }
     const centerDist = isotropicDistance(pt, { x: c.cx, y: c.cy }, aspect);
-    // Also catch clicks near the elbow corner intersection (between center and rim)
-    const effectiveDist = Math.min(minD, centerDist < rIso * 1.35 ? minD * 0.7 : minD);
+    const effectiveDist = Math.min(minD, centerDist < rIso * 1.35 ? minD * 0.72 : minD);
 
     if (effectiveDist < bestDist) {
       bestDist = effectiveDist;
-      const radiusMm =
-        mmPerHeight && mmPerHeight > 0 ? Math.round(rIso * mmPerHeight) : undefined;
+
+      // Search for a concentric inner/outer partner arc (double-wall elbow throat & heel)
+      let concentricMate: CadCurvePrimitive | undefined;
+      let mateR = rIso;
+      let bestMateDiff = Infinity;
+      const centerTol = Math.max(0.0022, rIso * 0.14);
+
+      for (let j = 0; j < curvePrimitives.length; j++) {
+        if (j === i) continue;
+        const m = curvePrimitives[j];
+        if (m.kind !== 'ARC') continue;
+        if (
+          c.layerIndex !== undefined &&
+          m.layerIndex !== undefined &&
+          c.layerIndex !== m.layerIndex
+        ) {
+          continue;
+        }
+        const mCenterDist = Math.hypot((m.cx - c.cx) * aspect, m.cy - c.cy);
+        if (mCenterDist > centerTol) continue;
+        const mRIso = (m.rx * aspect + m.ry) * 0.5;
+        const dr = Math.abs(mRIso - rIso);
+        if (dr < 0.0005 || dr > 0.065) continue;
+        const mSweepDeg = Math.round((getCadArcSweepCCW(m.startAngle, m.endAngle) * 180) / Math.PI);
+        if (Math.abs(mSweepDeg - sweepDeg) > 14) continue;
+        if (dr < bestMateDiff) {
+          bestMateDiff = dr;
+          concentricMate = m;
+          mateR = mRIso;
+        }
+      }
+
+      let resolvedCenterlineRIso = rIso;
+      let resolvedHeelRIso: number | undefined;
+      let centerlineSamples: NormalizedPoint[] | undefined;
+
+      if (concentricMate) {
+        const rInner = Math.min(rIso, mateR);
+        const rOuter = Math.max(rIso, mateR);
+        resolvedCenterlineRIso = (rInner + rOuter) * 0.5;
+        resolvedHeelRIso = rOuter;
+        const avgCurve: CadCurvePrimitive = {
+          kind: 'ARC',
+          cx: (c.cx + concentricMate.cx) * 0.5,
+          cy: (c.cy + concentricMate.cy) * 0.5,
+          rx: resolvedCenterlineRIso / aspect,
+          ry: resolvedCenterlineRIso,
+          startAngle: c.startAngle,
+          endAngle: c.endAngle,
+          layerIndex: c.layerIndex,
+        };
+        const clSampled = sampleCadArcPoints(avgCurve, 8);
+        centerlineSamples = clSampled.samples;
+      }
+
+      let radiusMm: number | undefined;
+      let heelRadiusMm: number | undefined;
+
+      if (mmPerHeight && mmPerHeight > 0) {
+        if (concentricMate && resolvedHeelRIso !== undefined) {
+          radiusMm = Math.round(resolvedCenterlineRIso * mmPerHeight);
+          heelRadiusMm = Math.round(resolvedHeelRIso * mmPerHeight);
+        } else {
+          const rawMm = Math.round(rIso * mmPerHeight);
+          if (options.radiusRef === 'HEEL' && options.ductWidthMm && options.ductWidthMm > 0) {
+            heelRadiusMm = rawMm;
+            radiusMm = heelToCenterlineRadiusMm(rawMm, options.ductWidthMm);
+          } else {
+            radiusMm = rawMm;
+            heelRadiusMm = options.ductWidthMm && options.ductWidthMm > 0
+              ? centerlineToHeelRadiusMm(rawMm, options.ductWidthMm)
+              : undefined;
+          }
+        }
+      }
+
+      const arcLengthMm = computeElbowArcLengthMm(radiusMm, sweepDeg);
+      const heelArcLengthMm = computeElbowArcLengthMm(heelRadiusMm, sweepDeg);
+
+      const resolvedSamples = centerlineSamples ?? samples;
       best = {
         curve: c,
         sweepDeg,
-        radiusIso: rIso,
+        radiusIso: resolvedCenterlineRIso,
         radiusMm,
-        midPoint,
-        startPoint,
-        endPoint,
-        arcSamples: samples,
-        snapPoint: closestPt,
+        heelRadiusMm,
+        arcLengthMm,
+        heelArcLengthMm,
+        concentricMate,
+        centerlineSamples,
+        midPoint: resolvedSamples[Math.floor(resolvedSamples.length / 2)],
+        startPoint: resolvedSamples[0],
+        endPoint: resolvedSamples[resolvedSamples.length - 1],
+        arcSamples: resolvedSamples,
+        snapPoint: centerlineSamples ? resolvedSamples[Math.floor(resolvedSamples.length / 2)] : closestPt,
         distIso: effectiveDist,
       };
     }
@@ -202,92 +397,19 @@ export function computeDuctRunLengthAndGiArea(
     widthMm?: number;
     heightMm?: number;
     diameterMm?: number;
+    elevationMm?: number;
+    cfm?: number;
     segmentCurves?: DuctSegmentCurve[];
     events?: DuctVertexEvent[];
   },
   calibration: PageCalibration | undefined,
   aspectRatio: number
 ): { netLengthMeters: number; surfaceAreaSqM: number } {
-  if (points.length < 2 || !calibration) {
-    return { netLengthMeters: 0, surfaceAreaSqM: 0 };
-  }
-  const mmPerHeight = getScaleFactorPerHeight(calibration, 'mm');
-  if (!mmPerHeight || mmPerHeight <= 0) {
-    return { netLengthMeters: 0, surfaceAreaSqM: 0 };
-  }
-  const aspect = Math.max(0.1, aspectRatio || 1);
-  const curveBySeg = new Map<number, DuctSegmentCurve>();
-  if (meta.segmentCurves) {
-    for (const c of meta.segmentCurves) curveBySeg.set(c.segmentIndex, c);
-  }
-  const reducerEventBySeg = new Map<number, DuctVertexEvent>();
-  if (meta.events) {
-    for (const ev of meta.events) {
-      if (ev.fittingType === 'REDUCER') {
-        const segIdx = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
-        reducerEventBySeg.set(segIdx, ev);
-      }
-    }
-  }
-
-  const calcPerimeterM = (
-    shape: 'RECTANGULAR' | 'ROUND' | 'FLEX',
-    wMm?: number,
-    hMm?: number,
-    dMm?: number
-  ): number => {
-    if (shape === 'ROUND' && dMm && dMm > 0) {
-      return (Math.PI * dMm) / 1000;
-    }
-    if (wMm && wMm > 0) {
-      const h = hMm && hMm > 0 ? hMm : wMm;
-      return (2 * (wMm + h)) / 1000;
-    }
-    return 0;
+  const res = resolveRunSectionsWithElevations(points, meta, calibration, aspectRatio);
+  return {
+    netLengthMeters: res.totalLengthMeters,
+    surfaceAreaSqM: res.totalSurfaceAreaSqM,
   };
-
-  let currW = meta.widthMm;
-  let currH = meta.heightMm;
-  let currD = meta.diameterMm;
-  let netLengthMeters = 0;
-  let surfaceAreaSqM = 0;
-
-  for (let i = 0; i < points.length - 1; i++) {
-    const a = points[i];
-    const b = points[i + 1];
-    const curve = curveBySeg.get(i);
-    const iso =
-      curve?.kind === 'ELBOW_ARC' && curve.apex
-        ? solveCircularArcFromThreePoints(a, curve.apex, b, aspect).arcLengthIso
-        : isotropicDistance(a, b, aspect);
-    const segMeters = (iso * mmPerHeight) / 1000;
-    netLengthMeters += segMeters;
-
-    const pStartM = calcPerimeterM(meta.shape, currW, currH, currD);
-    const redSource =
-      curve?.kind === 'REDUCER' ? curve : reducerEventBySeg.get(i);
-    if (
-      redSource &&
-      (redSource.endWidthMm || redSource.endHeightMm || redSource.endDiameterMm)
-    ) {
-      const nextW = redSource.endWidthMm ?? currW;
-      const nextH = redSource.endHeightMm ?? currH;
-      const nextD = redSource.endDiameterMm ?? currD;
-      const pEndM = calcPerimeterM(meta.shape, nextW, nextH, nextD);
-      const avgPerimM =
-        pStartM > 0 && pEndM > 0
-          ? (pStartM + pEndM) * 0.5
-          : Math.max(pStartM, pEndM);
-      surfaceAreaSqM += segMeters * avgPerimM;
-      currW = nextW;
-      currH = nextH;
-      currD = nextD;
-    } else if (pStartM > 0) {
-      surfaceAreaSqM += segMeters * pStartM;
-    }
-  }
-
-  return { netLengthMeters, surfaceAreaSqM };
 }
 
 /**
@@ -423,6 +545,9 @@ export function analyzeDuctDraftPath(input: {
   const arcHitsByVertex = new Map<number, CadArcElbowHit>();
   const branchHintVertices: number[] = [];
 
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  for (const c of segmentCurves) curveBySeg.set(c.segmentIndex, c);
+
   // 1. Scan vertices for CAD Arc Elbows, Miter Elbows, Z/S-Offsets, and Perpendicular Branches
   const turnAngles: number[] = new Array(points.length).fill(0);
   for (let i = 1; i < points.length - 1; i++) {
@@ -440,13 +565,63 @@ export function analyzeDuctDraftPath(input: {
 
     const pt = points[i];
 
+    // Check explicit ELBOW_ARC segment curve ending at vertex i (covers 1-click CAD arcs & 3-pt arcs)
+    const incomingCurve = i > 0 ? curveBySeg.get(i - 1) : undefined;
+    if (incomingCurve?.kind === 'ELBOW_ARC' && i > 0) {
+      const arcSol = incomingCurve.apex
+        ? solveCircularArcFromThreePoints(points[i - 1], incomingCurve.apex, pt, aspect)
+        : null;
+      const deg =
+        incomingCurve.angleDeg ??
+        (arcSol && !arcSol.isCollinear ? Math.round(arcSol.sweepDeg) : 90);
+      const rCl =
+        incomingCurve.arcRadiusMm ??
+        (arcSol && !arcSol.isCollinear && mmPerHeight && mmPerHeight > 0 && arcSol.radiusIso > 0
+          ? Math.round(arcSol.radiusIso * mmPerHeight)
+          : undefined);
+      const preW = getEffectiveElbowWidthMm({
+        shape: manualMeta?.shape ?? 'RECTANGULAR',
+        widthMm: manualMeta?.widthMm,
+        diameterMm: manualMeta?.diameterMm,
+      });
+      const rHeel =
+        incomingCurve.heelRadiusMm ??
+        (rCl && preW ? centerlineToHeelRadiusMm(rCl, preW) : undefined);
+      const lenMm =
+        incomingCurve.arcLengthMm ??
+        (arcSol && !arcSol.isCollinear && mmPerHeight && mmPerHeight > 0
+          ? Math.round(arcSol.arcLengthIso * mmPerHeight)
+          : computeElbowArcLengthMm(rCl, deg));
+      const heelLenMm =
+        incomingCurve.heelArcLengthMm ?? computeElbowArcLengthMm(rHeel, deg);
+      autoEvents.push({
+        vertexIndex: i,
+        segmentIndex: i - 1,
+        fittingType: 'ELBOW_ARC',
+        angleDeg: deg,
+        arcRadiusMm: rCl,
+        heelRadiusMm: rHeel,
+        arcLengthMm: lenMm,
+        heelArcLengthMm: heelLenMm,
+        detectedFromCad: true,
+      });
+      continue;
+    }
+
     // Check CAD Arc Elbow near interior vertex (or between prev and curr)
     if (i > 0 && i < points.length - 1) {
+      const preEffectiveW = getEffectiveElbowWidthMm({
+        shape: manualMeta?.shape ?? 'RECTANGULAR',
+        widthMm: manualMeta?.widthMm,
+        diameterMm: manualMeta?.diameterMm,
+      });
       const arcHit = findNearestCadArcElbow(pt, curvePrimitives, {
         aspectRatio: aspect,
         calibration,
         hiddenLayerIndices,
         maxDistIso: 0.032,
+        ductWidthMm: preEffectiveW,
+        radiusRef: manualMeta?.elbowRadiusMode,
       });
       if (arcHit) {
         arcHitsByVertex.set(i, arcHit);
@@ -455,6 +630,9 @@ export function analyzeDuctDraftPath(input: {
           fittingType: 'ELBOW_ARC',
           angleDeg: arcHit.sweepDeg,
           arcRadiusMm: arcHit.radiusMm,
+          heelRadiusMm: arcHit.heelRadiusMm,
+          arcLengthMm: arcHit.arcLengthMm,
+          heelArcLengthMm: arcHit.heelArcLengthMm,
           detectedFromCad: true,
         });
         continue;
@@ -629,9 +807,47 @@ export function analyzeDuctDraftPath(input: {
     manualMeta?.diameterMm ??
     (detectedSizeTag?.shape === 'ROUND' ? detectedSizeTag.widthMm : undefined);
 
+  const effectiveWForHeel = getEffectiveElbowWidthMm({
+    shape,
+    widthMm,
+    diameterMm,
+  });
+
+  // Backfill heelRadiusMm / arcRadiusMm / arcLengthMm on ELBOW_ARC events when resolved duct width is available
+  for (let idx = 0; idx < autoEvents.length; idx++) {
+    const ev = autoEvents[idx];
+    if (ev.fittingType === 'ELBOW_ARC') {
+      const nextRCl =
+        ev.arcRadiusMm ??
+        (ev.heelRadiusMm && effectiveWForHeel
+          ? heelToCenterlineRadiusMm(ev.heelRadiusMm, effectiveWForHeel)
+          : undefined);
+      const nextRHeel =
+        ev.heelRadiusMm ??
+        (nextRCl && effectiveWForHeel
+          ? centerlineToHeelRadiusMm(nextRCl, effectiveWForHeel)
+          : undefined);
+      const segCurve = curveBySeg.get(ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1));
+      const deg = ev.angleDeg ?? segCurve?.angleDeg ?? 90;
+      const nextArcLenMm =
+        ev.arcLengthMm ??
+        segCurve?.arcLengthMm ??
+        computeElbowArcLengthMm(nextRCl, deg);
+      const nextHeelArcLenMm =
+        ev.heelArcLengthMm ??
+        segCurve?.heelArcLengthMm ??
+        computeElbowArcLengthMm(nextRHeel, deg);
+      autoEvents[idx] = {
+        ...ev,
+        ...(nextRCl ? { arcRadiusMm: nextRCl } : {}),
+        ...(nextRHeel ? { heelRadiusMm: nextRHeel } : {}),
+        ...(nextArcLenMm ? { arcLengthMm: nextArcLenMm } : {}),
+        ...(nextHeelArcLenMm ? { heelArcLengthMm: nextHeelArcLenMm } : {}),
+      };
+    }
+  }
+
   // 3. Calculate total centerline length (with ELBOW_ARC circular lengths) & GI sheet metal area (with REDUCER frustums)
-  const curveBySeg = new Map<number, DuctSegmentCurve>();
-  for (const c of segmentCurves) curveBySeg.set(c.segmentIndex, c);
 
   let totalIso = 0;
   for (let i = 0; i < points.length - 1; i++) {
@@ -652,6 +868,8 @@ export function analyzeDuctDraftPath(input: {
       widthMm,
       heightMm,
       diameterMm,
+      elevationMm: manualMeta?.elevationMm,
+      cfm: manualMeta?.cfm,
       segmentCurves,
       events: autoEvents,
     },
@@ -739,40 +957,68 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
 
 export function getDuctFittingEventShortLabel(
   ev: DuctVertexEvent,
-  language: AppLanguage
+  language: AppLanguage,
+  elbowRadiusMode: DuctElbowRadiusRef = 'CENTERLINE'
 ): string {
   const ar = language === 'ar';
+  const elTag =
+    ev.downstreamElevationMm !== undefined ? ` ΔEL${ev.downstreamElevationMm}` : '';
   switch (ev.fittingType) {
     case 'ELBOW_90':
-      return ar
+      return (ar
         ? `كوع ${ev.angleDeg ?? 90}°`
-        : `${ev.angleDeg ?? 90}° Elbow`;
+        : `${ev.angleDeg ?? 90}° Elbow`) + elTag;
     case 'ELBOW_45':
-      return ar
+      return (ar
         ? `كوع ${ev.angleDeg ?? 45}°`
-        : `${ev.angleDeg ?? 45}° Elbow`;
-    case 'ELBOW_ARC':
-      return ar
-        ? `كوع آرك ${ev.angleDeg ?? 90}°${ev.arcRadiusMm ? ` R${ev.arcRadiusMm}` : ''}`
-        : `Arc ${ev.angleDeg ?? 90}°${ev.arcRadiusMm ? ` R${ev.arcRadiusMm}` : ''}`;
+        : `${ev.angleDeg ?? 45}° Elbow`) + elTag;
+    case 'ELBOW_ARC': {
+      const activeR =
+        elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
+          ? ev.heelRadiusMm
+          : ev.arcRadiusMm ?? ev.heelRadiusMm;
+      const radiusSuffix =
+        elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
+          ? ` RH${ev.heelRadiusMm}`
+          : ev.arcRadiusMm
+            ? ` R${ev.arcRadiusMm}`
+            : ev.heelRadiusMm
+              ? ` RH${ev.heelRadiusMm}`
+              : '';
+      const arcLenMm =
+        (elbowRadiusMode === 'HEEL' && ev.heelArcLengthMm
+          ? ev.heelArcLengthMm
+          : ev.arcLengthMm) ??
+        computeElbowArcLengthMm(activeR, ev.angleDeg);
+      const lenSuffix = arcLenMm
+        ? ar
+          ? ` قوس ${arcLenMm}mm`
+          : ` L${arcLenMm}mm`
+        : '';
+      return (ar
+        ? `كوع آرك ${ev.angleDeg ?? 90}°${lenSuffix}${radiusSuffix}`
+        : `Arc ${ev.angleDeg ?? 90}°${lenSuffix}${radiusSuffix}`) + elTag;
+    }
     case 'OFFSET':
-      return ar
+      return (ar
         ? `أوفست${ev.offsetDepthMm ? ` ${ev.offsetDepthMm}mm` : ''}`
-        : `Offset${ev.offsetDepthMm ? ` ${ev.offsetDepthMm}mm` : ''}`;
+        : `Offset${ev.offsetDepthMm ? ` ${ev.offsetDepthMm}mm` : ''}`) + elTag;
     case 'TEE_CONNECTION':
-      return ar
+      return (ar
         ? `كونيكشن${ev.connectionSize ? ` (${ev.connectionSize})` : ''}`
-        : `Conn${ev.connectionSize ? ` (${ev.connectionSize})` : ''}`;
+        : `Conn${ev.connectionSize ? ` (${ev.connectionSize})` : ''}`) + elTag;
     case 'REDUCER':
-      return ar
+      return (ar
         ? `نقّاص${ev.connectionSize ? ` →${ev.connectionSize}` : ''}`
-        : `Reducer${ev.connectionSize ? ` →${ev.connectionSize}` : ''}`;
+        : `Reducer${ev.connectionSize ? ` →${ev.connectionSize}` : ''}`) + elTag;
     case 'DAMPER':
-      return ar ? 'دنبر' : 'Damper';
+      return (ar ? 'دنبر' : 'Damper') + elTag;
     case 'END_CAP':
-      return ar ? 'طبة نهاية' : 'End Cap';
+      return (ar ? 'طبة نهاية' : 'End Cap') + elTag;
+    case 'NONE':
+      return elTag.trim();
     default:
-      return '';
+      return elTag.trim();
   }
 }
 
@@ -904,4 +1150,226 @@ export function buildQuantitiesDuctCsvSection(
     );
   });
   return rows.join('\r\n');
+}
+
+/**
+ * Aligns & enhances an existing traced duct run against CAD geometry (centerlines + CAD ARC elbows):
+ * - Snaps slightly crooked vertices cleanly onto detected double-wall duct centerlines,
+ * - Converts bent corners resting near CAD `ARC` primitives into true curved `ELBOW_ARC` segments
+ *   with entry/apex/exit points, centerline + heel radii, and total elbow arc lengths.
+ */
+export function refineDuctRunWithCadGeometry(input: {
+  points: NormalizedPoint[];
+  segmentCurves?: DuctSegmentCurve[];
+  events?: DuctVertexEvent[];
+  segments: PdfVectorSegment[];
+  curvePrimitives?: CadCurvePrimitive[];
+  hiddenLayerIndices?: ReadonlySet<number>;
+  spatialIndex?: SpatialIndexLike;
+  calibration?: PageCalibration;
+  aspectRatio: number;
+  ductWidthMm?: number;
+  radiusRef?: DuctElbowRadiusRef;
+}): {
+  points: NormalizedPoint[];
+  segmentCurves: DuctSegmentCurve[];
+  events: DuctVertexEvent[];
+  snappedVerticesCount: number;
+  detectedArcsCount: number;
+  inferredWidthMm?: number;
+} {
+  const {
+    points,
+    segmentCurves = [],
+    events = [],
+    segments,
+    curvePrimitives = [],
+    hiddenLayerIndices,
+    spatialIndex,
+    calibration,
+    aspectRatio,
+    ductWidthMm,
+    radiusRef = 'CENTERLINE',
+  } = input;
+
+  if (points.length < 2) {
+    return {
+      points: points.map((p) => ({ ...p })),
+      segmentCurves: [...segmentCurves],
+      events: [...events],
+      snappedVerticesCount: 0,
+      detectedArcsCount: 0,
+    };
+  }
+
+  const aspect = Math.max(0.1, aspectRatio || 1);
+  const mmPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'mm') : null;
+  const curveByInSeg = new Map<number, DuctSegmentCurve>();
+  for (const c of segmentCurves) curveByInSeg.set(c.segmentIndex, c);
+  const eventByVertex = new Map<number, DuctVertexEvent>();
+  for (const ev of events) eventByVertex.set(ev.vertexIndex, ev);
+
+  const outPts: NormalizedPoint[] = [];
+  const outCurves: DuctSegmentCurve[] = [];
+  const outEventsMap = new Map<number, DuctVertexEvent>();
+
+  let snappedVerticesCount = 0;
+  let detectedArcsCount = 0;
+  let inferredWidthMm: number | undefined;
+  let workingWidthMm = ductWidthMm;
+
+  const resolveSnappedCenterlinePt = (pt: NormalizedPoint): NormalizedPoint => {
+    if (segments.length === 0) return pt;
+    const cl = detectVectorDuctCenterline(segments, pt, {
+      aspectRatio: aspect,
+      hiddenLayerIndices,
+      spatialIndex,
+      maxSearchIso: 0.045,
+    });
+    if (!cl) return pt;
+    if (!inferredWidthMm && mmPerHeight && mmPerHeight > 0 && cl.widthNormIso > 0) {
+      const estW = Math.round((cl.widthNormIso * mmPerHeight) / 25) * 25;
+      if (estW >= 100 && estW <= 3000) {
+        inferredWidthMm = estW;
+        if (!workingWidthMm) workingWidthMm = estW;
+      }
+    }
+    const moveIso = isotropicDistance(pt, cl.snappedPoint, aspect);
+    if (moveIso > 0.0004 && moveIso <= 0.018) {
+      snappedVerticesCount++;
+      return cl.snappedPoint;
+    }
+    return pt;
+  };
+
+  for (let i = 0; i < points.length; i++) {
+    const rawPt = points[i];
+    const inCurve = i > 0 ? curveByInSeg.get(i - 1) : undefined;
+    const outCurve = curveByInSeg.get(i);
+    const ev = eventByVertex.get(i);
+
+    const touchesArcCurve =
+      inCurve?.kind === 'ELBOW_ARC' || outCurve?.kind === 'ELBOW_ARC';
+
+    // Convert corner bends near a CAD ARC elbow (that aren't already an explicit ELBOW_ARC curve) into a full curved arc
+    if (
+      i > 0 &&
+      i < points.length - 1 &&
+      !touchesArcCurve &&
+      curvePrimitives.length > 0
+    ) {
+      const arcHit = findNearestCadArcElbow(rawPt, curvePrimitives, {
+        aspectRatio: aspect,
+        calibration,
+        hiddenLayerIndices,
+        maxDistIso: 0.028,
+        ductWidthMm: workingWidthMm,
+        radiusRef,
+      });
+      if (arcHit && arcHit.arcSamples.length >= 2) {
+        const prevAnchor = outPts[outPts.length - 1] ?? points[i - 1];
+        const dStart = isotropicDistance(prevAnchor, arcHit.startPoint, aspect);
+        const dEnd = isotropicDistance(prevAnchor, arcHit.endPoint, aspect);
+        const nearEnd = dStart <= dEnd ? arcHit.startPoint : arcHit.endPoint;
+        const farEnd = dStart <= dEnd ? arcHit.endPoint : arcHit.startPoint;
+        const chordIso = isotropicDistance(nearEnd, farEnd, aspect);
+        if (chordIso > 0.002) {
+          const skipNear =
+            outPts.length > 0 &&
+            isotropicDistance(outPts[outPts.length - 1], nearEnd, aspect) <= 0.003;
+          const entryIdx = skipNear ? outPts.length - 1 : outPts.length;
+          if (!skipNear) {
+            outPts.push({ ...nearEnd });
+          }
+          const exitIdx = entryIdx + 1;
+          outPts.push({ ...farEnd });
+          outCurves.push({
+            segmentIndex: entryIdx,
+            kind: 'ELBOW_ARC',
+            apex: { ...arcHit.snapPoint },
+            angleDeg: arcHit.sweepDeg,
+            arcRadiusMm: arcHit.radiusMm,
+            heelRadiusMm: arcHit.heelRadiusMm,
+            arcLengthMm: arcHit.arcLengthMm,
+            heelArcLengthMm: arcHit.heelArcLengthMm,
+          });
+          outEventsMap.set(exitIdx, {
+            vertexIndex: exitIdx,
+            segmentIndex: entryIdx,
+            fittingType: 'ELBOW_ARC',
+            angleDeg: arcHit.sweepDeg,
+            arcRadiusMm: arcHit.radiusMm,
+            heelRadiusMm: arcHit.heelRadiusMm,
+            arcLengthMm: arcHit.arcLengthMm,
+            heelArcLengthMm: arcHit.heelArcLengthMm,
+            detectedFromCad: true,
+          });
+          snappedVerticesCount++;
+          detectedArcsCount++;
+          continue;
+        }
+      }
+    }
+
+    const alignedPt = touchesArcCurve ? { ...rawPt } : resolveSnappedCenterlinePt(rawPt);
+    const outIdx = outPts.length;
+    outPts.push(alignedPt);
+
+    if (inCurve && outIdx > 0) {
+      const segIdx = outIdx - 1;
+      if (inCurve.kind === 'ELBOW_ARC' && inCurve.apex) {
+        const sol = solveCircularArcFromThreePoints(
+          outPts[outIdx - 1],
+          inCurve.apex,
+          alignedPt,
+          aspect
+        );
+        const deg =
+          inCurve.angleDeg ?? (!sol.isCollinear ? Math.round(sol.sweepDeg) : 90);
+        const rCl =
+          inCurve.arcRadiusMm ??
+          (!sol.isCollinear && mmPerHeight && mmPerHeight > 0 && sol.radiusIso > 0
+            ? Math.round(sol.radiusIso * mmPerHeight)
+            : undefined);
+        const rHeel =
+          inCurve.heelRadiusMm ??
+          (rCl && workingWidthMm ? centerlineToHeelRadiusMm(rCl, workingWidthMm) : undefined);
+        const arcLenMm =
+          inCurve.arcLengthMm ??
+          (!sol.isCollinear && mmPerHeight && mmPerHeight > 0
+            ? Math.round(sol.arcLengthIso * mmPerHeight)
+            : computeElbowArcLengthMm(rCl, deg));
+        const heelLenMm =
+          inCurve.heelArcLengthMm ?? computeElbowArcLengthMm(rHeel, deg);
+        outCurves.push({
+          ...inCurve,
+          segmentIndex: segIdx,
+          angleDeg: deg,
+          arcRadiusMm: rCl,
+          heelRadiusMm: rHeel,
+          arcLengthMm: arcLenMm,
+          heelArcLengthMm: heelLenMm,
+        });
+      } else {
+        outCurves.push({ ...inCurve, segmentIndex: segIdx });
+      }
+    }
+
+    if (ev && ev.fittingType !== 'NONE') {
+      outEventsMap.set(outIdx, {
+        ...ev,
+        vertexIndex: outIdx,
+        segmentIndex: ev.segmentIndex !== undefined && outIdx > 0 ? outIdx - 1 : ev.segmentIndex,
+      });
+    }
+  }
+
+  return {
+    points: outPts,
+    segmentCurves: outCurves,
+    events: Array.from(outEventsMap.values()),
+    snappedVerticesCount,
+    detectedArcsCount,
+    ...(inferredWidthMm ? { inferredWidthMm } : {}),
+  };
 }
