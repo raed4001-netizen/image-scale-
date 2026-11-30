@@ -5,14 +5,18 @@ import {
   CadLayerInfo,
   CadTextAnnotation,
   DetectedDuctFitting,
+  DuctBoxScanResult,
   DuctBuySummary,
   DuctFittingGroupRow,
   DuctFittingKind,
   DuctFittingScheduleSummary,
+  DuctLayerSizeGroupRow,
   DuctSizeBreakdownRow,
   DuctSizeScheduleSummary,
+  DuctVertexEvent,
   DuctWallMode,
   HvacSystemCategory,
+  MeasurementItem,
   MeasurementUnit,
   NormalizedPoint,
   NormalizedRect,
@@ -26,6 +30,7 @@ import { convertLength, formatNumeric, getScaleFactorPerHeight, isotropicDistanc
 import {
   classifyHvacLayerSystem,
   estimateDoubleWallFactor,
+  extractVectorSegmentsFromGpuBuffers,
   isLikelyDuctLayer,
 } from './hvacDuctTakeoff';
 import type { CadWorldBounds } from './cadGeometry';
@@ -1379,6 +1384,7 @@ export function buildFullHvacBomCsv(input: {
   selectedLayerIndices?: ReadonlySet<number>;
   systemFilter?: HvacSystemCategory | 'ALL';
   procurementOrder?: import('./hvacProcurementOrder').HvacProcurementOrderSummary;
+  layerSizeGroups?: DuctLayerSizeGroupRow[];
 }): { csvContent: string; filename: string } {
   const {
     projectTitle,
@@ -1389,6 +1395,7 @@ export function buildFullHvacBomCsv(input: {
     selectedLayerIndices,
     systemFilter = 'ALL',
     procurementOrder,
+    layerSizeGroups = [],
   } = input;
   const t = TRANSLATIONS[language];
   const lines: string[] = [];
@@ -1584,10 +1591,675 @@ export function buildFullHvacBomCsv(input: {
     }
   }
 
+  if (layerSizeGroups.length > 0) {
+    lines.push('');
+    lines.push(['=== LAYER x DUCT SIZE BULK SCAN SUMMARY ==='].map(escapeCsvCell).join(','));
+    lines.push(
+      [
+        'Layer',
+        'System',
+        'Duct Size',
+        'Shape',
+        'SMACNA Gauge',
+        'Runs',
+        `Net Length (${sizeSummary.unitShort})`,
+        `Buy Length (${sizeSummary.unitShort})`,
+        'Sticks',
+        'GI Area (m2)',
+      ]
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    for (const g of layerSizeGroups) {
+      lines.push(
+        [
+          g.layerName,
+          t.ductSystems[g.system],
+          g.sizeTag,
+          g.shape,
+          g.gaugeLabel,
+          g.runCount,
+          formatNumeric(g.netLengthInUnit),
+          formatNumeric(g.buyLengthInUnit),
+          g.stickCount,
+          g.surfaceAreaSqM > 0 ? g.surfaceAreaSqM.toFixed(2) : '—',
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+  }
+
   const safeTitle = (projectTitle || 'blueprint').replace(/[^\w\u0600-\u06FF-]+/g, '_').slice(0, 44);
   const sysSuffix = systemFilter !== 'ALL' ? `_${systemFilter}` : '';
   return {
     csvContent: '\uFEFF' + lines.join('\r\n'),
     filename: `${safeTitle}_HVAC_BOM${sysSuffix}.csv`,
   };
+}
+
+interface CenterlinePiece {
+  p1: NormalizedPoint;
+  p2: NormalizedPoint;
+  layerIndex?: number;
+  widthIso: number;
+  isDoubleWall: boolean;
+  angleRad: number;
+  lenIso: number;
+}
+
+const SYSTEM_COLORS: Record<HvacSystemCategory, string> = {
+  SUPPLY: '#00E5FF',
+  RETURN: '#A78BFA',
+  EXHAUST: '#F59E0B',
+  FRESH: '#34D399',
+  FLEX: '#F472B6',
+  MAIN_DUCT: '#38BDF8',
+  OTHER: '#38BDF8',
+};
+
+/**
+ * Scans full-resolution CAD vectors (bypassing snap limits) within a marquee box and/or
+ * chosen layers, pairs opposing double-wall duct lines into centerlines, bridges broken runs
+ * across dampers/fittings, reads nearby duct sizes (`600x300`, `Ø250`), estimates GI area,
+ * and returns ready-to-commit duct runs grouped by Layer × Duct Size.
+ */
+export function scanBulkDuctPolylinesAndCenterlines(input: {
+  projectId: string;
+  pageIndex: number;
+  segments?: PdfVectorSegment[];
+  gpuLineCoords?: Float32Array;
+  gpuLineLayers?: Uint16Array;
+  gpuLineVertexCount?: number;
+  gpuBlockInstances?: CadGpuBlockInstances;
+  layers?: CadLayerInfo[];
+  textAnnotations?: CadTextAnnotation[];
+  hiddenLayerIndices?: ReadonlySet<number>;
+  targetLayerIndices?: ReadonlySet<number>;
+  boundsRect?: NormalizedRect;
+  includeAllLayers?: boolean;
+  calibration?: PageCalibration;
+  pageWidthPx: number;
+  pageHeightPx: number;
+  displayUnit: MeasurementUnit;
+  wastePercent: number;
+  stickLengthMeters: number;
+  language: AppLanguage;
+}): DuctBoxScanResult {
+  const {
+    projectId,
+    pageIndex,
+    segments: fallbackSegments = [],
+    gpuLineCoords,
+    gpuLineLayers,
+    gpuLineVertexCount,
+    gpuBlockInstances,
+    layers = [],
+    textAnnotations = [],
+    hiddenLayerIndices,
+    targetLayerIndices,
+    boundsRect,
+    includeAllLayers = false,
+    calibration,
+    pageWidthPx,
+    pageHeightPx,
+    displayUnit,
+    wastePercent,
+    stickLengthMeters,
+    language,
+  } = input;
+
+  const t = TRANSLATIONS[language];
+  const aspect = Math.max(0.1, pageWidthPx / Math.max(1, pageHeightPx));
+  const scalePerHeight = calibration ? getScaleFactorPerHeight(calibration, displayUnit) : null;
+  const mmPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'mm') : null;
+  const calibrated = Boolean(scalePerHeight && scalePerHeight > 0);
+  const unitShort = calibrated ? t.units[displayUnit].short : 'px';
+  const wasteMul = 1 + Math.max(0, wastePercent) / 100;
+  const stickInUnit = calibrated
+    ? convertLength(Math.max(0.1, stickLengthMeters), 'm', displayUnit)
+    : 0;
+
+  const layerByIdx = new Map<number, CadLayerInfo>();
+  for (const l of layers) layerByIdx.set(l.index, l);
+
+  const { segments: rawVectors, totalScannedVectors } = extractVectorSegmentsFromGpuBuffers({
+    gpuLineCoords,
+    gpuLineLayers,
+    gpuLineVertexCount,
+    gpuBlockInstances,
+    hiddenLayerIndices,
+    targetLayerIndices,
+    boundsRect,
+    aspectRatio: aspect,
+    fallbackSegments,
+    maxSegments: 45000,
+  });
+
+  // Group vectors by layer
+  const byLayer = new Map<number, PdfVectorSegment[]>();
+  for (let i = 0; i < rawVectors.length; i++) {
+    const s = rawVectors[i];
+    const lIdx = s.layerIndex ?? -1;
+    if (!includeAllLayers && !targetLayerIndices && lIdx !== -1) {
+      const lName = layerByIdx.get(lIdx)?.name ?? '';
+      if (!isLikelyDuctLayer(lName)) continue;
+    }
+    let arr = byLayer.get(lIdx);
+    if (!arr) {
+      arr = [];
+      byLayer.set(lIdx, arr);
+    }
+    arr.push(s);
+  }
+
+  // Index parsed size annotations once
+  const parsedTags: Array<{
+    pt: NormalizedPoint;
+    parsed: NonNullable<ReturnType<typeof parseDuctSizeTag>>;
+    rawText: string;
+    layerIndex?: number;
+  }> = [];
+  for (let i = 0; i < textAnnotations.length; i++) {
+    const ann = textAnnotations[i];
+    const parsed = parseDuctSizeTag(ann.text);
+    if (!parsed) continue;
+    parsedTags.push({
+      pt: { x: ann.x, y: ann.y },
+      parsed,
+      rawText: ann.text,
+      layerIndex: ann.layerIndex,
+    });
+  }
+
+  const runs: MeasurementItem[] = [];
+  let pairedDoubleWallCount = 0;
+  let bridgedGapCount = 0;
+  let matchedSizeCount = 0;
+
+  const minWallGapIso = mmPerHeight && mmPerHeight > 0 ? 75 / mmPerHeight : 0.0018;
+  const maxWallGapIso = mmPerHeight && mmPerHeight > 0 ? 3000 / mmPerHeight : 0.065;
+  const baseSnapTolIso = 0.0065;
+  const maxGapBridgeIso = 0.024;
+
+  const nowTs = Date.now();
+  let runSeq = 0;
+
+  // Group aggregation by Layer x Size
+  const groupAcc = new Map<
+    string,
+    {
+      layerIndex?: number;
+      layerName: string;
+      system: HvacSystemCategory;
+      sizeTag: string;
+      shape: 'RECTANGULAR' | 'ROUND';
+      widthMm: number;
+      heightMm?: number;
+      perimeterM: number;
+      runCount: number;
+      netLengthInUnit: number;
+      netLengthMeters: number;
+    }
+  >();
+
+  for (const [lIdx, segs] of byLayer.entries()) {
+    if (segs.length === 0) continue;
+    const layerName =
+      lIdx >= 0
+        ? layerByIdx.get(lIdx)?.name ?? `Layer ${lIdx}`
+        : language === 'ar'
+          ? 'غير مصنف'
+          : 'Unassigned';
+    const system = classifyHvacLayerSystem(layerName);
+
+    // Filter meaningful duct segments (skip tiny ticks < 0.0012 unless lots of small arc steps)
+    const cleanSegs = segs.filter((s) => s.lengthNorm >= 0.0012);
+    if (cleanSegs.length === 0) continue;
+
+    // 1. Pair opposing double-wall duct walls into centerline segments
+    const n = cleanSegs.length;
+    const consumed = new Uint8Array(n);
+    const pieces: CenterlinePiece[] = [];
+
+    // Precompute segment orientation [0..PI) & unit vector in iso coords
+    const segGeom = cleanSegs.map((s) => {
+      const dx = (s.p2.x - s.p1.x) * aspect;
+      const dy = s.p2.y - s.p1.y;
+      const len = Math.hypot(dx, dy) || 1e-9;
+      let ang = Math.atan2(dy, dx);
+      if (ang < 0) ang += Math.PI;
+      if (ang >= Math.PI) ang -= Math.PI;
+      return {
+        ax: s.p1.x * aspect,
+        ay: s.p1.y,
+        bx: s.p2.x * aspect,
+        by: s.p2.y,
+        ux: dx / len,
+        uy: dy / len,
+        len,
+        ang,
+        bucket: Math.floor((ang / Math.PI) * 12) % 12,
+      };
+    });
+
+    const buckets: number[][] = Array.from({ length: 12 }, () => []);
+    for (let i = 0; i < n; i++) {
+      buckets[segGeom[i].bucket].push(i);
+    }
+
+    for (let i = 0; i < n; i++) {
+      if (consumed[i]) continue;
+      const gi = segGeom[i];
+      if (gi.len < 0.0025) continue;
+
+      let bestJ = -1;
+      let bestScore = Infinity;
+      let bestOverlapLo = 0;
+      let bestOverlapHi = 0;
+      let bestPerp = 0;
+
+      // Search same & adjacent orientation buckets
+      for (let db = -1; db <= 1; db++) {
+        const bIdx = (gi.bucket + db + 12) % 12;
+        const candList = buckets[bIdx];
+        for (let ci = 0; ci < candList.length; ci++) {
+          const j = candList[ci];
+          if (j <= i || consumed[j]) continue;
+          const gj = segGeom[j];
+
+          const dot = Math.abs(gi.ux * gj.ux + gi.uy * gj.uy);
+          if (dot < 0.965) continue; // within ~15°
+
+          // Signed perpendicular distance from gj midpoint to gi line
+          const mx = (gj.ax + gj.bx) * 0.5 - gi.ax;
+          const my = (gj.ay + gj.by) * 0.5 - gi.ay;
+          const perpSigned = gi.ux * my - gi.uy * mx;
+          const perp = Math.abs(perpSigned);
+          if (perp < minWallGapIso || perp > maxWallGapIso) continue;
+
+          // Project gj endpoints onto gi axis
+          const tA = (gj.ax - gi.ax) * gi.ux + (gj.ay - gi.ay) * gi.uy;
+          const tB = (gj.bx - gi.ax) * gi.ux + (gj.by - gi.ay) * gi.uy;
+          const jLo = Math.min(tA, tB);
+          const jHi = Math.max(tA, tB);
+          const overlapLo = Math.max(0, jLo);
+          const overlapHi = Math.min(gi.len, jHi);
+          const overlap = overlapHi - overlapLo;
+          const minLen = Math.min(gi.len, gj.len);
+          if (overlap < Math.max(0.002, minLen * 0.3)) continue;
+
+          const lenRatioPenalty = Math.abs(gi.len - gj.len) * 0.35;
+          const score = perp + lenRatioPenalty - overlap * 0.1;
+          if (score < bestScore) {
+            bestScore = score;
+            bestJ = j;
+            bestOverlapLo = overlapLo;
+            bestOverlapHi = overlapHi;
+            bestPerp = perpSigned;
+          }
+        }
+      }
+
+      if (bestJ >= 0) {
+        consumed[i] = 1;
+        consumed[bestJ] = 1;
+        pairedDoubleWallCount++;
+        // Offset along perpendicular vector (-uy, ux) by half perpSigned
+        const nx = -gi.uy * bestPerp * 0.5;
+        const ny = gi.ux * bestPerp * 0.5;
+        const c1x = (gi.ax + gi.ux * bestOverlapLo + nx) / aspect;
+        const c1y = gi.ay + gi.uy * bestOverlapLo + ny;
+        const c2x = (gi.ax + gi.ux * bestOverlapHi + nx) / aspect;
+        const c2y = gi.ay + gi.uy * bestOverlapHi + ny;
+        const clen = Math.hypot((c2x - c1x) * aspect, c2y - c1y);
+        if (clen >= 0.0015) {
+          pieces.push({
+            p1: { x: c1x, y: c1y },
+            p2: { x: c2x, y: c2y },
+            layerIndex: lIdx >= 0 ? lIdx : undefined,
+            widthIso: Math.abs(bestPerp),
+            isDoubleWall: true,
+            angleRad: gi.ang,
+            lenIso: clen,
+          });
+        }
+      }
+    }
+
+    // Add unpaired non-endcap segments as single-line duct runs (filtering tiny cap lines across paired width)
+    for (let i = 0; i < n; i++) {
+      if (consumed[i]) continue;
+      const gi = segGeom[i];
+      if (gi.len < 0.003) continue;
+      pieces.push({
+        p1: cleanSegs[i].p1,
+        p2: cleanSegs[i].p2,
+        layerIndex: lIdx >= 0 ? lIdx : undefined,
+        widthIso: 0,
+        isDoubleWall: false,
+        angleRad: gi.ang,
+        lenIso: gi.len,
+      });
+    }
+
+    // 2. Chain centerlines into polylines and bridge fitting/damper breaks
+    const usedPiece = new Uint8Array(pieces.length);
+    // Sort longer pieces first as strong chain seeds
+    const order = pieces.map((_, idx) => idx).sort((a, b) => pieces[b].lenIso - pieces[a].lenIso);
+
+    for (const seedIdx of order) {
+      if (usedPiece[seedIdx]) continue;
+      usedPiece[seedIdx] = 1;
+
+      const seed = pieces[seedIdx];
+      const chainPts: NormalizedPoint[] = [seed.p1, seed.p2];
+      const widthSamples: number[] = seed.widthIso > 0 ? [seed.widthIso] : [];
+
+      const extendEnd = (atTail: boolean) => {
+        for (let iter = 0; iter < 80; iter++) {
+          const tip = atTail ? chainPts[chainPts.length - 1] : chainPts[0];
+          const prev = atTail ? chainPts[chainPts.length - 2] : chainPts[1];
+          const dirX = (tip.x - prev.x) * aspect;
+          const dirY = tip.y - prev.y;
+          const dirLen = Math.hypot(dirX, dirY) || 1e-9;
+          const ux = dirX / dirLen;
+          const uy = dirY / dirLen;
+
+          let bestIdx = -1;
+          let bestFlip = false;
+          let bestMetric = Infinity;
+          let bestWasGap = false;
+
+          for (let k = 0; k < pieces.length; k++) {
+            if (usedPiece[k]) continue;
+            const pc = pieces[k];
+
+            for (const flip of [false, true]) {
+              const candStart = flip ? pc.p2 : pc.p1;
+              const candEnd = flip ? pc.p1 : pc.p2;
+              const gapIso = isotropicDistance(tip, candStart, aspect);
+              if (gapIso > maxGapBridgeIso) continue;
+
+              const cdx = (candEnd.x - candStart.x) * aspect;
+              const cdy = candEnd.y - candStart.y;
+              const cLen = Math.hypot(cdx, cdy) || 1e-9;
+              const dot = (ux * cdx + uy * cdy) / cLen;
+              // Allow collinear continuation (dot >= 0.9) OR clean elbow turn (dot >= -0.25 if very close)
+              if (gapIso > baseSnapTolIso) {
+                // Across a gap bridge, require forward alignment along tip ray too
+                const gx = (candStart.x - tip.x) * aspect;
+                const gy = candStart.y - tip.y;
+                const gDot = (gx * ux + gy * uy) / Math.max(1e-9, gapIso);
+                if (dot < 0.88 || gDot < 0.85) continue;
+              } else if (dot < -0.2) {
+                continue;
+              }
+
+              const turnPenalty = (1 - Math.max(0, dot)) * 0.008;
+              const metric = gapIso + turnPenalty;
+              if (metric < bestMetric) {
+                bestMetric = metric;
+                bestIdx = k;
+                bestFlip = flip;
+                bestWasGap = gapIso > baseSnapTolIso;
+              }
+            }
+          }
+
+          if (bestIdx < 0) break;
+          usedPiece[bestIdx] = 1;
+          if (bestWasGap) bridgedGapCount++;
+          const chosen = pieces[bestIdx];
+          if (chosen.widthIso > 0) widthSamples.push(chosen.widthIso);
+
+          const candStart = bestFlip ? chosen.p2 : chosen.p1;
+          const candEnd = bestFlip ? chosen.p1 : chosen.p2;
+          const gapIso = isotropicDistance(tip, candStart, aspect);
+
+          if (atTail) {
+            if (gapIso > 0.0015 && gapIso <= baseSnapTolIso) {
+              // Snap intermediate corner subtly
+              chainPts[chainPts.length - 1] = {
+                x: (tip.x + candStart.x) * 0.5,
+                y: (tip.y + candStart.y) * 0.5,
+              };
+            }
+            chainPts.push(candEnd);
+          } else {
+            if (gapIso > 0.0015 && gapIso <= baseSnapTolIso) {
+              chainPts[0] = {
+                x: (tip.x + candStart.x) * 0.5,
+                y: (tip.y + candStart.y) * 0.5,
+              };
+            }
+            chainPts.unshift(candEnd);
+          }
+        }
+      };
+
+      extendEnd(true);
+      extendEnd(false);
+
+      // Simplify collinear redundant vertices (< 4° turn)
+      const simplified: NormalizedPoint[] = [chainPts[0]];
+      for (let p = 1; p < chainPts.length - 1; p++) {
+        const a = simplified[simplified.length - 1];
+        const b = chainPts[p];
+        const c = chainPts[p + 1];
+        const v1x = (b.x - a.x) * aspect;
+        const v1y = b.y - a.y;
+        const v2x = (c.x - b.x) * aspect;
+        const v2y = c.y - b.y;
+        const l1 = Math.hypot(v1x, v1y);
+        const l2 = Math.hypot(v2x, v2y);
+        if (l1 > 1e-6 && l2 > 1e-6) {
+          const dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
+          if (dot > 0.9975) continue; // ~4° collinear
+        }
+        simplified.push(b);
+      }
+      simplified.push(chainPts[chainPts.length - 1]);
+
+      // Compute polyline total length
+      let totalIso = 0;
+      for (let p = 0; p < simplified.length - 1; p++) {
+        totalIso += isotropicDistance(simplified[p], simplified[p + 1], aspect);
+      }
+      if (totalIso < 0.004) continue; // ignore noise fragments
+
+      // 3. Match nearest CAD Duct Size annotation (e.g. 600x300, Ø250)
+      let bestTag: (typeof parsedTags)[number] | null = null;
+      let bestTagDist = 0.065;
+      for (let tIdx = 0; tIdx < parsedTags.length; tIdx++) {
+        const tag = parsedTags[tIdx];
+        for (let p = 0; p < simplified.length - 1; p++) {
+          const d = pointToSegmentDistSqNorm(
+            tag.pt,
+            simplified[p],
+            simplified[p + 1],
+            aspect
+          );
+          if (d < bestTagDist) {
+            bestTagDist = d;
+            bestTag = tag;
+          }
+        }
+      }
+
+      let widthMm = 0;
+      let heightMm: number | undefined;
+      let shape: 'RECTANGULAR' | 'ROUND' = 'RECTANGULAR';
+      let sizeTag = language === 'ar' ? 'غير محدد' : 'Unspecified';
+
+      if (bestTag) {
+        matchedSizeCount++;
+        shape = bestTag.parsed.shape;
+        widthMm = bestTag.parsed.widthMm;
+        heightMm = bestTag.parsed.heightMm;
+        sizeTag = bestTag.parsed.sizeKey;
+      } else if (widthSamples.length > 0 && mmPerHeight && mmPerHeight > 0) {
+        widthSamples.sort((a, b) => a - b);
+        const medWidthIso = widthSamples[Math.floor(widthSamples.length / 2)];
+        const estMm = Math.round((medWidthIso * mmPerHeight) / 50) * 50;
+        if (estMm >= 100 && estMm <= 2600) {
+          widthMm = estMm;
+          heightMm = Math.max(150, Math.round((estMm * 0.5) / 50) * 50);
+          sizeTag = `${widthMm}×${heightMm}`;
+        }
+      }
+
+      // Auto-detect corners for elbows on generated polyline
+      const events: DuctVertexEvent[] = [];
+      for (let p = 1; p < simplified.length - 1; p++) {
+        const a = simplified[p - 1];
+        const b = simplified[p];
+        const c = simplified[p + 1];
+        const v1x = (b.x - a.x) * aspect;
+        const v1y = b.y - a.y;
+        const v2x = (c.x - b.x) * aspect;
+        const v2y = c.y - b.y;
+        const l1 = Math.hypot(v1x, v1y);
+        const l2 = Math.hypot(v2x, v2y);
+        if (l1 > 1e-6 && l2 > 1e-6) {
+          const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
+          const deg = Math.round((Math.acos(dot) * 180) / Math.PI);
+          if (deg >= 65 && deg <= 115) {
+            events.push({ vertexIndex: p, fittingType: 'ELBOW_90', angleDeg: deg, detectedFromCad: true });
+          } else if (deg >= 25 && deg < 65) {
+            events.push({ vertexIndex: p, fittingType: 'ELBOW_45', angleDeg: deg, detectedFromCad: true });
+          }
+        }
+      }
+
+      const netLengthInUnit = calibrated
+        ? totalIso * (scalePerHeight as number)
+        : totalIso * pageHeightPx;
+      const netLengthMeters = calibrated ? convertLength(netLengthInUnit, displayUnit, 'm') : 0;
+
+      let perimeterM = 0;
+      if (shape === 'ROUND' && widthMm > 0) {
+        perimeterM = (Math.PI * widthMm) / 1000;
+      } else if (widthMm > 0) {
+        perimeterM = (2 * (widthMm + (heightMm ?? widthMm))) / 1000;
+      }
+
+      runSeq++;
+      const label = `${t.ductSystems[system]} ${sizeTag} · ${layerName}`;
+      runs.push({
+        id: `scan_${nowTs}_${runSeq}_${Math.random().toString(36).slice(2, 6)}`,
+        projectId,
+        pageIndex,
+        type: 'DISTANCE',
+        points: simplified,
+        label,
+        color: SYSTEM_COLORS[system] || '#00E5FF',
+        strokeWidth: 2.6,
+        createdAt: nowTs + runSeq,
+        ductMeta: {
+          system,
+          shape,
+          widthMm: widthMm > 0 ? widthMm : undefined,
+          heightMm: shape === 'RECTANGULAR' ? heightMm : undefined,
+          diameterMm: shape === 'ROUND' && widthMm > 0 ? widthMm : undefined,
+          events,
+        },
+      });
+
+      const grpKey = `${lIdx}:${layerName}::${sizeTag}`;
+      const existing = groupAcc.get(grpKey);
+      if (existing) {
+        existing.runCount++;
+        existing.netLengthInUnit += netLengthInUnit;
+        existing.netLengthMeters += netLengthMeters;
+      } else {
+        groupAcc.set(grpKey, {
+          layerIndex: lIdx >= 0 ? lIdx : undefined,
+          layerName,
+          system,
+          sizeTag,
+          shape,
+          widthMm,
+          heightMm,
+          perimeterM,
+          runCount: 1,
+          netLengthInUnit,
+          netLengthMeters,
+        });
+      }
+    }
+  }
+
+  const layerSizeGroups: DuctLayerSizeGroupRow[] = [];
+  let totalNetLengthInUnit = 0;
+  let totalBuyLengthInUnit = 0;
+  let totalSurfaceAreaSqM = 0;
+
+  for (const [key, g] of groupAcc.entries()) {
+    const buyLengthInUnit = g.netLengthInUnit * wasteMul;
+    const buyMeters = g.netLengthMeters * wasteMul;
+    const surfaceAreaSqM = buyMeters * g.perimeterM;
+    const stickCount =
+      calibrated && stickInUnit > 0
+        ? Math.max(1, Math.ceil(buyLengthInUnit / stickInUnit))
+        : 0;
+    const maxDim = Math.max(g.widthMm, g.heightMm ?? 0);
+    const gaugeLabel = maxDim > 0 ? getSmacnaGaugeLabel(maxDim) : '—';
+
+    totalNetLengthInUnit += g.netLengthInUnit;
+    totalBuyLengthInUnit += buyLengthInUnit;
+    totalSurfaceAreaSqM += surfaceAreaSqM;
+
+    layerSizeGroups.push({
+      key,
+      layerIndex: g.layerIndex,
+      layerName: g.layerName,
+      system: g.system,
+      sizeTag: g.sizeTag,
+      shape: g.shape,
+      widthMm: g.widthMm,
+      heightMm: g.heightMm,
+      runCount: g.runCount,
+      netLengthInUnit: g.netLengthInUnit,
+      buyLengthInUnit,
+      surfaceAreaSqM,
+      gaugeLabel,
+      stickCount,
+    });
+  }
+
+  layerSizeGroups.sort((a, b) => b.buyLengthInUnit - a.buyLengthInUnit);
+
+  return {
+    runs,
+    layerSizeGroups,
+    rawVectorCount: totalScannedVectors,
+    pairedDoubleWallCount,
+    bridgedGapCount,
+    matchedSizeCount,
+    totalNetLengthInUnit,
+    totalBuyLengthInUnit,
+    totalSurfaceAreaSqM,
+    unitShort,
+  };
+}
+
+function pointToSegmentDistSqNorm(
+  pt: NormalizedPoint,
+  a: NormalizedPoint,
+  b: NormalizedPoint,
+  aspect: number
+): number {
+  const px = pt.x * aspect;
+  const py = pt.y;
+  const ax = a.x * aspect;
+  const ay = a.y;
+  const bx = b.x * aspect;
+  const by = b.y;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-12) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }

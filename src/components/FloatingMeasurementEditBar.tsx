@@ -1,0 +1,316 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Minus,
+  Palette,
+  Plus,
+  Trash2,
+  Wind,
+  X,
+} from 'lucide-react';
+import {
+  AppLanguage,
+  MeasurementItem,
+  MeasurementUnit,
+  PageCalibration,
+} from '../types/scalemeter';
+import { TRANSLATIONS } from '../i18n/translations';
+import {
+  computeAngleDegrees,
+  computePolygonMetrics,
+  computePolylineMetrics,
+} from '../utils/geometry';
+
+interface FloatingMeasurementEditBarProps {
+  item: MeasurementItem;
+  language: AppLanguage;
+  pageWidthPx: number;
+  pageHeightPx: number;
+  calibration: PageCalibration | undefined;
+  displayUnit: MeasurementUnit;
+  focusedVertexIndex: number | null;
+  onSelectVertex: (vertexIndex: number) => void;
+  onInsertMidpointAfterVertex: (vertexIndex: number) => void;
+  onDeleteVertex: (vertexIndex: number) => void;
+  onUpdateLabel: (id: string, label: string) => void;
+  onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
+  onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onDeleteItem: (id: string) => void;
+  onClose: () => void;
+  colorPalette: readonly string[];
+  strokeWidths: readonly number[];
+}
+
+export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProps> = ({
+  item,
+  language,
+  pageWidthPx,
+  pageHeightPx,
+  calibration,
+  displayUnit,
+  focusedVertexIndex,
+  onSelectVertex,
+  onInsertMidpointAfterVertex,
+  onDeleteVertex,
+  onUpdateLabel,
+  onUpdateStyle,
+  onOpenEditDuctSpecs,
+  onDeleteItem,
+  onClose,
+  colorPalette,
+  strokeWidths,
+}) => {
+  const t = TRANSLATIONS[language];
+  const [styleOpen, setStyleOpen] = useState(false);
+
+  const minVertices = item.type === 'AREA' || item.type === 'ANGLE' ? 3 : 2;
+  const hasVertices = item.type !== 'NOTE' && item.points.length >= 2;
+  const activePtIdx =
+    focusedVertexIndex !== null &&
+    focusedVertexIndex >= 0 &&
+    focusedVertexIndex < item.points.length
+      ? focusedVertexIndex
+      : 0;
+
+  const valueText = useMemo(() => {
+    if (item.type === 'DISTANCE' && item.points.length >= 2) {
+      return computePolylineMetrics(
+        item.points,
+        pageWidthPx,
+        pageHeightPx,
+        calibration,
+        displayUnit,
+        language,
+        item.ductMeta?.segmentCurves
+      ).text;
+    }
+    if (item.type === 'ANGLE' && item.points.length >= 3) {
+      const deg = computeAngleDegrees(
+        item.points[0],
+        item.points[1],
+        item.points[2],
+        pageWidthPx / Math.max(1, pageHeightPx)
+      );
+      return `${deg.toFixed(1)}°`;
+    }
+    if (item.type === 'AREA' && item.points.length >= 3) {
+      return computePolygonMetrics(
+        item.points,
+        pageWidthPx,
+        pageHeightPx,
+        calibration,
+        displayUnit,
+        language
+      ).areaText;
+    }
+    return t.typeNames[item.type];
+  }, [item, pageWidthPx, pageHeightPx, calibration, displayUnit, language, t.typeNames]);
+
+  const ductSizeBadge = useMemo(() => {
+    const dm = item.ductMeta;
+    if (!dm) return null;
+    if (dm.shape === 'ROUND' || dm.shape === 'FLEX') {
+      return dm.diameterMm ? `Ø${dm.diameterMm}` : null;
+    }
+    if (dm.widthMm && dm.heightMm) return `${dm.widthMm}×${dm.heightMm}`;
+    if (dm.widthMm) return `${dm.widthMm}mm`;
+    return null;
+  }, [item.ductMeta]);
+
+  return (
+    <aside
+      data-testid="floating-measurement-edit-bar"
+      aria-label={t.inspectorTitle}
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
+      className="pointer-events-auto absolute bottom-2 inset-x-2 z-35 rounded-xl border border-[#243040] bg-[#131A22]/96 p-2 text-xs shadow-2xl backdrop-blur-md sm:inset-x-auto sm:bottom-4 sm:start-1/2 sm:w-auto sm:min-w-[460px] sm:max-w-[92vw] sm:-translate-x-1/2 sm:px-3 sm:py-2"
+    >
+      {/* Optional Style Popover anchored directly above the bar */}
+      {styleOpen && (
+        <div
+          data-testid="floating-edit-style-popover"
+          className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#243040] bg-[#0B0F14] p-2"
+        >
+          <div className="flex items-center gap-1.5">
+            {colorPalette.map((hex) => {
+              const isActive = (item.color || '#00E5FF') === hex;
+              return (
+                <button
+                  key={hex}
+                  type="button"
+                  aria-label={t.colorNames[hex] ?? hex}
+                  onClick={() => onUpdateStyle(item.id, { color: hex })}
+                  className={`h-6 w-6 rounded-full border transition-transform sm:h-5 sm:w-5 ${
+                    isActive ? 'scale-110 border-white ring-1 ring-white/50' : 'border-[#243040]'
+                  }`}
+                  style={{ backgroundColor: hex }}
+                />
+              );
+            })}
+          </div>
+          {item.type !== 'NOTE' && (
+            <div className="flex items-center gap-1">
+              {strokeWidths.map((wVal, idx) => {
+                const activeW = (item.strokeWidth ?? 2.2) === wVal;
+                const wLabel =
+                  idx === 0 ? t.widthThin : idx === 1 ? t.widthStandard : t.widthBold;
+                return (
+                  <button
+                    key={wVal}
+                    type="button"
+                    onClick={() => onUpdateStyle(item.id, { strokeWidth: wVal })}
+                    className={`min-h-[30px] rounded-md border px-2 text-[10px] font-semibold whitespace-nowrap sm:min-h-0 ${
+                      activeW
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                        : 'border-[#243040] bg-[#131A22] text-[#94A3B8]'
+                    }`}
+                  >
+                    {wLabel}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Row 1: Color Accent + Metric Readout + Inline Label Input + Close */}
+      <div className="flex items-center gap-1.5">
+        <span
+          className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/30"
+          style={{ backgroundColor: item.color }}
+          aria-hidden="true"
+        />
+        <span
+          data-testid="floating-edit-value"
+          className="font-mono-tabular shrink-0 text-xs font-bold whitespace-nowrap"
+          style={{ color: item.color || '#00E5FF' }}
+        >
+          {valueText}
+        </span>
+
+        <input
+          id="inspector-label-input"
+          data-testid="floating-edit-label-input"
+          type="text"
+          value={item.label}
+          placeholder={item.type === 'NOTE' ? t.notePlaceholder : t.labelPlaceholder}
+          onChange={(e) => onUpdateLabel(item.id, e.target.value)}
+          className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+        />
+
+        <button
+          type="button"
+          aria-label={t.cancel}
+          onClick={onClose}
+          className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
+        >
+          <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+        </button>
+      </div>
+
+      {/* Row 2: Vertex Point Controls + Duct Specs + Style + Delete */}
+      <div className="no-scrollbar mt-1.5 flex items-center justify-between gap-1 overflow-x-auto">
+        {hasVertices && (
+          <div className="flex shrink-0 items-center gap-1">
+            <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+              <button
+                type="button"
+                data-testid="floating-edit-prev-pt"
+                onClick={() =>
+                  onSelectVertex((activePtIdx - 1 + item.points.length) % item.points.length)
+                }
+                aria-label="Previous vertex"
+                className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px]"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                data-testid="floating-edit-active-pt"
+                onClick={() =>
+                  onSelectVertex((activePtIdx + 1) % item.points.length)
+                }
+                className="font-mono-tabular min-h-[32px] px-1.5 text-[11px] font-bold text-[#00E5FF] whitespace-nowrap sm:min-h-[26px]"
+              >
+                P{activePtIdx + 1}/{item.points.length}
+              </button>
+              <button
+                type="button"
+                data-testid="floating-edit-next-pt"
+                onClick={() =>
+                  onSelectVertex((activePtIdx + 1) % item.points.length)
+                }
+                aria-label="Next vertex"
+                className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px]"
+              >
+                <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="floating-edit-add-mid"
+              onClick={() => onInsertMidpointAfterVertex(activePtIdx)}
+              className="flex min-h-[34px] items-center gap-0.5 rounded-lg border border-[#34D399]/50 bg-[#34D399]/12 px-2 text-[11px] font-semibold text-[#34D399] hover:bg-[#34D399]/22 whitespace-nowrap sm:min-h-[28px]"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>{t.editBarAddMidBtn.replace(/^\+\s*/, '')}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="floating-edit-del-pt"
+              disabled={item.points.length <= minVertices}
+              onClick={() => onDeleteVertex(activePtIdx)}
+              className="flex min-h-[34px] items-center gap-0.5 rounded-lg border border-[#FB7185]/45 bg-[#FB7185]/10 px-2 text-[11px] font-semibold text-[#FB7185] hover:bg-[#FB7185]/20 disabled:opacity-35 whitespace-nowrap sm:min-h-[28px]"
+            >
+              <Minus className="h-3 w-3" aria-hidden="true" />
+              <span>{t.editBarDelPtBtn.replace(/^-\s*/, '')}</span>
+            </button>
+          </div>
+        )}
+
+        <div className="ms-auto flex shrink-0 items-center gap-1">
+          {item.type === 'DISTANCE' && item.points.length >= 2 && onOpenEditDuctSpecs && (
+            <button
+              type="button"
+              data-testid="inspector-edit-duct-btn"
+              onClick={() => onOpenEditDuctSpecs(item)}
+              className="font-mono-tabular flex min-h-[34px] items-center gap-1 rounded-lg border border-[#F59E0B]/55 bg-[#F59E0B]/15 px-2 text-[11px] font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/25 whitespace-nowrap sm:min-h-[28px]"
+            >
+              <Wind className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{ductSizeBadge ?? t.editBarDuctShortBtn}</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="floating-edit-style-btn"
+            aria-expanded={styleOpen}
+            onClick={() => setStyleOpen((v) => !v)}
+            className={`flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold whitespace-nowrap sm:min-h-[28px] ${
+              styleOpen
+                ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.editBarStyleBtn}</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="floating-edit-delete-item"
+            aria-label={t.deleteMeasurement}
+            onClick={() => onDeleteItem(item.id)}
+            className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg bg-[#FB7185]/15 px-2 text-[#FB7185] hover:bg-[#FB7185]/25 sm:min-h-[28px]"
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+};

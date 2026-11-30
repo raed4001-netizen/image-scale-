@@ -43,7 +43,10 @@ export interface PageCalibration {
   pageWidthPx: number;
   pageHeightPx: number;
   updatedAt: number;
+  cadAutoApplied?: boolean;
 }
+
+export type DuctPlacementMode = 'STRAIGHT' | 'ELBOW_ARC' | 'REDUCER' | 'OFFSET';
 
 export type DuctVertexFittingType =
   | 'NONE'
@@ -58,13 +61,29 @@ export type DuctVertexFittingType =
 
 export interface DuctVertexEvent {
   vertexIndex: number;
+  segmentIndex?: number;
   fittingType: DuctVertexFittingType;
   angleDeg?: number;
   arcRadiusMm?: number;
   offsetDepthMm?: number;
+  endWidthMm?: number;
+  endHeightMm?: number;
+  endDiameterMm?: number;
   connectionSize?: string;
   note?: string;
   detectedFromCad?: boolean;
+}
+
+export interface DuctSegmentCurve {
+  segmentIndex: number;
+  kind: 'ELBOW_ARC' | 'REDUCER' | 'OFFSET';
+  apex?: NormalizedPoint;
+  endWidthMm?: number;
+  endHeightMm?: number;
+  endDiameterMm?: number;
+  offsetDepthMm?: number;
+  angleDeg?: number;
+  arcRadiusMm?: number;
 }
 
 export interface DuctRunMetadata {
@@ -76,6 +95,7 @@ export interface DuctRunMetadata {
   elevationMm?: number;
   notes?: string;
   events: DuctVertexEvent[];
+  segmentCurves?: DuctSegmentCurve[];
 }
 
 export interface MeasurementItem {
@@ -425,6 +445,8 @@ export interface SnapResult {
   kind: SnapKind;
   snappedSegment?: PdfVectorSegment;
   centerlineResult?: DuctCenterlineSnapResult;
+  snappedArcSamples?: NormalizedPoint[];
+  snappedArcSweepDeg?: number;
 }
 
 export interface AiSuggestedScale {
@@ -697,3 +719,34 @@ export interface AiRecognizedShapesResponse {
   shapes: AiRecognizedShapeItem[];
   fittings: AiRecognizedFittingItem[];
 }
+
+export interface DuctLayerSizeGroupRow {
+  key: string;
+  layerIndex?: number;
+  layerName: string;
+  system: HvacSystemCategory;
+  sizeTag: string;
+  shape: 'RECTANGULAR' | 'ROUND';
+  widthMm: number;
+  heightMm?: number;
+  runCount: number;
+  netLengthInUnit: number;
+  buyLengthInUnit: number;
+  surfaceAreaSqM: number;
+  gaugeLabel: string;
+  stickCount: number;
+}
+
+export interface DuctBoxScanResult {
+  runs: MeasurementItem[];
+  layerSizeGroups: DuctLayerSizeGroupRow[];
+  rawVectorCount: number;
+  pairedDoubleWallCount: number;
+  bridgedGapCount: number;
+  matchedSizeCount: number;
+  totalNetLengthInUnit: number;
+  totalBuyLengthInUnit: number;
+  totalSurfaceAreaSqM: number;
+  unitShort: string;
+}
+

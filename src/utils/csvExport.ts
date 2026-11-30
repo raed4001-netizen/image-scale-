@@ -13,7 +13,10 @@ import {
   formatNumeric,
 } from './geometry';
 
-import { buildQuantitiesDuctCsvSection } from './smartDuctPathEngine';
+import {
+  buildQuantitiesDuctCsvSection,
+  computeDuctRunLengthAndGiArea,
+} from './smartDuctPathEngine';
 
 function csvEscape(val: string | number): string {
   const s = String(val ?? '');
@@ -74,7 +77,8 @@ export function buildMeasurementsCsv(
         dims.height,
         cal,
         displayUnit,
-        language
+        language,
+        item.ductMeta?.segmentCurves
       );
       primary = dist.text;
       if (item.points.length > 2) {
@@ -156,10 +160,29 @@ export function buildMeasurementsCsv(
         width: cal?.pageWidthPx ?? 1000,
         height: cal?.pageHeightPx ?? 1000,
       };
-      const m = computePolylineMetrics(item.points, dims.width, dims.height, cal, 'm', language);
+      const m = computePolylineMetrics(
+        item.points,
+        dims.width,
+        dims.height,
+        cal,
+        'm',
+        language,
+        item.ductMeta?.segmentCurves
+      );
       return m.calibrated ? m.totalValue : 0;
     },
-    language
+    language,
+    (idx) => {
+      const item = filtered[idx];
+      if (!item?.ductMeta || item.points.length < 2) return 0;
+      const cal = calibrations[item.pageIndex];
+      const dims = pageDimensions[item.pageIndex] ?? {
+        width: cal?.pageWidthPx ?? 1000,
+        height: cal?.pageHeightPx ?? 1000,
+      };
+      const aspect = dims.width / Math.max(1, dims.height);
+      return computeDuctRunLengthAndGiArea(item.points, item.ductMeta, cal, aspect).surfaceAreaSqM;
+    }
   );
   const csvBody = ductSection ? `${baseBody}\r\n${ductSection}` : baseBody;
   // UTF-8 BOM for clean Arabic support in Microsoft Excel

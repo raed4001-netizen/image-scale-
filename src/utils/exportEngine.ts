@@ -14,6 +14,7 @@ import {
   formatDistanceLabel,
   formatNumeric,
   getPixelsPerDisplayUnit,
+  solveCircularArcFromThreePoints,
 } from './geometry';
 import { LoadedDocument, renderDocumentPage } from './pdfEngine';
 import { exportDocumentToSvg } from './svgExport';
@@ -264,12 +265,21 @@ export async function renderAnnotatedPageCanvas(
       ctx.strokeStyle = itemColor;
       ctx.lineWidth = strokeW;
       ctx.beginPath();
-      item.points.forEach((pt, idx) => {
-        const px = pt.x * W;
-        const py = pt.y * H;
-        if (idx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
+      const segCurves = item.ductMeta?.segmentCurves;
+      ctx.moveTo(item.points[0].x * W, item.points[0].y * H);
+      for (let sIdx = 0; sIdx < item.points.length - 1; sIdx++) {
+        const pA = item.points[sIdx];
+        const pB = item.points[sIdx + 1];
+        const curve = segCurves?.find((c) => c.segmentIndex === sIdx && c.kind === 'ELBOW_ARC' && c.apex);
+        if (curve?.apex) {
+          const samples = solveCircularArcFromThreePoints(pA, curve.apex, pB, aspect).samplePoints(18);
+          for (let k = 1; k < samples.length; k++) {
+            ctx.lineTo(samples[k].x * W, samples[k].y * H);
+          }
+        } else {
+          ctx.lineTo(pB.x * W, pB.y * H);
+        }
+      }
       ctx.stroke();
 
       // End ticks at start and end legs
@@ -295,10 +305,12 @@ export async function renderAnnotatedPageCanvas(
         H,
         calibration,
         options.displayUnit,
-        options.language
+        options.language,
+        segCurves
       );
 
       if (item.points.length === 2) {
+        const hasCurve = Boolean(segCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex));
         const x1 = item.points[0].x * W;
         const y1 = item.points[0].y * H;
         const x2 = item.points[1].x * W;
@@ -312,11 +324,13 @@ export async function renderAnnotatedPageCanvas(
           nx = -nx;
           ny = -ny;
         }
+        const anchorX = hasCurve ? polyMetrics.labelAnchor.x * W : (x1 + x2) / 2;
+        const anchorY = hasCurve ? polyMetrics.labelAnchor.y * H : (y1 + y2) / 2;
         const distLines = item.label.trim() ? [item.label.trim(), polyMetrics.text] : [polyMetrics.text];
         drawCalloutLabel(
           ctx,
-          (x1 + x2) / 2 + nx * 18 * sf,
-          (y1 + y2) / 2 + ny * 18 * sf,
+          anchorX + nx * 18 * sf,
+          anchorY + ny * 18 * sf,
           distLines,
           itemColor,
           sf

@@ -15,12 +15,14 @@ import {
   Plus,
   RotateCcw,
   Ruler,
+  Scan,
   Search,
   Sparkles,
   Trash2,
   Wind,
   Wrench,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -31,6 +33,7 @@ import {
   CadTextAnnotation,
   DetectedDuctFitting,
   DuctFittingGroupRow,
+  DuctLayerSizeGroupRow,
   DuctWallMode,
   HvacSystemCategory,
   MeasurementItem,
@@ -99,6 +102,16 @@ interface DuctOrderDrawerProps {
   aiRecognizedFittings?: DetectedDuctFitting[];
   onAiScanFittings?: () => void;
   isAiScanningFittings?: boolean;
+  isBoxScanMode?: boolean;
+  onToggleBoxScanMode?: () => void;
+  onFastScanLayerRuns?: (
+    layerIndices: number[],
+    wallMode: DuctWallMode,
+    wastePercent: number,
+    stickLengthMeters: number
+  ) => void;
+  latestScanLayerSizeGroups?: DuctLayerSizeGroupRow[];
+  latestScanSummaryText?: string | null;
   onClose: () => void;
 }
 
@@ -167,6 +180,11 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   aiRecognizedFittings = [],
   onAiScanFittings,
   isAiScanningFittings = false,
+  isBoxScanMode = false,
+  onToggleBoxScanMode,
+  onFastScanLayerRuns,
+  latestScanLayerSizeGroups = [],
+  latestScanSummaryText = null,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
@@ -542,6 +560,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       language,
       order: procurementOrder,
       sizeSummary,
+      layerSizeGroups: latestScanLayerSizeGroups,
     });
     try {
       await navigator.clipboard.writeText(text);
@@ -581,6 +600,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       selectedLayerIndices: selectedLayerSet,
       systemFilter,
       procurementOrder,
+      layerSizeGroups: latestScanLayerSizeGroups,
     });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     triggerBlobDownload(blob, filename);
@@ -662,8 +682,48 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
         )}
 
-        {/* Rapid AI Snap & Symbol Count Bar */}
+        {/* Rapid Bulk Double-Wall Scan, Box Scan, AI Snap & Symbol Count Bar */}
         <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/90 px-4 py-2.5">
+          {(onToggleBoxScanMode || onFastScanLayerRuns) && (
+            <div className="flex items-center gap-2">
+              {onFastScanLayerRuns && (
+                <button
+                  type="button"
+                  data-testid="duct-fast-scan-layers-btn"
+                  disabled={selectedIndicesArr.length === 0}
+                  onClick={() =>
+                    onFastScanLayerRuns(
+                      selectedIndicesArr,
+                      wallMode,
+                      wastePercent,
+                      stickLengthMeters
+                    )
+                  }
+                  className="flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-2.5 py-1.5 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 whitespace-nowrap"
+                >
+                  <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.ductFastScanAllLayersBtn}</span>
+                </button>
+              )}
+              {onToggleBoxScanMode && (
+                <button
+                  type="button"
+                  data-testid="duct-box-scan-btn"
+                  aria-pressed={isBoxScanMode}
+                  onClick={onToggleBoxScanMode}
+                  className={`flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    isBoxScanMode
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                      : 'border-[#38BDF8]/50 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20'
+                  }`}
+                >
+                  <Scan className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{isBoxScanMode ? t.ductBoxScanExitBtn : t.ductBoxScanBtn}</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center gap-2">
             {onAiSnapDucts && (
               <button
@@ -671,7 +731,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 data-testid="duct-ai-snap-btn"
                 disabled={isAiDuctScanning}
                 onClick={onAiSnapDucts}
-                className="flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/15 px-2.5 py-1.5 text-xs font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap"
+                className="flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/15 px-2.5 py-1 text-xs font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap"
               >
                 {isAiDuctScanning ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -687,7 +747,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               data-testid="duct-count-similar-btn"
               aria-pressed={isSymbolMatchMode}
               onClick={onToggleSymbolMatchMode}
-              className={`flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+              className={`flex min-h-[34px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
                 isSymbolMatchMode
                   ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
                   : 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399] hover:bg-[#34D399]/20'
@@ -700,6 +760,11 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             </button>
           </div>
 
+          {latestScanSummaryText && (
+            <p data-testid="duct-scan-summary-text" className="text-[11px] leading-snug text-[#38BDF8]">
+              {latestScanSummaryText}
+            </p>
+          )}
           {aiDuctError && (
             <p data-testid="duct-ai-error" className="text-[11px] leading-snug text-[#FB7185]">
               {t.aiErrorPrefix}: {aiDuctError}
@@ -1127,6 +1192,54 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   <span className="text-[#F59E0B]">
                     ~{Math.round(procurementOrder.totals.totalWeightKg)} kg
                   </span>
+                </div>
+              </div>
+            )}
+
+            {latestScanLayerSizeGroups.length > 0 && (
+              <div
+                data-testid="duct-layer-size-group-section"
+                className="border-b border-[#243040] bg-[#0B0F14]/70"
+              >
+                <div className="border-b border-[#243040]/70 px-4 py-2 text-[11px] font-semibold text-[#38BDF8]">
+                  {t.ductLayerSizeGroupTitle} ({latestScanLayerSizeGroups.length})
+                </div>
+                <div className="divide-y divide-[#243040]/50">
+                  {latestScanLayerSizeGroups.map((g) => (
+                    <div
+                      key={g.key}
+                      className="flex items-center justify-between gap-2 px-4 py-2 text-xs"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: SYSTEM_ACCENTS[g.system] }}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate font-semibold text-[#F1F5F9]">
+                            {g.layerName}
+                          </span>
+                          <span className="font-mono-tabular rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[10px] font-bold text-[#F59E0B]">
+                            {g.sizeTag}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-[#94A3B8]">
+                          <span>{g.runCount} runs</span>
+                          {g.gaugeLabel !== '—' && <span>{g.gaugeLabel}</span>}
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-end">
+                        <div className="font-mono-tabular text-xs font-bold text-[#00E5FF]">
+                          {formatNumeric(g.buyLengthInUnit)} {sizeSummary.unitShort}
+                        </div>
+                        <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                          {g.surfaceAreaSqM > 0 ? `${g.surfaceAreaSqM.toFixed(1)} m² · ` : ''}
+                          {g.stickCount > 0 ? `${g.stickCount} pcs` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}

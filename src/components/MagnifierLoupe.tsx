@@ -156,6 +156,33 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
       ctx.restore();
     }
 
+    // Highlight snapped CAD ARC curve directly inside the loupe
+    if (snapInfo?.snappedArcSamples && snapInfo.snappedArcSamples.length >= 2) {
+      const toLoupe = (p: NormalizedPoint) => {
+        if (useHdTile && hdTile) {
+          const px = ((p.x - hdTile.normX) / Math.max(1e-6, hdTile.normW)) * hdTile.canvas.width;
+          const py = ((p.y - hdTile.normY) / Math.max(1e-6, hdTile.normH)) * hdTile.canvas.height;
+          return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
+        }
+        const px = p.x * sourceCanvas.width;
+        const py = p.y * sourceCanvas.height;
+        return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
+      };
+      ctx.save();
+      ctx.strokeStyle = '#34D399';
+      ctx.lineWidth = 3 * dpr;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      snapInfo.snappedArcSamples.forEach((pt, idx) => {
+        const [lx, ly] = toLoupe(pt);
+        if (idx === 0) ctx.moveTo(lx, ly);
+        else ctx.lineTo(lx, ly);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
     // Precision crosshair
     const mid = size / 2;
     ctx.strokeStyle = 'rgba(11, 15, 20, 0.8)';
@@ -279,25 +306,27 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
   const topPos = showBelow ? screenY + 46 : screenY - loupeSize - 42;
 
   const snapTag = snapInfo
-    ? snapInfo.kind === 'CORNER'
-      ? t.snapCornerTag
-      : snapInfo.kind === 'INTERSECTION'
-        ? t.snapIntersectionTag
-        : snapInfo.kind === 'CENTER'
-          ? t.snapCenterTag
-          : snapInfo.kind === 'QUADRANT'
-            ? t.snapQuadrantTag
-            : snapInfo.kind === 'TANGENT'
-              ? t.snapTangentTag
-              : snapInfo.kind === 'MIDPOINT'
-                ? t.snapMidpointTag
-                : snapInfo.kind === 'PERPENDICULAR'
-                  ? t.snapPerpTag
-                  : snapInfo.kind === 'EDGE'
-                    ? t.snapEdgeTag
-                    : snapInfo.kind === 'CENTERLINE'
-                      ? t.snapCenterlineTag
-                      : t.snapVertexTag
+    ? snapInfo.snappedArcSweepDeg !== undefined
+      ? `${t.ductArcDetectedTag} ${snapInfo.snappedArcSweepDeg}°`
+      : snapInfo.kind === 'CORNER'
+        ? t.snapCornerTag
+        : snapInfo.kind === 'INTERSECTION'
+          ? t.snapIntersectionTag
+          : snapInfo.kind === 'CENTER'
+            ? t.snapCenterTag
+            : snapInfo.kind === 'QUADRANT'
+              ? t.snapQuadrantTag
+              : snapInfo.kind === 'TANGENT'
+                ? t.snapTangentTag
+                : snapInfo.kind === 'MIDPOINT'
+                  ? t.snapMidpointTag
+                  : snapInfo.kind === 'PERPENDICULAR'
+                    ? t.snapPerpTag
+                    : snapInfo.kind === 'EDGE'
+                      ? t.snapEdgeTag
+                      : snapInfo.kind === 'CENTERLINE'
+                        ? t.snapCenterlineTag
+                        : t.snapVertexTag
     : null;
 
   const positionStyle: React.CSSProperties = docked
@@ -319,7 +348,7 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
   return (
     <div
       className={`pointer-events-none z-20 overflow-hidden rounded-full shadow-2xl ${
-        docked ? 'absolute top-[64px] end-3 sm:top-16 sm:end-3' : 'fixed z-40'
+        docked ? 'absolute top-[56px] end-2.5 sm:top-16 sm:end-3' : 'fixed z-40'
       }`}
       style={positionStyle}
       aria-hidden="true"

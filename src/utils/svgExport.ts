@@ -13,6 +13,7 @@ import {
   getDwgLayoutScene,
 } from './dwgEngine';
 import {
+  buildSvgPathWithCurves,
   computeAngleDegrees,
   computePolygonMetrics,
   computePolylineMetrics,
@@ -515,33 +516,46 @@ function buildMeasurementsSvgOverlay(
         : [metrics.areaText, `P: ${metrics.perimeterText}`];
       parts.push(svgCalloutLabel(metrics.centroid.x * W, metrics.centroid.y * H, lines, color, sf));
     } else if (item.type === 'DISTANCE' && item.points.length >= 2) {
-      const ptsAttr = item.points.map((p) => `${fmt(p.x * W)},${fmt(p.y * H)}`).join(' ');
-      parts.push(
-        `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"/>`
+      const hasCurve = Boolean(
+        item.ductMeta?.segmentCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex)
       );
+      if (hasCurve) {
+        const dPath = buildSvgPathWithCurves(item.points, item.ductMeta?.segmentCurves, W, H);
+        parts.push(
+          `<path d="${dPath}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"/>`
+        );
+      } else {
+        const ptsAttr = item.points.map((p) => `${fmt(p.x * W)},${fmt(p.y * H)}`).join(' ');
+        parts.push(
+          `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"/>`
+        );
+      }
       const polyMetrics = computePolylineMetrics(
         item.points,
         W,
         H,
         calibration,
         options.displayUnit,
-        options.language
+        options.language,
+        item.ductMeta?.segmentCurves
       );
       if (item.points.length === 2) {
-        const seg = formatDistanceLabel(
-          item.points[0],
-          item.points[1],
-          W,
-          H,
-          calibration,
-          options.displayUnit,
-          options.language
-        );
-        const lines = item.label.trim() ? [item.label.trim(), seg.text] : [seg.text];
+        const segText = hasCurve
+          ? polyMetrics.text
+          : formatDistanceLabel(
+              item.points[0],
+              item.points[1],
+              W,
+              H,
+              calibration,
+              options.displayUnit,
+              options.language
+            ).text;
+        const lines = item.label.trim() ? [item.label.trim(), segText] : [segText];
         parts.push(
           svgCalloutLabel(
-            ((item.points[0].x + item.points[1].x) / 2) * W,
-            ((item.points[0].y + item.points[1].y) / 2) * H - 14 * sf,
+            polyMetrics.labelAnchor.x * W,
+            polyMetrics.labelAnchor.y * H - 14 * sf,
             lines,
             color,
             sf

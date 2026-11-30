@@ -487,6 +487,32 @@ export interface TranslationDict {
   ductJumpToRunBtn: string;
   ductSourcesHeader: string;
   ductNoOrderItemsNotice: string;
+  ductPlaceStraight: string;
+  ductPlaceElbowArc: string;
+  ductPlaceReducer: string;
+  ductPlaceOffset: string;
+  ductArcApexHint: string;
+  ductArcSnappedNotice: string;
+  ductReducerEndWidthLabel: string;
+  ductReducerEndHeightLabel: string;
+  ductReducerEndDiaLabel: string;
+  vertexDeletePointBtn: string;
+  vertexDragOrMidpointHint: string;
+  cadAutoScaleBadge: string;
+  cadChangeScaleBtn: string;
+  ductBoxScanBtn: string;
+  ductBoxScanExitBtn: string;
+  ductBoxScanHint: string;
+  ductFastScanAllLayersBtn: string;
+  ductLayerSizeGroupTitle: string;
+  ductBoxScanSummaryNotice: (runs: number, paired: number, gaps: number) => string;
+  ductSpecsShort: string;
+  ductPlaceArcShort: string;
+  ductPlaceReducerShort: string;
+  editBarAddMidBtn: string;
+  editBarDelPtBtn: string;
+  editBarStyleBtn: string;
+  editBarDuctShortBtn: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1048,6 +1074,33 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductJumpToRunBtn: 'Locate on Plan',
     ductSourcesHeader: 'Included Sources',
     ductNoOrderItemsNotice: 'Select duct layers or draw Smart Duct runs to generate your purchase order.',
+    ductPlaceStraight: 'Straight',
+    ductPlaceElbowArc: 'Elbow Arc',
+    ductPlaceReducer: 'Conical',
+    ductPlaceOffset: 'Offset',
+    ductArcApexHint: 'Tap curve mid-apex or hover a CAD arc to snap 1-tap',
+    ductArcSnappedNotice: 'Snapped to CAD Arc Elbow',
+    ductReducerEndWidthLabel: 'End W (mm)',
+    ductReducerEndHeightLabel: 'End H (mm)',
+    ductReducerEndDiaLabel: 'End Ø (mm)',
+    vertexDeletePointBtn: 'Delete Point',
+    vertexDragOrMidpointHint: 'Drag any vertex, tap + on edge to insert, or Delete to remove',
+    cadAutoScaleBadge: 'CAD Auto',
+    cadChangeScaleBtn: 'Change Scale',
+    ductBoxScanBtn: 'Box Scan',
+    ductBoxScanExitBtn: 'Cancel Box',
+    ductBoxScanHint: 'Drag a box over duct runs to pair double walls & extract sizes',
+    ductFastScanAllLayersBtn: 'Fast Scan Layers',
+    ductLayerSizeGroupTitle: 'Layer × Duct Size Breakdown',
+    ductBoxScanSummaryNotice: (runs, paired, gaps) =>
+      `Scanned ${runs} duct runs (${paired} double-wall paired, ${gaps} gaps bridged)`,
+    ductSpecsShort: 'Specs',
+    ductPlaceArcShort: 'Arc',
+    ductPlaceReducerShort: 'Cone',
+    editBarAddMidBtn: '+ Mid',
+    editBarDelPtBtn: '- Pt',
+    editBarStyleBtn: 'Style',
+    editBarDuctShortBtn: 'Duct',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -1610,5 +1663,32 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductJumpToRunBtn: 'تحديد بالمخطط',
     ductSourcesHeader: 'مصادر الطلبية',
     ductNoOrderItemsNotice: 'فعّل طبقات دكت أو ارسم مساراً بأداة الدكت لتجهيز طلبية الشراء.',
+    ductPlaceStraight: 'مستقيم',
+    ductPlaceElbowArc: 'كوع آرك',
+    ductPlaceReducer: 'كونيك / نقّاص',
+    ductPlaceOffset: 'أوفست',
+    ductArcApexHint: 'انقر منتصف القوس (3 نقاط) أو قرّب من كوع أوتوكاد لالتقاطه تلقائياً',
+    ductArcSnappedNotice: 'تم التقاط كوع أوتوكاد تلقائياً',
+    ductReducerEndWidthLabel: 'عرض نهاية (mm)',
+    ductReducerEndHeightLabel: 'ارتفاع نهاية (mm)',
+    ductReducerEndDiaLabel: 'قطر نهاية Ø (mm)',
+    vertexDeletePointBtn: 'حذف النقطة',
+    vertexDragOrMidpointHint: 'اسحب أي نقطة لتعديلها أو اضغط + على الضلع لإضافة نقطة',
+    cadAutoScaleBadge: 'مقياس CAD',
+    cadChangeScaleBtn: 'تغيير المقياس',
+    ductBoxScanBtn: 'تحديد بالصندوق',
+    ductBoxScanExitBtn: 'إلغاء الصندوق',
+    ductBoxScanHint: 'اسحب مربعاً حول مسارات الدكت لالتقاط الجدارين والمقاسات تلقائياً',
+    ductFastScanAllLayersBtn: 'مسح سريع للطبقات',
+    ductLayerSizeGroupTitle: 'ملخص الطبقات × مقاسات الدكت',
+    ductBoxScanSummaryNotice: (runs, paired, gaps) =>
+      `تم استخراج \u2066${runs}\u2069 مسار دكت (\u2066${paired}\u2069 جدارين مزدوج، \u2066${gaps}\u2069 فراغ موصول)`,
+    ductSpecsShort: 'المقاس',
+    ductPlaceArcShort: 'كوع',
+    ductPlaceReducerShort: 'كونيك',
+    editBarAddMidBtn: '+ نقطة',
+    editBarDelPtBtn: '- حذف',
+    editBarStyleBtn: 'لون',
+    editBarDuctShortBtn: 'الدكت',
   },
 };

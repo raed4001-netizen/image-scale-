@@ -3,6 +3,7 @@ import {
   DuctBuySummary,
   DuctFittingGroupRow,
   DuctFittingKind,
+  DuctLayerSizeGroupRow,
   DuctSizeScheduleSummary,
   DuctVertexFittingType,
   HvacSystemCategory,
@@ -18,7 +19,11 @@ import {
   isotropicDistance,
 } from './geometry';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
-import { getDuctFittingEventShortLabel, summarizeDuctVertexEvents } from './smartDuctPathEngine';
+import {
+  computeDuctRunLengthAndGiArea,
+  getDuctFittingEventShortLabel,
+  summarizeDuctVertexEvents,
+} from './smartDuctPathEngine';
 
 export const STANDARD_GI_SHEET_WIDTH_M = 1.22;
 export const STANDARD_GI_SHEET_HEIGHT_M = 2.44;
@@ -233,22 +238,23 @@ export function extractDrawnDuctRuns(input: {
     const dm = m.ductMeta;
     if (systemFilter !== 'ALL' && dm.system !== systemFilter) continue;
 
-    let netLengthMeters = 0;
-    if (calibrated && metersPerHeight) {
-      let totalIso = 0;
-      for (let i = 0; i < m.points.length - 1; i++) {
-        totalIso += isotropicDistance(m.points[i], m.points[i + 1], aspect);
-      }
-      netLengthMeters = totalIso * metersPerHeight;
-    }
+    const { netLengthMeters, surfaceAreaSqM } =
+      calibrated && metersPerHeight
+        ? computeDuctRunLengthAndGiArea(m.points, dm, calibration, aspect)
+        : { netLengthMeters: 0, surfaceAreaSqM: 0 };
 
     const buyLengthMeters = netLengthMeters * wasteMul;
     const stickCount =
       calibrated && buyLengthMeters > 0 ? Math.max(1, Math.ceil(buyLengthMeters / safeStickM)) : 0;
 
     const { sizeText, perimeterMeters, maxDimMm, isFlex } = getDrawnRunSizeSpec(dm);
-    const netAreaSqM = !isFlex && perimeterMeters > 0 ? netLengthMeters * perimeterMeters : 0;
-    const buyAreaSqM = !isFlex && perimeterMeters > 0 ? buyLengthMeters * perimeterMeters : 0;
+    const fallbackNetAreaSqM = !isFlex && perimeterMeters > 0 ? netLengthMeters * perimeterMeters : 0;
+    const netAreaSqM = !isFlex
+      ? surfaceAreaSqM > 0
+        ? surfaceAreaSqM
+        : fallbackNetAreaSqM
+      : 0;
+    const buyAreaSqM = netAreaSqM * wasteMul;
     const gaugeLabel = isFlex ? 'FLEX' : maxDimMm > 0 ? getSmacnaGaugeLabel(maxDimMm) : '—';
 
     const evCounts = summarizeDuctVertexEvents(dm.events);
@@ -595,8 +601,9 @@ export function formatSupplierOrderText(input: {
   language: AppLanguage;
   order: HvacProcurementOrderSummary;
   sizeSummary: DuctSizeScheduleSummary;
+  layerSizeGroups?: DuctLayerSizeGroupRow[];
 }): string {
-  const { projectTitle, language, order, sizeSummary } = input;
+  const { projectTitle, language, order, sizeSummary, layerSizeGroups = [] } = input;
   const ar = language === 'ar';
   const t = TRANSLATIONS[language];
   const lines: string[] = [];
@@ -673,6 +680,21 @@ export function formatSupplierOrderText(input: {
     for (const s of sizedRows.slice(0, 15)) {
       lines.push(
         `  - ${s.sizeKey} (${s.gaugeLabel}): ${formatNumeric(s.buyLengthInUnit)} ${sizeSummary.unitShort} | ${s.surfaceAreaSqM.toFixed(1)} m²`
+      );
+    }
+  }
+
+  // 4B. Layer x Size Grouped Breakdown (from Fast Double-Line / Box Scan)
+  if (layerSizeGroups.length > 0) {
+    lines.push('');
+    lines.push(
+      ar
+        ? `4ب) ملخص الطبقات والمقاسات (المسح السريع):`
+        : `4B) LAYER × DUCT SIZE SUMMARY:`
+    );
+    for (const g of layerSizeGroups.slice(0, 24)) {
+      lines.push(
+        `  - ${g.layerName} | ${g.sizeTag} (${g.gaugeLabel}): ${formatNumeric(g.buyLengthInUnit)} ${sizeSummary.unitShort} (${g.stickCount} pcs | ${g.surfaceAreaSqM.toFixed(1)} m²)`
       );
     }
   }

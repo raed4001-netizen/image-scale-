@@ -223,3 +223,67 @@ test('recognizeFastLineChain merges collinear split segments with small gaps and
   assert.ok(elapsedMs < 50, `Expected 50 cached hover calls < 50ms, got ${elapsedMs.toFixed(2)}ms`);
 });
 
+test('extractVectorSegmentsFromGpuBuffers & scanBulkDuctPolylinesAndCenterlines detect double-wall centerlines, bridge broken gaps, and group by Layer x Size', async () => {
+  const { extractVectorSegmentsFromGpuBuffers } = await import('./hvacDuctTakeoff.ts');
+  const { scanBulkDuctPolylinesAndCenterlines } = await import('./hvacFittingsAndSizesEngine.ts');
+
+  const cal: PageCalibration = {
+    id: 'p:0',
+    projectId: 'p',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 20, // 20m = 20,000mm height
+    unit: 'm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+
+  const layers: CadLayerInfo[] = [
+    { index: 1, name: 'M-Supply-Air', color: '#38BDF8', defaultVisible: true, entityCount: 4 },
+  ];
+
+  // Double-wall duct walls at y=0.20 and y=0.23 (600mm apart at 20m height), broken at x=0.35 by a damper gap
+  const gpuCoords = new Float32Array([
+    0.1, 0.2, 0.35, 0.2,
+    0.1, 0.23, 0.35, 0.23,
+    0.358, 0.2, 0.6, 0.2,
+    0.358, 0.23, 0.6, 0.23,
+  ]);
+  const gpuLayers = new Uint16Array([1, 1, 1, 1]);
+
+  const { segments: extracted, totalScannedVectors } = extractVectorSegmentsFromGpuBuffers({
+    gpuLineCoords: gpuCoords,
+    gpuLineLayers: gpuLayers,
+    gpuLineVertexCount: 8,
+    boundsRect: { x: 0.05, y: 0.1, w: 0.65, h: 0.25 },
+    aspectRatio: 1,
+  });
+  assert.equal(extracted.length, 4);
+  assert.equal(totalScannedVectors, 4);
+
+  const scanRes = scanBulkDuctPolylinesAndCenterlines({
+    projectId: 'p',
+    pageIndex: 0,
+    segments: extracted,
+    layers,
+    textAnnotations: [{ text: '600x300', x: 0.25, y: 0.215, layerIndex: 1 }],
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    calibration: cal,
+    displayUnit: 'm',
+    language: 'en',
+    wastePercent: 10,
+    stickLengthMeters: 1.5,
+  });
+
+  assert.ok(scanRes.runs.length >= 1);
+  // Centerline span 0.1..0.6 == 0.5 * 20m = 10m (should NOT be double counted as 20m)
+  assert.ok(scanRes.totalNetLengthInUnit > 8.5 && scanRes.totalNetLengthInUnit < 11.5);
+  assert.equal(scanRes.layerSizeGroups.length, 1);
+  assert.equal(scanRes.layerSizeGroups[0].sizeTag, '600×300 mm');
+  assert.ok(scanRes.totalSurfaceAreaSqM > 14);
+});
+
+

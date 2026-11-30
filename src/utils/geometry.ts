@@ -1,5 +1,6 @@
 import {
   AppLanguage,
+  DuctSegmentCurve,
   MeasurementItem,
   MeasurementUnit,
   NormalizedPoint,
@@ -130,6 +131,368 @@ export function formatDistanceLabel(
   };
 }
 
+export interface CircularArcSolution {
+  isCollinear: boolean;
+  centerNorm: NormalizedPoint;
+  radiusIso: number;
+  sweepRad: number;
+  sweepDeg: number;
+  arcLengthIso: number;
+  svgLargeArc: 0 | 1;
+  svgSweepFlag: 0 | 1;
+  midPoint: NormalizedPoint;
+  samplePoints: (steps?: number) => NormalizedPoint[];
+}
+
+/**
+ * Solves the unique circular arc in isotropic space passing through p1 -> apex -> p2.
+ */
+export function solveCircularArcFromThreePoints(
+  p1: NormalizedPoint,
+  apex: NormalizedPoint,
+  p2: NormalizedPoint,
+  aspectRatio: number
+): CircularArcSolution {
+  const aspect = Math.max(0.1, aspectRatio || 1);
+  const x1 = p1.x * aspect;
+  const y1 = p1.y;
+  const x2 = apex.x * aspect;
+  const y2 = apex.y;
+  const x3 = p2.x * aspect;
+  const y3 = p2.y;
+
+  const d = 2 * (x1 * (y2 - y3) + x2 * (y3 - y1) + x3 * (y1 - y2));
+  const chordIso = Math.hypot(x3 - x1, y3 - y1);
+
+  const fallback = (): CircularArcSolution => {
+    const mid = { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
+    return {
+      isCollinear: true,
+      centerNorm: mid,
+      radiusIso: 0,
+      sweepRad: 0,
+      sweepDeg: 0,
+      arcLengthIso: chordIso,
+      svgLargeArc: 0,
+      svgSweepFlag: 1,
+      midPoint: apex,
+      samplePoints: () => [p1, apex, p2],
+    };
+  };
+
+  if (Math.abs(d) < 1e-8 || chordIso < 1e-8) {
+    return fallback();
+  }
+
+  const sq1 = x1 * x1 + y1 * y1;
+  const sq2 = x2 * x2 + y2 * y2;
+  const sq3 = x3 * x3 + y3 * y3;
+
+  const cx = (sq1 * (y2 - y3) + sq2 * (y3 - y1) + sq3 * (y1 - y2)) / d;
+  const cy = (sq1 * (x3 - x2) + sq2 * (x1 - x3) + sq3 * (x2 - x1)) / d;
+  const radiusIso = Math.hypot(x1 - cx, y1 - cy);
+
+  if (!Number.isFinite(radiusIso) || radiusIso > chordIso * 40 || radiusIso < 1e-6) {
+    return fallback();
+  }
+
+  const TWO_PI = Math.PI * 2;
+  const normAngle = (a: number) => ((a % TWO_PI) + TWO_PI) % TWO_PI;
+
+  const a1 = Math.atan2(y1 - cy, x1 - cx);
+  const aMid = Math.atan2(y2 - cy, x2 - cx);
+  const a3 = Math.atan2(y3 - cy, x3 - cx);
+
+  const ccwTotal = normAngle(a3 - a1);
+  const ccwMid = normAngle(aMid - a1);
+  const sweepSigned = ccwMid <= ccwTotal ? ccwTotal : ccwTotal - TWO_PI;
+  const sweepRad = Math.abs(sweepSigned);
+  const svgLargeArc: 0 | 1 = sweepRad > Math.PI ? 1 : 0;
+  const svgSweepFlag: 0 | 1 = sweepSigned >= 0 ? 1 : 0;
+
+  const pointAtFraction = (t: number): NormalizedPoint => {
+    const a = a1 + sweepSigned * t;
+    return {
+      x: (cx + Math.cos(a) * radiusIso) / aspect,
+      y: cy + Math.sin(a) * radiusIso,
+    };
+  };
+
+  return {
+    isCollinear: false,
+    centerNorm: { x: cx / aspect, y: cy },
+    radiusIso,
+    sweepRad,
+    sweepDeg: Math.round((sweepRad * 180) / Math.PI),
+    arcLengthIso: radiusIso * sweepRad,
+    svgLargeArc,
+    svgSweepFlag,
+    midPoint: pointAtFraction(0.5),
+    samplePoints: (steps = 14) => {
+      const n = Math.max(2, steps);
+      const pts: NormalizedPoint[] = [];
+      for (let i = 0; i <= n; i++) {
+        pts.push(pointAtFraction(i / n));
+      }
+      return pts;
+    },
+  };
+}
+
+/**
+ * Builds an SVG `d` path string for an open polyline that may contain `ELBOW_ARC` segments.
+ */
+export function buildSvgPathWithCurves(
+  points: NormalizedPoint[],
+  segmentCurves: DuctSegmentCurve[] | undefined,
+  widthPx: number,
+  heightPx: number
+): string {
+  if (points.length === 0) return '';
+  const aspect = widthPx / Math.max(1, heightPx);
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  if (segmentCurves) {
+    for (const c of segmentCurves) curveBySeg.set(c.segmentIndex, c);
+  }
+
+  const cmds: string[] = [
+    `M ${(points[0].x * widthPx).toFixed(2)} ${(points[0].y * heightPx).toFixed(2)}`,
+  ];
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const endX = (p2.x * widthPx).toFixed(2);
+    const endY = (p2.y * heightPx).toFixed(2);
+    const curve = curveBySeg.get(i);
+    if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
+      const arc = solveCircularArcFromThreePoints(p1, curve.apex, p2, aspect);
+      if (!arc.isCollinear && arc.radiusIso > 1e-6) {
+        const rPx = (arc.radiusIso * heightPx).toFixed(2);
+        cmds.push(`A ${rPx} ${rPx} 0 ${arc.svgLargeArc} ${arc.svgSweepFlag} ${endX} ${endY}`);
+        continue;
+      }
+    }
+    cmds.push(`L ${endX} ${endY}`);
+  }
+  return cmds.join(' ');
+}
+
+export interface DoubleWallDuctSvgData {
+  leftWallPath: string;
+  rightWallPath: string;
+  casingPolygonPath: string;
+  effectiveWidthPx: number;
+}
+
+/**
+ * Generates left/right double-wall SVG polyline paths and closed translucent casing polygon
+ * from a calibrated duct run's cross-section width/diameter, supporting `ELBOW_ARC` curves
+ * and conical `REDUCER` tapers.
+ */
+export function buildDoubleWallDuctSvgData(
+  points: NormalizedPoint[],
+  segmentCurves: DuctSegmentCurve[] | undefined,
+  baseWidthMm: number | undefined,
+  baseDiameterMm: number | undefined,
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX' | undefined,
+  calibration: PageCalibration | undefined,
+  pageWidthPx: number,
+  pageHeightPx: number
+): DoubleWallDuctSvgData | null {
+  if (points.length < 2 || !calibration) return null;
+  const mmPerHeight = getScaleFactorPerHeight(calibration, 'mm');
+  if (!mmPerHeight || mmPerHeight <= 0) return null;
+
+  const isRound = shape === 'ROUND' || shape === 'FLEX';
+  const startWidthMm = isRound
+    ? baseDiameterMm && baseDiameterMm > 0
+      ? baseDiameterMm
+      : baseWidthMm
+    : baseWidthMm && baseWidthMm > 0
+      ? baseWidthMm
+      : baseDiameterMm;
+
+  if (!startWidthMm || startWidthMm <= 0) return null;
+
+  const pxPerMm = pageHeightPx / mmPerHeight;
+  const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  if (segmentCurves) {
+    for (const c of segmentCurves) curveBySeg.set(c.segmentIndex, c);
+  }
+
+  interface SampleNode {
+    x: number;
+    y: number;
+    halfW: number;
+  }
+  const nodes: SampleNode[] = [];
+  let currW = startWidthMm;
+  const clampHalfPx = (wMm: number) => Math.max(2, Math.min(360, wMm * 0.5 * pxPerMm));
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const curve = curveBySeg.get(i);
+    const nextW =
+      curve?.kind === 'REDUCER'
+        ? isRound
+          ? curve.endDiameterMm || curve.endWidthMm || currW
+          : curve.endWidthMm || curve.endDiameterMm || currW
+        : currW;
+
+    const hw1 = clampHalfPx(currW);
+    const hw2 = clampHalfPx(nextW);
+
+    let segSamples: NormalizedPoint[] | null = null;
+    if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
+      const arc = solveCircularArcFromThreePoints(p1, curve.apex, p2, aspect);
+      if (!arc.isCollinear && arc.radiusIso > 1e-6) {
+        segSamples = arc.samplePoints(12);
+      }
+    }
+
+    if (segSamples && segSamples.length >= 2) {
+      const lastIdx = segSamples.length - 1;
+      for (let s = 0; s <= lastIdx; s++) {
+        if (i > 0 && s === 0) continue;
+        const frac = s / lastIdx;
+        nodes.push({
+          x: segSamples[s].x * pageWidthPx,
+          y: segSamples[s].y * pageHeightPx,
+          halfW: hw1 + (hw2 - hw1) * frac,
+        });
+      }
+    } else {
+      if (i === 0) {
+        nodes.push({ x: p1.x * pageWidthPx, y: p1.y * pageHeightPx, halfW: hw1 });
+      }
+      nodes.push({ x: p2.x * pageWidthPx, y: p2.y * pageHeightPx, halfW: hw2 });
+    }
+    currW = nextW;
+  }
+
+  if (nodes.length < 2) return null;
+
+  const leftPts: { x: number; y: number }[] = [];
+  const rightPts: { x: number; y: number }[] = [];
+
+  for (let i = 0; i < nodes.length; i++) {
+    const prev = i > 0 ? nodes[i - 1] : null;
+    const curr = nodes[i];
+    const next = i < nodes.length - 1 ? nodes[i + 1] : null;
+
+    let n1x = 0;
+    let n1y = 0;
+    let has1 = false;
+    if (prev) {
+      const dx = curr.x - prev.x;
+      const dy = curr.y - prev.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-4) {
+        n1x = -dy / len;
+        n1y = dx / len;
+        has1 = true;
+      }
+    }
+
+    let n2x = 0;
+    let n2y = 0;
+    let has2 = false;
+    if (next) {
+      const dx = next.x - curr.x;
+      const dy = next.y - curr.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-4) {
+        n2x = -dy / len;
+        n2y = dx / len;
+        has2 = true;
+      }
+    }
+
+    let nx = 0;
+    let ny = -1;
+    let miterScale = 1;
+    if (has1 && has2) {
+      const bx = n1x + n2x;
+      const by = n1y + n2y;
+      const bLen = Math.hypot(bx, by);
+      if (bLen > 1e-4) {
+        nx = bx / bLen;
+        ny = by / bLen;
+        const dot = nx * n1x + ny * n1y;
+        miterScale = dot > 0.35 ? Math.min(2.1, 1 / dot) : 1.5;
+      } else {
+        nx = n1x;
+        ny = n1y;
+      }
+    } else if (has1) {
+      nx = n1x;
+      ny = n1y;
+    } else if (has2) {
+      nx = n2x;
+      ny = n2y;
+    }
+
+    const offset = curr.halfW * miterScale;
+    leftPts.push({ x: curr.x + nx * offset, y: curr.y + ny * offset });
+    rightPts.push({ x: curr.x - nx * offset, y: curr.y - ny * offset });
+  }
+
+  const fmt = (p: { x: number; y: number }) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`;
+  const leftWallPath = leftPts
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${fmt(p)}`)
+    .join(' ');
+  const rightWallPath = rightPts
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${fmt(p)}`)
+    .join(' ');
+  const reversedRight = [...rightPts].reverse().map((p) => `L ${fmt(p)}`).join(' ');
+  const casingPolygonPath = `${leftWallPath} ${reversedRight} Z`;
+
+  return {
+    leftWallPath,
+    rightWallPath,
+    casingPolygonPath,
+    effectiveWidthPx: clampHalfPx(startWidthMm) * 2,
+  };
+}
+
+export function findSegmentMidpointHandle(
+  normPt: NormalizedPoint,
+  points: NormalizedPoint[],
+  segmentCurves: DuctSegmentCurve[] | undefined,
+  pageWidthScreenPx: number,
+  pageHeightScreenPx: number,
+  closed = false,
+  tolerancePx = 13
+): { segmentIndex: number; point: NormalizedPoint } | null {
+  if (points.length < 2) return null;
+  const aspect = pageWidthScreenPx / Math.max(1, pageHeightScreenPx);
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  if (segmentCurves) {
+    for (const c of segmentCurves) curveBySeg.set(c.segmentIndex, c);
+  }
+  const sx = normPt.x * pageWidthScreenPx;
+  const sy = normPt.y * pageHeightScreenPx;
+  const count = closed ? points.length : points.length - 1;
+
+  for (let i = 0; i < count; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    const curve = curveBySeg.get(i);
+    const mid =
+      curve?.kind === 'ELBOW_ARC' && curve.apex
+        ? solveCircularArcFromThreePoints(a, curve.apex, b, aspect).midPoint
+        : { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+    const dist = Math.hypot(sx - mid.x * pageWidthScreenPx, sy - mid.y * pageHeightScreenPx);
+    if (dist <= tolerancePx) {
+      return { segmentIndex: i, point: mid };
+    }
+  }
+  return null;
+}
+
 export interface PolylineMetrics {
   totalValue: number;
   text: string;
@@ -140,7 +503,8 @@ export interface PolylineMetrics {
 
 /**
  * Computes cumulative distance across a multi-vertex open polyline (`DISTANCE`)
- * plus individual segment lengths and an arc-length midpoint label anchor.
+ * plus individual segment lengths and an arc-length midpoint label anchor,
+ * supporting curved `ELBOW_ARC` segments when `segmentCurves` is provided.
  */
 export function computePolylineMetrics(
   points: NormalizedPoint[],
@@ -148,7 +512,8 @@ export function computePolylineMetrics(
   pageHeightPx: number,
   calibration: PageCalibration | undefined,
   displayUnit: MeasurementUnit,
-  language: AppLanguage
+  language: AppLanguage,
+  segmentCurves?: DuctSegmentCurve[]
 ): PolylineMetrics {
   if (points.length < 2) {
     return {
@@ -160,16 +525,50 @@ export function computePolylineMetrics(
     };
   }
 
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  if (segmentCurves) {
+    for (const c of segmentCurves) curveBySeg.set(c.segmentIndex, c);
+  }
+
   let totalValue = 0;
   let allCalibrated = Boolean(calibration);
   const segLengthsIso: number[] = [];
+  const segSamples: (NormalizedPoint[] | null)[] = [];
   let totalIso = 0;
   const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+  const scalePerHeight = calibration ? getScaleFactorPerHeight(calibration, displayUnit) : null;
+  const unitShort = TRANSLATIONS[language].units[displayUnit].short;
   const segmentDistances: { value: number; text: string; mid: NormalizedPoint }[] = [];
 
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
     const b = points[i + 1];
+    const curve = curveBySeg.get(i);
+    if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
+      const arc = solveCircularArcFromThreePoints(a, curve.apex, b, aspect);
+      const iso = arc.arcLengthIso;
+      let val: number;
+      let text: string;
+      if (calibration && scalePerHeight !== null) {
+        val = iso * scalePerHeight;
+        text = `${formatNumeric(val)} ${unitShort}`;
+      } else {
+        allCalibrated = false;
+        val = iso * pageHeightPx;
+        text = `${Math.round(val)} px`;
+      }
+      totalValue += val;
+      segLengthsIso.push(iso);
+      segSamples.push(arc.isCollinear ? null : arc.samplePoints(14));
+      totalIso += iso;
+      segmentDistances.push({
+        value: val,
+        text,
+        mid: arc.midPoint,
+      });
+      continue;
+    }
+
     const segLabel = formatDistanceLabel(
       a,
       b,
@@ -183,6 +582,7 @@ export function computePolylineMetrics(
     totalValue += segLabel.value;
     const iso = isotropicDistance(a, b, aspect);
     segLengthsIso.push(iso);
+    segSamples.push(null);
     totalIso += iso;
     segmentDistances.push({
       value: segLabel.value,
@@ -191,7 +591,7 @@ export function computePolylineMetrics(
     });
   }
 
-  // Arc-length midpoint anchor along the polyline
+  // Arc-length midpoint anchor along the polyline (or curved arc)
   let labelAnchor: NormalizedPoint = {
     x: (points[0].x + points[points.length - 1].x) / 2,
     y: (points[0].y + points[points.length - 1].y) / 2,
@@ -203,12 +603,23 @@ export function computePolylineMetrics(
       const segIso = segLengthsIso[i];
       if (accum + segIso >= halfIso && segIso > 1e-9) {
         const t = (halfIso - accum) / segIso;
-        const a = points[i];
-        const b = points[i + 1];
-        labelAnchor = {
-          x: a.x + (b.x - a.x) * t,
-          y: a.y + (b.y - a.y) * t,
-        };
+        const samples = segSamples[i];
+        if (samples && samples.length >= 2) {
+          const idxF = t * (samples.length - 1);
+          const idx0 = Math.min(samples.length - 2, Math.floor(idxF));
+          const subT = idxF - idx0;
+          labelAnchor = {
+            x: samples[idx0].x + (samples[idx0 + 1].x - samples[idx0].x) * subT,
+            y: samples[idx0].y + (samples[idx0 + 1].y - samples[idx0].y) * subT,
+          };
+        } else {
+          const a = points[i];
+          const b = points[i + 1];
+          labelAnchor = {
+            x: a.x + (b.x - a.x) * t,
+            y: a.y + (b.y - a.y) * t,
+          };
+        }
         break;
       }
       accum += segIso;
@@ -216,7 +627,7 @@ export function computePolylineMetrics(
   }
 
   const text = allCalibrated
-    ? `${formatNumeric(totalValue)} ${TRANSLATIONS[language].units[displayUnit].short}`
+    ? `${formatNumeric(totalValue)} ${unitShort}`
     : `${Math.round(totalValue)} px`;
 
   return {
@@ -410,10 +821,39 @@ export function findHitTarget(
   }
 
   // 3. Check measurement bodies
+  const aspect = pageWidthScreenPx / Math.max(1, pageHeightScreenPx);
   for (let mIdx = measurements.length - 1; mIdx >= 0; mIdx--) {
     const item = measurements[mIdx];
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
+      const curveBySeg = new Map<number, DuctSegmentCurve>();
+      if (item.ductMeta?.segmentCurves) {
+        for (const c of item.ductMeta.segmentCurves) curveBySeg.set(c.segmentIndex, c);
+      }
       for (let i = 0; i < item.points.length - 1; i++) {
+        const curve = curveBySeg.get(i);
+        if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
+          const arc = solveCircularArcFromThreePoints(
+            item.points[i],
+            curve.apex,
+            item.points[i + 1],
+            aspect
+          );
+          const samples = arc.samplePoints(10);
+          for (let s = 0; s < samples.length - 1; s++) {
+            const d = pointToSegmentDistancePx(
+              sx,
+              sy,
+              samples[s].x * pageWidthScreenPx,
+              samples[s].y * pageHeightScreenPx,
+              samples[s + 1].x * pageWidthScreenPx,
+              samples[s + 1].y * pageHeightScreenPx
+            );
+            if (d <= tolerancePx) {
+              return { kind: 'MEASUREMENT_BODY', itemId: item.id };
+            }
+          }
+          continue;
+        }
         const d = pointToSegmentDistancePx(
           sx,
           sy,
@@ -689,7 +1129,8 @@ export function computeMeasurementsTotals(
         pageHeightPx,
         calibration,
         displayUnit,
-        language
+        language,
+        m.ductMeta?.segmentCurves
       );
       if (res.calibrated) {
         totalLengthValue += res.totalValue;

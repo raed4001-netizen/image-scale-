@@ -4,6 +4,7 @@ import {
   CadLayerInfo,
   CadTextAnnotation,
   DuctRunMetadata,
+  DuctSegmentCurve,
   DuctVertexEvent,
   DuctVertexFittingType,
   HvacSystemCategory,
@@ -17,6 +18,7 @@ import {
   convertLength,
   getScaleFactorPerHeight,
   isotropicDistance,
+  solveCircularArcFromThreePoints,
 } from './geometry';
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from './ductCenterlineEngine';
@@ -190,6 +192,187 @@ export function computeTurnAngleSignedDeg(
 }
 
 /**
+ * Computes total centerline length (honoring `ELBOW_ARC` circular arcs) and exact
+ * GI sheet-metal surface area (honoring `REDUCER` conical frustum tapers) in meters / m².
+ */
+export function computeDuctRunLengthAndGiArea(
+  points: NormalizedPoint[],
+  meta: {
+    shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+    widthMm?: number;
+    heightMm?: number;
+    diameterMm?: number;
+    segmentCurves?: DuctSegmentCurve[];
+    events?: DuctVertexEvent[];
+  },
+  calibration: PageCalibration | undefined,
+  aspectRatio: number
+): { netLengthMeters: number; surfaceAreaSqM: number } {
+  if (points.length < 2 || !calibration) {
+    return { netLengthMeters: 0, surfaceAreaSqM: 0 };
+  }
+  const mmPerHeight = getScaleFactorPerHeight(calibration, 'mm');
+  if (!mmPerHeight || mmPerHeight <= 0) {
+    return { netLengthMeters: 0, surfaceAreaSqM: 0 };
+  }
+  const aspect = Math.max(0.1, aspectRatio || 1);
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  if (meta.segmentCurves) {
+    for (const c of meta.segmentCurves) curveBySeg.set(c.segmentIndex, c);
+  }
+  const reducerEventBySeg = new Map<number, DuctVertexEvent>();
+  if (meta.events) {
+    for (const ev of meta.events) {
+      if (ev.fittingType === 'REDUCER') {
+        const segIdx = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
+        reducerEventBySeg.set(segIdx, ev);
+      }
+    }
+  }
+
+  const calcPerimeterM = (
+    shape: 'RECTANGULAR' | 'ROUND' | 'FLEX',
+    wMm?: number,
+    hMm?: number,
+    dMm?: number
+  ): number => {
+    if (shape === 'ROUND' && dMm && dMm > 0) {
+      return (Math.PI * dMm) / 1000;
+    }
+    if (wMm && wMm > 0) {
+      const h = hMm && hMm > 0 ? hMm : wMm;
+      return (2 * (wMm + h)) / 1000;
+    }
+    return 0;
+  };
+
+  let currW = meta.widthMm;
+  let currH = meta.heightMm;
+  let currD = meta.diameterMm;
+  let netLengthMeters = 0;
+  let surfaceAreaSqM = 0;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i];
+    const b = points[i + 1];
+    const curve = curveBySeg.get(i);
+    const iso =
+      curve?.kind === 'ELBOW_ARC' && curve.apex
+        ? solveCircularArcFromThreePoints(a, curve.apex, b, aspect).arcLengthIso
+        : isotropicDistance(a, b, aspect);
+    const segMeters = (iso * mmPerHeight) / 1000;
+    netLengthMeters += segMeters;
+
+    const pStartM = calcPerimeterM(meta.shape, currW, currH, currD);
+    const redSource =
+      curve?.kind === 'REDUCER' ? curve : reducerEventBySeg.get(i);
+    if (
+      redSource &&
+      (redSource.endWidthMm || redSource.endHeightMm || redSource.endDiameterMm)
+    ) {
+      const nextW = redSource.endWidthMm ?? currW;
+      const nextH = redSource.endHeightMm ?? currH;
+      const nextD = redSource.endDiameterMm ?? currD;
+      const pEndM = calcPerimeterM(meta.shape, nextW, nextH, nextD);
+      const avgPerimM =
+        pStartM > 0 && pEndM > 0
+          ? (pStartM + pEndM) * 0.5
+          : Math.max(pStartM, pEndM);
+      surfaceAreaSqM += segMeters * avgPerimM;
+      currW = nextW;
+      currH = nextH;
+      currD = nextD;
+    } else if (pStartM > 0) {
+      surfaceAreaSqM += segMeters * pStartM;
+    }
+  }
+
+  return { netLengthMeters, surfaceAreaSqM };
+}
+
+/**
+ * Inserts a new vertex at `insertAtIndex` (splitting segment `insertAtIndex - 1`) and
+ * remaps `events` and `segmentCurves` cleanly.
+ */
+export function insertVertexInDuctRun(
+  points: NormalizedPoint[],
+  insertAtIndex: number,
+  newPoint: NormalizedPoint,
+  events: DuctVertexEvent[] = [],
+  segmentCurves: DuctSegmentCurve[] = []
+): {
+  points: NormalizedPoint[];
+  events: DuctVertexEvent[];
+  segmentCurves: DuctSegmentCurve[];
+} {
+  const clampedIdx = Math.max(0, Math.min(points.length, insertAtIndex));
+  const nextPoints = [
+    ...points.slice(0, clampedIdx),
+    newPoint,
+    ...points.slice(clampedIdx),
+  ];
+  const splitSeg = clampedIdx - 1;
+  const nextEvents = events.map((ev) => ({
+    ...ev,
+    vertexIndex: ev.vertexIndex >= clampedIdx ? ev.vertexIndex + 1 : ev.vertexIndex,
+    segmentIndex:
+      ev.segmentIndex !== undefined && ev.segmentIndex > splitSeg
+        ? ev.segmentIndex + 1
+        : ev.segmentIndex,
+  }));
+  const nextCurves = segmentCurves
+    .filter((c) => c.segmentIndex !== splitSeg || c.kind !== 'ELBOW_ARC')
+    .map((c) => ({
+      ...c,
+      segmentIndex: c.segmentIndex > splitSeg ? c.segmentIndex + 1 : c.segmentIndex,
+    }));
+  return { points: nextPoints, events: nextEvents, segmentCurves: nextCurves };
+}
+
+/**
+ * Deletes vertex at `removeIndex` if `points.length > minVertices`, remapping `events` and `segmentCurves`.
+ */
+export function deleteVertexFromDuctRun(
+  points: NormalizedPoint[],
+  removeIndex: number,
+  minVertices = 2,
+  events: DuctVertexEvent[] = [],
+  segmentCurves: DuctSegmentCurve[] = []
+): {
+  points: NormalizedPoint[];
+  events: DuctVertexEvent[];
+  segmentCurves: DuctSegmentCurve[];
+  deleted: boolean;
+} {
+  if (points.length <= minVertices || removeIndex < 0 || removeIndex >= points.length) {
+    return { points, events, segmentCurves, deleted: false };
+  }
+  const nextPoints = points.filter((_, idx) => idx !== removeIndex);
+  const nextEvents = events
+    .filter((ev) => ev.vertexIndex !== removeIndex)
+    .map((ev) => ({
+      ...ev,
+      vertexIndex: ev.vertexIndex > removeIndex ? ev.vertexIndex - 1 : ev.vertexIndex,
+      segmentIndex:
+        ev.segmentIndex !== undefined && ev.segmentIndex >= removeIndex
+          ? Math.max(0, ev.segmentIndex - 1)
+          : ev.segmentIndex,
+    }));
+  const nextCurves = segmentCurves
+    .filter(
+      (c) =>
+        c.segmentIndex !== removeIndex - 1 &&
+        c.segmentIndex !== removeIndex
+    )
+    .map((c) => ({
+      ...c,
+      segmentIndex: c.segmentIndex > removeIndex ? c.segmentIndex - 1 : c.segmentIndex,
+    }))
+    .filter((c) => c.segmentIndex >= 0 && c.segmentIndex < Math.max(0, nextPoints.length - 1));
+  return { points: nextPoints, events: nextEvents, segmentCurves: nextCurves, deleted: true };
+}
+
+/**
  * Analyzes a manual point-to-point duct path against CAD arcs, parallel duct walls, branch lines,
  * and nearby size tags to auto-detect elbows (90°/45°/Arc), Z-offsets, connections, and duct size.
  */
@@ -206,6 +389,7 @@ export function analyzeDuctDraftPath(input: {
   aspectRatio: number;
   manualEvents?: DuctVertexEvent[];
   manualMeta?: Partial<DuctRunMetadata>;
+  segmentCurves?: DuctSegmentCurve[];
 }): SmartDuctDraftAnalysis {
   const {
     points,
@@ -220,6 +404,7 @@ export function analyzeDuctDraftPath(input: {
     aspectRatio,
     manualEvents = [],
     manualMeta,
+    segmentCurves = manualMeta?.segmentCurves ?? [],
   } = input;
 
   const aspect = Math.max(0.1, aspectRatio || 1);
@@ -444,30 +629,43 @@ export function analyzeDuctDraftPath(input: {
     manualMeta?.diameterMm ??
     (detectedSizeTag?.shape === 'ROUND' ? detectedSizeTag.widthMm : undefined);
 
-  // 3. Calculate total centerline length & GI sheet metal area
+  // 3. Calculate total centerline length (with ELBOW_ARC circular lengths) & GI sheet metal area (with REDUCER frustums)
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  for (const c of segmentCurves) curveBySeg.set(c.segmentIndex, c);
+
   let totalIso = 0;
   for (let i = 0; i < points.length - 1; i++) {
-    totalIso += isotropicDistance(points[i], points[i + 1], aspect);
+    const curve = curveBySeg.get(i);
+    if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
+      totalIso += solveCircularArcFromThreePoints(points[i], curve.apex, points[i + 1], aspect).arcLengthIso;
+    } else {
+      totalIso += isotropicDistance(points[i], points[i + 1], aspect);
+    }
   }
-  const netLengthMeters =
-    mmPerHeight && mmPerHeight > 0 ? (totalIso * mmPerHeight) / 1000 : 0;
   const netLengthDisplay =
     unitPerHeight && unitPerHeight > 0 ? totalIso * unitPerHeight : 0;
 
-  let perimeterMeters = 0;
+  const { netLengthMeters, surfaceAreaSqM } = computeDuctRunLengthAndGiArea(
+    points,
+    {
+      shape,
+      widthMm,
+      heightMm,
+      diameterMm,
+      segmentCurves,
+      events: autoEvents,
+    },
+    calibration,
+    aspect
+  );
+
   let maxSideMm = 0;
   if (shape === 'ROUND' && diameterMm && diameterMm > 0) {
-    perimeterMeters = (Math.PI * diameterMm) / 1000;
     maxSideMm = diameterMm;
   } else if (widthMm && widthMm > 0) {
     const h = heightMm && heightMm > 0 ? heightMm : widthMm;
-    perimeterMeters = (2 * (widthMm + h)) / 1000;
     maxSideMm = Math.max(widthMm, h);
   }
-
-  const surfaceAreaSqM = netLengthMeters > 0 && perimeterMeters > 0
-    ? netLengthMeters * perimeterMeters
-    : 0;
 
   return {
     autoEvents,
@@ -651,9 +849,10 @@ export function buildSmartDuctMeasurementLabel(
 }
 
 export function buildQuantitiesDuctCsvSection(
-  items: Array<{ label: string; ductMeta?: DuctRunMetadata }>,
+  items: Array<{ label: string; points?: NormalizedPoint[]; ductMeta?: DuctRunMetadata }>,
   computeMeters: (idx: number) => number,
-  language: AppLanguage
+  language: AppLanguage,
+  computeGiAreaSqM?: (idx: number) => number
 ): string {
   const ductItems = items.filter((m) => m.ductMeta);
   if (ductItems.length === 0) return '';
@@ -671,13 +870,17 @@ export function buildQuantitiesDuctCsvSection(
     const dm = item.ductMeta;
     if (!dm) return;
     const lenM = computeMeters(idx);
-    const perimM =
-      dm.shape === 'ROUND' && dm.diameterMm
-        ? (Math.PI * dm.diameterMm) / 1000
-        : dm.widthMm
-          ? (2 * (dm.widthMm + (dm.heightMm || dm.widthMm))) / 1000
-          : 0;
-    const areaSqM = lenM > 0 && perimM > 0 ? (lenM * perimM).toFixed(2) : '';
+    let computedArea = computeGiAreaSqM ? computeGiAreaSqM(idx) : 0;
+    if (computedArea <= 0) {
+      const perimM =
+        dm.shape === 'ROUND' && dm.diameterMm
+          ? (Math.PI * dm.diameterMm) / 1000
+          : dm.widthMm
+            ? (2 * (dm.widthMm + (dm.heightMm || dm.widthMm))) / 1000
+            : 0;
+      computedArea = lenM > 0 && perimM > 0 ? lenM * perimM : 0;
+    }
+    const areaSqM = computedArea > 0 ? computedArea.toFixed(2) : '';
     const c = summarizeDuctVertexEvents(dm.events);
     const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
     rows.push(

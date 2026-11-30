@@ -1,5 +1,6 @@
 import {
   AppLanguage,
+  CadGpuBlockInstances,
   CadLayerInfo,
   DuctBuySummary,
   DuctLayerOrderRow,
@@ -9,6 +10,7 @@ import {
   HvacSystemCategory,
   MeasurementUnit,
   NormalizedPoint,
+  NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
   SpatialIndexLike,
@@ -1195,4 +1197,147 @@ export function buildDuctOrderCsv(
     csvContent: '\uFEFF' + lines.join('\r\n'),
     filename: `${safeTitle}_HVAC_Duct_Order.csv`,
   };
+}
+
+/**
+ * Extracts vector segments directly from full-resolution DWG GPU line buffers and
+ * instanced blocks (bypassing the 16k snap-index cap), filtered by optional box bounds and layers.
+ */
+export function extractVectorSegmentsFromGpuBuffers(input: {
+  gpuLineCoords?: Float32Array;
+  gpuLineLayers?: Uint16Array;
+  gpuLineVertexCount?: number;
+  gpuBlockInstances?: CadGpuBlockInstances;
+  hiddenLayerIndices?: ReadonlySet<number>;
+  targetLayerIndices?: ReadonlySet<number>;
+  boundsRect?: NormalizedRect;
+  aspectRatio: number;
+  maxSegments?: number;
+  fallbackSegments?: PdfVectorSegment[];
+}): { segments: PdfVectorSegment[]; totalScannedVectors: number } {
+  const {
+    gpuLineCoords,
+    gpuLineLayers,
+    gpuLineVertexCount,
+    gpuBlockInstances,
+    hiddenLayerIndices,
+    targetLayerIndices,
+    boundsRect,
+    aspectRatio,
+    maxSegments = 60000,
+    fallbackSegments = [],
+  } = input;
+
+  const aspect = Math.max(0.1, aspectRatio || 1);
+  const bxMin = boundsRect ? boundsRect.x : -0.05;
+  const byMin = boundsRect ? boundsRect.y : -0.05;
+  const bxMax = boundsRect ? boundsRect.x + boundsRect.w : 1.05;
+  const byMax = boundsRect ? boundsRect.y + boundsRect.h : 1.05;
+
+  const out: PdfVectorSegment[] = [];
+  let totalScannedVectors = 0;
+
+  const pushIfValid = (
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    layerIndex: number | undefined
+  ) => {
+    totalScannedVectors++;
+    if (out.length >= maxSegments) return;
+    if (layerIndex !== undefined) {
+      if (hiddenLayerIndices && hiddenLayerIndices.has(layerIndex)) return;
+      if (targetLayerIndices && !targetLayerIndices.has(layerIndex)) return;
+    } else if (targetLayerIndices && targetLayerIndices.size > 0) {
+      return;
+    }
+    if (boundsRect) {
+      const segMinX = Math.min(x1, x2);
+      const segMaxX = Math.max(x1, x2);
+      const segMinY = Math.min(y1, y2);
+      const segMaxY = Math.max(y1, y2);
+      if (segMaxX < bxMin || segMinX > bxMax || segMaxY < byMin || segMinY > byMax) {
+        return;
+      }
+    }
+    const dxIso = (x2 - x1) * aspect;
+    const dyIso = y2 - y1;
+    const lenIso = Math.hypot(dxIso, dyIso);
+    if (lenIso < 1e-5 || !Number.isFinite(lenIso)) return;
+    out.push({
+      p1: { x: x1, y: y1 },
+      p2: { x: x2, y: y2 },
+      lengthNorm: lenIso,
+      layerIndex,
+    });
+  };
+
+  if (gpuLineCoords && gpuLineCoords.length >= 4) {
+    const segCount = Math.min(
+      Math.floor(gpuLineCoords.length / 4),
+      gpuLineVertexCount !== undefined ? Math.floor(gpuLineVertexCount / 2) : Infinity
+    );
+    for (let s = 0; s < segCount; s++) {
+      const base = s * 4;
+      const layerIdx = gpuLineLayers ? gpuLineLayers[s] : undefined;
+      pushIfValid(
+        gpuLineCoords[base],
+        gpuLineCoords[base + 1],
+        gpuLineCoords[base + 2],
+        gpuLineCoords[base + 3],
+        layerIdx
+      );
+    }
+
+    if (gpuBlockInstances && gpuBlockInstances.instanceCount > 0 && out.length < maxSegments) {
+      const {
+        templates,
+        templateLineCoords,
+        instanceMatrices,
+        instanceTemplateIdx,
+        instanceLayerIdx,
+        instanceCount,
+      } = gpuBlockInstances;
+      for (let i = 0; i < instanceCount && out.length < maxSegments; i++) {
+        const layerIdx = instanceLayerIdx[i];
+        if (hiddenLayerIndices && hiddenLayerIndices.has(layerIdx)) continue;
+        if (targetLayerIndices && !targetLayerIndices.has(layerIdx)) continue;
+        const tIdx = instanceTemplateIdx[i];
+        const tpl = templates[tIdx];
+        if (!tpl || tpl.lineSegCount <= 0) continue;
+        const mOff = i * 6;
+        const a = instanceMatrices[mOff];
+        const b = instanceMatrices[mOff + 1];
+        const c = instanceMatrices[mOff + 2];
+        const d = instanceMatrices[mOff + 3];
+        const tx = instanceMatrices[mOff + 4];
+        const ty = instanceMatrices[mOff + 5];
+
+        const start = tpl.lineStartSeg;
+        const end = start + tpl.lineSegCount;
+        for (let s = start; s < end && out.length < maxSegments; s++) {
+          const coordBase = s * 4;
+          const lx1 = templateLineCoords[coordBase];
+          const ly1 = templateLineCoords[coordBase + 1];
+          const lx2 = templateLineCoords[coordBase + 2];
+          const ly2 = templateLineCoords[coordBase + 3];
+          const wx1 = a * lx1 + c * ly1 + tx;
+          const wy1 = b * lx1 + d * ly1 + ty;
+          const wx2 = a * lx2 + c * ly2 + tx;
+          const wy2 = b * lx2 + d * ly2 + ty;
+          pushIfValid(wx1, wy1, wx2, wy2, layerIdx);
+        }
+      }
+    }
+
+    return { segments: out, totalScannedVectors };
+  }
+
+  // Fallback for PDF / image documents without GPU buffers
+  for (let i = 0; i < fallbackSegments.length; i++) {
+    const seg = fallbackSegments[i];
+    pushIfValid(seg.p1.x, seg.p1.y, seg.p2.x, seg.p2.y, seg.layerIndex);
+  }
+  return { segments: out, totalScannedVectors };
 }
