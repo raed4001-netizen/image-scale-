@@ -5,6 +5,7 @@ import {
   DuctFittingGroupRow,
   DuctFittingKind,
   DuctLayerSizeGroupRow,
+  DuctSegmentEditSource,
   DuctSizeScheduleSummary,
   DuctVertexFittingType,
   HvacSystemCategory,
@@ -20,6 +21,11 @@ import {
   isotropicDistance,
 } from './geometry';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
+import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
+import {
+  summarizeMixedDuctGaugeLabel,
+  summarizeMixedDuctSizeLabel,
+} from './ductMainLineSegments';
 import {
   computeDuctRunLengthAndGiArea,
   getDuctFittingEventShortLabel,
@@ -46,9 +52,37 @@ export const SMACNA_GAUGE_SPECS: Record<string, SmacnaGaugeSpec> = {
 
 export type OrderFittingKind = DuctFittingKind | 'ELBOW_ARC' | 'OFFSET';
 
+export interface DrawnDuctSegmentOrderRow {
+  segmentIndex: number;
+  name?: string;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  sizeText: string;
+  gaugeLabel: string;
+  elevationMm?: number;
+  cfm?: number;
+  info?: string;
+  source?: DuctSegmentEditSource;
+  hasOverride?: boolean;
+  netLengthMeters: number;
+  buyLengthMeters: number;
+  netAreaSqM: number;
+  buyAreaSqM: number;
+}
+
+export interface DrawnDuctPointOrderRow {
+  vertexIndex: number;
+  fittingType: DuctVertexFittingType;
+  label: string;
+  detail: string;
+  downstreamElevationMm?: number;
+  downstreamCfm?: number;
+  note?: string;
+}
+
 export interface DrawnDuctRunOrderRow {
   id: string;
   label: string;
+  mainLineName?: string;
   system: HvacSystemCategory;
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   sizeText: string;
@@ -63,6 +97,8 @@ export interface DrawnDuctRunOrderRow {
   fittingsCount: number;
   elbowRadiusMode?: DuctElbowRadiusRef;
   events: NonNullable<MeasurementItem['ductMeta']>['events'];
+  pointDetails: DrawnDuctPointOrderRow[];
+  segments: DrawnDuctSegmentOrderRow[];
   included: boolean;
 }
 
@@ -244,26 +280,71 @@ export function extractDrawnDuctRuns(input: {
     const dm = m.ductMeta;
     if (systemFilter !== 'ALL' && dm.system !== systemFilter) continue;
 
-    const { netLengthMeters, surfaceAreaSqM } =
+    const resolvedSections =
       calibrated && metersPerHeight
-        ? computeDuctRunLengthAndGiArea(m.points, dm, calibration, aspect)
-        : { netLengthMeters: 0, surfaceAreaSqM: 0 };
+        ? resolveRunSectionsWithElevations(m.points, dm, calibration, aspect)
+        : null;
+
+    const netLengthMeters = resolvedSections ? resolvedSections.totalLengthMeters : 0;
+    const surfaceAreaSqM = resolvedSections ? resolvedSections.totalSurfaceAreaSqM : 0;
 
     const buyLengthMeters = netLengthMeters * wasteMul;
     const stickCount =
       calibrated && buyLengthMeters > 0 ? Math.max(1, Math.ceil(buyLengthMeters / safeStickM)) : 0;
 
-    const { sizeText, perimeterMeters, maxDimMm, isFlex } = getDrawnRunSizeSpec(dm);
+    const { sizeText: baseSizeText, perimeterMeters, maxDimMm, isFlex } = getDrawnRunSizeSpec(dm);
+    const segmentRows: DrawnDuctSegmentOrderRow[] = resolvedSections
+      ? resolvedSections.sections.map((sec) => {
+          const segIsFlex = sec.shape === 'FLEX' || dm.system === 'FLEX';
+          const segNetLen = sec.totalLengthMeters;
+          const segBuyLen = segNetLen * wasteMul;
+          const segNetArea = segIsFlex ? 0 : sec.surfaceAreaSqM;
+          const segBuyArea = segNetArea * wasteMul;
+          return {
+            segmentIndex: sec.segmentIndex,
+            ...(sec.name ? { name: sec.name } : {}),
+            shape: sec.shape,
+            sizeText: sec.sizeText !== '—' ? `${sec.sizeText} mm` : baseSizeText,
+            gaugeLabel: segIsFlex ? 'FLEX' : sec.gaugeLabel,
+            ...(sec.elevationMm !== undefined ? { elevationMm: sec.elevationMm } : {}),
+            ...(sec.cfm !== undefined ? { cfm: sec.cfm } : {}),
+            ...(sec.info ? { info: sec.info } : {}),
+            ...(sec.source ? { source: sec.source } : {}),
+            ...(sec.hasOverride ? { hasOverride: true } : {}),
+            netLengthMeters: segNetLen,
+            buyLengthMeters: segBuyLen,
+            netAreaSqM: segNetArea,
+            buyAreaSqM: segBuyArea,
+          };
+        })
+      : [];
+
     const fallbackNetAreaSqM = !isFlex && perimeterMeters > 0 ? netLengthMeters * perimeterMeters : 0;
-    const netAreaSqM = !isFlex
-      ? surfaceAreaSqM > 0
-        ? surfaceAreaSqM
-        : fallbackNetAreaSqM
-      : 0;
+    const summedSegNetArea =
+      segmentRows.length > 0
+        ? segmentRows.reduce((acc, s) => acc + s.netAreaSqM, 0)
+        : 0;
+    const netAreaSqM =
+      segmentRows.length > 0
+        ? summedSegNetArea
+        : !isFlex
+          ? surfaceAreaSqM > 0
+            ? surfaceAreaSqM
+            : fallbackNetAreaSqM
+          : 0;
     const buyAreaSqM = netAreaSqM * wasteMul;
-    const gaugeLabel = isFlex ? 'FLEX' : maxDimMm > 0 ? getSmacnaGaugeLabel(maxDimMm) : '—';
+    const baseGaugeLabel = isFlex ? 'FLEX' : maxDimMm > 0 ? getSmacnaGaugeLabel(maxDimMm) : '—';
+    const gaugeLabel =
+      resolvedSections && resolvedSections.sections.length > 0
+        ? summarizeMixedDuctGaugeLabel(resolvedSections.sections, baseGaugeLabel)
+        : baseGaugeLabel;
+    const sizeText =
+      resolvedSections && resolvedSections.sections.length > 0
+        ? summarizeMixedDuctSizeLabel(resolvedSections.sections, baseSizeText)
+        : baseSizeText;
 
     const evCounts = summarizeDuctVertexEvents(dm.events);
+    const riserElbows = resolvedSections?.riserElbowsCount ?? 0;
     const fittingsCount =
       evCounts.elbows90 +
       evCounts.elbows45 +
@@ -272,18 +353,43 @@ export function extractDrawnDuctRuns(input: {
       evCounts.connections +
       evCounts.reducers +
       evCounts.dampers +
-      evCounts.endCaps;
+      evCounts.diffusers +
+      evCounts.vavUnits +
+      evCounts.endCaps +
+      riserElbows;
 
     const eventChips: string[] = [];
-    for (const ev of dm.events) {
-      if (ev.fittingType === 'NONE') continue;
-      const short = getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode);
+    const pointDetails: DrawnDuctPointOrderRow[] = [];
+    const sortedEvents = [...dm.events].sort((a, b) => a.vertexIndex - b.vertexIndex);
+    for (const ev of sortedEvents) {
+      const hasMeta =
+        ev.fittingType !== 'NONE' ||
+        Boolean(ev.note?.trim()) ||
+        ev.downstreamElevationMm !== undefined ||
+        ev.downstreamCfm !== undefined;
+      if (!hasMeta) continue;
+      const short =
+        ev.fittingType !== 'NONE'
+          ? getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode)
+          : '';
       if (short) eventChips.push(short);
+      pointDetails.push({
+        vertexIndex: ev.vertexIndex,
+        fittingType: ev.fittingType,
+        label: TRANSLATIONS[language].ductVertexTypes[ev.fittingType],
+        detail: short,
+        ...(ev.downstreamElevationMm !== undefined
+          ? { downstreamElevationMm: ev.downstreamElevationMm }
+          : {}),
+        ...(ev.downstreamCfm !== undefined ? { downstreamCfm: ev.downstreamCfm } : {}),
+        ...(ev.note?.trim() ? { note: ev.note.trim() } : {}),
+      });
     }
 
     rows.push({
       id: m.id,
       label: m.label,
+      ...(dm.mainLineName?.trim() ? { mainLineName: dm.mainLineName.trim() } : {}),
       system: dm.system,
       shape: dm.shape,
       sizeText,
@@ -298,6 +404,8 @@ export function extractDrawnDuctRuns(input: {
       fittingsCount,
       elbowRadiusMode: dm.elbowRadiusMode,
       events: dm.events,
+      pointDetails,
+      segments: segmentRows,
       included: !(excludedRunIds && excludedRunIds.has(m.id)),
     });
   }
@@ -413,7 +521,15 @@ export function computeDuctProcurementOrder(
     drawnNetMeters += run.netLengthMeters;
     drawnBuyMeters += run.buyLengthMeters;
     drawnSticks += run.stickCount;
-    if (run.shape === 'FLEX' || run.system === 'FLEX') {
+    if (run.segments && run.segments.length > 0) {
+      for (const seg of run.segments) {
+        if (seg.shape === 'FLEX' || run.system === 'FLEX') {
+          flexTotalMeters += seg.buyLengthMeters;
+        } else {
+          addToGauge(seg.gaugeLabel, seg.netAreaSqM, seg.buyAreaSqM, seg.sizeText);
+        }
+      }
+    } else if (run.shape === 'FLEX' || run.system === 'FLEX') {
       flexTotalMeters += run.buyLengthMeters;
     } else {
       addToGauge(run.gaugeLabel, run.netAreaSqM, run.buyAreaSqM, run.sizeText);
@@ -693,6 +809,19 @@ export function formatSupplierOrderText(input: {
       lines.push(
         `  - ${r.label} [${r.sizeText}${elev}]: ${r.buyLengthMeters.toFixed(2)} m (${r.stickCount} pcs${area})`
       );
+      const showSegBreakdown =
+        r.segments &&
+        (r.segments.length > 1 || r.segments.some((s) => s.name || s.info || s.hasOverride));
+      if (showSegBreakdown) {
+        for (const seg of r.segments) {
+          const segTitle = seg.name ? `S${seg.segmentIndex + 1} (${seg.name})` : `S${seg.segmentIndex + 1}`;
+          const segInfo = seg.info ? ` | ${seg.info}` : '';
+          const segArea = seg.buyAreaSqM > 0 ? ` | ${seg.buyAreaSqM.toFixed(2)} m²` : '';
+          lines.push(
+            `      • ${segTitle}: ${seg.sizeText} (${seg.gaugeLabel}) · ${seg.buyLengthMeters.toFixed(2)} m${segArea}${segInfo}`
+          );
+        }
+      }
     }
   }
 

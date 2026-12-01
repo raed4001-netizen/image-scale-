@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Crosshair,
   Download,
@@ -14,12 +16,14 @@ import {
   MapPin,
   Minus,
   PackageCheck,
+  Pencil,
   Plus,
   RotateCcw,
   Ruler,
   Scan,
   Search,
   Sparkles,
+  TableProperties,
   Trash2,
   Wind,
   Wrench,
@@ -61,6 +65,10 @@ import {
 } from '../utils/hvacProcurementOrder';
 import { triggerBlobDownload } from '../utils/exportEngine';
 import { DuctFabricationTab } from './DuctFabricationTab';
+import {
+  DuctMainLineExpandedEditor,
+  DuctMeasurementUpdatePayload,
+} from './DuctMainLineExpandedEditor';
 
 export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER' | 'CUT_LIST';
 
@@ -117,6 +125,11 @@ interface DuctOrderDrawerProps {
   ) => void;
   latestScanLayerSizeGroups?: DuctLayerSizeGroupRow[];
   latestScanSummaryText?: string | null;
+  onOpenQuantitiesForRun?: (item: MeasurementItem) => void;
+  onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
+  onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segmentIndex: number) => void;
+  onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onDeleteMeasurement?: (id: string) => void;
   onClose: () => void;
 }
 
@@ -192,6 +205,11 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   onFastScanLayerRuns,
   latestScanLayerSizeGroups = [],
   latestScanSummaryText = null,
+  onOpenQuantitiesForRun,
+  onUpdateDuctMeasurement,
+  onAutoFillDuctSegmentFromCad,
+  onOpenEditDuctSpecs,
+  onDeleteMeasurement,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
@@ -202,9 +220,12 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   const [includeAllLayers, setIncludeAllLayers] = useState<boolean>(false);
   const [layerSearchQuery, setLayerSearchQuery] = useState<string>('');
   const [deselectedIndices, setDeselectedIndices] = useState<Set<number>>(new Set());
+  const [expandedLayerIndex, setExpandedLayerIndex] = useState<number | null>(null);
+  const [expandedLayerRunIds, setExpandedLayerRunIds] = useState<Record<string, boolean>>({});
 
   // Procurement Order state
   const [excludedDrawnRunIds, setExcludedDrawnRunIds] = useState<Set<string>>(new Set());
+  const [expandedDrawnRunIds, setExpandedDrawnRunIds] = useState<Record<string, boolean>>({});
   const [includeCadLayersInOrder, setIncludeCadLayersInOrder] = useState<boolean>(true);
   const [includeDrawnRunsInOrder, setIncludeDrawnRunsInOrder] = useState<boolean>(true);
   const [includeInsulation, setIncludeInsulation] = useState<boolean>(true);
@@ -864,7 +885,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
         <div
           role="tablist"
           aria-label={t.ductOrderTitle}
-          className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-[#243040] bg-[#0B0F14] px-3 py-1.5 text-[11px] sm:px-4"
+          className="no-scrollbar flex items-center gap-0.5 overflow-x-auto border-b border-[#243040] bg-[#0B0F14] px-2.5 py-1.5 text-[10.5px] sm:px-3"
         >
           <button
             type="button"
@@ -1127,6 +1148,13 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   const checked = selectedLayerSet.has(row.layerIndex);
                   const isIsolated = isolatedLayerIndex === row.layerIndex;
                   const sysColor = SYSTEM_ACCENTS[row.system];
+                  const isLayerExpanded = expandedLayerIndex === row.layerIndex;
+                  const layerMatchedRuns = drawnDuctMeasurements.filter(
+                    (m) =>
+                      Boolean(m.ductMeta) &&
+                      (m.cadLayerName === row.layerName ||
+                        (row.layerName && m.label.endsWith(` · ${row.layerName}`)))
+                  );
                   return (
                     <div
                       key={row.layerIndex}
@@ -1134,71 +1162,201 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                       onMouseEnter={() => {
                         if (row.layerIndex >= 0) onHoverLayer?.(row.layerIndex);
                       }}
-                      className={`flex items-center gap-2.5 px-3.5 py-2.5 transition-colors ${
+                      className={`transition-colors ${
                         checked
                           ? 'bg-transparent hover:bg-[#1B2430]/60'
                           : 'opacity-50 hover:opacity-80'
                       }`}
                     >
-                      <input
-                        type="checkbox"
-                        data-testid={`duct-layer-check-${row.layerIndex}`}
-                        checked={checked}
-                        onChange={() => toggleLayerChecked(row.layerIndex)}
-                        aria-label={row.layerName}
-                        className="h-4 w-4 shrink-0 cursor-pointer accent-[#F59E0B]"
-                      />
+                      <div className="flex items-center gap-2 px-3.5 py-2.5">
+                        <input
+                          type="checkbox"
+                          data-testid={`duct-layer-check-${row.layerIndex}`}
+                          checked={checked}
+                          onChange={() => toggleLayerChecked(row.layerIndex)}
+                          aria-label={row.layerName}
+                          className="h-4 w-4 shrink-0 cursor-pointer accent-[#F59E0B]"
+                        />
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: sysColor }}
-                            aria-hidden="true"
-                          />
-                          <span className="truncate text-xs font-semibold text-[#F1F5F9]">
-                            {row.layerName}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#94A3B8]">
-                          <span style={{ color: sysColor }} className="font-medium">
-                            {t.ductSystems[row.system]}
-                          </span>
-                          <span className="font-mono-tabular">
-                            {t.ductSegmentsLabel(row.segmentCount)}
-                          </span>
-                          <span className="font-mono-tabular text-[#64748B]">
-                            {row.wallDivisor === 2 ? t.ductDoubleWallTag : t.ductSingleLineTag}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="shrink-0 text-end">
-                        <div className="font-mono-tabular text-xs font-bold text-[#F59E0B]">
-                          {formatNumeric(row.buyValue)} {summary.unitShort}
-                        </div>
-                        <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
-                          {formatNumeric(row.netValue)} {summary.unitShort}
-                          {summary.calibrated && row.stickCount > 0
-                            ? ` · ${row.stickCount} pcs`
-                            : ''}
-                        </div>
-                      </div>
-
-                      {row.layerIndex >= 0 && onIsolateLayer && (
                         <button
                           type="button"
-                          onClick={() => onIsolateLayer(row.layerIndex)}
-                          title={t.layersIsolate}
-                          aria-label={`${t.layersIsolate} ${row.layerName}`}
-                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                            isIsolated
-                              ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
-                              : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]'
-                          }`}
+                          data-testid={`duct-layer-expand-${row.layerIndex}`}
+                          aria-expanded={isLayerExpanded}
+                          onClick={() =>
+                            setExpandedLayerIndex((prev) =>
+                              prev === row.layerIndex ? null : row.layerIndex
+                            )
+                          }
+                          className="min-w-0 flex-1 text-start"
                         >
-                          <Focus className="h-3.5 w-3.5" aria-hidden="true" />
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: sysColor }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate text-xs font-semibold text-[#F1F5F9]">
+                              {row.layerName}
+                            </span>
+                            {layerMatchedRuns.length > 0 && (
+                              <span className="font-mono-tabular shrink-0 rounded bg-[#00E5FF]/15 px-1.5 py-0.5 text-[9.5px] font-bold text-[#00E5FF]">
+                                {layerMatchedRuns.length}
+                              </span>
+                            )}
+                            {isLayerExpanded ? (
+                              <ChevronUp className="ms-auto h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                            ) : (
+                              <ChevronDown className="ms-auto h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[#94A3B8]">
+                            <span style={{ color: sysColor }} className="font-medium">
+                              {t.ductSystems[row.system]}
+                            </span>
+                            <span className="font-mono-tabular">
+                              {t.ductSegmentsLabel(row.segmentCount)}
+                            </span>
+                            <span className="font-mono-tabular text-[#64748B]">
+                              {row.wallDivisor === 2 ? t.ductDoubleWallTag : t.ductSingleLineTag}
+                            </span>
+                          </div>
                         </button>
+
+                        <div className="shrink-0 text-end">
+                          <div className="font-mono-tabular text-xs font-bold text-[#F59E0B]">
+                            {formatNumeric(row.buyValue)} {summary.unitShort}
+                          </div>
+                          <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                            {formatNumeric(row.netValue)} {summary.unitShort}
+                            {summary.calibrated && row.stickCount > 0
+                              ? ` · ${row.stickCount} pcs`
+                              : ''}
+                          </div>
+                        </div>
+
+                        {row.layerIndex >= 0 && onIsolateLayer && (
+                          <button
+                            type="button"
+                            onClick={() => onIsolateLayer(row.layerIndex)}
+                            title={t.layersIsolate}
+                            aria-label={`${t.layersIsolate} ${row.layerName}`}
+                            className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                              isIsolated
+                                ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
+                                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                            }`}
+                          >
+                            <Focus className="h-3.5 w-3.5" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+
+                      {isLayerExpanded && (
+                        <div
+                          data-testid={`duct-layer-details-${row.layerIndex}`}
+                          className="border-t border-[#243040]/70 bg-[#0B0F14]/70 px-3.5 py-2.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10.5px] font-bold text-[#CBD5E1]">
+                              {t.ductLayerLinkedRunsLabel} ({layerMatchedRuns.length})
+                            </span>
+                            {row.layerIndex >= 0 && (
+                              <button
+                                type="button"
+                                data-testid={`duct-layer-capture-btn-${row.layerIndex}`}
+                                onClick={() => onCaptureGiantRuns([row.layerIndex], wallMode)}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/15 px-2 py-1 text-[10px] font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/25"
+                              >
+                                <Scan className="h-3 w-3" aria-hidden="true" />
+                                <span>{t.ductLayerCaptureToEditBtn}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          {layerMatchedRuns.length === 0 ? (
+                            <p className="text-[10.5px] leading-relaxed text-[#94A3B8]">
+                              {t.ductLayerNoCapturedRunsHint}
+                            </p>
+                          ) : (
+                            <div className="space-y-1.5">
+                              {layerMatchedRuns.map((runItem) => {
+                                const runMeta = runItem.ductMeta;
+                                const runTitle =
+                                  runMeta?.mainLineName?.trim() || runItem.label;
+                                const isSubExpanded =
+                                  expandedLayerRunIds[runItem.id] ?? layerMatchedRuns.length === 1;
+                                const sizeSummaryTxt =
+                                  runMeta?.shape === 'ROUND' && runMeta.diameterMm
+                                    ? `Ø${runMeta.diameterMm}mm`
+                                    : runMeta?.widthMm && runMeta.heightMm
+                                      ? `${runMeta.widthMm}×${runMeta.heightMm}`
+                                      : '—';
+                                return (
+                                  <div
+                                    key={runItem.id}
+                                    data-testid={`duct-layer-run-card-${runItem.id}`}
+                                    className="rounded-lg border border-[#243040] bg-[#131A22]/85 p-2"
+                                  >
+                                    <div className="flex items-center justify-between gap-2">
+                                      <button
+                                        type="button"
+                                        data-testid={`duct-layer-run-toggle-${runItem.id}`}
+                                        onClick={() =>
+                                          setExpandedLayerRunIds((prev) => ({
+                                            ...prev,
+                                            [runItem.id]: !isSubExpanded,
+                                          }))
+                                        }
+                                        className="flex min-w-0 flex-1 items-center gap-1.5 text-start"
+                                      >
+                                        <Pencil className="h-3 w-3 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                                        <span dir="auto" className="truncate text-[11px] font-semibold text-[#F1F5F9]">
+                                          {runTitle}
+                                        </span>
+                                        <span dir="ltr" className="font-mono-tabular shrink-0 text-[10px] text-[#38BDF8]">
+                                          {sizeSummaryTxt}
+                                        </span>
+                                        {isSubExpanded ? (
+                                          <ChevronUp className="ms-auto h-3 w-3 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                                        ) : (
+                                          <ChevronDown className="ms-auto h-3 w-3 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                                        )}
+                                      </button>
+                                      {onSelectMeasurement && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onSelectMeasurement(runItem)}
+                                          title={t.ductJumpToRunBtn}
+                                          aria-label={`${t.ductJumpToRunBtn} ${runTitle}`}
+                                          className="flex h-6 w-6 shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                                        >
+                                          <MapPin className="h-3 w-3" aria-hidden="true" />
+                                        </button>
+                                      )}
+                                    </div>
+
+                                    {isSubExpanded && onUpdateDuctMeasurement && (
+                                      <div className="mt-2 border-t border-[#243040]/80 pt-2">
+                                        <DuctMainLineExpandedEditor
+                                          item={runItem}
+                                          language={language}
+                                          calibration={calibration}
+                                          pageWidthPx={pageWidthPx}
+                                          pageHeightPx={pageHeightPx}
+                                          onUpdateDuctMeasurement={onUpdateDuctMeasurement}
+                                          onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+                                          onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+                                          onDeleteRun={onDeleteMeasurement}
+                                          testIdPrefix="duct-layer-edit"
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
                       )}
                     </div>
                   );
@@ -1560,7 +1718,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3 py-2">
                 <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductGiSheetsTitle}</h3>
                 {procurementOrder.totals.totalSheets > 0 && (
-                  <span className="font-mono-tabular text-[11px] font-bold text-[#38BDF8]">
+                  <span className="font-mono-tabular text-[11px] font-bold text-[#38BDF8]" dir="ltr">
                     {procurementOrder.totals.totalSheets} {t.ductSheetCountUnit} · ~
                     {Math.round(procurementOrder.totals.totalWeightKg)} kg
                   </span>
@@ -1582,7 +1740,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                       className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-1.5" dir="ltr">
                           <span className="font-mono-tabular rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-1.5 py-0.5 text-[11px] font-bold text-[#38BDF8]">
                             {g.gaugeLabel}
                           </span>
@@ -1591,7 +1749,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                           </span>
                         </div>
                         {g.sizesIncluded.length > 0 && (
-                          <p className="mt-0.5 truncate font-mono-tabular text-[10px] text-[#64748B]">
+                          <p
+                            dir="ltr"
+                            className="mt-0.5 truncate text-start font-mono-tabular text-[10px] text-[#64748B]"
+                          >
                             {g.sizesIncluded.join(' · ')}
                           </p>
                         )}
@@ -1600,7 +1761,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                         <div className="font-mono-tabular text-xs font-bold text-[#F1F5F9]">
                           {g.sheetCount} {t.ductSheetCountUnit}
                         </div>
-                        <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                        <div className="font-mono-tabular text-[10px] text-[#94A3B8]" dir="ltr">
                           {g.buyAreaSqM.toFixed(1)} m² · ~{Math.round(g.weightKg)} kg
                         </div>
                       </div>
@@ -1638,65 +1799,256 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   {drawnRunRows.map((run) => {
                     const sysColor = SYSTEM_ACCENTS[run.system];
                     const itemRef = drawnItemById.get(run.id);
+                    const hasSegBreakdown =
+                      run.segments &&
+                      (run.segments.length > 1 ||
+                        run.segments.some((s) => s.name || s.info || s.hasOverride));
+                    const hasPointDetails = run.pointDetails && run.pointDetails.length > 0;
+                    const canInlineEdit = Boolean(itemRef && onUpdateDuctMeasurement);
+                    const canExpandDetails = Boolean(
+                      canInlineEdit || hasSegBreakdown || hasPointDetails
+                    );
+                    const isRunExpanded = Boolean(expandedDrawnRunIds[run.id]);
+                    const ptsCount = itemRef?.points.length ?? Math.max(2, (run.segments?.length ?? 0) + 1);
+                    const segsCount = run.segments?.length ?? Math.max(1, ptsCount - 1);
+
                     return (
                       <div
                         key={run.id}
                         data-testid={`duct-order-drawn-run-${run.id}`}
-                        className={`flex items-center gap-2 px-3 py-2 transition-opacity ${
+                        className={`px-3 py-2 transition-opacity ${
                           run.included ? 'opacity-100' : 'opacity-45'
                         }`}
                       >
-                        <input
-                          type="checkbox"
-                          checked={run.included}
-                          onChange={() => toggleDrawnRunIncluded(run.id)}
-                          aria-label={run.label}
-                          className="h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5">
-                            <span
-                              className="h-2 w-2 shrink-0 rounded-full"
-                              style={{ backgroundColor: sysColor }}
-                            />
-                            <span className="truncate text-xs font-semibold text-[#F1F5F9]">
-                              {run.label}
-                            </span>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={run.included}
+                            onChange={() => toggleDrawnRunIncluded(run.id)}
+                            aria-label={run.label}
+                            className="h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!canExpandDetails) return;
+                                setExpandedDrawnRunIds((prev) => ({
+                                  ...prev,
+                                  [run.id]: !prev[run.id],
+                                }));
+                              }}
+                              className="w-full text-start"
+                            >
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: sysColor }}
+                                />
+                                <span
+                                  dir="auto"
+                                  className="truncate text-xs font-semibold text-[#F1F5F9]"
+                                >
+                                  {run.mainLineName || run.label}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-[#94A3B8]">
+                                <span dir="ltr" className="font-mono-tabular text-[#CBD5E1]">
+                                  {run.sizeText}
+                                </span>
+                                {run.elevationMm !== undefined && (
+                                  <span dir="ltr" className="font-mono-tabular">
+                                    EL:{run.elevationMm}
+                                  </span>
+                                )}
+                                {run.gaugeLabel !== '—' && (
+                                  <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
+                                    {run.gaugeLabel}
+                                  </span>
+                                )}
+                                {run.eventsSummary && (
+                                  <span className="truncate text-[#34D399]">{run.eventsSummary}</span>
+                                )}
+                              </div>
+                            </button>
+
+                            {canExpandDetails && (
+                              <button
+                                type="button"
+                                data-testid={`duct-order-expand-${run.id}`}
+                                aria-expanded={isRunExpanded}
+                                onClick={() =>
+                                  setExpandedDrawnRunIds((prev) => ({
+                                    ...prev,
+                                    [run.id]: !prev[run.id],
+                                  }))
+                                }
+                                className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#00E5FF] hover:text-[#7DD3FC]"
+                              >
+                                {canInlineEdit && (
+                                  <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
+                                )}
+                                <span>
+                                  {canInlineEdit ? `${t.ductEditLineBtn} · ` : ''}
+                                  {t.quantitiesExpandSummary(ptsCount, segsCount, run.fittingsCount)}
+                                </span>
+                                {isRunExpanded ? (
+                                  <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                )}
+                              </button>
+                            )}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-[#94A3B8]">
-                            <span className="font-mono-tabular text-[#CBD5E1]">{run.sizeText}</span>
-                            {run.elevationMm !== undefined && (
-                              <span className="font-mono-tabular">EL:{run.elevationMm}</span>
+                          <div className="shrink-0 text-end" dir="ltr">
+                            <div className="font-mono-tabular text-xs font-bold text-[#F59E0B]">
+                              {run.buyLengthMeters > 0 ? `${run.buyLengthMeters.toFixed(2)} m` : '—'}
+                            </div>
+                            <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                              {run.buyAreaSqM > 0 ? `${run.buyAreaSqM.toFixed(1)} m²` : ''}
+                              {run.stickCount > 0 ? ` · ${run.stickCount} pcs` : ''}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {itemRef && onOpenQuantitiesForRun && (
+                              <button
+                                type="button"
+                                data-testid={`duct-order-open-quantities-${run.id}`}
+                                onClick={() => onOpenQuantitiesForRun(itemRef)}
+                                title={t.quantitiesTitle}
+                                aria-label={`${t.quantitiesTitle} ${run.label}`}
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#F59E0B] hover:text-[#F59E0B]"
+                              >
+                                <TableProperties className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
                             )}
-                            {run.gaugeLabel !== '—' && (
-                              <span className="font-mono-tabular text-[#38BDF8]">
-                                {run.gaugeLabel}
-                              </span>
-                            )}
-                            {run.eventsSummary && (
-                              <span className="truncate text-[#34D399]">{run.eventsSummary}</span>
+                            {itemRef && onSelectMeasurement && (
+                              <button
+                                type="button"
+                                onClick={() => onSelectMeasurement(itemRef)}
+                                title={t.ductJumpToRunBtn}
+                                aria-label={`${t.ductJumpToRunBtn} ${run.label}`}
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                              >
+                                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                              </button>
                             )}
                           </div>
                         </div>
-                        <div className="shrink-0 text-end">
-                          <div className="font-mono-tabular text-xs font-bold text-[#F59E0B]">
-                            {run.buyLengthMeters > 0 ? `${run.buyLengthMeters.toFixed(2)} m` : '—'}
-                          </div>
-                          <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
-                            {run.buyAreaSqM > 0 ? `${run.buyAreaSqM.toFixed(1)} m²` : ''}
-                            {run.stickCount > 0 ? ` · ${run.stickCount} pcs` : ''}
-                          </div>
-                        </div>
-                        {itemRef && onSelectMeasurement && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectMeasurement(itemRef)}
-                            title={t.ductJumpToRunBtn}
-                            aria-label={`${t.ductJumpToRunBtn} ${run.label}`}
-                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+
+                        {canExpandDetails && isRunExpanded && (
+                          <div
+                            data-testid={`duct-order-details-${run.id}`}
+                            className="mt-2 space-y-2 border-t border-[#243040]/70 pt-2"
                           >
-                            <MapPin className="h-3.5 w-3.5" />
-                          </button>
+                            {canInlineEdit && itemRef ? (
+                              <DuctMainLineExpandedEditor
+                                item={itemRef}
+                                language={language}
+                                calibration={calibration}
+                                pageWidthPx={pageWidthPx}
+                                pageHeightPx={pageHeightPx}
+                                onUpdateDuctMeasurement={onUpdateDuctMeasurement}
+                                onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+                                onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+                                onDeleteRun={onDeleteMeasurement}
+                                testIdPrefix="duct-order-edit"
+                              />
+                            ) : (
+                              <>
+                                {hasSegBreakdown && (
+                                  <div className="space-y-1">
+                                    {run.segments.map((seg) => (
+                                      <div
+                                        key={seg.segmentIndex}
+                                        data-testid={`duct-order-seg-row-${run.id}-${seg.segmentIndex}`}
+                                        className="flex items-center justify-between gap-2 text-[10px]"
+                                      >
+                                        <div className="min-w-0 flex-1">
+                                          <div className="flex flex-wrap items-center gap-x-1.5">
+                                            <span className="font-mono-tabular font-bold text-[#F59E0B]">
+                                              S{seg.segmentIndex + 1}
+                                            </span>
+                                            {seg.name && (
+                                              <span className="truncate font-semibold text-[#F1F5F9]">
+                                                {seg.name}
+                                              </span>
+                                            )}
+                                            <span dir="ltr" className="font-mono-tabular text-[#CBD5E1]">
+                                              {seg.sizeText}
+                                            </span>
+                                            {seg.gaugeLabel !== '—' && (
+                                              <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
+                                                · {seg.gaugeLabel}
+                                              </span>
+                                            )}
+                                          </div>
+                                          {seg.info && (
+                                            <p className="truncate text-[9.5px] text-[#94A3B8]">
+                                              {seg.info}
+                                            </p>
+                                          )}
+                                        </div>
+                                        <div
+                                          dir="ltr"
+                                          className="shrink-0 text-end font-mono-tabular text-[#94A3B8]"
+                                        >
+                                          <span className="text-[#CBD5E1]">
+                                            {seg.buyLengthMeters.toFixed(2)}m
+                                          </span>
+                                          {seg.buyAreaSqM > 0 && (
+                                            <span> · {seg.buyAreaSqM.toFixed(2)}m²</span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {hasPointDetails && (
+                                  <div className="space-y-1 border-t border-[#243040]/70 pt-1.5">
+                                    <div className="text-[9.5px] font-semibold text-[#6EE7B7]">
+                                      {t.ductOrderPointsFittingsLabel} ({run.pointDetails.length})
+                                    </div>
+                                    {run.pointDetails.map((pt) => (
+                                      <div
+                                        key={pt.vertexIndex}
+                                        data-testid={`duct-order-pt-row-${run.id}-${pt.vertexIndex}`}
+                                        className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[10px]"
+                                      >
+                                        <span className="font-mono-tabular font-bold text-[#00E5FF]">
+                                          P{pt.vertexIndex + 1}
+                                        </span>
+                                        <span className="font-semibold text-[#F1F5F9]">
+                                          {pt.label}
+                                        </span>
+                                        {pt.detail && (
+                                          <span dir="ltr" className="font-mono-tabular text-[#34D399]">
+                                            · {pt.detail}
+                                          </span>
+                                        )}
+                                        {pt.downstreamElevationMm !== undefined && (
+                                          <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
+                                            · ΔEL:{pt.downstreamElevationMm}
+                                          </span>
+                                        )}
+                                        {pt.downstreamCfm !== undefined && pt.downstreamCfm > 0 && (
+                                          <span dir="ltr" className="font-mono-tabular text-[#A78BFA]">
+                                            · {pt.downstreamCfm} CFM
+                                          </span>
+                                        )}
+                                        {pt.note && (
+                                          <span dir="auto" className="text-[#94A3B8]">
+                                            · {pt.note}
+                                          </span>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                              </>
+                            )}
+                          </div>
                         )}
                       </div>
                     );
@@ -1894,6 +2246,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               pageHeightPx={pageHeightPx}
               calibration={calibration}
               onSelectMeasurement={onSelectMeasurement}
+              onUpdateDuctMeasurement={onUpdateDuctMeasurement}
+              onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+              onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+              onDeleteMeasurement={onDeleteMeasurement}
             />
           </div>
         )}
@@ -1907,7 +2263,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               </span>
               <span
                 data-testid="duct-total-net-length"
-                className="font-mono-tabular text-sm font-semibold text-[#F1F5F9]"
+                dir="ltr"
+                className="font-mono-tabular inline-block text-sm font-semibold text-[#F1F5F9]"
               >
                 {activeTab === 'ORDER'
                   ? `${formatNumeric(procurementOrder.totals.totalBuyMeters)} m`

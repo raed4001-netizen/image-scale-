@@ -48,6 +48,8 @@ export interface PageCalibration {
 
 export type DuctPlacementMode = 'STRAIGHT' | 'ELBOW_ARC' | 'REDUCER' | 'OFFSET';
 
+export type DuctSnapMode = 'STRAIGHT' | 'FREE' | 'CAD';
+
 export type DuctElbowRadiusRef = 'CENTERLINE' | 'HEEL';
 
 export type DuctVertexFittingType =
@@ -127,7 +129,23 @@ export interface DuctSegmentCurve {
   heelArcLengthMm?: number;
 }
 
+export type DuctSegmentEditSource = 'MANUAL' | 'AI' | 'CAD';
+
+export interface DuctSegmentSpec {
+  segmentIndex: number;
+  name?: string;
+  shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  elevationMm?: number;
+  cfm?: number;
+  info?: string;
+  source?: DuctSegmentEditSource;
+}
+
 export interface DuctRunMetadata {
+  mainLineName?: string;
   system: HvacSystemCategory;
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   widthMm?: number;
@@ -145,6 +163,7 @@ export interface DuctRunMetadata {
   notes?: string;
   events: DuctVertexEvent[];
   segmentCurves?: DuctSegmentCurve[];
+  segments?: DuctSegmentSpec[];
   attachedSymbols?: DuctAttachedSymbol[];
 }
 
@@ -193,6 +212,7 @@ export interface UserPreferences {
   showMeasurementLabels?: boolean;
   highlightLayerShapes?: boolean;
   geometrySnapEnabled?: boolean;
+  ductSnapMode?: DuctSnapMode;
 }
 
 export interface PdfDimensionTextHint {
@@ -899,6 +919,10 @@ export type DuctVelocityStatus = 'OK' | 'HIGH_VEL' | 'LOW_VEL' | 'UNRATED';
 
 export interface DuctSectionSizingSegment {
   segmentIndex: number;
+  name?: string;
+  info?: string;
+  source?: DuctSegmentEditSource;
+  hasOverride?: boolean;
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   sizeText: string;
   widthMm?: number;

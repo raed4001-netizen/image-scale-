@@ -1,5 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Download, TableProperties, Trash2, X } from 'lucide-react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Search,
+  TableProperties,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   AppLanguage,
   MeasurementItem,
@@ -8,15 +16,23 @@ import {
   Project,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
-import {
-  computeAngleDegrees,
-  computePolygonMetrics,
-  computePolylineMetrics,
-  formatNumeric,
-} from '../utils/geometry';
+import { formatNumeric } from '../utils/geometry';
 import { buildMeasurementsCsv } from '../utils/csvExport';
 import { triggerBlobDownload } from '../utils/exportEngine';
-import { summarizeDuctVertexEvents } from '../utils/smartDuctPathEngine';
+import {
+  computeQuantitiesRowsAndTotals,
+  filterQuantitiesRows,
+  QuantitiesComputedRow,
+  QuantitiesTypeFilter,
+  summarizeQuantitiesTotalsFromRows,
+  updateDuctMeasurementMainLine,
+} from '../utils/quantitiesDuctSummary';
+import {
+  DuctMainLineExpandedEditor,
+  DuctMeasurementUpdatePayload,
+} from './DuctMainLineExpandedEditor';
+
+export type { DuctMeasurementUpdatePayload };
 
 interface QuantitiesDrawerProps {
   isOpen: boolean;
@@ -33,6 +49,9 @@ interface QuantitiesDrawerProps {
   onSelectMeasurement: (item: MeasurementItem) => void;
   onHoverMeasurement?: (id: string | null) => void;
   onUpdateLabel: (id: string, label: string) => void;
+  onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
+  onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segIdx: number) => void;
+  onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onDeleteMeasurement: (id: string) => void;
   onClearScopeMeasurements?: (scope: 'PAGE' | 'ALL') => void;
   onClose: () => void;
@@ -53,13 +72,19 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   onSelectMeasurement,
   onHoverMeasurement,
   onUpdateLabel,
+  onUpdateDuctMeasurement,
+  onAutoFillDuctSegmentFromCad,
+  onOpenEditDuctSpecs,
   onDeleteMeasurement,
   onClearScopeMeasurements,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
   const [scope, setScope] = useState<'PAGE' | 'ALL'>('PAGE');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [typeFilter, setTypeFilter] = useState<QuantitiesTypeFilter>('ALL');
   const [showAllRows, setShowAllRows] = useState(false);
+  const [expandedDuctIds, setExpandedDuctIds] = useState<Record<string, boolean>>({});
 
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
@@ -73,98 +98,50 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [isOpen]);
 
-  const filtered = useMemo(() => {
+  const filteredByScope = useMemo(() => {
     if (scope === 'ALL' || project.pageCount <= 1) return measurements;
     return measurements.filter((m) => m.pageIndex === currentPageIndex);
   }, [measurements, scope, project.pageCount, currentPageIndex]);
 
-  const { rows, totalLength, totalArea } = useMemo(() => {
-    let sumLen = 0;
-    let sumArea = 0;
+  const computedSummary = useMemo(
+    () =>
+      computeQuantitiesRowsAndTotals(
+        filteredByScope,
+        calibrations,
+        pageWidthPx,
+        pageHeightPx,
+        displayUnit,
+        language,
+        t.typeNames.NOTE
+      ),
+    [filteredByScope, calibrations, pageWidthPx, pageHeightPx, displayUnit, language, t.typeNames.NOTE]
+  );
 
-    const computedRows = filtered.map((item) => {
-      const cal = calibrations[item.pageIndex];
-      const w = cal?.pageWidthPx ?? pageWidthPx;
-      const h = cal?.pageHeightPx ?? pageHeightPx;
-      const aspect = w / Math.max(1, h);
+  const allScopeRows = computedSummary.rows;
+  const hasAnyDuctRuns = computedSummary.ductRunCount > 0;
 
-      let primary = '—';
-      let secondary = '—';
-      let ductAreaText: string | null = null;
-      let ductSummaryLine: string | null = null;
+  const filteredRows = useMemo(
+    () => filterQuantitiesRows(allScopeRows, searchQuery, typeFilter),
+    [allScopeRows, searchQuery, typeFilter]
+  );
 
-      if (item.type === 'DISTANCE' && item.points.length >= 2) {
-        const d = computePolylineMetrics(
-          item.points,
-          w,
-          h,
-          cal,
-          displayUnit,
-          language
-        );
-        primary = d.text;
-        if (item.points.length > 2) {
-          secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
-        }
-        if (d.calibrated) sumLen += d.totalValue;
+  const {
+    rows,
+    totalLength,
+    totalArea,
+    totalDuctGiAreaSqM,
+    totalDuctFittingsCount,
+    totalDuctOffsetsCount,
+    totalDuctElbowsCount,
+    ductRunCount,
+  } = useMemo(() => summarizeQuantitiesTotalsFromRows(filteredRows), [filteredRows]);
 
-        if (item.ductMeta) {
-          const dm = item.ductMeta;
-          const dmMeters = computePolylineMetrics(item.points, w, h, cal, 'm', language);
-          const perimM =
-            dm.shape === 'ROUND' && dm.diameterMm
-              ? (Math.PI * dm.diameterMm) / 1000
-              : dm.widthMm
-                ? (2 * (dm.widthMm + (dm.heightMm || dm.widthMm))) / 1000
-                : 0;
-          if (dmMeters.calibrated && perimM > 0) {
-            ductAreaText = `${(dmMeters.totalValue * perimM).toFixed(1)} ${language === 'ar' ? 'م²' : 'm²'}`;
-          }
-          const c = summarizeDuctVertexEvents(dm.events);
-          const ar = language === 'ar';
-          const bits: string[] = [];
-          if (dm.shape === 'ROUND' && dm.diameterMm) bits.push(`Ø${dm.diameterMm}`);
-          else if (dm.widthMm && dm.heightMm) bits.push(`${dm.widthMm}×${dm.heightMm}`);
-          else if (dm.widthMm) bits.push(`${dm.widthMm}${ar ? 'مم' : 'mm'}`);
-          if (dm.elevationMm) bits.push(ar ? `ارتفاع ${dm.elevationMm}` : `H:${dm.elevationMm}`);
-          if (c.elbowsArc > 0) bits.push(ar ? `${c.elbowsArc} كوع آرك` : `${c.elbowsArc} Arc`);
-          if (c.elbows90 + c.elbows45 > 0) {
-            bits.push(ar ? `${c.elbows90 + c.elbows45} كوع` : `${c.elbows90 + c.elbows45} Elbow`);
-          }
-          if (c.offsets > 0) bits.push(ar ? `${c.offsets} أوفست` : `${c.offsets} Offset`);
-          if (c.connections > 0) bits.push(ar ? `${c.connections} كونيكشن` : `${c.connections} Conn`);
-          if (c.reducers > 0) bits.push(ar ? `${c.reducers} نقّاص` : `${c.reducers} Red`);
-          if (c.dampers > 0) bits.push(ar ? `${c.dampers} دنبر` : `${c.dampers} Damper`);
-          if (bits.length > 0) ductSummaryLine = bits.join(' · ');
-        }
-      } else if (item.type === 'AREA' && item.points.length >= 3) {
-        const m = computePolygonMetrics(
-          item.points,
-          w,
-          h,
-          cal,
-          displayUnit,
-          language
-        );
-        primary = m.areaText;
-        secondary = m.perimeterText;
-        if (m.calibrated) sumArea += m.areaValue;
-      } else if (item.type === 'ANGLE' && item.points.length >= 3) {
-        primary = `${computeAngleDegrees(
-          item.points[0],
-          item.points[1],
-          item.points[2],
-          aspect
-        ).toFixed(1)}°`;
-      } else if (item.type === 'NOTE') {
-        primary = item.label || t.typeNames.NOTE;
-      }
-
-      return { item, primary, secondary, ductAreaText, ductSummaryLine };
-    });
-
-    return { rows: computedRows, totalLength: sumLen, totalArea: sumArea };
-  }, [filtered, calibrations, pageWidthPx, pageHeightPx, displayUnit, language, t.typeNames.NOTE]);
+  const visibleDuctRows = useMemo(
+    () => rows.filter((r) => Boolean(r.ductDetails)),
+    [rows]
+  );
+  const areAllDuctsExpanded =
+    visibleDuctRows.length > 0 && visibleDuctRows.every((r) => Boolean(expandedDuctIds[r.item.id]));
 
   const MAX_INITIAL_ROWS = 120;
   const visibleRows =
@@ -172,6 +149,33 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   const hiddenRowCount = Math.max(0, rows.length - visibleRows.length);
 
   if (!isOpen) return null;
+
+  const toggleDuctExpanded = (id: string) => {
+    setExpandedDuctIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleToggleExpandAllDucts = () => {
+    if (visibleDuctRows.length === 0) return;
+    const nextVal = !areAllDuctsExpanded;
+    setExpandedDuctIds((prev) => {
+      const next = { ...prev };
+      for (const r of visibleDuctRows) {
+        next[r.item.id] = nextVal;
+      }
+      return next;
+    });
+  };
+
+  const getMutationOpts = (item: MeasurementItem) => {
+    const cal = calibrations[item.pageIndex];
+    const w = cal?.pageWidthPx ?? pageWidthPx;
+    const h = cal?.pageHeightPx ?? pageHeightPx;
+    return {
+      language,
+      calibration: cal,
+      aspectRatio: w / Math.max(1, h),
+    };
+  };
 
   const handleExportCsv = () => {
     const dimsMap: Record<number, { width: number; height: number }> = {
@@ -190,6 +194,26 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     triggerBlobDownload(blob, filename);
   };
 
+  const renderExpandedMainLinePanel = (row: QuantitiesComputedRow) => {
+    const { item, ductDetails } = row;
+    if (!item.ductMeta || !ductDetails) return null;
+    const cal = calibrations[item.pageIndex];
+    return (
+      <DuctMainLineExpandedEditor
+        item={item}
+        language={language}
+        calibration={cal}
+        pageWidthPx={cal?.pageWidthPx ?? pageWidthPx}
+        pageHeightPx={cal?.pageHeightPx ?? pageHeightPx}
+        ductDetails={ductDetails}
+        onUpdateDuctMeasurement={onUpdateDuctMeasurement}
+        onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+        onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+        testIdPrefix="quantity"
+      />
+    );
+  };
+
   return (
     <>
       {/* Mobile Backdrop */}
@@ -201,7 +225,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
       <aside
         aria-label={t.quantitiesTitle}
-        className="fixed inset-x-0 bottom-0 z-40 flex max-h-[72dvh] w-full shrink-0 flex-col rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:max-w-[380px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
+        className="fixed inset-x-0 bottom-0 z-40 flex max-h-[78dvh] w-full shrink-0 flex-col overflow-hidden rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:w-[440px] sm:max-w-[440px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
       >
         {/* Mobile Grab Affordance */}
         <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
@@ -257,192 +281,405 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           </div>
         </div>
 
+        {/* Search & Filter Toolbar */}
+        {allScopeRows.length > 0 && (
+          <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/70 px-3 py-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                dir="auto"
+                data-testid="quantities-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.quantitiesSearchPlaceholder}
+                className="min-h-[38px] w-full rounded-lg border border-[#243040] bg-[#131A22] pe-7 ps-8 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label={t.cancel}
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#64748B] hover:text-[#F1F5F9]"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              {hasAnyDuctRuns ? (
+                <div className="flex items-center rounded-md border border-[#243040] bg-[#131A22] p-0.5 text-[10.5px]">
+                  {(
+                    [
+                      { id: 'ALL', label: t.quantitiesFilterAll },
+                      { id: 'DUCT', label: t.quantitiesFilterDucts },
+                      { id: 'OTHER', label: t.quantitiesFilterOther },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      data-testid={`quantities-filter-${f.id.toLowerCase()}`}
+                      aria-pressed={typeFilter === f.id}
+                      onClick={() => setTypeFilter(f.id)}
+                      className={`min-h-[30px] rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                        typeFilter === f.id
+                          ? 'bg-[#1B2430] text-[#00E5FF]'
+                          : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div />
+              )}
+
+              {visibleDuctRows.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="quantities-expand-all-btn"
+                  onClick={handleToggleExpandAllDucts}
+                  className="min-h-[30px] shrink-0 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10.5px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-[24px]"
+                >
+                  {areAllDuctsExpanded
+                    ? t.quantitiesCollapseAllBtn
+                    : t.quantitiesExpandAllBtn}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Table Body */}
         <div className="flex-1 overflow-y-auto">
-          {rows.length === 0 ? (
+          {allScopeRows.length === 0 ? (
             <div className="p-6 text-center text-xs leading-relaxed text-[#94A3B8]">
               {t.quantitiesEmpty}
+            </div>
+          ) : rows.length === 0 ? (
+            <div className="p-6 text-center text-xs leading-relaxed text-[#94A3B8]">
+              {t.quantitiesNoMatches}
             </div>
           ) : (
             <>
               {/* Mobile Card List (Zero horizontal clipping on narrow screens) */}
               <div className="divide-y divide-[#243040]/70 sm:hidden">
-                {visibleRows.map(({ item, primary, secondary, ductAreaText, ductSummaryLine }) => {
+                {visibleRows.map((row) => {
+                  const { item, primary, secondary, ductDetails } = row;
                   const isSelected = item.id === selectedId;
+                  const isExpanded = Boolean(expandedDuctIds[item.id]);
+                  const segCount = Math.max(0, item.points.length - 1);
+
                   return (
                     <div
                       key={`m-${item.id}`}
                       data-testid={`quantity-mobile-row-${item.id}`}
-                      onClick={() => onSelectMeasurement(item)}
-                      className={`space-y-1.5 px-4 py-3 transition-colors ${
+                      className={`transition-colors ${
                         isSelected
                           ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
                           : 'active:bg-[#1B2430]/60'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="text-xs font-semibold whitespace-nowrap"
-                            style={{ color: item.color }}
-                          >
-                            {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
-                          </span>
-                          {scope === 'ALL' && project.pageCount > 1 && (
-                            <span className="font-mono-tabular text-[10px] text-[#64748B]">
-                              P{item.pageIndex + 1}
+                      <div
+                        onClick={() => onSelectMeasurement(item)}
+                        className="space-y-1.5 px-4 py-3"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className="text-xs font-semibold whitespace-nowrap"
+                              style={{ color: item.color }}
+                            >
+                              {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
                             </span>
-                          )}
+                            {scope === 'ALL' && project.pageCount > 1 && (
+                              <span className="font-mono-tabular text-[10px] text-[#64748B]">
+                                P{item.pageIndex + 1}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {item.type !== 'NOTE' && (
+                              <div className="font-mono-tabular text-end leading-tight" dir="ltr">
+                                <span className="text-xs font-bold text-[#F1F5F9]">{primary}</span>
+                                {ductDetails?.ductAreaText && (
+                                  <span className="ms-1.5 text-[11px] font-semibold text-[#38BDF8]">
+                                    · {ductDetails.ductAreaText}
+                                  </span>
+                                )}
+                                {secondary !== '—' && (
+                                  <div className="text-[10px] text-[#94A3B8]">
+                                    {item.type === 'AREA'
+                                      ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
+                                      : secondary}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDeleteMeasurement(item.id);
+                              }}
+                              aria-label={t.deleteMeasurement}
+                              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#FB7185]/10 hover:text-[#FB7185]"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {item.type !== 'NOTE' && (
-                            <div className="font-mono-tabular text-end leading-tight">
-                              <span className="text-xs font-bold text-[#F1F5F9]">{primary}</span>
-                              {ductAreaText && (
-                                <span className="ms-1.5 text-[11px] font-semibold text-[#38BDF8]">
-                                  · {ductAreaText}
-                                </span>
-                              )}
-                              {secondary !== '—' && (
-                                <div className="text-[10px] text-[#94A3B8]">
-                                  {item.type === 'AREA'
-                                    ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
-                                    : secondary}
+                        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5">
+                          {item.ductMeta && onUpdateDuctMeasurement ? (
+                            <input
+                              type="text"
+                              dir="auto"
+                              aria-label={t.ductMainLineNameLabel}
+                              value={item.ductMeta.mainLineName ?? ''}
+                              placeholder={item.label || t.ductMainLineNamePlaceholder}
+                              onChange={(e) => {
+                                const next = updateDuctMeasurementMainLine(
+                                  item,
+                                  { mainLineName: e.target.value },
+                                  getMutationOpts(item)
+                                );
+                                onUpdateDuctMeasurement(item.id, next);
+                              }}
+                              className={`min-h-[40px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-xs font-semibold text-[#F1F5F9] outline-none focus:border-[#F59E0B] focus:bg-[#0B0F14] ${
+                                item.ductMeta.mainLineName ? 'placeholder-[#64748B]' : 'placeholder-[#CBD5E1]'
+                              }`}
+                            />
+                          ) : (
+                            <input
+                              type="text"
+                              dir="auto"
+                              aria-label={t.labelInputTitle}
+                              value={item.label}
+                              placeholder={t.labelPlaceholder}
+                              onChange={(e) => onUpdateLabel(item.id, e.target.value)}
+                              className="min-h-[40px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] focus:bg-[#0B0F14]"
+                            />
+                          )}
+
+                          {ductDetails && (
+                            <div className="flex items-center justify-between gap-2">
+                              {ductDetails.ductSummaryLine && (
+                                <div
+                                  dir={language === 'ar' ? 'rtl' : 'ltr'}
+                                  className="font-mono-tabular min-w-0 flex-1 truncate text-[11px] text-[#F59E0B]"
+                                >
+                                  {ductDetails.ductSummaryLine}
                                 </div>
                               )}
+                              <button
+                                type="button"
+                                data-testid={`quantity-expand-mobile-${item.id}`}
+                                aria-expanded={isExpanded}
+                                onClick={() => toggleDuctExpanded(item.id)}
+                                className="flex min-h-[38px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap"
+                              >
+                                <span>
+                                  {t.quantitiesExpandSummary(
+                                    item.points.length,
+                                    segCount,
+                                    ductDetails.fittingCounts.totalFittings
+                                  )}
+                                </span>
+                                {isExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                )}
+                              </button>
                             </div>
                           )}
-
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              onDeleteMeasurement(item.id);
-                            }}
-                            aria-label={t.deleteMeasurement}
-                            className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#FB7185]/10 hover:text-[#FB7185]"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
                         </div>
                       </div>
 
-                      <div onClick={(e) => e.stopPropagation()} className="space-y-1">
-                        <input
-                          type="text"
-                          aria-label={t.labelInputTitle}
-                          value={item.label}
-                          placeholder={t.labelPlaceholder}
-                          onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-                          className="min-h-[38px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] focus:bg-[#0B0F14]"
-                        />
-                        {ductSummaryLine && (
-                          <div className="font-mono-tabular text-[11px] text-[#F59E0B]">
-                            {ductSummaryLine}
-                          </div>
-                        )}
-                      </div>
+                      {ductDetails && isExpanded && renderExpandedMainLinePanel(row)}
                     </div>
                   );
                 })}
               </div>
 
               {/* Desktop / Tablet Structured Table */}
-              <table className="hidden w-full border-collapse text-xs sm:table">
-                <thead className="sticky top-0 border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
+              <table className="hidden w-full table-fixed border-collapse text-xs sm:table">
+                <colgroup>
+                  <col className="w-[74px]" />
+                  <col />
+                  <col className="w-[96px]" />
+                  <col className="w-[38px]" />
+                </colgroup>
+                <thead className="sticky top-0 z-10 border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
                   <tr>
-                    <th className="px-3 py-2 text-start font-medium">{t.quantitiesColType}</th>
+                    <th className="px-2.5 py-2 text-start font-medium">{t.quantitiesColType}</th>
                     <th className="px-2 py-2 text-start font-medium">{t.quantitiesColLabel}</th>
                     <th className="px-2 py-2 text-end font-medium">{t.quantitiesColPrimary}</th>
-                    <th className="w-10 px-2 py-2" />
+                    <th className="w-[38px] px-1.5 py-2" />
                   </tr>
                 </thead>
                 <tbody
                   className="divide-y divide-[#243040]/70"
                   onMouseLeave={() => onHoverMeasurement?.(null)}
                 >
-                  {visibleRows.map(({ item, primary, secondary, ductAreaText, ductSummaryLine }) => {
+                  {visibleRows.map((row) => {
+                    const { item, primary, secondary, ductDetails } = row;
                     const isSelected = item.id === selectedId;
                     const isHovered = item.id === hoveredMeasurementId;
+                    const isExpanded = Boolean(expandedDuctIds[item.id]);
+                    const segCount = Math.max(0, item.points.length - 1);
+
                     return (
-                      <tr
-                        key={item.id}
-                        data-testid={`quantity-row-${item.id}`}
-                        onClick={() => onSelectMeasurement(item)}
-                        onMouseEnter={() => onHoverMeasurement?.(item.id)}
-                        className={`cursor-pointer transition-colors ${
-                          isSelected
-                            ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
-                            : isHovered
-                              ? 'bg-[#00E5FF]/12 ring-1 ring-inset ring-[#00E5FF]/35'
-                              : 'hover:bg-[#1B2430]/50'
-                        }`}
-                      >
-                        <td className="px-3 py-2.5 align-top whitespace-nowrap">
-                          <span
-                            className="font-semibold"
-                            style={{ color: item.color }}
-                          >
-                            {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
-                          </span>
-                          {scope === 'ALL' && project.pageCount > 1 && (
-                            <div className="font-mono-tabular text-[10px] text-[#64748B]">
-                              P{item.pageIndex + 1}
-                            </div>
-                          )}
-                        </td>
-                        <td
-                          className="px-2 py-2 align-top"
-                          onClick={(e) => e.stopPropagation()}
+                      <React.Fragment key={item.id}>
+                        <tr
+                          data-testid={`quantity-row-${item.id}`}
+                          onClick={() => onSelectMeasurement(item)}
+                          onMouseEnter={() => onHoverMeasurement?.(item.id)}
+                          className={`cursor-pointer transition-colors ${
+                            isSelected
+                              ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
+                              : isHovered
+                                ? 'bg-[#00E5FF]/12 ring-1 ring-inset ring-[#00E5FF]/35'
+                                : 'hover:bg-[#1B2430]/50'
+                          }`}
                         >
-                          <input
-                            type="text"
-                            aria-label={t.labelInputTitle}
-                            value={item.label}
-                            placeholder={t.labelPlaceholder}
-                            onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-                            className="min-h-[34px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14] sm:min-h-0"
-                          />
-                          {ductSummaryLine && (
-                            <div className="font-mono-tabular px-1.5 text-[10px] text-[#F59E0B]">
-                              {ductSummaryLine}
-                            </div>
-                          )}
-                        </td>
-                        <td className="font-mono-tabular px-2 py-2.5 text-end align-top whitespace-nowrap">
-                          <div className="font-semibold text-[#F1F5F9]">{primary}</div>
-                          {ductAreaText && (
-                            <div className="text-[10px] font-semibold text-[#38BDF8]">
-                              {ductAreaText}
-                            </div>
-                          )}
-                          {secondary !== '—' && (
-                            <div className="text-[10px] text-[#94A3B8]">
-                              {item.type === 'AREA'
-                                ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
-                                : secondary}
-                            </div>
-                          )}
-                        </td>
-                        <td
-                          className="px-2 py-2 align-top text-end"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => onDeleteMeasurement(item.id)}
-                            aria-label={t.deleteMeasurement}
-                            className="flex min-h-[36px] min-w-[36px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#FB7185] sm:min-h-0 sm:min-w-0"
+                          <td className="px-3 py-2.5 align-top whitespace-nowrap">
+                            <span className="font-semibold" style={{ color: item.color }}>
+                              {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
+                            </span>
+                            {scope === 'ALL' && project.pageCount > 1 && (
+                              <div className="font-mono-tabular text-[10px] text-[#64748B]">
+                                P{item.pageIndex + 1}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 align-top" onClick={(e) => e.stopPropagation()}>
+                            {item.ductMeta && onUpdateDuctMeasurement ? (
+                              <input
+                                type="text"
+                                dir="auto"
+                                aria-label={t.ductMainLineNameLabel}
+                                value={item.ductMeta.mainLineName ?? ''}
+                                placeholder={item.label || t.ductMainLineNamePlaceholder}
+                                onChange={(e) => {
+                                  const next = updateDuctMeasurementMainLine(
+                                    item,
+                                    { mainLineName: e.target.value },
+                                    getMutationOpts(item)
+                                  );
+                                  onUpdateDuctMeasurement(item.id, next);
+                                }}
+                                className={`min-h-[28px] w-full min-w-[110px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold text-[#F1F5F9] outline-none focus:border-[#243040] focus:bg-[#0B0F14] ${
+                                  item.ductMeta.mainLineName
+                                    ? 'placeholder-[#64748B]'
+                                    : 'placeholder-[#CBD5E1]'
+                                }`}
+                              />
+                            ) : (
+                              <input
+                                type="text"
+                                dir="auto"
+                                aria-label={t.labelInputTitle}
+                                value={item.label}
+                                placeholder={t.labelPlaceholder}
+                                onChange={(e) => onUpdateLabel(item.id, e.target.value)}
+                                className="min-h-[28px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14]"
+                              />
+                            )}
+
+                            {ductDetails && (
+                              <div className="mt-0.5 space-y-1 px-1.5">
+                                {ductDetails.ductSummaryLine && (
+                                  <div
+                                    dir={language === 'ar' ? 'rtl' : 'ltr'}
+                                    className="font-mono-tabular text-[10.5px] text-[#F59E0B]"
+                                  >
+                                    {ductDetails.ductSummaryLine}
+                                  </div>
+                                )}
+                                <button
+                                  type="button"
+                                  data-testid={`quantity-expand-${item.id}`}
+                                  aria-expanded={isExpanded}
+                                  onClick={() => toggleDuctExpanded(item.id)}
+                                  className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
+                                >
+                                  <span>
+                                    {t.quantitiesExpandSummary(
+                                      item.points.length,
+                                      segCount,
+                                      ductDetails.fittingCounts.totalFittings
+                                    )}
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                  ) : (
+                                    <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                  )}
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                          <td
+                            dir={item.type === 'NOTE' ? 'auto' : 'ltr'}
+                            className={`font-mono-tabular overflow-hidden px-2 py-2.5 text-end align-top ${
+                              item.type === 'NOTE' ? '' : 'whitespace-nowrap'
+                            }`}
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </td>
-                      </tr>
+                            <div
+                              className={`font-semibold text-[#F1F5F9] ${
+                                item.type === 'NOTE' ? 'truncate text-[11px] text-[#94A3B8]' : ''
+                              }`}
+                            >
+                              {item.type === 'NOTE' ? '—' : primary}
+                            </div>
+                            {ductDetails?.ductAreaText && (
+                              <div className="text-[10.5px] font-semibold text-[#38BDF8]">
+                                {ductDetails.ductAreaText}
+                              </div>
+                            )}
+                            {secondary !== '—' && (
+                              <div className="text-[10px] text-[#94A3B8]">
+                                {item.type === 'AREA'
+                                  ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
+                                  : secondary}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 align-top text-end" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteMeasurement(item.id)}
+                              aria-label={t.deleteMeasurement}
+                              className="flex min-h-[30px] min-w-[30px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#FB7185]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+
+                        {ductDetails && isExpanded && (
+                          <tr>
+                            <td colSpan={4} className="p-0">
+                              {renderExpandedMainLinePanel(row)}
+                            </td>
+                          </tr>
+                        )}
+                      </React.Fragment>
                     );
                   })}
                 </tbody>
               </table>
+
               {hiddenRowCount > 0 && (
                 <div className="border-t border-[#243040] p-2.5 text-center">
                   <button
@@ -468,7 +705,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               <span className="block text-[11px] text-[#94A3B8]">
                 {t.quantitiesTotalLength}
               </span>
-              <span className="font-mono-tabular text-sm font-semibold text-[#00E5FF]">
+              <span dir="ltr" className="font-mono-tabular text-sm font-semibold text-[#00E5FF]">
                 {formatNumeric(totalLength)}{' '}
                 <span className="text-[11px] font-normal text-[#94A3B8]">
                   {t.units[displayUnit].short}
@@ -479,7 +716,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               <span className="block text-[11px] text-[#94A3B8]">
                 {t.quantitiesTotalArea}
               </span>
-              <span className="font-mono-tabular text-sm font-semibold text-[#34D399]">
+              <span dir="ltr" className="font-mono-tabular text-sm font-semibold text-[#34D399]">
                 {formatNumeric(totalArea)}{' '}
                 <span className="text-[11px] font-normal text-[#94A3B8]">
                   {t.areaUnits[displayUnit]}
@@ -487,6 +724,41 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               </span>
             </div>
           </div>
+
+          {ductRunCount > 0 && (
+            <div className="grid grid-cols-2 gap-3 border-t border-[#243040] pt-2.5 text-xs">
+              <div>
+                <span className="block text-[11px] text-[#94A3B8]">
+                  {t.quantitiesTotalGiArea}
+                </span>
+                <span
+                  dir="ltr"
+                  data-testid="quantities-footer-gi-area"
+                  className="font-mono-tabular text-sm font-semibold text-[#38BDF8]"
+                >
+                  {totalDuctGiAreaSqM.toFixed(1)}{' '}
+                  <span className="text-[11px] font-normal text-[#94A3B8]">
+                    {language === 'ar' ? 'م²' : 'm²'}
+                  </span>
+                </span>
+              </div>
+              <div>
+                <span className="block text-[11px] text-[#94A3B8]">
+                  {t.quantitiesTotalFittings}
+                </span>
+                <span
+                  data-testid="quantities-footer-fittings"
+                  className="font-mono-tabular text-xs font-semibold text-[#F59E0B]"
+                >
+                  {totalDuctFittingsCount}{' '}
+                  <span className="text-[10.5px] font-normal text-[#94A3B8]">
+                    ({totalDuctElbowsCount} {language === 'ar' ? 'كوع' : 'elbow'} ·{' '}
+                    {totalDuctOffsetsCount} {language === 'ar' ? 'أوفست' : 'offset'})
+                  </span>
+                </span>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center gap-2">
             <button

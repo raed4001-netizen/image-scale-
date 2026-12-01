@@ -5,7 +5,9 @@ import {
   CadTextAnnotation,
   DuctElbowRadiusRef,
   DuctRunMetadata,
+  DuctSectionSizingSegment,
   DuctSegmentCurve,
+  DuctSegmentSpec,
   DuctVertexEvent,
   DuctVertexFittingType,
   HvacSystemCategory,
@@ -24,6 +26,12 @@ import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from './ductCenterlineEngine';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
+import {
+  remapDuctSegmentsOnDelete,
+  remapDuctSegmentsOnInsert,
+  summarizeMixedDuctGaugeLabel,
+  summarizeMixedDuctSizeLabel,
+} from './ductMainLineSegments';
 
 export interface CadArcElbowHit {
   curve: CadCurvePrimitive;
@@ -68,6 +76,7 @@ export interface SmartDuctDraftAnalysis {
   netLengthDisplay: number;
   surfaceAreaSqM: number;
   gaugeLabel: string;
+  sections?: DuctSectionSizingSegment[];
 }
 
 export function getEffectiveElbowWidthMm(meta: {
@@ -401,6 +410,7 @@ export function computeDuctRunLengthAndGiArea(
     cfm?: number;
     segmentCurves?: DuctSegmentCurve[];
     events?: DuctVertexEvent[];
+    segments?: DuctSegmentSpec[];
   },
   calibration: PageCalibration | undefined,
   aspectRatio: number
@@ -414,18 +424,20 @@ export function computeDuctRunLengthAndGiArea(
 
 /**
  * Inserts a new vertex at `insertAtIndex` (splitting segment `insertAtIndex - 1`) and
- * remaps `events` and `segmentCurves` cleanly.
+ * remaps `events`, `segmentCurves`, and `segments` cleanly.
  */
 export function insertVertexInDuctRun(
   points: NormalizedPoint[],
   insertAtIndex: number,
   newPoint: NormalizedPoint,
   events: DuctVertexEvent[] = [],
-  segmentCurves: DuctSegmentCurve[] = []
+  segmentCurves: DuctSegmentCurve[] = [],
+  segments: DuctSegmentSpec[] = []
 ): {
   points: NormalizedPoint[];
   events: DuctVertexEvent[];
   segmentCurves: DuctSegmentCurve[];
+  segments: DuctSegmentSpec[];
 } {
   const clampedIdx = Math.max(0, Math.min(points.length, insertAtIndex));
   const nextPoints = [
@@ -448,26 +460,29 @@ export function insertVertexInDuctRun(
       ...c,
       segmentIndex: c.segmentIndex > splitSeg ? c.segmentIndex + 1 : c.segmentIndex,
     }));
-  return { points: nextPoints, events: nextEvents, segmentCurves: nextCurves };
+  const nextSegments = remapDuctSegmentsOnInsert(segments, clampedIdx);
+  return { points: nextPoints, events: nextEvents, segmentCurves: nextCurves, segments: nextSegments };
 }
 
 /**
- * Deletes vertex at `removeIndex` if `points.length > minVertices`, remapping `events` and `segmentCurves`.
+ * Deletes vertex at `removeIndex` if `points.length > minVertices`, remapping `events`, `segmentCurves`, and `segments`.
  */
 export function deleteVertexFromDuctRun(
   points: NormalizedPoint[],
   removeIndex: number,
   minVertices = 2,
   events: DuctVertexEvent[] = [],
-  segmentCurves: DuctSegmentCurve[] = []
+  segmentCurves: DuctSegmentCurve[] = [],
+  segments: DuctSegmentSpec[] = []
 ): {
   points: NormalizedPoint[];
   events: DuctVertexEvent[];
   segmentCurves: DuctSegmentCurve[];
+  segments: DuctSegmentSpec[];
   deleted: boolean;
 } {
   if (points.length <= minVertices || removeIndex < 0 || removeIndex >= points.length) {
-    return { points, events, segmentCurves, deleted: false };
+    return { points, events, segmentCurves, segments, deleted: false };
   }
   const nextPoints = points.filter((_, idx) => idx !== removeIndex);
   const nextEvents = events
@@ -491,7 +506,8 @@ export function deleteVertexFromDuctRun(
       segmentIndex: c.segmentIndex > removeIndex ? c.segmentIndex - 1 : c.segmentIndex,
     }))
     .filter((c) => c.segmentIndex >= 0 && c.segmentIndex < Math.max(0, nextPoints.length - 1));
-  return { points: nextPoints, events: nextEvents, segmentCurves: nextCurves, deleted: true };
+  const nextSegments = remapDuctSegmentsOnDelete(segments, removeIndex, nextPoints.length);
+  return { points: nextPoints, events: nextEvents, segmentCurves: nextCurves, segments: nextSegments, deleted: true };
 }
 
 /**
@@ -861,7 +877,7 @@ export function analyzeDuctDraftPath(input: {
   const netLengthDisplay =
     unitPerHeight && unitPerHeight > 0 ? totalIso * unitPerHeight : 0;
 
-  const { netLengthMeters, surfaceAreaSqM } = computeDuctRunLengthAndGiArea(
+  const sectionsRes = resolveRunSectionsWithElevations(
     points,
     {
       shape,
@@ -872,10 +888,14 @@ export function analyzeDuctDraftPath(input: {
       cfm: manualMeta?.cfm,
       segmentCurves,
       events: autoEvents,
+      segments: manualMeta?.segments,
     },
     calibration,
     aspect
   );
+
+  const netLengthMeters = sectionsRes.totalLengthMeters;
+  const surfaceAreaSqM = sectionsRes.totalSurfaceAreaSqM;
 
   let maxSideMm = 0;
   if (shape === 'ROUND' && diameterMm && diameterMm > 0) {
@@ -884,6 +904,11 @@ export function analyzeDuctDraftPath(input: {
     const h = heightMm && heightMm > 0 ? heightMm : widthMm;
     maxSideMm = Math.max(widthMm, h);
   }
+  const baseGauge = getSmacnaGaugeLabel(maxSideMm);
+  const resolvedGaugeLabel =
+    sectionsRes.sections.length > 0
+      ? summarizeMixedDuctGaugeLabel(sectionsRes.sections, baseGauge)
+      : baseGauge;
 
   return {
     autoEvents,
@@ -900,7 +925,8 @@ export function analyzeDuctDraftPath(input: {
     netLengthMeters,
     netLengthDisplay,
     surfaceAreaSqM,
-    gaugeLabel: getSmacnaGaugeLabel(maxSideMm),
+    gaugeLabel: resolvedGaugeLabel,
+    sections: sectionsRes.sections,
   };
 }
 
@@ -1077,14 +1103,45 @@ export function buildSmartDuctMeasurementLabel(
         OTHER: 'Duct',
       };
 
-  const parts: string[] = [sysNames[meta.system] || (ar ? 'دكت' : 'Duct')];
+  const primaryTitle =
+    meta.mainLineName?.trim() || sysNames[meta.system] || (ar ? 'دكت' : 'Duct');
+  const parts: string[] = [primaryTitle];
 
-  if (meta.shape === 'ROUND' && meta.diameterMm) {
-    parts.push(`Ø${meta.diameterMm}`);
-  } else if (meta.widthMm && meta.heightMm) {
-    parts.push(`${meta.widthMm}×${meta.heightMm}`);
-  } else if (meta.widthMm) {
-    parts.push(`${meta.widthMm}mm`);
+  const baseSizeText =
+    meta.shape === 'ROUND' && meta.diameterMm
+      ? `Ø${meta.diameterMm}`
+      : meta.widthMm && meta.heightMm
+        ? `${meta.widthMm}×${meta.heightMm}`
+        : meta.widthMm
+          ? `${meta.widthMm}mm`
+          : '—';
+
+  if (meta.segments && meta.segments.length > 0) {
+    const maxSegIdx = Math.max(...meta.segments.map((s) => s.segmentIndex), 0);
+    const segByIdx = new Map(meta.segments.map((s) => [s.segmentIndex, s]));
+    const secPreviews: Array<{ sizeText: string }> = [];
+    for (let i = 0; i <= maxSegIdx; i++) {
+      const ov = segByIdx.get(i);
+      const effShape = ov?.shape ?? meta.shape;
+      let st = baseSizeText;
+      if (ov && (ov.shape || ov.widthMm || ov.heightMm || ov.diameterMm)) {
+        if ((effShape === 'ROUND' || effShape === 'FLEX') && (ov.diameterMm || ov.widthMm)) {
+          st = `Ø${ov.diameterMm ?? ov.widthMm}`;
+        } else if (ov.widthMm) {
+          const h = ov.heightMm ?? (meta.shape === 'RECTANGULAR' ? meta.heightMm : undefined) ?? ov.widthMm;
+          st = `${ov.widthMm}×${h}`;
+        } else if (effShape === 'RECTANGULAR' && meta.widthMm) {
+          st = `${meta.widthMm}×${ov.heightMm ?? meta.heightMm ?? meta.widthMm}`;
+        }
+      }
+      secPreviews.push({ sizeText: st });
+    }
+    const mixedSize = summarizeMixedDuctSizeLabel(secPreviews, baseSizeText);
+    if (mixedSize !== '—') {
+      parts.push(mixedSize);
+    }
+  } else if (baseSizeText !== '—') {
+    parts.push(baseSizeText);
   }
 
   if (meta.elevationMm) {
@@ -1129,11 +1186,28 @@ export function buildSmartDuctMeasurementLabel(
   return parts.join(' · ');
 }
 
+export interface QuantitiesCsvSegmentRowInput {
+  segmentIndex: number;
+  name?: string;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  elevationMm?: number;
+  cfm?: number;
+  lengthMeters: number;
+  giAreaSqM: number;
+  gaugeLabel?: string;
+  source?: string;
+  info?: string;
+}
+
 export function buildQuantitiesDuctCsvSection(
   items: Array<{ label: string; points?: NormalizedPoint[]; ductMeta?: DuctRunMetadata }>,
   computeMeters: (idx: number) => number,
   language: AppLanguage,
-  computeGiAreaSqM?: (idx: number) => number
+  computeGiAreaSqM?: (idx: number) => number,
+  getSegments?: (idx: number) => QuantitiesCsvSegmentRowInput[]
 ): string {
   const ductItems = items.filter((m) => m.ductMeta);
   if (ductItems.length === 0) return '';
@@ -1147,6 +1221,8 @@ export function buildQuantitiesDuctCsvSection(
   rows.push(
     'Run Label,System,Shape,Width (mm),Height/Dia (mm),Elevation (mm),Length (m),GI Area (m2),Elbows 90/45,Arc Elbows,Offsets,Connections,Reducers,Dampers,Diffusers,VAV/FCU,Notes'
   );
+  const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+
   items.forEach((item, idx) => {
     const dm = item.ductMeta;
     if (!dm) return;
@@ -1163,10 +1239,12 @@ export function buildQuantitiesDuctCsvSection(
     }
     const areaSqM = computedArea > 0 ? computedArea.toFixed(2) : '';
     const c = summarizeDuctVertexEvents(dm.events);
-    const esc = (v: string) => `"${v.replace(/"/g, '""')}"`;
+    const mainTitle = dm.mainLineName?.trim()
+      ? `${dm.mainLineName.trim()} (${item.label})`
+      : item.label;
     rows.push(
       [
-        esc(item.label),
+        esc(mainTitle),
         dm.system,
         dm.shape,
         dm.widthMm ?? '',
@@ -1185,6 +1263,104 @@ export function buildQuantitiesDuctCsvSection(
         esc(dm.notes ?? ''),
       ].join(',')
     );
+
+    const segRows = getSegments ? getSegments(idx) : [];
+    const segCount = segRows.length > 0 ? segRows.length : Math.max(0, (item.points?.length ?? 0) - 1);
+    if (segRows.length > 0 && (segRows.length > 1 || segRows.some((s) => s.name || s.info || s.source))) {
+      for (const sec of segRows) {
+        const segNoteParts: string[] = [];
+        if (sec.gaugeLabel && sec.gaugeLabel !== '—') segNoteParts.push(sec.gaugeLabel);
+        if (sec.cfm) segNoteParts.push(`${sec.cfm} CFM`);
+        if (sec.source) segNoteParts.push(sec.source);
+        if (sec.info) segNoteParts.push(sec.info);
+        rows.push(
+          [
+            esc(`  -> S${sec.segmentIndex + 1}${sec.name ? `: ${sec.name}` : ''}`),
+            dm.system,
+            sec.shape,
+            sec.shape === 'RECTANGULAR' ? (sec.widthMm ?? '') : '',
+            sec.shape === 'RECTANGULAR' ? (sec.heightMm ?? '') : (sec.diameterMm ?? ''),
+            sec.elevationMm ?? '',
+            sec.lengthMeters > 0 ? sec.lengthMeters.toFixed(2) : '',
+            sec.giAreaSqM > 0 ? sec.giAreaSqM.toFixed(2) : '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            esc(segNoteParts.join(' | ')),
+          ].join(',')
+        );
+      }
+    } else if (segCount > 1 && dm.segments && dm.segments.length > 0) {
+      for (const spec of dm.segments) {
+        rows.push(
+          [
+            esc(`  -> S${spec.segmentIndex + 1}${spec.name ? `: ${spec.name}` : ''}`),
+            dm.system,
+            spec.shape ?? dm.shape,
+            spec.widthMm ?? '',
+            (spec.shape ?? dm.shape) === 'ROUND' ? (spec.diameterMm ?? '') : (spec.heightMm ?? ''),
+            spec.elevationMm ?? '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            '',
+            esc([spec.cfm ? `${spec.cfm} CFM` : '', spec.source ?? '', spec.info ?? ''].filter(Boolean).join(' | ')),
+          ].join(',')
+        );
+      }
+    }
+
+    const sortedEvents = [...(dm.events ?? [])]
+      .filter(
+        (ev) =>
+          ev.fittingType !== 'NONE' ||
+          Boolean(ev.note?.trim()) ||
+          ev.downstreamElevationMm !== undefined ||
+          ev.downstreamCfm !== undefined
+      )
+      .sort((a, b) => a.vertexIndex - b.vertexIndex);
+
+    for (const ev of sortedEvents) {
+      const evDetail = getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode);
+      const extraNoteParts = [
+        evDetail,
+        ev.downstreamElevationMm !== undefined ? `ΔEL:${ev.downstreamElevationMm}mm` : '',
+        ev.downstreamCfm !== undefined && ev.downstreamCfm > 0 ? `${ev.downstreamCfm} CFM` : '',
+        ev.note?.trim() ?? '',
+      ].filter(Boolean);
+      rows.push(
+        [
+          esc(`  -> P${ev.vertexIndex + 1}: ${ev.fittingType}`),
+          dm.system,
+          '',
+          ev.endWidthMm ?? '',
+          ev.endDiameterMm ?? ev.endHeightMm ?? '',
+          ev.downstreamElevationMm ?? '',
+          ev.arcLengthMm ? (ev.arcLengthMm / 1000).toFixed(2) : '',
+          '',
+          ev.fittingType === 'ELBOW_90' || ev.fittingType === 'ELBOW_45' ? 1 : '',
+          ev.fittingType === 'ELBOW_ARC' ? 1 : '',
+          ev.fittingType === 'OFFSET' ? 1 : '',
+          ev.fittingType === 'TEE_CONNECTION' ? 1 : '',
+          ev.fittingType === 'REDUCER' ? 1 : '',
+          ev.fittingType === 'DAMPER' ? 1 : '',
+          ev.fittingType === 'DIFFUSER' ? 1 : '',
+          ev.fittingType === 'VAV_EQUIPMENT' ? 1 : '',
+          esc(extraNoteParts.join(' | ')),
+        ].join(',')
+      );
+    }
   });
   return rows.join('\r\n');
 }

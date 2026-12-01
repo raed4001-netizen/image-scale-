@@ -1,0 +1,945 @@
+import {
+  AppLanguage,
+  DuctRunMetadata,
+  DuctSectionSizingSegment,
+  DuctSegmentCurve,
+  DuctSegmentSpec,
+  DuctVertexEvent,
+  DuctVertexFittingType,
+  HvacSystemCategory,
+  MeasurementItem,
+  MeasurementUnit,
+  NormalizedPoint,
+  PageCalibration,
+} from '../types/scalemeter';
+import { TRANSLATIONS } from '../i18n/translations';
+import {
+  computeAngleDegrees,
+  computePolygonMetrics,
+  computePolylineMetrics,
+  formatNumeric,
+  getScaleFactorPerHeight,
+  solveCircularArcFromThreePoints,
+} from './geometry';
+import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
+import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
+import {
+  sanitizeDuctSegmentsList,
+  summarizeMixedDuctGaugeLabel,
+  summarizeMixedDuctSizeLabel,
+} from './ductMainLineSegments';
+import {
+  buildSmartDuctMeasurementLabel,
+  centerlineToHeelRadiusMm,
+  computeDuctRunLengthAndGiArea,
+  computeElbowArcLengthMm,
+  deleteVertexFromDuctRun,
+  getEffectiveElbowWidthMm,
+  heelToCenterlineRadiusMm,
+  insertVertexInDuctRun,
+  solveArcApexFromRadius,
+  summarizeDuctVertexEvents,
+} from './smartDuctPathEngine';
+
+export const DUCT_VERTEX_FITTING_OPTIONS: readonly DuctVertexFittingType[] = [
+  'NONE',
+  'ELBOW_90',
+  'ELBOW_45',
+  'ELBOW_ARC',
+  'OFFSET',
+  'TEE_CONNECTION',
+  'REDUCER',
+  'DAMPER',
+  'DIFFUSER',
+  'VAV_EQUIPMENT',
+  'END_CAP',
+] as const;
+
+const METERS_TO_UNIT: Record<MeasurementUnit, number> = {
+  m: 1,
+  cm: 100,
+  mm: 1000,
+  ft: 3.280839895013123,
+  in: 39.37007874015748,
+};
+
+export interface DuctFittingSummaryCounts {
+  elbows90: number;
+  elbows45: number;
+  elbowsArc: number;
+  offsets: number;
+  connections: number;
+  reducers: number;
+  dampers: number;
+  diffusers: number;
+  vavUnits: number;
+  endCaps: number;
+  riserElbows: number;
+  riserCount: number;
+  totalFittings: number;
+}
+
+export interface QuantitiesDuctRunDetails {
+  mainLineDisplayName: string;
+  sizeText: string;
+  gaugeLabel: string;
+  totalGiAreaSqM: number;
+  ductAreaText: string | null;
+  netLengthMeters: number;
+  riserLengthMeters: number;
+  sections: DuctSectionSizingSegment[];
+  fittingCounts: DuctFittingSummaryCounts;
+  pointEvents: DuctVertexEvent[];
+  ductSummaryLine: string | null;
+}
+
+export interface QuantitiesComputedRow {
+  item: MeasurementItem;
+  primary: string;
+  secondary: string;
+  lengthInUnit: number;
+  areaInUnitSq: number;
+  ductDetails: QuantitiesDuctRunDetails | null;
+}
+
+export interface QuantitiesSummaryTotals {
+  rows: QuantitiesComputedRow[];
+  totalLength: number;
+  totalArea: number;
+  totalDuctGiAreaSqM: number;
+  totalDuctFittingsCount: number;
+  totalDuctOffsetsCount: number;
+  totalDuctElbowsCount: number;
+  ductRunCount: number;
+}
+
+function getFallbackBaseSizeText(dm: DuctRunMetadata): string {
+  if ((dm.shape === 'ROUND' || dm.shape === 'FLEX') && dm.diameterMm) {
+    return `Ø${dm.diameterMm}`;
+  }
+  if (dm.widthMm && dm.heightMm) {
+    return `${dm.widthMm}×${dm.heightMm}`;
+  }
+  if (dm.widthMm) {
+    return `${dm.widthMm}×${dm.widthMm}`;
+  }
+  if (dm.diameterMm) {
+    return `Ø${dm.diameterMm}`;
+  }
+  return '—';
+}
+
+function getFallbackBaseGauge(dm: DuctRunMetadata): string {
+  if (dm.shape === 'FLEX') return 'FLEX';
+  const maxSide =
+    dm.shape === 'ROUND'
+      ? dm.diameterMm ?? 0
+      : Math.max(dm.widthMm ?? 0, dm.heightMm ?? dm.widthMm ?? 0);
+  return maxSide > 0 ? getSmacnaGaugeLabel(maxSide) : '—';
+}
+
+export function buildMergedPointEventsList(
+  pointCount: number,
+  events: DuctVertexEvent[] | undefined
+): DuctVertexEvent[] {
+  const byVertex = new Map<number, DuctVertexEvent>();
+  if (events) {
+    for (const ev of events) {
+      if (ev.vertexIndex >= 0 && ev.vertexIndex < pointCount) {
+        byVertex.set(ev.vertexIndex, ev);
+      }
+    }
+  }
+  const out: DuctVertexEvent[] = [];
+  for (let i = 0; i < pointCount; i++) {
+    out.push(
+      byVertex.get(i) ?? {
+        vertexIndex: i,
+        fittingType: 'NONE',
+        detectedFromCad: false,
+      }
+    );
+  }
+  return out;
+}
+
+export function computeDuctOffsetGeometry(
+  offsetDepthMm?: number,
+  angleDeg?: number
+): { travelMm: number; runMm: number } | null {
+  if (!offsetDepthMm || !Number.isFinite(offsetDepthMm) || offsetDepthMm <= 0) {
+    return null;
+  }
+  const rawAngle = angleDeg && Number.isFinite(angleDeg) ? angleDeg : 45;
+  const clampedDeg = Math.min(89, Math.max(5, rawAngle));
+  const rad = (clampedDeg * Math.PI) / 180;
+  const sinA = Math.sin(rad);
+  const tanA = Math.tan(rad);
+  if (sinA <= 1e-6 || tanA <= 1e-6) return null;
+  return {
+    travelMm: Math.round(offsetDepthMm / sinA),
+    runMm: Math.round(offsetDepthMm / tanA),
+  };
+}
+
+export function formatDuctPointEventShortDetail(
+  ev: DuctVertexEvent,
+  language: AppLanguage
+): string {
+  const ar = language === 'ar';
+  const bits: string[] = [];
+  if (ev.fittingType === 'OFFSET') {
+    if (ev.angleDeg) bits.push(`${ev.angleDeg}°`);
+    if (ev.offsetDepthMm) {
+      const geo = computeDuctOffsetGeometry(ev.offsetDepthMm, ev.angleDeg);
+      bits.push(
+        geo
+          ? `${ev.offsetDepthMm}${ar ? 'مم' : 'mm'} (L${geo.travelMm})`
+          : `${ev.offsetDepthMm}${ar ? 'مم' : 'mm'}`
+      );
+    }
+  } else if (ev.fittingType === 'ELBOW_ARC') {
+    if (ev.angleDeg) bits.push(`${ev.angleDeg}°`);
+    if (ev.arcRadiusMm) bits.push(`R${ev.arcRadiusMm}`);
+    if (ev.arcLengthMm) bits.push(`L${ev.arcLengthMm}mm`);
+  } else if (ev.fittingType === 'ELBOW_90' || ev.fittingType === 'ELBOW_45') {
+    if (ev.angleDeg) bits.push(`${ev.angleDeg}°`);
+  } else if (ev.fittingType === 'REDUCER') {
+    if (ev.endDiameterMm) bits.push(`→ Ø${ev.endDiameterMm}`);
+    else if (ev.endWidthMm) {
+      bits.push(`→ ${ev.endWidthMm}×${ev.endHeightMm ?? ev.endWidthMm}`);
+    }
+  } else if (ev.fittingType === 'TEE_CONNECTION') {
+    if (ev.connectionSize) bits.push(ev.connectionSize);
+  } else if (ev.connectionSize) {
+    bits.push(ev.connectionSize);
+  }
+  if (ev.downstreamElevationMm !== undefined) {
+    bits.push(`ΔEL:${ev.downstreamElevationMm}`);
+  }
+  if (ev.downstreamCfm !== undefined && ev.downstreamCfm > 0) {
+    bits.push(`${ev.downstreamCfm} CFM`);
+  }
+  if (ev.note?.trim()) {
+    bits.push(ev.note.trim());
+  }
+  return bits.join(' · ');
+}
+
+export function computeQuantitiesDuctDetails(
+  item: MeasurementItem,
+  calibration: PageCalibration | undefined,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  language: AppLanguage
+): QuantitiesDuctRunDetails | null {
+  const dm = item.ductMeta;
+  if (!dm) return null;
+
+  const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+  const resolved =
+    calibration && item.points.length >= 2
+      ? resolveRunSectionsWithElevations(item.points, dm, calibration, aspect)
+      : null;
+
+  const sections = resolved?.sections ?? [];
+  const baseSizeText = getFallbackBaseSizeText(dm);
+  const baseGauge = getFallbackBaseGauge(dm);
+  const sizeText =
+    sections.length > 0 ? summarizeMixedDuctSizeLabel(sections, baseSizeText) : baseSizeText;
+  const gaugeLabel =
+    sections.length > 0 ? summarizeMixedDuctGaugeLabel(sections, baseGauge) : baseGauge;
+
+  const totalGiAreaSqM = resolved ? resolved.totalSurfaceAreaSqM : 0;
+  const ductAreaText =
+    totalGiAreaSqM > 0
+      ? `${totalGiAreaSqM.toFixed(1)} ${language === 'ar' ? 'م²' : 'm²'}`
+      : null;
+
+  const evCounts = summarizeDuctVertexEvents(dm.events ?? []);
+  const riserElbows = resolved?.riserElbowsCount ?? 0;
+  const riserCount = sections.filter((s) => s.riserDeltaMm >= 50).length;
+  const totalFittings =
+    evCounts.elbows90 +
+    evCounts.elbows45 +
+    evCounts.elbowsArc +
+    evCounts.offsets +
+    evCounts.connections +
+    evCounts.reducers +
+    evCounts.dampers +
+    evCounts.diffusers +
+    evCounts.vavUnits +
+    evCounts.endCaps +
+    riserElbows;
+
+  const fittingCounts: DuctFittingSummaryCounts = {
+    ...evCounts,
+    riserElbows,
+    riserCount,
+    totalFittings,
+  };
+
+  const ar = language === 'ar';
+  const ltr = (s: string) => (ar ? `\u2066${s}\u2069` : s);
+  const bits: string[] = [];
+  if (sizeText !== '—') bits.push(ltr(sizeText));
+  if (gaugeLabel !== '—') bits.push(ltr(gaugeLabel));
+  if (dm.elevationMm !== undefined) {
+    bits.push(ar ? `منسوب ${ltr(String(dm.elevationMm))}` : `EL:${dm.elevationMm}`);
+  }
+  if (resolved && resolved.riserLengthMeters > 0) {
+    bits.push(
+      ar
+        ? `رايزر +${ltr(resolved.riserLengthMeters.toFixed(2))}م`
+        : `Riser +${resolved.riserLengthMeters.toFixed(2)}m`
+    );
+  }
+  if (evCounts.elbowsArc > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.elbowsArc))} كوع آرك` : `${evCounts.elbowsArc} Arc`);
+  }
+  if (evCounts.elbows90 + evCounts.elbows45 > 0) {
+    const cnt = evCounts.elbows90 + evCounts.elbows45;
+    bits.push(ar ? `${ltr(String(cnt))} كوع` : `${cnt} Elbow`);
+  }
+  if (evCounts.offsets > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.offsets))} أوفست` : `${evCounts.offsets} Offset`);
+  }
+  if (evCounts.connections > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.connections))} كونيكشن` : `${evCounts.connections} Conn`);
+  }
+  if (evCounts.reducers > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.reducers))} نقّاص` : `${evCounts.reducers} Red`);
+  }
+  if (evCounts.dampers > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.dampers))} دنبر` : `${evCounts.dampers} Damper`);
+  }
+  if (evCounts.diffusers > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.diffusers))} ديفيوزر` : `${evCounts.diffusers} Diff`);
+  }
+  if (evCounts.vavUnits > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.vavUnits))} وحدة` : `${evCounts.vavUnits} Unit`);
+  }
+  if (evCounts.endCaps > 0) {
+    bits.push(ar ? `${ltr(String(evCounts.endCaps))} طبة` : `${evCounts.endCaps} Cap`);
+  }
+
+  return {
+    mainLineDisplayName: dm.mainLineName?.trim() || item.label || (ar ? 'خط دكت' : 'Duct Line'),
+    sizeText,
+    gaugeLabel,
+    totalGiAreaSqM,
+    ductAreaText,
+    netLengthMeters: resolved?.totalLengthMeters ?? 0,
+    riserLengthMeters: resolved?.riserLengthMeters ?? 0,
+    sections,
+    fittingCounts,
+    pointEvents: buildMergedPointEventsList(item.points.length, dm.events),
+    ductSummaryLine: bits.length > 0 ? bits.join(' · ') : null,
+  };
+}
+
+export function computeQuantitiesRowsAndTotals(
+  filtered: MeasurementItem[],
+  calibrations: Record<number, PageCalibration | undefined>,
+  pageWidthPx: number,
+  pageHeightPx: number,
+  displayUnit: MeasurementUnit,
+  language: AppLanguage,
+  noteFallbackTitle: string
+): QuantitiesSummaryTotals {
+  let totalLength = 0;
+  let totalArea = 0;
+  let totalDuctGiAreaSqM = 0;
+  let totalDuctFittingsCount = 0;
+  let totalDuctOffsetsCount = 0;
+  let totalDuctElbowsCount = 0;
+  let ductRunCount = 0;
+
+  const rows: QuantitiesComputedRow[] = filtered.map((item) => {
+    const cal = calibrations[item.pageIndex];
+    const w = cal?.pageWidthPx ?? pageWidthPx;
+    const h = cal?.pageHeightPx ?? pageHeightPx;
+    const aspect = w / Math.max(1, h);
+
+    let primary = '—';
+    let secondary = '—';
+    let lengthInUnit = 0;
+    let areaInUnitSq = 0;
+    let ductDetails: QuantitiesDuctRunDetails | null = null;
+
+    if (item.type === 'DISTANCE' && item.points.length >= 2) {
+      const poly = computePolylineMetrics(
+        item.points,
+        w,
+        h,
+        cal,
+        displayUnit,
+        language,
+        item.ductMeta?.segmentCurves
+      );
+      primary = poly.text;
+      if (item.points.length > 2) {
+        secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
+      }
+
+      if (item.ductMeta) {
+        ductDetails = computeQuantitiesDuctDetails(item, cal, w, h, language);
+        ductRunCount++;
+        if (ductDetails) {
+          if (cal && ductDetails.netLengthMeters > 0) {
+            const valInUnit = ductDetails.netLengthMeters * METERS_TO_UNIT[displayUnit];
+            lengthInUnit = valInUnit;
+            const tUnitShort =
+              language === 'ar'
+                ? { mm: 'مم', cm: 'سم', m: 'م', in: 'بوصة', ft: 'قدم' }[displayUnit]
+                : displayUnit;
+            primary = `${formatNumeric(valInUnit)} ${tUnitShort}`;
+          } else if (poly.calibrated) {
+            lengthInUnit = poly.totalValue;
+          }
+          totalDuctGiAreaSqM += ductDetails.totalGiAreaSqM;
+          totalDuctFittingsCount += ductDetails.fittingCounts.totalFittings;
+          totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
+          totalDuctElbowsCount +=
+            ductDetails.fittingCounts.elbows90 +
+            ductDetails.fittingCounts.elbows45 +
+            ductDetails.fittingCounts.elbowsArc +
+            ductDetails.fittingCounts.riserElbows;
+        }
+      } else if (poly.calibrated) {
+        lengthInUnit = poly.totalValue;
+      }
+
+      totalLength += lengthInUnit;
+    } else if (item.type === 'AREA' && item.points.length >= 3) {
+      const m = computePolygonMetrics(item.points, w, h, cal, displayUnit, language);
+      primary = m.areaText;
+      secondary = m.perimeterText;
+      if (m.calibrated) {
+        areaInUnitSq = m.areaValue;
+        totalArea += m.areaValue;
+      }
+    } else if (item.type === 'ANGLE' && item.points.length >= 3) {
+      primary = `${computeAngleDegrees(item.points[0], item.points[1], item.points[2], aspect).toFixed(1)}°`;
+    } else if (item.type === 'NOTE') {
+      primary = item.label || noteFallbackTitle;
+    }
+
+    return {
+      item,
+      primary,
+      secondary,
+      lengthInUnit,
+      areaInUnitSq,
+      ductDetails,
+    };
+  });
+
+  return {
+    rows,
+    totalLength,
+    totalArea,
+    totalDuctGiAreaSqM,
+    totalDuctFittingsCount,
+    totalDuctOffsetsCount,
+    totalDuctElbowsCount,
+    ductRunCount,
+  };
+}
+
+export type QuantitiesTypeFilter = 'ALL' | 'DUCT' | 'OTHER';
+
+function buildRowSearchHaystack(row: QuantitiesComputedRow): string {
+  const { item, primary, secondary, ductDetails } = row;
+  const parts: string[] = [
+    item.label,
+    item.cadLayerName ?? '',
+    primary,
+    secondary,
+  ];
+  const dm = item.ductMeta;
+  if (dm) {
+    parts.push(
+      dm.mainLineName ?? '',
+      dm.system,
+      dm.shape,
+      dm.notes ?? '',
+      TRANSLATIONS.en.ductSystems[dm.system] ?? '',
+      TRANSLATIONS.ar.ductSystems[dm.system] ?? ''
+    );
+    if (dm.widthMm && dm.heightMm) parts.push(`${dm.widthMm}x${dm.heightMm}`, `${dm.widthMm}×${dm.heightMm}`);
+    if (dm.diameterMm) parts.push(`${dm.diameterMm}`, `Ø${dm.diameterMm}`);
+    for (const seg of dm.segments ?? []) {
+      parts.push(seg.name ?? '', seg.info ?? '', seg.source ?? '');
+      if (seg.widthMm && seg.heightMm) parts.push(`${seg.widthMm}x${seg.heightMm}`, `${seg.widthMm}×${seg.heightMm}`);
+      if (seg.diameterMm) parts.push(`${seg.diameterMm}`);
+    }
+    for (const ev of dm.events ?? []) {
+      if (ev.fittingType === 'NONE' && !ev.note && ev.downstreamElevationMm === undefined) continue;
+      parts.push(
+        ev.fittingType,
+        TRANSLATIONS.en.ductVertexTypes[ev.fittingType] ?? '',
+        TRANSLATIONS.ar.ductVertexTypes[ev.fittingType] ?? '',
+        ev.note ?? '',
+        ev.connectionSize ?? '',
+        ev.offsetDepthMm ? `${ev.offsetDepthMm}` : '',
+        ev.arcRadiusMm ? `${ev.arcRadiusMm}` : '',
+        ev.endWidthMm && ev.endHeightMm ? `${ev.endWidthMm}x${ev.endHeightMm}` : '',
+        ev.endDiameterMm ? `${ev.endDiameterMm}` : ''
+      );
+    }
+  }
+  if (ductDetails) {
+    parts.push(
+      ductDetails.mainLineDisplayName,
+      ductDetails.sizeText,
+      ductDetails.gaugeLabel,
+      ductDetails.ductSummaryLine ?? ''
+    );
+    for (const sec of ductDetails.sections) {
+      parts.push(sec.name ?? '', sec.info ?? '', sec.sizeText, sec.gaugeLabel);
+    }
+  }
+  return parts.join(' ').toLowerCase();
+}
+
+export function filterQuantitiesRows(
+  rows: QuantitiesComputedRow[],
+  query: string,
+  typeFilter: QuantitiesTypeFilter
+): QuantitiesComputedRow[] {
+  const tokens = query
+    .trim()
+    .toLowerCase()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  return rows.filter((row) => {
+    if (typeFilter === 'DUCT' && !row.item.ductMeta) return false;
+    if (typeFilter === 'OTHER' && Boolean(row.item.ductMeta)) return false;
+    if (tokens.length === 0) return true;
+    const hay = buildRowSearchHaystack(row);
+    return tokens.every((tok) => hay.includes(tok));
+  });
+}
+
+export function summarizeQuantitiesTotalsFromRows(
+  rows: QuantitiesComputedRow[]
+): QuantitiesSummaryTotals {
+  let totalLength = 0;
+  let totalArea = 0;
+  let totalDuctGiAreaSqM = 0;
+  let totalDuctFittingsCount = 0;
+  let totalDuctOffsetsCount = 0;
+  let totalDuctElbowsCount = 0;
+  let ductRunCount = 0;
+
+  for (const row of rows) {
+    totalLength += row.lengthInUnit;
+    totalArea += row.areaInUnitSq;
+    if (row.ductDetails) {
+      ductRunCount++;
+      totalDuctGiAreaSqM += row.ductDetails.totalGiAreaSqM;
+      totalDuctFittingsCount += row.ductDetails.fittingCounts.totalFittings;
+      totalDuctOffsetsCount += row.ductDetails.fittingCounts.offsets;
+      totalDuctElbowsCount +=
+        row.ductDetails.fittingCounts.elbows90 +
+        row.ductDetails.fittingCounts.elbows45 +
+        row.ductDetails.fittingCounts.elbowsArc +
+        row.ductDetails.fittingCounts.riserElbows;
+    }
+  }
+
+  return {
+    rows,
+    totalLength,
+    totalArea,
+    totalDuctGiAreaSqM,
+    totalDuctFittingsCount,
+    totalDuctOffsetsCount,
+    totalDuctElbowsCount,
+    ductRunCount,
+  };
+}
+
+export interface DuctMutationOptions {
+  language: AppLanguage;
+  calibration?: PageCalibration;
+  aspectRatio?: number;
+}
+
+function rebuildDuctLabel(
+  points: NormalizedPoint[],
+  nextMeta: DuctRunMetadata,
+  options: DuctMutationOptions
+): string {
+  let netLengthMeters: number | undefined;
+  if (options.calibration && points.length >= 2) {
+    netLengthMeters = computeDuctRunLengthAndGiArea(
+      points,
+      nextMeta,
+      options.calibration,
+      options.aspectRatio ?? 1
+    ).netLengthMeters;
+  }
+  return buildSmartDuctMeasurementLabel(nextMeta, options.language, netLengthMeters);
+}
+
+export function updateDuctMeasurementMainLine(
+  item: MeasurementItem,
+  patch: Partial<{
+    mainLineName: string;
+    system: HvacSystemCategory;
+    shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+    widthMm: number | undefined;
+    heightMm: number | undefined;
+    diameterMm: number | undefined;
+    elevationMm: number | undefined;
+    cfm: number | undefined;
+    notes: string;
+  }>,
+  options: DuctMutationOptions
+): { ductMeta: DuctRunMetadata; label: string } {
+  const prev = item.ductMeta ?? {
+    system: 'SUPPLY',
+    shape: 'RECTANGULAR',
+    events: [],
+  };
+
+  const nextShape = patch.shape ?? prev.shape;
+  const nextMeta: DuctRunMetadata = {
+    ...prev,
+    ...patch,
+    shape: nextShape,
+    mainLineName:
+      patch.mainLineName !== undefined
+        ? patch.mainLineName.trim() || undefined
+        : prev.mainLineName,
+    notes: patch.notes !== undefined ? patch.notes.trim() || undefined : prev.notes,
+  };
+
+  if (patch.shape === 'ROUND' || patch.shape === 'FLEX') {
+    if (patch.widthMm === undefined) nextMeta.widthMm = undefined;
+    if (patch.heightMm === undefined) nextMeta.heightMm = undefined;
+  } else if (patch.shape === 'RECTANGULAR') {
+    if (patch.diameterMm === undefined) nextMeta.diameterMm = undefined;
+  }
+
+  return {
+    ductMeta: nextMeta,
+    label: rebuildDuctLabel(item.points, nextMeta, options),
+  };
+}
+
+export function updateDuctMeasurementSegment(
+  item: MeasurementItem,
+  segIdx: number,
+  patch: Partial<DuctSegmentSpec> | null,
+  options: DuctMutationOptions
+): { ductMeta: DuctRunMetadata; label: string } {
+  const prev = item.ductMeta ?? {
+    system: 'SUPPLY',
+    shape: 'RECTANGULAR',
+    events: [],
+  };
+  const prevSegs = prev.segments ?? [];
+  const filtered = prevSegs.filter((s) => s.segmentIndex !== segIdx);
+  let nextSegments: DuctSegmentSpec[];
+
+  if (patch === null) {
+    nextSegments = sanitizeDuctSegmentsList(filtered, Math.max(0, item.points.length - 1));
+  } else {
+    const existing = prevSegs.find((s) => s.segmentIndex === segIdx) ?? { segmentIndex: segIdx };
+    const merged: DuctSegmentSpec = {
+      ...existing,
+      ...patch,
+      segmentIndex: segIdx,
+    };
+    if (patch.shape === 'ROUND' || patch.shape === 'FLEX') {
+      merged.widthMm = undefined;
+      merged.heightMm = undefined;
+    } else if (patch.shape === 'RECTANGULAR') {
+      merged.diameterMm = undefined;
+    }
+    nextSegments = sanitizeDuctSegmentsList(
+      [...filtered, merged],
+      Math.max(0, item.points.length - 1)
+    );
+  }
+
+  const nextMeta: DuctRunMetadata = {
+    ...prev,
+    segments: nextSegments.length > 0 ? nextSegments : undefined,
+  };
+
+  return {
+    ductMeta: nextMeta,
+    label: rebuildDuctLabel(item.points, nextMeta, options),
+  };
+}
+
+function isMeaningfulVertexEvent(ev: DuctVertexEvent): boolean {
+  return Boolean(
+    ev.fittingType !== 'NONE' ||
+      ev.note?.trim() ||
+      ev.downstreamElevationMm !== undefined ||
+      ev.downstreamCfm !== undefined
+  );
+}
+
+export function upsertDuctMeasurementVertexEvent(
+  item: MeasurementItem,
+  vertexIndex: number,
+  patch: Partial<DuctVertexEvent>,
+  options: DuctMutationOptions
+): { ductMeta: DuctRunMetadata; label: string } {
+  const prev = item.ductMeta ?? {
+    system: 'SUPPLY',
+    shape: 'RECTANGULAR',
+    events: [],
+  };
+  const existing =
+    prev.events?.find((ev) => ev.vertexIndex === vertexIndex) ??
+    ({ vertexIndex, fittingType: 'NONE', detectedFromCad: false } as DuctVertexEvent);
+
+  const effW = getEffectiveElbowWidthMm(prev);
+  const resolvedPatch: Partial<DuctVertexEvent> = { ...patch };
+
+  // Sensible engineering defaults when changing fittingType interactively
+  if (patch.fittingType === 'OFFSET' && existing.fittingType !== 'OFFSET') {
+    if (resolvedPatch.angleDeg === undefined && existing.angleDeg === undefined) {
+      resolvedPatch.angleDeg = 45;
+    }
+  } else if (patch.fittingType === 'ELBOW_90' && existing.fittingType !== 'ELBOW_90') {
+    if (resolvedPatch.angleDeg === undefined && existing.angleDeg === undefined) {
+      resolvedPatch.angleDeg = 90;
+    }
+  } else if (patch.fittingType === 'ELBOW_45' && existing.fittingType !== 'ELBOW_45') {
+    if (resolvedPatch.angleDeg === undefined && existing.angleDeg === undefined) {
+      resolvedPatch.angleDeg = 45;
+    }
+  }
+
+  if (patch.arcRadiusMm !== undefined && patch.heelRadiusMm === undefined) {
+    if (Number.isFinite(patch.arcRadiusMm) && patch.arcRadiusMm > 0) {
+      resolvedPatch.arcRadiusMm = Math.round(patch.arcRadiusMm);
+      resolvedPatch.heelRadiusMm = centerlineToHeelRadiusMm(resolvedPatch.arcRadiusMm, effW);
+    } else {
+      resolvedPatch.arcRadiusMm = undefined;
+      resolvedPatch.heelRadiusMm = undefined;
+    }
+  } else if (patch.heelRadiusMm !== undefined && patch.arcRadiusMm === undefined) {
+    if (Number.isFinite(patch.heelRadiusMm) && patch.heelRadiusMm > 0) {
+      resolvedPatch.heelRadiusMm = Math.round(patch.heelRadiusMm);
+      resolvedPatch.arcRadiusMm = heelToCenterlineRadiusMm(resolvedPatch.heelRadiusMm, effW);
+    } else {
+      resolvedPatch.heelRadiusMm = undefined;
+      resolvedPatch.arcRadiusMm = undefined;
+    }
+  }
+
+  let nextCurves: DuctSegmentCurve[] = [...(prev.segmentCurves ?? [])];
+  const mergedEv: DuctVertexEvent = {
+    ...existing,
+    ...resolvedPatch,
+    vertexIndex,
+  };
+
+  if (
+    mergedEv.fittingType === 'ELBOW_ARC' &&
+    mergedEv.arcRadiusMm &&
+    mergedEv.arcRadiusMm > 0
+  ) {
+    const existingCurveIdx = nextCurves.findIndex(
+      (c) =>
+        c.kind === 'ELBOW_ARC' &&
+        (c.segmentIndex === vertexIndex - 1 || c.segmentIndex === vertexIndex)
+    );
+    const existingCurve = existingCurveIdx >= 0 ? nextCurves[existingCurveIdx] : null;
+    const aspect = options.aspectRatio ?? 1;
+    const mmPerH = options.calibration ? getScaleFactorPerHeight(options.calibration, 'mm') : null;
+    if (
+      existingCurve &&
+      mmPerH &&
+      mmPerH > 0 &&
+      existingCurve.segmentIndex + 1 < item.points.length
+    ) {
+      const targetRadiusIso = mergedEv.arcRadiusMm / mmPerH;
+      const newApex = solveArcApexFromRadius(
+        item.points[existingCurve.segmentIndex],
+        item.points[existingCurve.segmentIndex + 1],
+        targetRadiusIso,
+        aspect,
+        existingCurve.apex ?? null
+      );
+      const sol = solveCircularArcFromThreePoints(
+        item.points[existingCurve.segmentIndex],
+        newApex,
+        item.points[existingCurve.segmentIndex + 1],
+        aspect
+      );
+      const nextDeg = !sol.isCollinear
+        ? Math.round(sol.sweepDeg)
+        : mergedEv.angleDeg ?? existingCurve.angleDeg ?? 90;
+      mergedEv.angleDeg = nextDeg;
+      mergedEv.arcLengthMm = computeElbowArcLengthMm(mergedEv.arcRadiusMm, nextDeg);
+      mergedEv.heelArcLengthMm = computeElbowArcLengthMm(mergedEv.heelRadiusMm, nextDeg);
+      nextCurves[existingCurveIdx] = {
+        ...existingCurve,
+        apex: newApex,
+        arcRadiusMm: mergedEv.arcRadiusMm,
+        heelRadiusMm: mergedEv.heelRadiusMm,
+        arcLengthMm: mergedEv.arcLengthMm,
+        heelArcLengthMm: mergedEv.heelArcLengthMm,
+        angleDeg: nextDeg,
+      };
+    } else {
+      const refDeg = mergedEv.angleDeg ?? 90;
+      mergedEv.arcLengthMm = computeElbowArcLengthMm(mergedEv.arcRadiusMm, refDeg);
+      mergedEv.heelArcLengthMm = computeElbowArcLengthMm(mergedEv.heelRadiusMm, refDeg);
+    }
+  }
+
+  // Sync mid-run REDUCER dimensions to segmentCurves so canvas taper & GI area update immediately
+  const touchesReducerDims =
+    patch.endWidthMm !== undefined ||
+    patch.endHeightMm !== undefined ||
+    patch.endDiameterMm !== undefined ||
+    patch.fittingType !== undefined;
+  if (touchesReducerDims) {
+    const segIdx = Math.max(0, vertexIndex - 1);
+    nextCurves = nextCurves.filter((sc) => !(sc.segmentIndex === segIdx && sc.kind === 'REDUCER'));
+    if (
+      mergedEv.fittingType === 'REDUCER' &&
+      (mergedEv.endWidthMm || mergedEv.endHeightMm || mergedEv.endDiameterMm)
+    ) {
+      nextCurves.push({
+        segmentIndex: segIdx,
+        kind: 'REDUCER',
+        endWidthMm: mergedEv.endWidthMm,
+        endHeightMm: mergedEv.endHeightMm,
+        endDiameterMm: mergedEv.endDiameterMm,
+      });
+    }
+  }
+
+  const others = (prev.events ?? []).filter((ev) => ev.vertexIndex !== vertexIndex);
+  const nextEvents = (
+    isMeaningfulVertexEvent(mergedEv) ? [...others, mergedEv] : others
+  ).sort((a, b) => a.vertexIndex - b.vertexIndex);
+
+  const nextMeta: DuctRunMetadata = {
+    ...prev,
+    events: nextEvents,
+    segmentCurves: nextCurves.length > 0 ? nextCurves : undefined,
+  };
+
+  return {
+    ductMeta: nextMeta,
+    label: rebuildDuctLabel(item.points, nextMeta, options),
+  };
+}
+
+export function addMidpointVertexToDuctMeasurement(
+  item: MeasurementItem,
+  afterSegmentIndex: number,
+  options: DuctMutationOptions,
+  initialEventPatch?: Partial<DuctVertexEvent>
+): {
+  points: NormalizedPoint[];
+  ductMeta: DuctRunMetadata;
+  label: string;
+  newVertexIndex: number;
+} {
+  const prev = item.ductMeta ?? {
+    system: 'SUPPLY',
+    shape: 'RECTANGULAR',
+    events: [],
+  };
+  const segIdx = Math.max(0, Math.min(Math.max(0, item.points.length - 2), afterSegmentIndex));
+  const a = item.points[segIdx];
+  const b = item.points[segIdx + 1];
+  const midPt: NormalizedPoint = {
+    x: (a.x + b.x) * 0.5,
+    y: (a.y + b.y) * 0.5,
+  };
+  const newVertexIndex = segIdx + 1;
+
+  const inserted = insertVertexInDuctRun(
+    item.points,
+    newVertexIndex,
+    midPt,
+    prev.events ?? [],
+    prev.segmentCurves ?? [],
+    prev.segments ?? []
+  );
+
+  let nextMeta: DuctRunMetadata = {
+    ...prev,
+    events: inserted.events,
+    segmentCurves: inserted.segmentCurves.length > 0 ? inserted.segmentCurves : undefined,
+    segments: inserted.segments.length > 0 ? inserted.segments : undefined,
+  };
+
+  if (initialEventPatch) {
+    const updated = upsertDuctMeasurementVertexEvent(
+      { ...item, points: inserted.points, ductMeta: nextMeta },
+      newVertexIndex,
+      initialEventPatch,
+      options
+    );
+    nextMeta = updated.ductMeta;
+  }
+
+  return {
+    points: inserted.points,
+    ductMeta: nextMeta,
+    label: rebuildDuctLabel(inserted.points, nextMeta, options),
+    newVertexIndex,
+  };
+}
+
+export function deleteVertexFromDuctMeasurement(
+  item: MeasurementItem,
+  vertexIndex: number,
+  options: DuctMutationOptions
+): {
+  points: NormalizedPoint[];
+  ductMeta: DuctRunMetadata;
+  label: string;
+  deleted: boolean;
+} {
+  const prev = item.ductMeta ?? {
+    system: 'SUPPLY',
+    shape: 'RECTANGULAR',
+    events: [],
+  };
+  const del = deleteVertexFromDuctRun(
+    item.points,
+    vertexIndex,
+    2,
+    prev.events ?? [],
+    prev.segmentCurves ?? [],
+    prev.segments ?? []
+  );
+  if (!del.deleted) {
+    return {
+      points: item.points,
+      ductMeta: prev,
+      label: item.label,
+      deleted: false,
+    };
+  }
+  const nextMeta: DuctRunMetadata = {
+    ...prev,
+    events: del.events,
+    segmentCurves: del.segmentCurves.length > 0 ? del.segmentCurves : undefined,
+    segments: del.segments.length > 0 ? del.segments : undefined,
+  };
+  return {
+    points: del.points,
+    ductMeta: nextMeta,
+    label: rebuildDuctLabel(del.points, nextMeta, options),
+    deleted: true,
+  };
+}

@@ -211,7 +211,8 @@ export function findMagneticSnap(
   curvePrimitives?: CadCurvePrimitive[],
   geometrySnapEnabled = false,
   centerlineSegmentsPool?: PdfVectorSegment[],
-  stopAtCrossLines = true
+  stopAtCrossLines = true,
+  centerlineMaxSearchIso?: number
 ): SnapResult | null {
   const rawScreenX = rawNorm.x * pageWidthScreenPx;
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
@@ -262,7 +263,9 @@ export function findMagneticSnap(
       hiddenLayerIndices,
       spatialIndex: pool === vectorSegments ? spatialIndex : undefined,
       sourceCanvas,
-      maxSearchIso: Math.max(0.025, (screenTolerancePx * 2.4) / Math.max(1, pageHeightScreenPx)),
+      maxSearchIso:
+        centerlineMaxSearchIso ??
+        Math.min(0.02, (screenTolerancePx * 1.8) / Math.max(1, pageHeightScreenPx)),
       disableBoundaryTrim: !stopAtCrossLines,
     });
     if (clResult) {

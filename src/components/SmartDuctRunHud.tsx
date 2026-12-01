@@ -1,8 +1,9 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   ArrowUp,
   Check,
   ChevronDown,
@@ -25,6 +26,9 @@ import {
   DuctElbowRadiusRef,
   DuctLineInfoSnapshot,
   DuctPlacementMode,
+  DuctSectionSizingSegment,
+  DuctSegmentSpec,
+  DuctSnapMode,
   DuctVertexEvent,
   DuctVertexFittingType,
   HvacSystemCategory,
@@ -39,8 +43,10 @@ import {
   getEffectiveElbowWidthMm,
 } from '../utils/smartDuctPathEngine';
 import { computeDuctAirflowMetrics } from '../utils/hvacSectionSizingEngine';
+import { ActiveDuctZoneState } from '../utils/ductSnapAndReducer';
 
 export interface SmartDuctDraftMetaState {
+  mainLineName: string;
   system: HvacSystemCategory;
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   widthMm: string;
@@ -58,6 +64,7 @@ export interface SmartDuctDraftMetaState {
 }
 
 export interface ReducerEndMetaState {
+  shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   widthMm: string;
   heightMm: string;
   diameterMm: string;
@@ -67,11 +74,15 @@ interface SmartDuctRunHudProps {
   language: AppLanguage;
   drawMode: 'P2P' | 'AUTO';
   onChangeDrawMode: (mode: 'P2P' | 'AUTO') => void;
+  ductSnapMode?: DuctSnapMode;
+  onChangeDuctSnapMode?: (mode: DuctSnapMode) => void;
   placementMode: DuctPlacementMode;
   onChangePlacementMode: (mode: DuctPlacementMode) => void;
   pendingArcApex?: NormalizedPoint | null;
   reducerEndMeta?: ReducerEndMetaState;
   onChangeReducerEndMeta?: (patch: Partial<ReducerEndMetaState>) => void;
+  onReducerContinueNewSize?: () => void;
+  focusSizeInputSignal?: number;
   focusedVertexIndex?: number | null;
   onSelectVertex?: (vertexIndex: number | null) => void;
   onDeleteVertex?: (vertexIndex: number) => void;
@@ -111,6 +122,19 @@ interface SmartDuctRunHudProps {
   onTraceLineWithBranches?: () => void;
   onAttachNearbySymbols?: () => void;
   nearbySymbolsCount?: number;
+  segments?: DuctSegmentSpec[];
+  resolvedSections?: DuctSectionSizingSegment[];
+  focusedSegmentIndex?: number | null;
+  onSelectSegment?: (segIdx: number | null) => void;
+  onUpdateSegmentSpec?: (segIdx: number, patch: Partial<DuctSegmentSpec> | null) => void;
+  onAiReadSegment?: (segIdx: number) => void;
+  aiReadingSegmentIndex?: number | null;
+  onCadFillSegment?: (segIdx: number) => void;
+  activeZone?: ActiveDuctZoneState;
+  onChangeActiveZone?: (patch: Partial<ActiveDuctZoneState>) => void;
+  autoReducerOnZoneChange?: boolean;
+  onToggleAutoReducerOnZoneChange?: () => void;
+  activeSegmentLengthText?: string | null;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -164,11 +188,15 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   language,
   drawMode,
   onChangeDrawMode,
+  ductSnapMode = 'STRAIGHT',
+  onChangeDuctSnapMode,
   placementMode,
   onChangePlacementMode,
   pendingArcApex,
   reducerEndMeta,
   onChangeReducerEndMeta,
+  onReducerContinueNewSize,
+  focusSizeInputSignal = 0,
   focusedVertexIndex,
   onSelectVertex,
   onDeleteVertex,
@@ -206,17 +234,40 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   onTraceLineWithBranches,
   onAttachNearbySymbols,
   nearbySymbolsCount = 0,
+  segments = [],
+  resolvedSections = [],
+  focusedSegmentIndex,
+  onSelectSegment,
+  onUpdateSegmentSpec,
+  onAiReadSegment,
+  aiReadingSegmentIndex = null,
+  onCadFillSegment,
+  activeZone,
+  onChangeActiveZone,
+  autoReducerOnZoneChange = true,
+  onToggleAutoReducerOnZoneChange,
+  activeSegmentLengthText = null,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5>(1);
   const [localSelectedVertexIdx, setLocalSelectedVertexIdx] = useState<number | null>(null);
+  const [localSelectedSegIdx, setLocalSelectedSegIdx] = useState<number | null>(null);
+  const [segmentModeByIndex, setSegmentModeByIndex] = useState<Record<number, 'NORMAL' | 'AI'>>({});
+  const widthInputRef = useRef<HTMLInputElement | null>(null);
+  const diameterInputRef = useRef<HTMLInputElement | null>(null);
   const selectedVertexIdx =
     focusedVertexIndex !== undefined ? focusedVertexIndex : localSelectedVertexIdx;
   const setSelectedVertexIdx = (idx: number | null) => {
     setLocalSelectedVertexIdx(idx);
     onSelectVertex?.(idx);
+  };
+  const selectedSegmentIdx =
+    focusedSegmentIndex !== undefined ? focusedSegmentIndex : localSelectedSegIdx;
+  const setSelectedSegmentIdx = (idx: number | null) => {
+    setLocalSelectedSegIdx(idx);
+    onSelectSegment?.(idx);
   };
 
   useEffect(() => {
@@ -224,6 +275,24 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
       setMobileSheetOpen(true);
     }
   }, [openSheetSignal, isMobileViewport]);
+
+  useEffect(() => {
+    if (focusSizeInputSignal <= 0) return;
+    if (isMobileViewport) {
+      setMobileSheetOpen(true);
+    } else {
+      setCollapsed(false);
+    }
+    const timer = window.setTimeout(() => {
+      const target =
+        draftMeta.shape === 'ROUND' || draftMeta.shape === 'FLEX'
+          ? diameterInputRef.current
+          : widthInputRef.current;
+      target?.focus();
+      target?.select();
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [focusSizeInputSignal, isMobileViewport, draftMeta.shape]);
 
   const fittingEvents = useMemo(
     () => events.filter((ev) => ev.fittingType !== 'NONE'),
@@ -253,6 +322,14 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   }, [draftMeta.shape, draftMeta.widthMm, draftMeta.heightMm, draftMeta.diameterMm, draftMeta.cfm]);
 
   const compactSizeSummary = useMemo(() => {
+    if (!isEditingExisting && activeZone) {
+      const zRound = activeZone.shape === 'ROUND' || activeZone.shape === 'FLEX';
+      if (zRound && activeZone.diameterMm) return `Ø${activeZone.diameterMm}`;
+      if (!zRound && activeZone.widthMm && activeZone.heightMm) {
+        return `${activeZone.widthMm}×${activeZone.heightMm}`;
+      }
+      if (!zRound && activeZone.widthMm) return `${activeZone.widthMm}`;
+    }
     if (isRoundOrFlex && draftMeta.diameterMm) return `Ø${draftMeta.diameterMm}`;
     if (!isRoundOrFlex && draftMeta.widthMm && draftMeta.heightMm) {
       return `${draftMeta.widthMm}×${draftMeta.heightMm}`;
@@ -263,6 +340,8 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
     }
     return t.ductSpecsShort;
   }, [
+    isEditingExisting,
+    activeZone,
     isRoundOrFlex,
     draftMeta.diameterMm,
     draftMeta.widthMm,
@@ -406,6 +485,22 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </div>
         </div>
       )}
+
+      {/* Main Line Name Input */}
+      <label className="block">
+        <span className="mb-0.5 block text-[10px] font-semibold text-[#F59E0B]">
+          {t.ductMainLineNameLabel}
+        </span>
+        <input
+          type="text"
+          data-testid="smart-duct-mainline-name-input"
+          value={draftMeta.mainLineName}
+          placeholder={t.ductMainLineNamePlaceholder}
+          onChange={(e) => onChangeDraftMeta({ mainLineName: e.target.value })}
+          className="min-h-[34px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[11px] font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0"
+        />
+      </label>
+
       {!isEditingExisting && (
         <div className="flex w-full items-center gap-1">
           <div className="flex flex-1 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
@@ -436,7 +531,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               {t.ductSmartModeAuto}
             </button>
           </div>
-          {onToggleStopAtCrossLines && (
+          {ductSnapMode === 'CAD' && onToggleStopAtCrossLines && (
             <button
               type="button"
               data-testid="duct-stop-crosslines-toggle"
@@ -452,6 +547,42 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               ⊥ {t.ductStopLineBadge}
             </button>
           )}
+        </div>
+      )}
+
+      {/* Explicit Duct Snap Mode Selector: Straight 90°/45° | No Snap | Tight CAD */}
+      {!isEditingExisting && onChangeDuctSnapMode && (
+        <div className="flex items-center gap-1.5">
+          <span className="shrink-0 text-[10px] font-semibold text-[#94A3B8]">
+            {t.ductSnapModeLabel}
+          </span>
+          <div
+            data-testid="duct-snap-mode-bar"
+            className="grid flex-1 grid-cols-3 gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]"
+          >
+            {(
+              [
+                { id: 'STRAIGHT', label: t.ductSnapStraight, activeCls: 'bg-[#F59E0B] text-[#0B0F14]' },
+                { id: 'FREE', label: t.ductSnapFree, activeCls: 'bg-[#22D3EE] text-[#0B0F14]' },
+                { id: 'CAD', label: t.ductSnapCad, activeCls: 'bg-[#34D399] text-[#0B0F14]' },
+              ] as const
+            ).map((sm) => (
+              <button
+                key={sm.id}
+                type="button"
+                data-testid={`duct-snap-mode-${sm.id.toLowerCase()}`}
+                aria-pressed={ductSnapMode === sm.id}
+                onClick={() => onChangeDuctSnapMode(sm.id)}
+                className={`min-h-[32px] rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap truncate sm:min-h-0 ${
+                  ductSnapMode === sm.id
+                    ? sm.activeCls
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {sm.label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
 
@@ -487,6 +618,145 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         </div>
       )}
 
+      {/* Active Point-to-Point Zone Bar: locks each P(n)->P(n+1) span independently inside the Main Line */}
+      {!isEditingExisting && drawMode === 'P2P' && activeZone && onChangeActiveZone && (() => {
+        const fromPt = Math.max(1, draftPoints.length);
+        const toPt = fromPt + 1;
+        const zoneRound = activeZone.shape === 'ROUND' || activeZone.shape === 'FLEX';
+        return (
+          <div
+            data-testid="duct-active-zone-bar"
+            className="space-y-1.5 rounded-lg border border-[#F59E0B]/45 bg-[#0B0F14]/95 p-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <span className="font-mono-tabular text-[10px] font-bold text-[#F59E0B]">
+                {t.ductActiveZoneTitle(fromPt, toPt, fromPt)}
+              </span>
+              <div className="flex items-center gap-1">
+                {activeSegmentLengthText && (
+                  <span
+                    dir="ltr"
+                    data-testid="duct-active-zone-span-length"
+                    className="font-mono-tabular rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#7DD3FC]"
+                  >
+                    {t.ductActiveZoneSpanLabel}: {activeSegmentLengthText}
+                  </span>
+                )}
+                {draftPoints.length >= 2 && onToggleAutoReducerOnZoneChange && (
+                  <button
+                    type="button"
+                    data-testid="duct-auto-reducer-toggle"
+                    aria-pressed={autoReducerOnZoneChange}
+                    onClick={onToggleAutoReducerOnZoneChange}
+                    className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors whitespace-nowrap ${
+                      autoReducerOnZoneChange
+                        ? 'border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#7DD3FC]'
+                        : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {t.ductAutoReducerOnChangeLabel}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10px]">
+                {(
+                  [
+                    { id: 'RECTANGULAR', label: t.ductShapeRect },
+                    { id: 'ROUND', label: t.ductShapeRound },
+                    { id: 'FLEX', label: t.ductShapeFlex },
+                  ] as const
+                ).map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    data-testid={`duct-active-zone-shape-${sh.id.toLowerCase()}`}
+                    aria-pressed={activeZone.shape === sh.id}
+                    onClick={() => onChangeActiveZone({ shape: sh.id, isOverriddenFromMain: true })}
+                    className={`min-h-[28px] rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                      activeZone.shape === sh.id
+                        ? 'bg-[#F59E0B] text-[#0B0F14]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {sh.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="text"
+                data-testid="duct-active-zone-name-input"
+                value={activeZone.name}
+                placeholder={t.ductZoneNamePlaceholder}
+                onChange={(e) => onChangeActiveZone({ name: e.target.value })}
+                className="min-h-[30px] min-w-0 flex-1 rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[10.5px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {zoneRound ? (
+                <label className="col-span-2 block">
+                  <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                    {t.ductDiameterMmLabel}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={25}
+                    data-testid="duct-active-zone-dia-input"
+                    value={activeZone.diameterMm}
+                    placeholder={draftMeta.diameterMm || '250'}
+                    onChange={(e) =>
+                      onChangeActiveZone({ diameterMm: e.target.value, isOverriddenFromMain: true })
+                    }
+                    className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                  />
+                </label>
+              ) : (
+                <>
+                  <label className="block">
+                    <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                      {t.ductWidthMmLabel}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50}
+                      data-testid="duct-active-zone-width-input"
+                      value={activeZone.widthMm}
+                      placeholder={draftMeta.widthMm || '400'}
+                      onChange={(e) =>
+                        onChangeActiveZone({ widthMm: e.target.value, isOverriddenFromMain: true })
+                      }
+                      className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                      {t.ductHeightMmLabel}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50}
+                      data-testid="duct-active-zone-height-input"
+                      value={activeZone.heightMm}
+                      placeholder={draftMeta.heightMm || '400'}
+                      onChange={(e) =>
+                        onChangeActiveZone({ heightMm: e.target.value, isOverriddenFromMain: true })
+                      }
+                      className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Contextual Placement Guidance: Elbow Arc (3-pt / CAD snap / Heel Radius lock) or Conical Reducer end dims */}
       {placementMode === 'ELBOW_ARC' && (drawMode === 'P2P' || isEditingExisting) && (
         <div
@@ -521,63 +791,113 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         </div>
       )}
 
-      {placementMode === 'REDUCER' && onChangeReducerEndMeta && reducerEndMeta && (
-        <div
-          data-testid="duct-reducer-end-inputs"
-          className="grid grid-cols-2 gap-1.5 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/10 p-1.5"
-        >
-          {isRoundOrFlex ? (
-            <label className="col-span-2 block">
-              <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
-                {t.ductReducerEndDiaLabel}
+      {placementMode === 'REDUCER' && onChangeReducerEndMeta && reducerEndMeta && (() => {
+        const reducerShape = reducerEndMeta.shape ?? draftMeta.shape;
+        const reducerIsRound = reducerShape === 'ROUND' || reducerShape === 'FLEX';
+        return (
+          <div
+            data-testid="duct-reducer-end-inputs"
+            className="space-y-1.5 rounded-md border border-[#38BDF8]/40 bg-[#38BDF8]/10 p-1.5"
+          >
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[10px] font-semibold text-[#7DD3FC]">
+                {t.ductReducerEndShapeLabel}
               </span>
-              <input
-                type="number"
-                min={0}
-                step={25}
-                data-testid="duct-reducer-end-dia-input"
-                value={reducerEndMeta.diameterMm}
-                placeholder="200"
-                onChange={(e) => onChangeReducerEndMeta({ diameterMm: e.target.value })}
-                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
-              />
-            </label>
-          ) : (
-            <>
-              <label className="block">
-                <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
-                  {t.ductReducerEndWidthLabel}
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={50}
-                  data-testid="duct-reducer-end-width-input"
-                  value={reducerEndMeta.widthMm}
-                  placeholder="400"
-                  onChange={(e) => onChangeReducerEndMeta({ widthMm: e.target.value })}
-                  className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
-                />
-              </label>
-              <label className="block">
-                <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
-                  {t.ductReducerEndHeightLabel}
-                </span>
-                <input
-                  type="number"
-                  min={0}
-                  step={50}
-                  data-testid="duct-reducer-end-height-input"
-                  value={reducerEndMeta.heightMm}
-                  placeholder="300"
-                  onChange={(e) => onChangeReducerEndMeta({ heightMm: e.target.value })}
-                  className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
-                />
-              </label>
-            </>
-          )}
-        </div>
-      )}
+              <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+                {(
+                  [
+                    { id: 'RECTANGULAR', label: t.ductShapeRect },
+                    { id: 'ROUND', label: t.ductShapeRound },
+                    { id: 'FLEX', label: t.ductShapeFlex },
+                  ] as const
+                ).map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    data-testid={`duct-reducer-shape-${sh.id.toLowerCase()}`}
+                    aria-pressed={reducerShape === sh.id}
+                    onClick={() => onChangeReducerEndMeta({ shape: sh.id })}
+                    className={`rounded px-1.5 py-0.5 font-semibold transition-colors ${
+                      reducerShape === sh.id
+                        ? 'bg-[#38BDF8] text-[#0B0F14]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {sh.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5">
+              {reducerIsRound ? (
+                <label className="col-span-2 block">
+                  <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
+                    {t.ductReducerEndDiaLabel}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={25}
+                    data-testid="duct-reducer-end-dia-input"
+                    value={reducerEndMeta.diameterMm}
+                    placeholder="250"
+                    onChange={(e) => onChangeReducerEndMeta({ diameterMm: e.target.value })}
+                    className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                  />
+                </label>
+              ) : (
+                <>
+                  <label className="block">
+                    <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
+                      {t.ductReducerEndWidthLabel}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50}
+                      data-testid="duct-reducer-end-width-input"
+                      value={reducerEndMeta.widthMm}
+                      placeholder="400"
+                      onChange={(e) => onChangeReducerEndMeta({ widthMm: e.target.value })}
+                      className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
+                      {t.ductReducerEndHeightLabel}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50}
+                      data-testid="duct-reducer-end-height-input"
+                      value={reducerEndMeta.heightMm}
+                      placeholder="300"
+                      onChange={(e) => onChangeReducerEndMeta({ heightMm: e.target.value })}
+                      className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                    />
+                  </label>
+                </>
+              )}
+            </div>
+
+            {!isEditingExisting && draftPoints.length >= 2 && onReducerContinueNewSize && (
+              <button
+                type="button"
+                data-testid="duct-reducer-box-continue-btn"
+                onClick={() => {
+                  onReducerContinueNewSize();
+                }}
+                className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-md bg-[#38BDF8] px-2.5 py-1 text-[11px] font-bold text-[#0B0F14] transition-colors hover:bg-[#7DD3FC] whitespace-nowrap sm:min-h-0"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{t.ductReducerNextSizeBtn}</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Live CAD Arc Snap Indicator */}
       {hoveredArcLabel && (
@@ -707,6 +1027,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               {t.ductDiameterMmLabel}
             </span>
             <input
+              ref={diameterInputRef}
               type="number"
               min={0}
               step={25}
@@ -726,6 +1047,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 {t.ductWidthMmLabel}
               </span>
               <input
+                ref={widthInputRef}
                 type="number"
                 min={0}
                 step={50}
@@ -868,6 +1190,393 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Segments Inside Main Line — Per-Segment Normal / AI Editor */}
+      {draftPoints.length >= 2 && (
+        <div
+          data-testid="duct-inside-segments-panel"
+          className="space-y-1.5 rounded-lg border border-[#243040] bg-[#0B0F14]/85 p-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-semibold text-[#CBD5E1]">
+              {t.ductInsideSegmentsTitle} ({draftPoints.length - 1})
+            </span>
+            <button
+              type="button"
+              data-testid="duct-ai-read-all-segments-btn"
+              disabled={isAiReading || draftPoints.length < 2}
+              onClick={onAiReadRun}
+              className="flex items-center gap-1 rounded border border-[#A78BFA]/50 bg-[#A78BFA]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/22 disabled:opacity-40 whitespace-nowrap"
+            >
+              {isAiReading && aiReadingSegmentIndex === null ? (
+                <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Sparkles className="h-2.5 w-2.5" aria-hidden="true" />
+              )}
+              <span>{t.ductAiReadAllSegmentsBtn}</span>
+            </button>
+          </div>
+
+          <div className="space-y-1">
+            {Array.from({ length: draftPoints.length - 1 }, (_, segIdx) => {
+              const spec = segments.find((s) => s.segmentIndex === segIdx);
+              const sec = resolvedSections[segIdx];
+              const isExpanded = selectedSegmentIdx === segIdx;
+              const segMode =
+                segmentModeByIndex[segIdx] ?? (spec?.source === 'AI' ? 'AI' : 'NORMAL');
+              const effShape = spec?.shape ?? sec?.shape ?? draftMeta.shape;
+              const segIsRound = effShape === 'ROUND' || effShape === 'FLEX';
+              const isSegAiBusy = isAiReading && aiReadingSegmentIndex === segIdx;
+              const sourceText =
+                spec?.source === 'AI'
+                  ? t.ductSegSourceAi
+                  : spec?.source === 'CAD'
+                    ? t.ductSegSourceCad
+                    : sec?.hasOverride
+                      ? t.ductSegSourceManual
+                      : t.ductSegInheritDefault;
+              const sourceCls =
+                spec?.source === 'AI'
+                  ? 'text-[#C4B5FD]'
+                  : spec?.source === 'CAD'
+                    ? 'text-[#34D399]'
+                    : sec?.hasOverride
+                      ? 'text-[#38BDF8]'
+                      : 'text-[#64748B]';
+              const displayTitle =
+                spec?.name?.trim() ||
+                sec?.name ||
+                `${t.ductSegmentPrefix} ${segIdx + 1}`;
+
+              return (
+                <div
+                  key={segIdx}
+                  className={`rounded-md border transition-colors ${
+                    isExpanded
+                      ? 'border-[#00E5FF]/60 bg-[#131A22]'
+                      : 'border-[#243040] bg-[#0B0F14]/90'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    data-testid={`duct-segment-row-${segIdx}`}
+                    aria-expanded={isExpanded}
+                    onClick={() => setSelectedSegmentIdx(isExpanded ? null : segIdx)}
+                    className="flex min-h-[34px] w-full items-center justify-between gap-2 px-2 py-1 text-start sm:min-h-0"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono-tabular shrink-0 text-[10px] font-bold text-[#F59E0B]">
+                          S{segIdx + 1}
+                        </span>
+                        <span className="truncate text-[10.5px] font-semibold text-[#F1F5F9]">
+                          {displayTitle}
+                        </span>
+                        <span className={`font-mono-tabular shrink-0 text-[9px] font-semibold ${sourceCls}`}>
+                          · {sourceText}
+                        </span>
+                      </div>
+                      <div
+                        dir="ltr"
+                        className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[9.5px] font-mono-tabular text-[#94A3B8]"
+                      >
+                        <span className="text-[#CBD5E1]">{sec?.sizeText ?? '—'}</span>
+                        {sec && sec.totalLengthMeters > 0 && (
+                          <span>· {sec.totalLengthMeters.toFixed(2)}m</span>
+                        )}
+                        {sec && sec.surfaceAreaSqM > 0 && (
+                          <span className="text-[#38BDF8]">· {sec.surfaceAreaSqM.toFixed(2)}m²</span>
+                        )}
+                        {sec && sec.gaugeLabel !== '—' && (
+                          <span className="text-[#34D399]">· {sec.gaugeLabel}</span>
+                        )}
+                      </div>
+                    </div>
+                    {isExpanded ? (
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {isExpanded && onUpdateSegmentSpec && (
+                    <div
+                      data-testid={`duct-segment-editor-${segIdx}`}
+                      className="space-y-1.5 border-t border-[#243040] px-2 py-2"
+                    >
+                      {/* Normal / AI Switch + Use Main Reset */}
+                      <div className="flex items-center gap-1.5">
+                        <div className="flex flex-1 items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+                          <button
+                            type="button"
+                            data-testid="duct-seg-mode-normal"
+                            aria-pressed={segMode === 'NORMAL'}
+                            onClick={() =>
+                              setSegmentModeByIndex((prev) => ({ ...prev, [segIdx]: 'NORMAL' }))
+                            }
+                            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                              segMode === 'NORMAL'
+                                ? 'bg-[#38BDF8] text-[#0B0F14]'
+                                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                            }`}
+                          >
+                            {t.ductSegModeNormal}
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="duct-seg-mode-ai"
+                            aria-pressed={segMode === 'AI'}
+                            onClick={() =>
+                              setSegmentModeByIndex((prev) => ({ ...prev, [segIdx]: 'AI' }))
+                            }
+                            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                              segMode === 'AI'
+                                ? 'bg-[#A78BFA] text-[#0B0F14]'
+                                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                            }`}
+                          >
+                            {t.ductSegModeAi}
+                          </button>
+                        </div>
+
+                        {sec?.hasOverride && (
+                          <button
+                            type="button"
+                            data-testid="duct-seg-reset-btn"
+                            onClick={() => onUpdateSegmentSpec(segIdx, null)}
+                            className="min-h-[28px] shrink-0 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10px] font-medium text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-0"
+                          >
+                            {t.ductSegResetBtn}
+                          </button>
+                        )}
+                      </div>
+
+                      {/* AI + Auto CAD Action Bar when AI mode selected */}
+                      {segMode === 'AI' && (
+                        <div className="flex items-center gap-1.5 rounded border border-[#A78BFA]/35 bg-[#A78BFA]/10 p-1.5">
+                          {onAiReadSegment && (
+                            <button
+                              type="button"
+                              data-testid="duct-seg-ai-read-btn"
+                              disabled={isAiReading}
+                              onClick={() => onAiReadSegment(segIdx)}
+                              className="flex min-h-[30px] flex-1 items-center justify-center gap-1 rounded bg-[#A78BFA] px-2 py-0.5 text-[10px] font-bold text-[#0B0F14] transition-colors hover:bg-[#C4B5FD] disabled:opacity-50 sm:min-h-0"
+                            >
+                              {isSegAiBusy ? (
+                                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                              ) : (
+                                <Sparkles className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>{isSegAiBusy ? t.ductSegAiReadingBtn : t.ductSegAiReadBtn}</span>
+                            </button>
+                          )}
+                          {onCadFillSegment && (
+                            <button
+                              type="button"
+                              data-testid="duct-seg-cad-read-btn"
+                              disabled={isAiReading}
+                              onClick={() => onCadFillSegment(segIdx)}
+                              className="flex min-h-[30px] flex-1 items-center justify-center gap-1 rounded border border-[#34D399]/60 bg-[#34D399]/15 px-2 py-0.5 text-[10px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 disabled:opacity-50 sm:min-h-0"
+                            >
+                              <Wand2 className="h-3 w-3" aria-hidden="true" />
+                              <span>{t.ductSegCadFillBtn}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Editable Per-Segment Name & Shape */}
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <label className="block">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductSegNameLabel}
+                          </span>
+                          <input
+                            type="text"
+                            data-testid="duct-seg-name-input"
+                            value={spec?.name ?? ''}
+                            placeholder={t.ductSegNamePlaceholder}
+                            onChange={(e) =>
+                              onUpdateSegmentSpec(segIdx, {
+                                name: e.target.value,
+                                source: 'MANUAL',
+                              })
+                            }
+                            className="min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                          />
+                        </label>
+
+                        <div className="block">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductLineSizeLabel}
+                          </span>
+                          <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+                            {(
+                              [
+                                { id: 'RECTANGULAR', label: t.ductShapeRect },
+                                { id: 'ROUND', label: t.ductShapeRound },
+                                { id: 'FLEX', label: t.ductShapeFlex },
+                              ] as const
+                            ).map((sh) => (
+                              <button
+                                key={sh.id}
+                                type="button"
+                                data-testid={`duct-seg-shape-${sh.id.toLowerCase()}`}
+                                aria-pressed={effShape === sh.id}
+                                onClick={() =>
+                                  onUpdateSegmentSpec(segIdx, {
+                                    shape: sh.id,
+                                    source: 'MANUAL',
+                                  })
+                                }
+                                className={`min-h-[28px] flex-1 rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                                  effShape === sh.id
+                                    ? 'bg-[#1B2430] text-[#00E5FF]'
+                                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                }`}
+                              >
+                                {sh.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Dimensions + Elevation + CFM */}
+                      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                        {segIsRound ? (
+                          <label className="col-span-2 block">
+                            <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                              {t.ductDiameterMmLabel}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={25}
+                              data-testid="duct-seg-dia-input"
+                              value={spec?.diameterMm ?? ''}
+                              placeholder={draftMeta.diameterMm || '250'}
+                              onChange={(e) =>
+                                onUpdateSegmentSpec(segIdx, {
+                                  shape: effShape,
+                                  diameterMm: e.target.value ? Number(e.target.value) : undefined,
+                                  source: 'MANUAL',
+                                })
+                              }
+                              className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                            />
+                          </label>
+                        ) : (
+                          <>
+                            <label className="block">
+                              <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                                {t.ductWidthMmLabel}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={50}
+                                data-testid="duct-seg-width-input"
+                                value={spec?.widthMm ?? ''}
+                                placeholder={draftMeta.widthMm || '600'}
+                                onChange={(e) =>
+                                  onUpdateSegmentSpec(segIdx, {
+                                    shape: 'RECTANGULAR',
+                                    widthMm: e.target.value ? Number(e.target.value) : undefined,
+                                    source: 'MANUAL',
+                                  })
+                                }
+                                className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                                {t.ductHeightMmLabel}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={50}
+                                data-testid="duct-seg-height-input"
+                                value={spec?.heightMm ?? ''}
+                                placeholder={draftMeta.heightMm || '400'}
+                                onChange={(e) =>
+                                  onUpdateSegmentSpec(segIdx, {
+                                    shape: 'RECTANGULAR',
+                                    heightMm: e.target.value ? Number(e.target.value) : undefined,
+                                    source: 'MANUAL',
+                                  })
+                                }
+                                className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                              />
+                            </label>
+                          </>
+                        )}
+
+                        <label className="block">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductElevationMmLabel}
+                          </span>
+                          <input
+                            type="number"
+                            step={100}
+                            data-testid="duct-seg-elevation-input"
+                            value={spec?.elevationMm ?? ''}
+                            placeholder={draftMeta.elevationMm || '3200'}
+                            onChange={(e) =>
+                              onUpdateSegmentSpec(segIdx, {
+                                elevationMm:
+                                  e.target.value !== '' ? Number(e.target.value) : undefined,
+                                source: 'MANUAL',
+                              })
+                            }
+                            className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                          />
+                        </label>
+
+                        <label className="block">
+                          <span className="mb-0.5 block text-[9.5px] text-[#A78BFA]">
+                            {t.ductCfmLabel}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={50}
+                            data-testid="duct-seg-cfm-input"
+                            value={spec?.cfm ?? ''}
+                            placeholder={draftMeta.cfm || '1200'}
+                            onChange={(e) =>
+                              onUpdateSegmentSpec(segIdx, {
+                                cfm: e.target.value ? Number(e.target.value) : undefined,
+                                source: 'MANUAL',
+                              })
+                            }
+                            className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#A78BFA] sm:min-h-0"
+                          />
+                        </label>
+                      </div>
+
+                      <input
+                        type="text"
+                        data-testid="duct-seg-info-input"
+                        value={spec?.info ?? ''}
+                        placeholder={t.ductSegInfoPlaceholder}
+                        onChange={(e) =>
+                          onUpdateSegmentSpec(segIdx, {
+                            info: e.target.value,
+                            source: 'MANUAL',
+                          })
+                        }
+                        className="min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                      />
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Vertex Fitting Chips */}
       {draftPoints.length >= 2 && (
@@ -1355,6 +2064,20 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </>
         )}
 
+        {!isEditingExisting && draftPoints.length >= 2 && onReducerContinueNewSize && (
+          <button
+            type="button"
+            data-testid="smart-duct-reducer-continue-btn"
+            onClick={() => {
+              onReducerContinueNewSize();
+            }}
+            className="flex min-h-[42px] items-center justify-center gap-1 rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/15 px-2.5 text-[11px] font-bold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/25 whitespace-nowrap sm:h-8 sm:min-h-0 sm:px-2"
+          >
+            <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t.ductReducerNextSizeBtn}</span>
+          </button>
+        )}
+
         <button
           type="button"
           data-testid="smart-duct-finish-btn"
@@ -1374,6 +2097,21 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
 
   // Mobile Phone Ergonomic Layout: Single-Row Top Strip (44px) + On-Demand Bottom Sheet
   if (isMobileViewport) {
+    const nextMobileSnap: DuctSnapMode =
+      ductSnapMode === 'STRAIGHT' ? 'FREE' : ductSnapMode === 'FREE' ? 'CAD' : 'STRAIGHT';
+    const mobileSnapText =
+      ductSnapMode === 'FREE'
+        ? t.ductSnapFreeShort
+        : ductSnapMode === 'CAD'
+          ? t.ductSnapCadShort
+          : t.ductSnapStraightShort;
+    const mobileSnapCls =
+      ductSnapMode === 'FREE'
+        ? 'border-[#22D3EE]/65 bg-[#22D3EE]/15 text-[#22D3EE]'
+        : ductSnapMode === 'CAD'
+          ? 'border-[#34D399]/65 bg-[#34D399]/15 text-[#34D399]'
+          : 'border-[#F59E0B]/55 bg-[#F59E0B]/12 text-[#F59E0B]';
+
     return (
       <>
         <section
@@ -1389,7 +2127,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid="smart-duct-live-length"
               className="font-mono-tabular text-[11px] font-bold text-[#F59E0B] whitespace-nowrap"
             >
-              {draftPoints.length >= 2 ? lengthText : `P${draftPoints.length}`}
+              {activeSegmentLengthText
+                ? activeSegmentLengthText
+                : draftPoints.length >= 2
+                  ? lengthText
+                  : `P${draftPoints.length}`}
             </span>
           </div>
 
@@ -1427,6 +2169,18 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {onChangeDuctSnapMode && (
+              <button
+                type="button"
+                data-testid="smart-duct-mobile-snap-btn"
+                onClick={() => onChangeDuctSnapMode(nextMobileSnap)}
+                title={t.ductSnapModeLabel}
+                className={`min-h-[34px] rounded-lg border px-1.5 text-[10px] font-bold transition-colors whitespace-nowrap ${mobileSnapCls}`}
+              >
+                {mobileSnapText}
+              </button>
+            )}
+
             <button
               type="button"
               data-testid="smart-duct-mobile-expand-btn"
@@ -1441,6 +2195,19 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               <SlidersHorizontal className="h-3 w-3 text-[#F59E0B]" aria-hidden="true" />
               <span>{compactSizeSummary}</span>
             </button>
+
+            {!isEditingExisting && draftPoints.length >= 2 && onReducerContinueNewSize && (
+              <button
+                type="button"
+                data-testid="smart-duct-mobile-reducer-btn"
+                aria-label={t.ductReducerNextSizeBtn}
+                title={t.ductReducerNextSizeBtn}
+                onClick={() => onReducerContinueNewSize()}
+                className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#7DD3FC] hover:bg-[#38BDF8]/30"
+              >
+                <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            )}
 
             {draftPoints.length >= 2 ? (
               <button
@@ -1482,15 +2249,17 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               <div className="mb-1.5 flex justify-center" aria-hidden="true">
                 <div className="h-1 w-10 rounded-full bg-[#334155]" />
               </div>
-              <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-2.5 pb-2">
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-2.5 pb-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   <Wind className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-                  <span className="font-semibold text-[#F1F5F9] whitespace-nowrap">{t.toolDuct}</span>
+                  <span className="max-w-[140px] truncate font-semibold text-[#F1F5F9]">
+                    {draftMeta.mainLineName?.trim() || t.toolDuct}
+                  </span>
                   <span className="font-mono-tabular text-[11px] font-bold text-[#F59E0B]">
                     {draftPoints.length >= 2 ? lengthText : `P${draftPoints.length}`}
                   </span>
                   {giAreaSqM > 0 && (
-                    <span className="font-mono-tabular text-[10px] font-semibold text-[#38BDF8]">
+                    <span dir="ltr" className="font-mono-tabular text-[10px] font-semibold text-[#38BDF8]">
                       {giAreaSqM.toFixed(1)} m²
                       {gaugeLabel !== '—' ? ` · ${gaugeLabel}` : ''}
                     </span>
@@ -1523,11 +2292,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
       className="pointer-events-auto absolute top-14 start-3 z-25 max-h-[calc(100dvh-13.5rem)] w-[376px] overflow-y-auto rounded-xl border border-[#F59E0B]/55 bg-[#131A22]/96 text-xs shadow-2xl backdrop-blur-sm"
     >
       {/* Header Row: Title + Live Length + GI m² + Quick Finish (when collapsed) + Collapse */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] px-3 py-2">
+      <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <Wind className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-          <span className="whitespace-nowrap font-semibold text-[#F1F5F9]">
-            {t.toolDuct}
+          <span className="max-w-[160px] truncate font-semibold text-[#F1F5F9]">
+            {draftMeta.mainLineName?.trim() || t.toolDuct}
           </span>
           <span
             data-testid="smart-duct-live-length"
@@ -1535,8 +2304,18 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           >
             {draftPoints.length >= 2 ? lengthText : `P${draftPoints.length}`}
           </span>
+          {activeSegmentLengthText && (
+            <span
+              dir="ltr"
+              data-testid="smart-duct-span-length"
+              className="font-mono-tabular whitespace-nowrap rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#7DD3FC]"
+            >
+              S{Math.max(1, draftPoints.length)}: {activeSegmentLengthText}
+            </span>
+          )}
           {giAreaSqM > 0 && (
             <span
+              dir="ltr"
               data-testid="smart-duct-live-area"
               className="font-mono-tabular whitespace-nowrap rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-semibold text-[#38BDF8]"
             >

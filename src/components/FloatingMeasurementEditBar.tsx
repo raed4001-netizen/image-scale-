@@ -131,7 +131,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
       aria-label={t.inspectorTitle}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="pointer-events-auto absolute bottom-2 inset-x-2 z-35 rounded-xl border border-[#243040] bg-[#131A22]/96 p-2 text-xs shadow-2xl backdrop-blur-md sm:inset-x-auto sm:bottom-4 sm:start-1/2 sm:w-auto sm:min-w-[460px] sm:max-w-[92vw] sm:-translate-x-1/2 sm:px-3 sm:py-2"
+      className="no-scrollbar pointer-events-auto absolute bottom-2 inset-x-2 z-35 max-w-[calc(100%-16px)] overflow-x-auto rounded-xl border border-[#243040] bg-[#131A22]/96 p-2 text-xs shadow-2xl backdrop-blur-md sm:inset-x-auto sm:bottom-4 sm:left-1/2 sm:w-auto sm:max-w-[calc(100%-24px)] sm:-translate-x-1/2 sm:px-3 sm:py-2"
     >
       {/* Optional Style Popover anchored directly above the bar */}
       {styleOpen && (

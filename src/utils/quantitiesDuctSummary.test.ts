@@ -1,0 +1,316 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { MeasurementItem, PageCalibration } from '../types/scalemeter';
+import {
+  addMidpointVertexToDuctMeasurement,
+  computeDuctOffsetGeometry,
+  computeQuantitiesRowsAndTotals,
+  deleteVertexFromDuctMeasurement,
+  filterQuantitiesRows,
+  formatDuctPointEventShortDetail,
+  summarizeQuantitiesTotalsFromRows,
+  updateDuctMeasurementMainLine,
+  updateDuctMeasurementSegment,
+  upsertDuctMeasurementVertexEvent,
+} from './quantitiesDuctSummary';
+import { buildQuantitiesDuctCsvSection } from './smartDuctPathEngine';
+import { extractDrawnDuctRuns } from './hvacProcurementOrder';
+
+const CALIBRATION: PageCalibration = {
+  id: 'proj-1:0',
+  projectId: 'proj-1',
+  pageIndex: 0,
+  p1: { x: 0.1, y: 0.1 },
+  p2: { x: 0.2, y: 0.1 },
+  realLength: 10,
+  unit: 'm',
+  pageWidthPx: 1000,
+  pageHeightPx: 1000,
+  updatedAt: 1,
+};
+
+function makeAhuRun(): MeasurementItem {
+  return {
+    id: 'm-ahu',
+    projectId: 'proj-1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.1, y: 0.5 }, // P1
+      { x: 0.2, y: 0.5 }, // P2 (10m)
+      { x: 0.3, y: 0.5 }, // P3 (10m)
+    ],
+    label: 'AHU · Supply · 600×400',
+    color: '#F59E0B',
+    createdAt: 100,
+    ductMeta: {
+      mainLineName: 'AHU',
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 600,
+      heightMm: 400,
+      elevationMm: 3200,
+      events: [
+        {
+          vertexIndex: 1,
+          fittingType: 'OFFSET',
+          angleDeg: 45,
+          offsetDepthMm: 250,
+          note: 'Clear beam',
+        },
+        {
+          vertexIndex: 2,
+          fittingType: 'ELBOW_90',
+          angleDeg: 90,
+        },
+      ],
+    },
+  };
+}
+
+describe('quantitiesDuctSummary', () => {
+  it('computes accurate mixed-segment GI area, risers, offsets, and footer totals', () => {
+    const run = makeAhuRun();
+    // Give S2 an override size 400x300 and a riser elevation drop at P3
+    run.ductMeta!.segments = [
+      { segmentIndex: 1, name: 'Branch Head', shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, source: 'MANUAL' },
+    ];
+    run.ductMeta!.events.push({
+      vertexIndex: 1,
+      fittingType: 'OFFSET',
+      angleDeg: 45,
+      offsetDepthMm: 250,
+    });
+
+    // Clean duplicate P2 event and test summary
+    run.ductMeta!.events = [
+      { vertexIndex: 1, fittingType: 'OFFSET', angleDeg: 45, offsetDepthMm: 250 },
+      { vertexIndex: 2, fittingType: 'ELBOW_90', angleDeg: 90 },
+    ];
+
+    const res = computeQuantitiesRowsAndTotals(
+      [run],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note'
+    );
+
+    assert.equal(res.ductRunCount, 1);
+    assert.equal(res.totalDuctOffsetsCount, 1);
+    assert.equal(res.totalDuctElbowsCount, 1);
+    assert.equal(res.totalDuctFittingsCount, 2);
+
+    const row = res.rows[0];
+    assert.ok(row.ductDetails);
+    assert.equal(row.ductDetails.mainLineDisplayName, 'AHU');
+    assert.equal(row.ductDetails.sizeText, '600×400 → 400×300');
+    // S1: 10m * 2.0m = 20 m², S2: 10m * 1.4m = 14 m² => 34 m² total
+    assert.ok(Math.abs(row.ductDetails.totalGiAreaSqM - 34) < 0.05);
+    assert.ok(Math.abs(res.totalDuctGiAreaSqM - 34) < 0.05);
+    assert.ok(row.ductDetails.ductSummaryLine?.includes('1 Offset'));
+    assert.ok(row.ductDetails.ductSummaryLine?.includes('1 Elbow'));
+    assert.equal(row.ductDetails.pointEvents.length, 3);
+    assert.equal(row.ductDetails.pointEvents[1].fittingType, 'OFFSET');
+  });
+
+  it('upserts vertex fitting events (Offset, Reducer, Arc) and rebuilds label + curves', () => {
+    const base = makeAhuRun();
+    base.ductMeta!.events = [];
+
+    const withOffset = upsertDuctMeasurementVertexEvent(
+      base,
+      1,
+      { fittingType: 'OFFSET', offsetDepthMm: 300, angleDeg: 45 },
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(withOffset.ductMeta.events.length, 1);
+    assert.equal(withOffset.ductMeta.events[0].fittingType, 'OFFSET');
+    assert.equal(withOffset.ductMeta.events[0].offsetDepthMm, 300);
+    assert.ok(withOffset.label.includes('AHU'));
+    assert.ok(withOffset.label.includes('1 Offset'));
+
+    const withReducer = upsertDuctMeasurementVertexEvent(
+      { ...base, ductMeta: withOffset.ductMeta, label: withOffset.label },
+      2,
+      { fittingType: 'REDUCER', endWidthMm: 400, endHeightMm: 300 },
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(withReducer.ductMeta.segmentCurves?.length, 1);
+    assert.equal(withReducer.ductMeta.segmentCurves?.[0].kind, 'REDUCER');
+    assert.equal(withReducer.ductMeta.segmentCurves?.[0].endWidthMm, 400);
+    assert.ok(withReducer.label.includes('1 Red'));
+  });
+
+  it('adds midpoint vertex inside Main Line and deletes vertex cleanly', () => {
+    const run = makeAhuRun();
+    const added = addMidpointVertexToDuctMeasurement(
+      run,
+      0,
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 },
+      { fittingType: 'DAMPER', connectionSize: '600x400' }
+    );
+
+    assert.equal(added.points.length, 4);
+    assert.equal(added.newVertexIndex, 1);
+    assert.ok(Math.abs(added.points[1].x - 0.15) < 1e-6);
+    // Original P2 (OFFSET) shifted from index 1 -> index 2; original P3 (ELBOW_90) shifted 2 -> 3
+    const p2 = added.ductMeta.events.find((e) => e.vertexIndex === 1);
+    const p3 = added.ductMeta.events.find((e) => e.vertexIndex === 2);
+    const p4 = added.ductMeta.events.find((e) => e.vertexIndex === 3);
+    assert.equal(p2?.fittingType, 'DAMPER');
+    assert.equal(p3?.fittingType, 'OFFSET');
+    assert.equal(p4?.fittingType, 'ELBOW_90');
+
+    const removed = deleteVertexFromDuctMeasurement(
+      { ...run, points: added.points, ductMeta: added.ductMeta, label: added.label },
+      1,
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(removed.deleted, true);
+    assert.equal(removed.points.length, 3);
+    assert.equal(removed.ductMeta.events.find((e) => e.vertexIndex === 1)?.fittingType, 'OFFSET');
+  });
+
+  it('updates Main Line metadata and per-segment specs cleanly', () => {
+    const run = makeAhuRun();
+    const updatedMain = updateDuctMeasurementMainLine(
+      run,
+      { mainLineName: 'AHU-02', widthMm: 800, heightMm: 500 },
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(updatedMain.ductMeta.mainLineName, 'AHU-02');
+    assert.equal(updatedMain.ductMeta.widthMm, 800);
+    assert.ok(updatedMain.label.startsWith('AHU-02'));
+
+    const updatedSeg = updateDuctMeasurementSegment(
+      { ...run, ductMeta: updatedMain.ductMeta, label: updatedMain.label },
+      0,
+      { name: 'Trunk North', shape: 'ROUND', diameterMm: 450, info: 'Acoustic lined' },
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(updatedSeg.ductMeta.segments?.[0].name, 'Trunk North');
+    assert.equal(updatedSeg.ductMeta.segments?.[0].diameterMm, 450);
+
+    const detail = formatDuctPointEventShortDetail(
+      { vertexIndex: 1, fittingType: 'OFFSET', angleDeg: 45, offsetDepthMm: 250 },
+      'en'
+    );
+    assert.equal(detail, '45° · 250mm (L354)');
+
+    const geo30 = computeDuctOffsetGeometry(300, 30);
+    assert.deepEqual(geo30, { travelMm: 600, runMm: 520 });
+  });
+
+  it('filters quantities rows by search query and type and recomputes totals cleanly', () => {
+    const ahu = makeAhuRun();
+    ahu.ductMeta!.segments = [
+      { segmentIndex: 1, name: 'South Diffuser Header', widthMm: 400, heightMm: 300, source: 'MANUAL' },
+    ];
+    const regularNote: MeasurementItem = {
+      id: 'm-note',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'NOTE',
+      points: [{ x: 0.5, y: 0.5 }],
+      label: 'Chiller Room',
+      color: '#00E5FF',
+      createdAt: 101,
+    };
+
+    const all = computeQuantitiesRowsAndTotals(
+      [ahu, regularNote],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note'
+    );
+
+    const onlyDucts = filterQuantitiesRows(all.rows, '', 'DUCT');
+    assert.equal(onlyDucts.length, 1);
+    assert.equal(onlyDucts[0].item.id, 'm-ahu');
+
+    const onlyOther = filterQuantitiesRows(all.rows, '', 'OTHER');
+    assert.equal(onlyOther.length, 1);
+    assert.equal(onlyOther[0].item.id, 'm-note');
+
+    // Bilingual search across fitting/segment/mainline
+    assert.equal(filterQuantitiesRows(all.rows, 'offset clear', 'ALL').length, 1);
+    assert.equal(filterQuantitiesRows(all.rows, 'أوفست', 'ALL').length, 1);
+    assert.equal(filterQuantitiesRows(all.rows, 'south header', 'ALL').length, 1);
+    assert.equal(filterQuantitiesRows(all.rows, 'chiller', 'ALL').length, 1);
+
+    const filteredTotals = summarizeQuantitiesTotalsFromRows(onlyOther);
+    assert.equal(filteredTotals.ductRunCount, 0);
+    assert.equal(filteredTotals.totalDuctFittingsCount, 0);
+  });
+
+  it('exports hierarchical Main Line -> Segments -> Points CSV and extracts pointDetails for Order', () => {
+    const ahu = makeAhuRun();
+    ahu.ductMeta!.segments = [
+      { segmentIndex: 0, name: 'Main Trunk', shape: 'RECTANGULAR', widthMm: 600, heightMm: 400, source: 'MANUAL' },
+      { segmentIndex: 1, name: 'Reduced Run', shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, source: 'CAD', info: 'After beam' },
+    ];
+
+    const csv = buildQuantitiesDuctCsvSection(
+      [ahu],
+      () => 20,
+      'en',
+      () => 34,
+      () => [
+        {
+          segmentIndex: 0,
+          name: 'Main Trunk',
+          shape: 'RECTANGULAR',
+          widthMm: 600,
+          heightMm: 400,
+          lengthMeters: 10,
+          giAreaSqM: 20,
+          gaugeLabel: '24 Ga',
+          source: 'MANUAL',
+        },
+        {
+          segmentIndex: 1,
+          name: 'Reduced Run',
+          shape: 'RECTANGULAR',
+          widthMm: 400,
+          heightMm: 300,
+          lengthMeters: 10,
+          giAreaSqM: 14,
+          gaugeLabel: '26 Ga',
+          source: 'CAD',
+          info: 'After beam',
+        },
+      ]
+    );
+
+    assert.ok(csv.includes('AHU (AHU · Supply · 600×400)'));
+    assert.ok(csv.includes('  -> S1: Main Trunk'));
+    assert.ok(csv.includes('  -> S2: Reduced Run'));
+    assert.ok(csv.includes('  -> P2: OFFSET'));
+    assert.ok(csv.includes('Clear beam'));
+    assert.ok(csv.includes('  -> P3: ELBOW_90'));
+
+    const drawnOrderRows = extractDrawnDuctRuns({
+      measurements: [ahu],
+      pageWidthPx: 1000,
+      pageHeightPx: 1000,
+      calibration: CALIBRATION,
+      wastePercent: 10,
+      stickLengthMeters: 1.2,
+      language: 'en',
+    });
+
+    assert.equal(drawnOrderRows.length, 1);
+    assert.equal(drawnOrderRows[0].pointDetails.length, 2);
+    assert.equal(drawnOrderRows[0].pointDetails[0].vertexIndex, 1);
+    assert.equal(drawnOrderRows[0].pointDetails[0].fittingType, 'OFFSET');
+    assert.equal(drawnOrderRows[0].pointDetails[0].note, 'Clear beam');
+    assert.equal(drawnOrderRows[0].pointDetails[1].vertexIndex, 2);
+    assert.equal(drawnOrderRows[0].pointDetails[1].fittingType, 'ELBOW_90');
+  });
+});

@@ -604,6 +604,73 @@ export interface TranslationDict {
   smartAiOverlayNotice: (lines: number, symbols: number) => string;
   smartShapeShort: Record<'RECTANGULAR' | 'ROUND' | 'FLEX', string>;
   smartSymbolLabels: Record<'DIFFUSER' | 'VAV' | 'FCU' | 'DAMPER' | 'REDUCER' | 'TEE', string>;
+  ductSnapModeLabel: string;
+  ductSnapStraight: string;
+  ductSnapFree: string;
+  ductSnapCad: string;
+  ductSnapFreeShort: string;
+  ductSnapStraightShort: string;
+  ductSnapCadShort: string;
+  ductReducerNextSizeBtn: string;
+  ductReducerNextSizeShort: string;
+  ductReducerContinuedNotice: (sizeText: string) => string;
+  ductReducerRecordedHint: string;
+  ductReducerEndShapeLabel: string;
+  ductMainLineNameLabel: string;
+  ductMainLineNamePlaceholder: string;
+  ductInsideSegmentsTitle: string;
+  ductSegmentPrefix: string;
+  ductSegModeNormal: string;
+  ductSegModeAi: string;
+  ductSegNameLabel: string;
+  ductSegNamePlaceholder: string;
+  ductSegInfoLabel: string;
+  ductSegInfoPlaceholder: string;
+  ductSegAiReadBtn: string;
+  ductSegAiReadingBtn: string;
+  ductSegCadFillBtn: string;
+  ductSegResetBtn: string;
+  ductAiReadAllSegmentsBtn: string;
+  ductSegSourceManual: string;
+  ductSegSourceAi: string;
+  ductSegSourceCad: string;
+  ductSegInheritDefault: string;
+  ductSegCadNoTagNotice: string;
+  quantitiesTotalGiArea: string;
+  quantitiesTotalFittings: string;
+  quantitiesMainLineBaseLabel: string;
+  quantitiesPointsFittingsTitle: string;
+  quantitiesAddPointBtn: string;
+  quantitiesOpenOnCanvasBtn: string;
+  quantitiesMainLineExpandBtn: string;
+  quantitiesSystemLabel: string;
+  quantitiesExpandSummary: (pts: number, segs: number, fittings: number) => string;
+  quantitiesSearchPlaceholder: string;
+  quantitiesFilterAll: string;
+  quantitiesFilterDucts: string;
+  quantitiesFilterOther: string;
+  quantitiesExpandAllBtn: string;
+  quantitiesCollapseAllBtn: string;
+  quantitiesSplitSegBtn: string;
+  quantitiesSegCadBtn: string;
+  quantitiesQuickAddOffset: string;
+  quantitiesQuickAddElbow90: string;
+  quantitiesQuickAddElbowArc: string;
+  quantitiesQuickAddReducer: string;
+  quantitiesQuickAddDamper: string;
+  quantitiesOffsetTravelLabel: string;
+  quantitiesOffsetRunLabel: string;
+  quantitiesNoMatches: string;
+  ductOrderPointsFittingsLabel: string;
+  ductEditLineBtn: string;
+  ductLayerLinkedRunsLabel: string;
+  ductLayerCaptureToEditBtn: string;
+  ductLayerNoCapturedRunsHint: string;
+  ductActiveZoneTitle: (fromPt: number, toPt: number, segNum: number) => string;
+  ductActiveZoneSpanLabel: string;
+  ductAutoReducerOnChangeLabel: string;
+  ductZoneNamePlaceholder: string;
+  ductSplitNewLineHint: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1289,6 +1356,78 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       REDUCER: 'Reducer',
       TEE: 'Branch Tee',
     },
+    ductSnapModeLabel: 'Duct Snap',
+    ductSnapStraight: 'Straight 90°',
+    ductSnapFree: 'No Snap',
+    ductSnapCad: 'CAD Snap',
+    ductSnapFreeShort: 'No Snap',
+    ductSnapStraightShort: '90°/45°',
+    ductSnapCadShort: 'CAD',
+    ductReducerNextSizeBtn: 'Reducer → Next Size',
+    ductReducerNextSizeShort: '→ Next Size',
+    ductReducerContinuedNotice: (sizeText) =>
+      sizeText
+        ? `Saved run at reducer — continue drawing ${sizeText}`
+        : 'Saved run at reducer — enter new duct size & continue',
+    ductReducerRecordedHint: 'Reducer point added — enter next size or continue drawing',
+    ductReducerEndShapeLabel: 'Next Shape',
+    ductMainLineNameLabel: 'Main Line Name',
+    ductMainLineNamePlaceholder: 'e.g. Main Supply Trunk AHU-1',
+    ductInsideSegmentsTitle: 'Segments Inside Main Line',
+    ductSegmentPrefix: 'Seg',
+    ductSegModeNormal: 'Normal',
+    ductSegModeAi: 'AI Read',
+    ductSegNameLabel: 'Segment Name',
+    ductSegNamePlaceholder: 'e.g. Zone A / Before VAV-01',
+    ductSegInfoLabel: 'Info / Notes',
+    ductSegInfoPlaceholder: 'e.g. 25mm insulated · motorized damper',
+    ductSegAiReadBtn: 'AI Read Segment',
+    ductSegAiReadingBtn: 'Reading Seg...',
+    ductSegCadFillBtn: 'Auto CAD Tags',
+    ductSegResetBtn: 'Use Main',
+    ductAiReadAllSegmentsBtn: 'AI Read All',
+    ductSegSourceManual: 'Normal',
+    ductSegSourceAi: 'AI',
+    ductSegSourceCad: 'CAD',
+    ductSegInheritDefault: 'Main Specs',
+    ductSegCadNoTagNotice: 'No CAD size or text tag found near this segment',
+    quantitiesTotalGiArea: 'Total GI Sheet',
+    quantitiesTotalFittings: 'Elbows, Offsets & Fittings',
+    quantitiesMainLineBaseLabel: 'Main Line Specs',
+    quantitiesPointsFittingsTitle: 'Points, Elbows & Offsets',
+    quantitiesAddPointBtn: '+ Add Point',
+    quantitiesOpenOnCanvasBtn: 'Edit on Plan',
+    quantitiesMainLineExpandBtn: 'Details',
+    quantitiesSystemLabel: 'System',
+    quantitiesExpandSummary: (pts, segs, fittings) =>
+      `${pts} pts · ${segs} segs${fittings > 0 ? ` · ${fittings} fittings` : ''}`,
+    quantitiesSearchPlaceholder: 'Search line, size, offset, elbow, note...',
+    quantitiesFilterAll: 'All',
+    quantitiesFilterDucts: 'Ducts',
+    quantitiesFilterOther: 'Other',
+    quantitiesExpandAllBtn: 'Expand all',
+    quantitiesCollapseAllBtn: 'Collapse all',
+    quantitiesSplitSegBtn: '+ Split Pt',
+    quantitiesSegCadBtn: 'CAD',
+    quantitiesQuickAddOffset: '+ Offset',
+    quantitiesQuickAddElbow90: '+ 90°',
+    quantitiesQuickAddElbowArc: '+ Arc',
+    quantitiesQuickAddReducer: '+ Red',
+    quantitiesQuickAddDamper: '+ Damper',
+    quantitiesOffsetTravelLabel: 'Travel',
+    quantitiesOffsetRunLabel: 'Run',
+    quantitiesNoMatches: 'No measurements match your search or filter.',
+    ductOrderPointsFittingsLabel: 'Linked Points & Fittings',
+    ductEditLineBtn: 'Edit Info',
+    ductLayerLinkedRunsLabel: 'Editable Lines on Layer',
+    ductLayerCaptureToEditBtn: 'Capture Lines to Edit',
+    ductLayerNoCapturedRunsHint: 'No captured editable runs on this DWG layer yet. Capture this layer to edit its sizes, offsets, elbows, and segments.',
+    ductActiveZoneTitle: (fromPt, toPt, segNum) =>
+      `Active Zone · P${fromPt} → P${toPt} (S${segNum})`,
+    ductActiveZoneSpanLabel: 'This Span',
+    ductAutoReducerOnChangeLabel: 'Auto Reducer',
+    ductZoneNamePlaceholder: 'Zone name (optional)...',
+    ductSplitNewLineHint: 'Or split into separate downstream run',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -1976,5 +2115,77 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       REDUCER: 'نقّاص',
       TEE: 'مشترك T',
     },
+    ductSnapModeLabel: 'سناب الدكت',
+    ductSnapStraight: 'مستقيم 90°',
+    ductSnapFree: 'بدون سناب',
+    ductSnapCad: 'سناب CAD',
+    ductSnapFreeShort: 'حر',
+    ductSnapStraightShort: '90°/45°',
+    ductSnapCadShort: 'CAD',
+    ductReducerNextSizeBtn: 'نقّاص ← مقاس جديد',
+    ductReducerNextSizeShort: 'مقاس جديد',
+    ductReducerContinuedNotice: (sizeText) =>
+      sizeText
+        ? `تم حفظ المسار عند النقّاص — تابع الرسم بمقاس ${sizeText}`
+        : 'تم حفظ المسار عند النقّاص — اكتب المقاس الجديد وتابع الرسم',
+    ductReducerRecordedHint: 'تمت إضافة نقطة النقّاص — أدخل المقاس التالي أو تابع الرسم',
+    ductReducerEndShapeLabel: 'الشكل التالي',
+    ductMainLineNameLabel: 'اسم الخط الرئيسي',
+    ductMainLineNamePlaceholder: 'مثال: خط التغذية الرئيسي AHU-1',
+    ductInsideSegmentsTitle: 'القياسات داخل الخط الرئيسي',
+    ductSegmentPrefix: 'قطعة',
+    ductSegModeNormal: 'عادي / يدوي',
+    ductSegModeAi: 'ذكاء AI',
+    ductSegNameLabel: 'اسم المقطع',
+    ductSegNamePlaceholder: 'مثال: منطقة A / قبل VAV-01',
+    ductSegInfoLabel: 'معلومات / ملاحظات',
+    ductSegInfoPlaceholder: 'مثال: معزول 25 مم · دنبر تحكم',
+    ductSegAiReadBtn: 'قراءة المقطع بالـ AI',
+    ductSegAiReadingBtn: 'جاري قراءة المقطع...',
+    ductSegCadFillBtn: 'قراءة نصوص CAD',
+    ductSegResetBtn: 'تبع الرئيسي',
+    ductAiReadAllSegmentsBtn: 'قراءة الكل AI',
+    ductSegSourceManual: 'يدوي',
+    ductSegSourceAi: 'AI',
+    ductSegSourceCad: 'CAD',
+    ductSegInheritDefault: 'مقاس الرئيسي',
+    ductSegCadNoTagNotice: 'لم يتم العثور على نص مقاس أو وسم كاد قريب من هذا المقطع',
+    quantitiesTotalGiArea: 'إجمالي صاج الدكت',
+    quantitiesTotalFittings: 'الأكواع والأوفست والقطع',
+    quantitiesMainLineBaseLabel: 'مواصفات الخط الرئيسي',
+    quantitiesPointsFittingsTitle: 'النقاط والأكواع والأوفست',
+    quantitiesAddPointBtn: '+ إضافة نقطة',
+    quantitiesOpenOnCanvasBtn: 'تعديل بالمخطط',
+    quantitiesMainLineExpandBtn: 'التفاصيل',
+    quantitiesSystemLabel: 'النظام',
+    quantitiesExpandSummary: (pts, segs, fittings) =>
+      `\u2066${pts}\u2069 نقطة · \u2066${segs}\u2069 مقطع${fittings > 0 ? ` · \u2066${fittings}\u2069 قطعة` : ''}`,
+    quantitiesSearchPlaceholder: 'ابحث باسم الخط، المقاس، أوفست، كوع...',
+    quantitiesFilterAll: 'الكل',
+    quantitiesFilterDucts: 'الدكت',
+    quantitiesFilterOther: 'أخرى',
+    quantitiesExpandAllBtn: 'فتح الكل',
+    quantitiesCollapseAllBtn: 'طي الكل',
+    quantitiesSplitSegBtn: '+ تقسيم',
+    quantitiesSegCadBtn: 'CAD',
+    quantitiesQuickAddOffset: '+ أوفست',
+    quantitiesQuickAddElbow90: '+ كوع 90°',
+    quantitiesQuickAddElbowArc: '+ آرك',
+    quantitiesQuickAddReducer: '+ نقّاص',
+    quantitiesQuickAddDamper: '+ دنبر',
+    quantitiesOffsetTravelLabel: 'الوتر المائل',
+    quantitiesOffsetRunLabel: 'المسافة الأفقية',
+    quantitiesNoMatches: 'لا توجد قياسات تطابق البحث أو التصفية.',
+    ductOrderPointsFittingsLabel: 'النقاط والقطع المرتبطة بالخط',
+    ductEditLineBtn: 'تعديل المعلومات',
+    ductLayerLinkedRunsLabel: 'الخطوط القابلة للتعديل بهذه الطبقة',
+    ductLayerCaptureToEditBtn: 'التقاط خطوط الطبقة للتعديل',
+    ductLayerNoCapturedRunsHint: 'لا توجد خطوط ملتقطة قابلة للتعديل لهذه الطبقة بعد. التقط خطوط الطبقة لتعديل مقاساتها وأكواعها وأوفستاتها.',
+    ductActiveZoneTitle: (fromPt, toPt, segNum) =>
+      `المنطقة النشطة · P${fromPt} ← P${toPt} (S${segNum})`,
+    ductActiveZoneSpanLabel: 'هذا الضلع',
+    ductAutoReducerOnChangeLabel: 'نقّاص تلقائي',
+    ductZoneNamePlaceholder: 'اسم المنطقة (اختياري)...',
+    ductSplitNewLineHint: 'أو فصل كمسار مستقل',
   },
 };

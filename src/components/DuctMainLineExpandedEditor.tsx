@@ -1,0 +1,1361 @@
+import React, { useMemo, useState } from 'react';
+import {
+  ChevronDown,
+  ChevronUp,
+  Cpu,
+  ExternalLink,
+  Plus,
+  RotateCcw,
+  Split,
+  Trash2,
+} from 'lucide-react';
+import {
+  AppLanguage,
+  DuctSegmentSpec,
+  DuctVertexEvent,
+  DuctVertexFittingType,
+  HvacSystemCategory,
+  MeasurementItem,
+  NormalizedPoint,
+  PageCalibration,
+} from '../types/scalemeter';
+import { TRANSLATIONS } from '../i18n/translations';
+import {
+  addMidpointVertexToDuctMeasurement,
+  computeDuctOffsetGeometry,
+  computeQuantitiesDuctDetails,
+  deleteVertexFromDuctMeasurement,
+  DUCT_VERTEX_FITTING_OPTIONS,
+  formatDuctPointEventShortDetail,
+  QuantitiesDuctRunDetails,
+  updateDuctMeasurementMainLine,
+  updateDuctMeasurementSegment,
+  upsertDuctMeasurementVertexEvent,
+} from '../utils/quantitiesDuctSummary';
+import {
+  centerlineToHeelRadiusMm,
+  computeElbowArcLengthMm,
+  getEffectiveElbowWidthMm,
+} from '../utils/smartDuctPathEngine';
+
+const SYSTEM_OPTIONS: readonly HvacSystemCategory[] = [
+  'SUPPLY',
+  'RETURN',
+  'EXHAUST',
+  'FRESH',
+  'MAIN_DUCT',
+  'FLEX',
+  'OTHER',
+] as const;
+
+export interface DuctMeasurementUpdatePayload {
+  points?: NormalizedPoint[];
+  ductMeta: MeasurementItem['ductMeta'];
+  label: string;
+  pushUndo?: boolean;
+}
+
+interface DuctMainLineExpandedEditorProps {
+  item: MeasurementItem;
+  language: AppLanguage;
+  calibration: PageCalibration | undefined;
+  pageWidthPx: number;
+  pageHeightPx: number;
+  ductDetails?: QuantitiesDuctRunDetails | null;
+  onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
+  onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segIdx: number) => void;
+  onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onDeleteRun?: (id: string) => void;
+  testIdPrefix?: string;
+}
+
+export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProps> = ({
+  item,
+  language,
+  calibration,
+  pageWidthPx,
+  pageHeightPx,
+  ductDetails: precomputedDetails,
+  onUpdateDuctMeasurement,
+  onAutoFillDuctSegmentFromCad,
+  onOpenEditDuctSpecs,
+  onDeleteRun,
+  testIdPrefix = 'quantity',
+}) => {
+  const t = TRANSLATIONS[language];
+  const [expandedSegKey, setExpandedSegKey] = useState<string | null>(null);
+  const [expandedPointKey, setExpandedPointKey] = useState<string | null>(null);
+
+  const w = calibration?.pageWidthPx ?? pageWidthPx;
+  const h = calibration?.pageHeightPx ?? pageHeightPx;
+  const opts = useMemo(
+    () => ({
+      language,
+      calibration,
+      aspectRatio: w / Math.max(1, h),
+    }),
+    [language, calibration, w, h]
+  );
+
+  const ductDetails = useMemo(() => {
+    if (precomputedDetails) return precomputedDetails;
+    return computeQuantitiesDuctDetails(item, calibration, w, h, language);
+  }, [precomputedDetails, item, calibration, w, h, language]);
+
+  if (!item.ductMeta || !ductDetails) return null;
+
+  const dm = item.ductMeta;
+  const isMainRound = dm.shape === 'ROUND' || dm.shape === 'FLEX';
+  const segCount = Math.max(0, item.points.length - 1);
+  const segSpecs = dm.segments ?? [];
+  const effMainElbowWidth = getEffectiveElbowWidthMm(dm);
+
+  const fc = ductDetails.fittingCounts;
+  const tallyItems = [
+    fc.elbows90 + fc.elbows45 > 0
+      ? `${fc.elbows90 + fc.elbows45} ${language === 'ar' ? 'كوع' : 'Elbow'}`
+      : null,
+    fc.elbowsArc > 0 ? `${fc.elbowsArc} ${language === 'ar' ? 'آرك' : 'Arc'}` : null,
+    fc.offsets > 0 ? `${fc.offsets} ${language === 'ar' ? 'أوفست' : 'Offset'}` : null,
+    fc.reducers > 0 ? `${fc.reducers} ${language === 'ar' ? 'نقّاص' : 'Reducer'}` : null,
+    fc.connections > 0 ? `${fc.connections} ${language === 'ar' ? 'كونيكشن' : 'Conn'}` : null,
+    fc.dampers > 0 ? `${fc.dampers} ${language === 'ar' ? 'دنبر' : 'Damper'}` : null,
+    fc.diffusers + fc.vavUnits > 0
+      ? `${fc.diffusers + fc.vavUnits} ${language === 'ar' ? 'مخرج/وحدة' : 'Term'}`
+      : null,
+    fc.riserElbows > 0 ? `${fc.riserElbows} ${language === 'ar' ? 'رايزر' : 'Riser'}` : null,
+  ].filter(Boolean) as string[];
+
+  return (
+    <div
+      data-testid={`${testIdPrefix}-duct-details-${item.id}`}
+      onClick={(e) => e.stopPropagation()}
+      className="w-full min-w-0 max-w-full space-y-2.5 overflow-hidden border-t border-[#243040] bg-[#0B0F14]/90 px-3 py-3 text-xs"
+    >
+      {/* Main Line Specs Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-semibold text-[#F59E0B]">
+          {t.quantitiesMainLineBaseLabel}
+        </span>
+        <div className="flex items-center gap-1.5">
+          {onOpenEditDuctSpecs && (
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-open-plan-${item.id}`}
+              onClick={() => onOpenEditDuctSpecs(item)}
+              className="flex min-h-[32px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-[10.5px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-0"
+            >
+              <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              <span>{t.quantitiesOpenOnCanvasBtn}</span>
+            </button>
+          )}
+          {onDeleteRun && (
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-delete-run-${item.id}`}
+              onClick={() => onDeleteRun(item.id)}
+              aria-label={`${t.deleteMeasurement} ${ductDetails.mainLineDisplayName}`}
+              className="flex min-h-[32px] items-center gap-1 rounded border border-[#FB7185]/35 bg-[#FB7185]/10 px-2 py-1 text-[10.5px] font-medium text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 sm:min-h-0"
+            >
+              <Trash2 className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Fittings Tally Readout */}
+      {tallyItems.length > 0 && (
+        <div
+          data-testid={`${testIdPrefix}-fittings-tally-${item.id}`}
+          className="font-mono-tabular flex flex-wrap items-center gap-x-2.5 gap-y-1 border-s-2 border-[#34D399]/70 bg-[#131A22]/70 px-2.5 py-1.5 text-[10.5px] text-[#6EE7B7]"
+        >
+          {tallyItems.map((entry, idx) => (
+            <span key={idx} className="whitespace-nowrap">
+              {entry}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Main Line Name + System + Shape + Base Size + Elevation + CFM + Notes */}
+      <div className="min-w-0 space-y-1.5 rounded-lg border border-[#243040] bg-[#131A22]/85 p-2">
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+          <label className="block min-w-0">
+            <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
+              {t.ductMainLineNameLabel}
+            </span>
+            <input
+              type="text"
+              dir="auto"
+              data-testid={`${testIdPrefix}-mainline-name-${item.id}`}
+              value={dm.mainLineName ?? ''}
+              placeholder={t.ductMainLineNamePlaceholder}
+              onChange={(e) => {
+                if (!onUpdateDuctMeasurement) return;
+                const next = updateDuctMeasurementMainLine(
+                  item,
+                  { mainLineName: e.target.value },
+                  opts
+                );
+                onUpdateDuctMeasurement(item.id, next);
+              }}
+              className="min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-[30px]"
+            />
+          </label>
+
+          <label className="block min-w-0">
+            <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
+              {t.quantitiesSystemLabel}
+            </span>
+            <select
+              data-testid={`${testIdPrefix}-mainline-system-${item.id}`}
+              value={dm.system}
+              onChange={(e) => {
+                if (!onUpdateDuctMeasurement) return;
+                const next = updateDuctMeasurementMainLine(
+                  item,
+                  { system: e.target.value as HvacSystemCategory },
+                  opts
+                );
+                onUpdateDuctMeasurement(item.id, next);
+              }}
+              className="min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+            >
+              {SYSTEM_OPTIONS.map((sys) => (
+                <option key={sys} value={sys}>
+                  {t.ductSystems[sys]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+
+        <div className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px]">
+          {(
+            [
+              { id: 'RECTANGULAR', label: t.ductShapeRect },
+              { id: 'ROUND', label: t.ductShapeRound },
+              { id: 'FLEX', label: t.ductShapeFlex },
+            ] as const
+          ).map((sh) => (
+            <button
+              key={sh.id}
+              type="button"
+              data-testid={`${testIdPrefix}-mainline-shape-${item.id}-${sh.id.toLowerCase()}`}
+              aria-pressed={dm.shape === sh.id}
+              onClick={() => {
+                if (!onUpdateDuctMeasurement) return;
+                const next = updateDuctMeasurementMainLine(item, { shape: sh.id }, opts);
+                onUpdateDuctMeasurement(item.id, next);
+              }}
+              className={`min-h-[34px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors sm:min-h-[26px] ${
+                dm.shape === sh.id
+                  ? 'bg-[#1B2430] text-[#00E5FF]'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              {sh.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          {isMainRound ? (
+            <label className="col-span-2 block min-w-0">
+              <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
+                {t.ductDiameterMmLabel}
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={25}
+                dir="ltr"
+                data-testid={`${testIdPrefix}-mainline-dia-${item.id}`}
+                value={dm.diameterMm ?? ''}
+                placeholder="315"
+                onChange={(e) => {
+                  if (!onUpdateDuctMeasurement) return;
+                  const val = e.target.value ? Number(e.target.value) : undefined;
+                  const next = updateDuctMeasurementMainLine(
+                    item,
+                    { diameterMm: val && val > 0 ? val : undefined },
+                    opts
+                  );
+                  onUpdateDuctMeasurement(item.id, next);
+                }}
+                className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+              />
+            </label>
+          ) : (
+            <>
+              <label className="block min-w-0">
+                <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
+                  {t.ductWidthMmLabel}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step={50}
+                  dir="ltr"
+                  data-testid={`${testIdPrefix}-mainline-width-${item.id}`}
+                  value={dm.widthMm ?? ''}
+                  placeholder="600"
+                  onChange={(e) => {
+                    if (!onUpdateDuctMeasurement) return;
+                    const val = e.target.value ? Number(e.target.value) : undefined;
+                    const next = updateDuctMeasurementMainLine(
+                      item,
+                      { widthMm: val && val > 0 ? val : undefined },
+                      opts
+                    );
+                    onUpdateDuctMeasurement(item.id, next);
+                  }}
+                  className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+                />
+              </label>
+              <label className="block min-w-0">
+                <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
+                  {t.ductHeightMmLabel}
+                </span>
+                <input
+                  type="number"
+                  min={0}
+                  step={50}
+                  dir="ltr"
+                  data-testid={`${testIdPrefix}-mainline-height-${item.id}`}
+                  value={dm.heightMm ?? ''}
+                  placeholder="400"
+                  onChange={(e) => {
+                    if (!onUpdateDuctMeasurement) return;
+                    const val = e.target.value ? Number(e.target.value) : undefined;
+                    const next = updateDuctMeasurementMainLine(
+                      item,
+                      { heightMm: val && val > 0 ? val : undefined },
+                      opts
+                    );
+                    onUpdateDuctMeasurement(item.id, next);
+                  }}
+                  className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+                />
+              </label>
+            </>
+          )}
+
+          <label className="block min-w-0">
+            <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
+              {t.ductElevationMmLabel}
+            </span>
+            <input
+              type="number"
+              step={100}
+              dir="ltr"
+              data-testid={`${testIdPrefix}-mainline-elev-${item.id}`}
+              value={dm.elevationMm ?? ''}
+              placeholder="3200"
+              onChange={(e) => {
+                if (!onUpdateDuctMeasurement) return;
+                const next = updateDuctMeasurementMainLine(
+                  item,
+                  {
+                    elevationMm:
+                      e.target.value !== '' && Number.isFinite(Number(e.target.value))
+                        ? Number(e.target.value)
+                        : undefined,
+                  },
+                  opts
+                );
+                onUpdateDuctMeasurement(item.id, next);
+              }}
+              className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+            />
+          </label>
+
+          <label className="block min-w-0">
+            <span className="mb-0.5 block text-[10px] text-[#A78BFA]">
+              {t.ductCfmLabel}
+            </span>
+            <input
+              type="number"
+              min={0}
+              step={50}
+              dir="ltr"
+              data-testid={`${testIdPrefix}-mainline-cfm-${item.id}`}
+              value={dm.cfm ?? ''}
+              placeholder="1200"
+              onChange={(e) => {
+                if (!onUpdateDuctMeasurement) return;
+                const val = e.target.value ? Number(e.target.value) : undefined;
+                const next = updateDuctMeasurementMainLine(
+                  item,
+                  { cfm: val && val > 0 ? val : undefined },
+                  opts
+                );
+                onUpdateDuctMeasurement(item.id, next);
+              }}
+              className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[30px]"
+            />
+          </label>
+        </div>
+
+        <input
+          type="text"
+          dir="auto"
+          data-testid={`${testIdPrefix}-mainline-notes-${item.id}`}
+          value={dm.notes ?? ''}
+          placeholder={t.ductNotesPlaceholder}
+          onChange={(e) => {
+            if (!onUpdateDuctMeasurement) return;
+            const next = updateDuctMeasurementMainLine(item, { notes: e.target.value }, opts);
+            onUpdateDuctMeasurement(item.id, next);
+          }}
+          className="min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+        />
+      </div>
+
+      {/* Linked Segments (S1..Sn) inside Main Line */}
+      {segCount > 0 && (
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#CBD5E1]">
+              {t.ductInsideSegmentsTitle} ({segCount})
+            </span>
+          </div>
+
+          <div className="divide-y divide-[#243040]/70 overflow-hidden rounded-lg border border-[#243040] bg-[#131A22]/85">
+            {Array.from({ length: segCount }, (_, segIdx) => {
+              const segSpec: DuctSegmentSpec | undefined = segSpecs.find(
+                (s) => s.segmentIndex === segIdx
+              );
+              const sec = ductDetails.sections[segIdx];
+              const segKey = `${item.id}:${segIdx}`;
+              const isSegOpen = expandedSegKey === segKey;
+              const effShape = segSpec?.shape ?? sec?.shape ?? dm.shape;
+              const segRound = effShape === 'ROUND' || effShape === 'FLEX';
+              const segTitle =
+                segSpec?.name?.trim() || sec?.name || `${t.ductSegmentPrefix} ${segIdx + 1}`;
+              const sourceText =
+                segSpec?.source === 'AI'
+                  ? t.ductSegSourceAi
+                  : segSpec?.source === 'CAD'
+                    ? t.ductSegSourceCad
+                    : sec?.hasOverride
+                      ? t.ductSegSourceManual
+                      : t.ductSegInheritDefault;
+
+              return (
+                <div key={segIdx}>
+                  <button
+                    type="button"
+                    data-testid={`${testIdPrefix}-seg-toggle-${item.id}-${segIdx}`}
+                    aria-expanded={isSegOpen}
+                    onClick={() => setExpandedSegKey(isSegOpen ? null : segKey)}
+                    className="flex min-h-[42px] w-full items-center justify-between gap-2 px-2.5 py-1.5 text-start transition-colors hover:bg-[#1B2430]/60 sm:min-h-[34px]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono-tabular shrink-0 text-[10.5px] font-bold text-[#F59E0B]">
+                          S{segIdx + 1}
+                        </span>
+                        <span dir="auto" className="truncate text-[11px] font-medium text-[#F1F5F9]">
+                          {segTitle}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-[#64748B]">
+                          · {sourceText}
+                        </span>
+                      </div>
+                      <div
+                        dir="ltr"
+                        className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-[#94A3B8]"
+                      >
+                        <span className="text-[#CBD5E1]">{sec?.sizeText ?? ductDetails.sizeText}</span>
+                        {sec && sec.totalLengthMeters > 0 && (
+                          <span>· {sec.totalLengthMeters.toFixed(2)} m</span>
+                        )}
+                        {sec && sec.surfaceAreaSqM > 0 && (
+                          <span className="text-[#38BDF8]">· {sec.surfaceAreaSqM.toFixed(2)} m²</span>
+                        )}
+                        {sec && sec.gaugeLabel !== '—' && (
+                          <span className="text-[#34D399]">· {sec.gaugeLabel}</span>
+                        )}
+                      </div>
+                      {segSpec?.info?.trim() && (
+                        <div dir="auto" className="mt-0.5 truncate text-[10px] text-[#94A3B8]">
+                          {segSpec.info.trim()}
+                        </div>
+                      )}
+                    </div>
+                    {isSegOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {isSegOpen && onUpdateDuctMeasurement && (
+                    <div
+                      data-testid={`${testIdPrefix}-seg-editor-${item.id}-${segIdx}`}
+                      className="space-y-1.5 border-t border-[#243040] bg-[#0B0F14]/75 px-2.5 py-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10px]">
+                          {(
+                            [
+                              { id: 'RECTANGULAR', label: t.ductShapeRect },
+                              { id: 'ROUND', label: t.ductShapeRound },
+                              { id: 'FLEX', label: t.ductShapeFlex },
+                            ] as const
+                          ).map((sh) => (
+                            <button
+                              key={sh.id}
+                              type="button"
+                              aria-pressed={effShape === sh.id}
+                              onClick={() => {
+                                const next = updateDuctMeasurementSegment(
+                                  item,
+                                  segIdx,
+                                  { shape: sh.id, source: 'MANUAL' },
+                                  opts
+                                );
+                                onUpdateDuctMeasurement(item.id, next);
+                              }}
+                              className={`min-h-[30px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[24px] ${
+                                effShape === sh.id
+                                  ? 'bg-[#1B2430] text-[#00E5FF]'
+                                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                              }`}
+                            >
+                              {sh.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          {onAutoFillDuctSegmentFromCad && (
+                            <button
+                              type="button"
+                              data-testid={`${testIdPrefix}-seg-cad-${item.id}-${segIdx}`}
+                              onClick={() => onAutoFillDuctSegmentFromCad(item, segIdx)}
+                              title={t.ductSegCadFillBtn}
+                              className="flex min-h-[30px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10px] font-medium text-[#38BDF8] hover:border-[#38BDF8]/60 sm:min-h-[24px]"
+                            >
+                              <Cpu className="h-3 w-3" aria-hidden="true" />
+                              <span>{t.quantitiesSegCadBtn}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            data-testid={`${testIdPrefix}-seg-split-${item.id}-${segIdx}`}
+                            onClick={() => {
+                              const added = addMidpointVertexToDuctMeasurement(item, segIdx, opts);
+                              onUpdateDuctMeasurement(item.id, {
+                                points: added.points,
+                                ductMeta: added.ductMeta,
+                                label: added.label,
+                                pushUndo: true,
+                              });
+                              setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
+                            }}
+                            className="flex min-h-[30px] items-center gap-1 rounded border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-2 py-0.5 text-[10px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/20 sm:min-h-[24px]"
+                          >
+                            <Split className="h-3 w-3" aria-hidden="true" />
+                            <span>{t.quantitiesSplitSegBtn}</span>
+                          </button>
+
+                          {sec?.hasOverride && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const next = updateDuctMeasurementSegment(item, segIdx, null, opts);
+                                onUpdateDuctMeasurement(item.id, { ...next, pushUndo: true });
+                              }}
+                              className="flex min-h-[30px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10px] text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-[24px]"
+                            >
+                              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                              <span>{t.ductSegResetBtn}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        <label className="block min-w-0">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductSegNameLabel}
+                          </span>
+                          <input
+                            type="text"
+                            dir="auto"
+                            data-testid={`${testIdPrefix}-seg-name-${item.id}-${segIdx}`}
+                            value={segSpec?.name ?? ''}
+                            placeholder={t.ductSegNamePlaceholder}
+                            onChange={(e) => {
+                              const next = updateDuctMeasurementSegment(
+                                item,
+                                segIdx,
+                                { name: e.target.value, source: 'MANUAL' },
+                                opts
+                              );
+                              onUpdateDuctMeasurement(item.id, next);
+                            }}
+                            className="min-h-[36px] w-full min-w-0 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                          />
+                        </label>
+
+                        <label className="block min-w-0">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductSegInfoLabel}
+                          </span>
+                          <input
+                            type="text"
+                            dir="auto"
+                            data-testid={`${testIdPrefix}-seg-info-${item.id}-${segIdx}`}
+                            value={segSpec?.info ?? ''}
+                            placeholder={t.ductSegInfoPlaceholder}
+                            onChange={(e) => {
+                              const next = updateDuctMeasurementSegment(
+                                item,
+                                segIdx,
+                                { info: e.target.value, source: 'MANUAL' },
+                                opts
+                              );
+                              onUpdateDuctMeasurement(item.id, next);
+                            }}
+                            className="min-h-[36px] w-full min-w-0 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {segRound ? (
+                          <label className="col-span-2 block min-w-0">
+                            <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                              {t.ductDiameterMmLabel}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={25}
+                              dir="ltr"
+                              data-testid={`${testIdPrefix}-seg-dia-${item.id}-${segIdx}`}
+                              value={segSpec?.diameterMm ?? ''}
+                              placeholder={dm.diameterMm ? String(dm.diameterMm) : '250'}
+                              onChange={(e) => {
+                                const val = e.target.value ? Number(e.target.value) : undefined;
+                                const next = updateDuctMeasurementSegment(
+                                  item,
+                                  segIdx,
+                                  { shape: effShape, diameterMm: val, source: 'MANUAL' },
+                                  opts
+                                );
+                                onUpdateDuctMeasurement(item.id, next);
+                              }}
+                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                            />
+                          </label>
+                        ) : (
+                          <>
+                            <label className="block min-w-0">
+                              <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                                {t.ductWidthMmLabel}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={50}
+                                dir="ltr"
+                                data-testid={`${testIdPrefix}-seg-width-${item.id}-${segIdx}`}
+                                value={segSpec?.widthMm ?? ''}
+                                placeholder={dm.widthMm ? String(dm.widthMm) : '600'}
+                                onChange={(e) => {
+                                  const val = e.target.value ? Number(e.target.value) : undefined;
+                                  const next = updateDuctMeasurementSegment(
+                                    item,
+                                    segIdx,
+                                    { shape: 'RECTANGULAR', widthMm: val, source: 'MANUAL' },
+                                    opts
+                                  );
+                                  onUpdateDuctMeasurement(item.id, next);
+                                }}
+                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                              />
+                            </label>
+                            <label className="block min-w-0">
+                              <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                                {t.ductHeightMmLabel}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={50}
+                                dir="ltr"
+                                data-testid={`${testIdPrefix}-seg-height-${item.id}-${segIdx}`}
+                                value={segSpec?.heightMm ?? ''}
+                                placeholder={dm.heightMm ? String(dm.heightMm) : '400'}
+                                onChange={(e) => {
+                                  const val = e.target.value ? Number(e.target.value) : undefined;
+                                  const next = updateDuctMeasurementSegment(
+                                    item,
+                                    segIdx,
+                                    { shape: 'RECTANGULAR', heightMm: val, source: 'MANUAL' },
+                                    opts
+                                  );
+                                  onUpdateDuctMeasurement(item.id, next);
+                                }}
+                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                              />
+                            </label>
+                          </>
+                        )}
+
+                        <label className="block min-w-0">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductElevationMmLabel}
+                          </span>
+                          <input
+                            type="number"
+                            step={100}
+                            dir="ltr"
+                            data-testid={`${testIdPrefix}-seg-elev-${item.id}-${segIdx}`}
+                            value={segSpec?.elevationMm ?? ''}
+                            placeholder={dm.elevationMm ? String(dm.elevationMm) : '3200'}
+                            onChange={(e) => {
+                              const next = updateDuctMeasurementSegment(
+                                item,
+                                segIdx,
+                                {
+                                  elevationMm:
+                                    e.target.value !== '' ? Number(e.target.value) : undefined,
+                                  source: 'MANUAL',
+                                },
+                                opts
+                              );
+                              onUpdateDuctMeasurement(item.id, next);
+                            }}
+                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                          />
+                        </label>
+
+                        <label className="block min-w-0">
+                          <span className="mb-0.5 block text-[9.5px] text-[#A78BFA]">
+                            {t.ductCfmLabel}
+                          </span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={50}
+                            dir="ltr"
+                            data-testid={`${testIdPrefix}-seg-cfm-${item.id}-${segIdx}`}
+                            value={segSpec?.cfm ?? ''}
+                            placeholder={dm.cfm ? String(dm.cfm) : '1200'}
+                            onChange={(e) => {
+                              const next = updateDuctMeasurementSegment(
+                                item,
+                                segIdx,
+                                {
+                                  cfm: e.target.value ? Number(e.target.value) : undefined,
+                                  source: 'MANUAL',
+                                },
+                                opts
+                              );
+                              onUpdateDuctMeasurement(item.id, next);
+                            }}
+                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px]"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Linked Points, Elbows, Offsets & Connections inside Main Line */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-semibold text-[#CBD5E1]">
+            {t.quantitiesPointsFittingsTitle} ({ductDetails.pointEvents.length})
+          </span>
+          {onUpdateDuctMeasurement && item.points.length >= 2 && (
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-add-point-${item.id}`}
+              onClick={() => {
+                const targetSegIdx = Math.max(0, item.points.length - 2);
+                const added = addMidpointVertexToDuctMeasurement(item, targetSegIdx, opts);
+                onUpdateDuctMeasurement(item.id, {
+                  points: added.points,
+                  ductMeta: added.ductMeta,
+                  label: added.label,
+                  pushUndo: true,
+                });
+                setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
+              }}
+              className="flex min-h-[32px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 whitespace-nowrap sm:min-h-0"
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>{t.quantitiesAddPointBtn.replace(/^\+\s*/, '')}</span>
+            </button>
+          )}
+        </div>
+
+        {/* Quick-Add Linked Point + Fitting Bar */}
+        {onUpdateDuctMeasurement && item.points.length >= 2 && (
+          <div
+            data-testid={`${testIdPrefix}-quick-add-bar-${item.id}`}
+            className="flex flex-wrap items-center gap-1"
+          >
+            {(
+              [
+                {
+                  id: 'offset',
+                  label: t.quantitiesQuickAddOffset,
+                  cls: 'border-[#A78BFA]/45 text-[#C4B5FD] hover:bg-[#A78BFA]/15',
+                  patch: {
+                    fittingType: 'OFFSET',
+                    angleDeg: 45,
+                    offsetDepthMm: 250,
+                  } as Partial<DuctVertexEvent>,
+                },
+                {
+                  id: 'elbow90',
+                  label: t.quantitiesQuickAddElbow90,
+                  cls: 'border-[#34D399]/40 text-[#6EE7B7] hover:bg-[#34D399]/15',
+                  patch: { fittingType: 'ELBOW_90', angleDeg: 90 } as Partial<DuctVertexEvent>,
+                },
+                {
+                  id: 'arc',
+                  label: t.quantitiesQuickAddElbowArc,
+                  cls: 'border-[#34D399]/40 text-[#6EE7B7] hover:bg-[#34D399]/15',
+                  patch: { fittingType: 'ELBOW_ARC', angleDeg: 90 } as Partial<DuctVertexEvent>,
+                },
+                {
+                  id: 'reducer',
+                  label: t.quantitiesQuickAddReducer,
+                  cls: 'border-[#38BDF8]/40 text-[#7DD3FC] hover:bg-[#38BDF8]/15',
+                  patch: { fittingType: 'REDUCER' } as Partial<DuctVertexEvent>,
+                },
+                {
+                  id: 'damper',
+                  label: t.quantitiesQuickAddDamper,
+                  cls: 'border-[#F59E0B]/40 text-[#FCD34D] hover:bg-[#F59E0B]/15',
+                  patch: { fittingType: 'DAMPER' } as Partial<DuctVertexEvent>,
+                },
+              ] as const
+            ).map((qa) => (
+              <button
+                key={qa.id}
+                type="button"
+                data-testid={`${testIdPrefix}-quick-add-${qa.id}-${item.id}`}
+                onClick={() => {
+                  const targetSegIdx = Math.max(0, item.points.length - 2);
+                  const added = addMidpointVertexToDuctMeasurement(
+                    item,
+                    targetSegIdx,
+                    opts,
+                    { ...qa.patch, detectedFromCad: false }
+                  );
+                  onUpdateDuctMeasurement(item.id, {
+                    points: added.points,
+                    ductMeta: added.ductMeta,
+                    label: added.label,
+                    pushUndo: true,
+                  });
+                  setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
+                }}
+                className={`min-h-[30px] rounded border bg-[#131A22] px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${qa.cls}`}
+              >
+                {qa.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="divide-y divide-[#243040]/70 overflow-hidden rounded-lg border border-[#243040] bg-[#131A22]/85">
+          {ductDetails.pointEvents.map((ev: DuctVertexEvent) => {
+            const ptKey = `${item.id}:${ev.vertexIndex}`;
+            const isPtOpen = expandedPointKey === ptKey;
+            const shortDetail = formatDuctPointEventShortDetail(ev, language);
+            const isFitting = ev.fittingType !== 'NONE';
+            const resolvedHeelR =
+              ev.heelRadiusMm &&
+              (!effMainElbowWidth || !ev.arcRadiusMm || ev.heelRadiusMm !== ev.arcRadiusMm)
+                ? ev.heelRadiusMm
+                : ev.arcRadiusMm && effMainElbowWidth
+                  ? centerlineToHeelRadiusMm(ev.arcRadiusMm, effMainElbowWidth)
+                  : ev.heelRadiusMm;
+            const arcLenMm =
+              ev.arcLengthMm ?? computeElbowArcLengthMm(ev.arcRadiusMm, ev.angleDeg);
+
+            return (
+              <div
+                key={ev.vertexIndex}
+                data-testid={`${testIdPrefix}-pt-row-${item.id}-${ev.vertexIndex}`}
+                className="min-w-0"
+              >
+                <div className="flex min-w-0 items-center gap-1.5 px-2 py-1.5">
+                  <span className="font-mono-tabular shrink-0 text-[10.5px] font-bold text-[#00E5FF]">
+                    P{ev.vertexIndex + 1}
+                  </span>
+
+                  <select
+                    aria-label={`P${ev.vertexIndex + 1}`}
+                    data-testid={`${testIdPrefix}-pt-type-${item.id}-${ev.vertexIndex}`}
+                    value={ev.fittingType}
+                    disabled={!onUpdateDuctMeasurement}
+                    onChange={(e) => {
+                      if (!onUpdateDuctMeasurement) return;
+                      const nextType = e.target.value as DuctVertexFittingType;
+                      const next = upsertDuctMeasurementVertexEvent(
+                        item,
+                        ev.vertexIndex,
+                        { fittingType: nextType, detectedFromCad: false },
+                        opts
+                      );
+                      onUpdateDuctMeasurement(item.id, next);
+                      if (nextType !== 'NONE') {
+                        setExpandedPointKey(ptKey);
+                      }
+                    }}
+                    className={`min-h-[36px] min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[11px] outline-none sm:min-h-[28px] ${
+                      ev.fittingType === 'OFFSET'
+                        ? 'border-[#A78BFA]/55 bg-[#0B0F14] font-semibold text-[#C4B5FD]'
+                        : isFitting
+                          ? 'border-[#34D399]/50 bg-[#0B0F14] font-semibold text-[#6EE7B7]'
+                          : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1]'
+                    } focus:border-[#00E5FF]`}
+                  >
+                    {DUCT_VERTEX_FITTING_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {t.ductVertexTypes[opt]}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    data-testid={`${testIdPrefix}-pt-expand-${item.id}-${ev.vertexIndex}`}
+                    aria-expanded={isPtOpen}
+                    aria-label={`P${ev.vertexIndex + 1} ${t.quantitiesMainLineExpandBtn}`}
+                    onClick={() => setExpandedPointKey(isPtOpen ? null : ptKey)}
+                    className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-[28px] sm:min-w-[28px]"
+                  >
+                    {isPtOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                  </button>
+
+                  {onUpdateDuctMeasurement && item.points.length > 2 && (
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-pt-del-${item.id}-${ev.vertexIndex}`}
+                      title={t.vertexDeletePointBtn}
+                      aria-label={`${t.vertexDeletePointBtn} P${ev.vertexIndex + 1}`}
+                      onClick={() => {
+                        const removed = deleteVertexFromDuctMeasurement(
+                          item,
+                          ev.vertexIndex,
+                          opts
+                        );
+                        if (removed.deleted) {
+                          onUpdateDuctMeasurement(item.id, {
+                            points: removed.points,
+                            ductMeta: removed.ductMeta,
+                            label: removed.label,
+                            pushUndo: true,
+                          });
+                          if (expandedPointKey === ptKey) setExpandedPointKey(null);
+                        }
+                      }}
+                      className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#64748B] hover:border-[#FB7185]/60 hover:text-[#FB7185] sm:min-h-[28px] sm:min-w-[28px]"
+                    >
+                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                {shortDetail && !isPtOpen && (
+                  <div
+                    dir="ltr"
+                    className="font-mono-tabular px-2 pb-1.5 text-[10px] text-[#94A3B8]"
+                  >
+                    {shortDetail}
+                  </div>
+                )}
+
+                {isPtOpen && onUpdateDuctMeasurement && (
+                  <div
+                    data-testid={`${testIdPrefix}-pt-editor-${item.id}-${ev.vertexIndex}`}
+                    className="space-y-1.5 border-t border-[#243040]/80 bg-[#0B0F14]/75 px-2.5 py-2"
+                  >
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(ev.fittingType === 'OFFSET' ||
+                        ev.fittingType === 'ELBOW_ARC' ||
+                        ev.fittingType === 'ELBOW_90' ||
+                        ev.fittingType === 'ELBOW_45') && (
+                        <label className="block">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductAngleDegLabel}
+                          </span>
+                          <input
+                            type="number"
+                            step={5}
+                            dir="ltr"
+                            data-testid={`${testIdPrefix}-pt-angle-${item.id}-${ev.vertexIndex}`}
+                            value={ev.angleDeg ?? ''}
+                            placeholder={
+                              ev.fittingType === 'ELBOW_45' || ev.fittingType === 'OFFSET'
+                                ? '45'
+                                : '90'
+                            }
+                            onChange={(e) => {
+                              const next = upsertDuctMeasurementVertexEvent(
+                                item,
+                                ev.vertexIndex,
+                                {
+                                  angleDeg: e.target.value ? Number(e.target.value) : undefined,
+                                  detectedFromCad: false,
+                                },
+                                opts
+                              );
+                              onUpdateDuctMeasurement(item.id, next);
+                            }}
+                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                          />
+                        </label>
+                      )}
+
+                      {ev.fittingType === 'OFFSET' && (() => {
+                        const offsetGeo = computeDuctOffsetGeometry(ev.offsetDepthMm, ev.angleDeg);
+                        return (
+                          <>
+                            <label className="block">
+                              <span className="mb-0.5 block text-[9.5px] text-[#C4B5FD]">
+                                {t.ductOffsetDepthMmLabel}
+                              </span>
+                              <input
+                                type="number"
+                                step={50}
+                                dir="ltr"
+                                data-testid={`${testIdPrefix}-pt-offset-${item.id}-${ev.vertexIndex}`}
+                                value={ev.offsetDepthMm ?? ''}
+                                placeholder="250"
+                                onChange={(e) => {
+                                  const next = upsertDuctMeasurementVertexEvent(
+                                    item,
+                                    ev.vertexIndex,
+                                    {
+                                      offsetDepthMm: e.target.value
+                                        ? Number(e.target.value)
+                                        : undefined,
+                                      detectedFromCad: false,
+                                    },
+                                    opts
+                                  );
+                                  onUpdateDuctMeasurement(item.id, next);
+                                }}
+                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#A78BFA]/45 bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px]"
+                              />
+                            </label>
+                            {offsetGeo && (
+                              <div
+                                dir="ltr"
+                                data-testid={`${testIdPrefix}-pt-offset-geo-${item.id}-${ev.vertexIndex}`}
+                                className="col-span-2 font-mono-tabular text-[10px] text-[#C4B5FD]"
+                              >
+                                {t.quantitiesOffsetTravelLabel}: {offsetGeo.travelMm} mm ·{' '}
+                                {t.quantitiesOffsetRunLabel}: {offsetGeo.runMm} mm
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
+
+                      {ev.fittingType === 'ELBOW_ARC' && (
+                        <>
+                          <label className="block">
+                            <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                              {t.ductRadiusMmLabel}
+                            </span>
+                            <input
+                              type="number"
+                              step={50}
+                              dir="ltr"
+                              data-testid={`${testIdPrefix}-pt-radius-${item.id}-${ev.vertexIndex}`}
+                              value={ev.arcRadiusMm ?? ''}
+                              placeholder="400"
+                              onChange={(e) => {
+                                const next = upsertDuctMeasurementVertexEvent(
+                                  item,
+                                  ev.vertexIndex,
+                                  {
+                                    arcRadiusMm: e.target.value
+                                      ? Number(e.target.value)
+                                      : undefined,
+                                    heelRadiusMm: undefined,
+                                    detectedFromCad: false,
+                                  },
+                                  opts
+                                );
+                                onUpdateDuctMeasurement(item.id, next);
+                              }}
+                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-[28px]"
+                            />
+                          </label>
+                          <label className="block">
+                            <span className="mb-0.5 block text-[9.5px] text-[#34D399]">
+                              {t.ductHeelRadiusMmLabel}
+                            </span>
+                            <input
+                              type="number"
+                              step={50}
+                              dir="ltr"
+                              data-testid={`${testIdPrefix}-pt-heel-${item.id}-${ev.vertexIndex}`}
+                              value={resolvedHeelR ?? ''}
+                              placeholder="700"
+                              onChange={(e) => {
+                                const next = upsertDuctMeasurementVertexEvent(
+                                  item,
+                                  ev.vertexIndex,
+                                  {
+                                    heelRadiusMm: e.target.value
+                                      ? Number(e.target.value)
+                                      : undefined,
+                                    arcRadiusMm: undefined,
+                                    detectedFromCad: false,
+                                  },
+                                  opts
+                                );
+                                onUpdateDuctMeasurement(item.id, next);
+                              }}
+                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-2 py-0.5 text-[11px] text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-[28px]"
+                            />
+                          </label>
+                          {arcLenMm && (
+                            <div
+                              dir="ltr"
+                              className="col-span-2 font-mono-tabular text-[10px] text-[#A7F3D0]"
+                            >
+                              {t.ductTotalArcLengthLabel}: {arcLenMm} mm ({(arcLenMm / 1000).toFixed(2)} m)
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {ev.fittingType === 'REDUCER' &&
+                        (isMainRound ? (
+                          <label className="col-span-2 block">
+                            <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
+                              {t.ductReducerEndDiaLabel}
+                            </span>
+                            <input
+                              type="number"
+                              min={0}
+                              step={25}
+                              dir="ltr"
+                              value={ev.endDiameterMm ?? ''}
+                              placeholder="250"
+                              onChange={(e) => {
+                                const val = e.target.value ? Number(e.target.value) : undefined;
+                                const next = upsertDuctMeasurementVertexEvent(
+                                  item,
+                                  ev.vertexIndex,
+                                  {
+                                    endDiameterMm: val,
+                                    connectionSize: val ? `Ø${val}` : undefined,
+                                    detectedFromCad: false,
+                                  },
+                                  opts
+                                );
+                                onUpdateDuctMeasurement(item.id, next);
+                              }}
+                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                            />
+                          </label>
+                        ) : (
+                          <>
+                            <label className="block">
+                              <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
+                                {t.ductReducerEndWidthLabel}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={50}
+                                dir="ltr"
+                                value={ev.endWidthMm ?? ''}
+                                placeholder="400"
+                                onChange={(e) => {
+                                  const wVal = e.target.value ? Number(e.target.value) : undefined;
+                                  const hVal = ev.endHeightMm;
+                                  const next = upsertDuctMeasurementVertexEvent(
+                                    item,
+                                    ev.vertexIndex,
+                                    {
+                                      endWidthMm: wVal,
+                                      connectionSize: wVal
+                                        ? `${wVal}×${hVal ?? wVal}`
+                                        : undefined,
+                                      detectedFromCad: false,
+                                    },
+                                    opts
+                                  );
+                                  onUpdateDuctMeasurement(item.id, next);
+                                }}
+                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                              />
+                            </label>
+                            <label className="block">
+                              <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
+                                {t.ductReducerEndHeightLabel}
+                              </span>
+                              <input
+                                type="number"
+                                min={0}
+                                step={50}
+                                dir="ltr"
+                                value={ev.endHeightMm ?? ''}
+                                placeholder="300"
+                                onChange={(e) => {
+                                  const hVal = e.target.value ? Number(e.target.value) : undefined;
+                                  const wVal = ev.endWidthMm;
+                                  const next = upsertDuctMeasurementVertexEvent(
+                                    item,
+                                    ev.vertexIndex,
+                                    {
+                                      endHeightMm: hVal,
+                                      connectionSize: wVal
+                                        ? `${wVal}×${hVal ?? wVal}`
+                                        : undefined,
+                                      detectedFromCad: false,
+                                    },
+                                    opts
+                                  );
+                                  onUpdateDuctMeasurement(item.id, next);
+                                }}
+                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                              />
+                            </label>
+                          </>
+                        ))}
+
+                      {(ev.fittingType === 'TEE_CONNECTION' ||
+                        ev.fittingType === 'DAMPER' ||
+                        ev.fittingType === 'DIFFUSER' ||
+                        ev.fittingType === 'VAV_EQUIPMENT') && (
+                        <label className="col-span-2 block">
+                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                            {t.ductBranchSizeLabel}
+                          </span>
+                          <input
+                            type="text"
+                            dir="ltr"
+                            value={ev.connectionSize ?? ''}
+                            placeholder="300x200 / Ø200"
+                            onChange={(e) => {
+                              const next = upsertDuctMeasurementVertexEvent(
+                                item,
+                                ev.vertexIndex,
+                                {
+                                  connectionSize: e.target.value || undefined,
+                                  detectedFromCad: false,
+                                },
+                                opts
+                              );
+                              onUpdateDuctMeasurement(item.id, next);
+                            }}
+                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                          />
+                        </label>
+                      )}
+
+                      <label className="block">
+                        <span className="mb-0.5 block text-[9.5px] text-[#38BDF8]">
+                          {t.ductVertexNextElLabel}
+                        </span>
+                        <input
+                          type="number"
+                          step={100}
+                          dir="ltr"
+                          value={ev.downstreamElevationMm ?? ''}
+                          placeholder="2800"
+                          onChange={(e) => {
+                            const next = upsertDuctMeasurementVertexEvent(
+                              item,
+                              ev.vertexIndex,
+                              {
+                                downstreamElevationMm:
+                                  e.target.value !== '' ? Number(e.target.value) : undefined,
+                                detectedFromCad: false,
+                              },
+                              opts
+                            );
+                            onUpdateDuctMeasurement(item.id, next);
+                          }}
+                          className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                        />
+                      </label>
+
+                      <label className="block">
+                        <span className="mb-0.5 block text-[9.5px] text-[#A78BFA]">
+                          {t.ductCfmLabel}
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50}
+                          dir="ltr"
+                          value={ev.downstreamCfm ?? ''}
+                          placeholder="CFM"
+                          onChange={(e) => {
+                            const next = upsertDuctMeasurementVertexEvent(
+                              item,
+                              ev.vertexIndex,
+                              {
+                                downstreamCfm: e.target.value ? Number(e.target.value) : undefined,
+                                detectedFromCad: false,
+                              },
+                              opts
+                            );
+                            onUpdateDuctMeasurement(item.id, next);
+                          }}
+                          className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px]"
+                        />
+                      </label>
+                    </div>
+
+                    <input
+                      type="text"
+                      dir="auto"
+                      data-testid={`${testIdPrefix}-pt-note-${item.id}-${ev.vertexIndex}`}
+                      value={ev.note ?? ''}
+                      placeholder={t.ductVertexNotePlaceholder}
+                      onChange={(e) => {
+                        const next = upsertDuctMeasurementVertexEvent(
+                          item,
+                          ev.vertexIndex,
+                          {
+                            note: e.target.value || undefined,
+                            detectedFromCad: false,
+                          },
+                          opts
+                        );
+                        onUpdateDuctMeasurement(item.id, next);
+                      }}
+                      className="min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                    />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

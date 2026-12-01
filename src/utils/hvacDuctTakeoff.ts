@@ -1545,24 +1545,29 @@ export function traceGiantDuctLine(
               continue;
             }
 
-            // Symmetric mitered bend (e.g. 90° or 45° elbow)
-            visited.add(nextA.segIdx);
-            visited.add(nextB.segIdx);
-            if (
-              outPts.length === 0 ||
-              isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
-            ) {
-              outPts.push(midEnd);
+            // Symmetric mitered bend (e.g. 90° or 45° elbow): never swallow collinear air-gap jumps
+            // before the 2.8 transverse stop-line barrier check.
+            const isCollinearGapJump =
+              aTurnDot >= 0.96 && (nextA.gap > CONNECTED_GAP || nextB.gap > CONNECTED_GAP);
+            if (!isCollinearGapJump) {
+              visited.add(nextA.segIdx);
+              visited.add(nextB.segIdx);
+              if (
+                outPts.length === 0 ||
+                isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
+              ) {
+                outPts.push(midEnd);
+              }
+              const nextMid = {
+                x: clamp01((nextA.farPt.x + nextB.farPt.x) * 0.5),
+                y: clamp01((nextA.farPt.y + nextB.farPt.y) * 0.5),
+              };
+              outPts.push(nextMid);
+              curTipA = nextA.farPt;
+              curTipB = nextB.farPt;
+              curDir = dirVec(midEnd, nextMid);
+              continue;
             }
-            const nextMid = {
-              x: clamp01((nextA.farPt.x + nextB.farPt.x) * 0.5),
-              y: clamp01((nextA.farPt.y + nextB.farPt.y) * 0.5),
-            };
-            outPts.push(nextMid);
-            curTipA = nextA.farPt;
-            curTipB = nextB.farPt;
-            curDir = dirVec(midEnd, nextMid);
-            continue;
           }
         }
 

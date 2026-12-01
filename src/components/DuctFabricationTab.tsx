@@ -2,10 +2,13 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Download,
   GitBranch,
   Hammer,
+  Pencil,
   Wind,
 } from 'lucide-react';
 import {
@@ -23,6 +26,10 @@ import {
   formatFabricationCutListText,
 } from '../utils/hvacCutListEngine';
 import { triggerBlobDownload } from '../utils/exportEngine';
+import {
+  DuctMainLineExpandedEditor,
+  DuctMeasurementUpdatePayload,
+} from './DuctMainLineExpandedEditor';
 
 interface DuctFabricationTabProps {
   language: AppLanguage;
@@ -32,6 +39,10 @@ interface DuctFabricationTabProps {
   pageHeightPx: number;
   calibration: PageCalibration | undefined;
   onSelectMeasurement?: (item: MeasurementItem) => void;
+  onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
+  onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segmentIndex: number) => void;
+  onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onDeleteMeasurement?: (id: string) => void;
 }
 
 export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
@@ -42,11 +53,16 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
   pageHeightPx,
   calibration,
   onSelectMeasurement,
+  onUpdateDuctMeasurement,
+  onAutoFillDuctSegmentFromCad,
+  onOpenEditDuctSpecs,
+  onDeleteMeasurement,
 }) => {
   const t = TRANSLATIONS[language];
   const [standardJointMm, setStandardJointMm] = useState<number>(1200);
   const [connectorStyle, setConnectorStyle] = useState<DuctConnectorStyle>('TDC');
   const [copied, setCopied] = useState<boolean>(false);
+  const [expandedEditIds, setExpandedEditIds] = useState<Record<string, boolean>>({});
 
   const branchTree = useMemo(
     () =>
@@ -114,67 +130,123 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
   const renderTreeNode = (node: DuctBranchTreeNode, depth = 0) => {
     const item = measById.get(node.runId);
     const isHighVel = node.velocityStatus === 'HIGH_VEL';
+    const isEditExpanded = Boolean(expandedEditIds[node.runId]);
+    const indentPx = Math.min(3, depth) * 14;
     return (
       <div key={node.runId} className="space-y-1">
-        <button
-          type="button"
-          data-testid={`duct-tree-node-${node.runId}`}
-          onClick={() => {
-            if (item && onSelectMeasurement) onSelectMeasurement(item);
-          }}
-          style={{ marginInlineStart: `${Math.min(3, depth) * 14}px` }}
-          className="flex w-full items-center justify-between gap-2 rounded-md border border-[#243040] bg-[#0B0F14]/90 px-2.5 py-1.5 text-start transition-colors hover:border-[#F59E0B]/60"
+        <div
+          style={{ marginInlineStart: `${indentPx}px` }}
+          className="flex items-stretch gap-1"
         >
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span
-                dir="ltr"
-                className="font-mono-tabular rounded bg-[#1B2430] px-1.5 py-0.5 text-[10px] font-bold text-[#F59E0B]"
-              >
-                {node.branchCode}
-              </span>
-              <span dir="ltr" className="truncate text-[11px] font-semibold text-[#F1F5F9]">
-                {node.sizeText}
-              </span>
-              {node.riserFromParentMm >= 50 && (
+          <button
+            type="button"
+            data-testid={`duct-tree-node-${node.runId}`}
+            onClick={() => {
+              if (item && onSelectMeasurement) onSelectMeasurement(item);
+            }}
+            className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-[#243040] bg-[#0B0F14]/90 px-2.5 py-1.5 text-start transition-colors hover:border-[#F59E0B]/60"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span
                   dir="ltr"
-                  className="font-mono-tabular rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-1 py-0.5 text-[9px] text-[#38BDF8]"
+                  className="font-mono-tabular rounded bg-[#1B2430] px-1.5 py-0.5 text-[10px] font-bold text-[#F59E0B]"
                 >
-                  ΔEL {node.riserFromParentMm}mm
+                  {node.branchCode}
                 </span>
-              )}
+                <span dir="ltr" className="truncate text-[11px] font-semibold text-[#F1F5F9]">
+                  {node.sizeText}
+                </span>
+                {node.riserFromParentMm >= 50 && (
+                  <span
+                    dir="ltr"
+                    className="font-mono-tabular rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-1 py-0.5 text-[9px] text-[#38BDF8]"
+                  >
+                    ΔEL {node.riserFromParentMm}mm
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-[#94A3B8]">
+                <span dir="ltr" className="font-mono-tabular">
+                  {node.netLengthMeters.toFixed(2)} m
+                </span>
+                {node.surfaceAreaSqM > 0 && (
+                  <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
+                    {node.surfaceAreaSqM.toFixed(1)} m²
+                  </span>
+                )}
+                {node.rolledUpCfm > 0 && (
+                  <span dir="ltr" className="font-mono-tabular font-semibold text-[#A78BFA]">
+                    {node.rolledUpCfm} CFM
+                  </span>
+                )}
+                {node.velocityMs !== undefined && (
+                  <span
+                    dir="ltr"
+                    className={`font-mono-tabular inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-bold ${
+                      isHighVel
+                        ? 'bg-[#FB7185]/20 text-[#FB7185]'
+                        : 'bg-[#34D399]/15 text-[#34D399]'
+                    }`}
+                  >
+                    {isHighVel && <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />}
+                    {node.velocityMs.toFixed(1)} m/s
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-[#94A3B8]">
-              <span dir="ltr" className="font-mono-tabular">
-                {node.netLengthMeters.toFixed(2)} m
-              </span>
-              {node.surfaceAreaSqM > 0 && (
-                <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
-                  {node.surfaceAreaSqM.toFixed(1)} m²
-                </span>
+          </button>
+
+          {item && onUpdateDuctMeasurement && (
+            <button
+              type="button"
+              data-testid={`duct-cutlist-edit-toggle-${node.runId}`}
+              aria-expanded={isEditExpanded}
+              title={t.ductEditLineBtn}
+              aria-label={`${t.ductEditLineBtn} ${node.branchCode}`}
+              onClick={() =>
+                setExpandedEditIds((prev) => ({
+                  ...prev,
+                  [node.runId]: !prev[node.runId],
+                }))
+              }
+              className={`flex shrink-0 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition-colors ${
+                isEditExpanded
+                  ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                  : 'border-[#243040] bg-[#0B0F14]/90 text-[#94A3B8] hover:border-[#00E5FF]/60 hover:text-[#00E5FF]'
+              }`}
+            >
+              <Pencil className="h-3 w-3" aria-hidden="true" />
+              {isEditExpanded ? (
+                <ChevronUp className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="h-3 w-3" aria-hidden="true" />
               )}
-              {node.rolledUpCfm > 0 && (
-                <span dir="ltr" className="font-mono-tabular font-semibold text-[#A78BFA]">
-                  {node.rolledUpCfm} CFM
-                </span>
-              )}
-              {node.velocityMs !== undefined && (
-                <span
-                  dir="ltr"
-                  className={`font-mono-tabular inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[9px] font-bold ${
-                    isHighVel
-                      ? 'bg-[#FB7185]/20 text-[#FB7185]'
-                      : 'bg-[#34D399]/15 text-[#34D399]'
-                  }`}
-                >
-                  {isHighVel && <AlertTriangle className="h-2.5 w-2.5" aria-hidden="true" />}
-                  {node.velocityMs.toFixed(1)} m/s
-                </span>
-              )}
-            </div>
+            </button>
+          )}
+        </div>
+
+        {item && onUpdateDuctMeasurement && isEditExpanded && (
+          <div
+            style={{ marginInlineStart: `${indentPx}px` }}
+            data-testid={`duct-cutlist-editor-${node.runId}`}
+            className="rounded-lg border border-[#00E5FF]/35 bg-[#0B0F14]/85 p-2.5"
+          >
+            <DuctMainLineExpandedEditor
+              item={item}
+              language={language}
+              calibration={calibration}
+              pageWidthPx={pageWidthPx}
+              pageHeightPx={pageHeightPx}
+              onUpdateDuctMeasurement={onUpdateDuctMeasurement}
+              onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+              onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+              onDeleteRun={onDeleteMeasurement}
+              testIdPrefix="duct-cutlist-edit"
+            />
           </div>
-        </button>
+        )}
+
         {node.children.map((ch) => renderTreeNode(ch, depth + 1))}
       </div>
     );

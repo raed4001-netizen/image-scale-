@@ -788,6 +788,9 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
         textHints,
         language,
         elbowRadiusMode,
+        focusedSegmentIndex,
+        mainLineName,
+        segmentsMeta,
       } = req.body as {
         imageBase64?: string;
         mimeType?: string;
@@ -796,6 +799,9 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
         textHints?: Array<{ text: string; x: number; y: number }>;
         language?: 'ar' | 'en';
         elbowRadiusMode?: 'CENTERLINE' | 'HEEL';
+        focusedSegmentIndex?: number;
+        mainLineName?: string;
+        segmentsMeta?: Array<{ segmentIndex: number; name?: string; info?: string }>;
       };
 
       if (!imageBase64 || typeof imageBase64 !== 'string') {
@@ -809,9 +815,32 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
         ? `Tight crop around user's traced duct path covering normalized box x=[${cropRoi.x.toFixed(4)}..${(cropRoi.x + cropRoi.w).toFixed(4)}], y=[${cropRoi.y.toFixed(4)}..${(cropRoi.y + cropRoi.h).toFixed(4)}].`
         : 'Normalized coordinates [0..1] x [0..1].';
       const ptsInfo = Array.isArray(points)
-        ? `User's 0-based vertices drawn in amber with P1, P2, P3... badges: ${JSON.stringify(
+        ? `User's 0-based vertices drawn in amber with P1, P2, P3... badges and segment midpoint markers S1 (P1->P2), S2 (P2->P3)...: ${JSON.stringify(
             points.map((p, idx) => ({ vertexIndex: idx, label: `P${idx + 1}`, x: p.x, y: p.y }))
           )}`
+        : '';
+      const segmentsInfo =
+        Array.isArray(points) && points.length >= 2
+          ? `\nSegments (0-based segmentIndex): ${JSON.stringify(
+              points.slice(0, -1).map((p, segIdx) => {
+                const existing = segmentsMeta?.find((s) => s.segmentIndex === segIdx);
+                return {
+                  segmentIndex: segIdx,
+                  label: `S${segIdx + 1}`,
+                  midX: Number(((p.x + points[segIdx + 1].x) * 0.5).toFixed(4)),
+                  midY: Number(((p.y + points[segIdx + 1].y) * 0.5).toFixed(4)),
+                  ...(existing?.name ? { currentName: existing.name } : {}),
+                  ...(existing?.info ? { currentInfo: existing.info } : {}),
+                };
+              })
+            )}`
+          : '';
+      const focusInstruction =
+        typeof focusedSegmentIndex === 'number' && Number.isInteger(focusedSegmentIndex) && focusedSegmentIndex >= 0
+          ? `\nPRIORITY FOCUS: The user specifically clicked segment S${focusedSegmentIndex + 1} (segmentIndex: ${focusedSegmentIndex}), highlighted in bright cyan on the image. Ensure "segments" includes an accurate entry for segmentIndex ${focusedSegmentIndex} (size, shape, zone/equipment name, elevationMm, cfm, and info notes).`
+          : '';
+      const mainNameHint = mainLineName?.trim()
+        ? `\nUser's Main Line Name: "${mainLineName.trim()}"`
         : '';
       const hintsSnippet =
         Array.isArray(textHints) && textHints.length > 0
@@ -822,22 +851,28 @@ ${scanMode !== 'SHAPES' ? `2. "fittings": Detect up to 24 visible HVAC fittings,
           ? 'User prefers outer HEEL radius (R_Heel = R_Centerline + W/2); return both "arcRadiusMm" (centerline R) and "heelRadiusMm" (outer heel R) plus "arcLengthMm" (total centerline arc length R_CL * rad) whenever visible or inferable from duct width.'
           : 'Return "arcRadiusMm" (centerline radius), "heelRadiusMm" (outer heel radius = R_CL + W/2 when width is known), and "arcLengthMm" (total arc length along the elbow) whenever visible or inferable.';
 
-      const prompt = `You are a senior HVAC MEP estimator reading ONLY the specific duct run highlighted in amber/cyan (vertices P1..Pn) on this crowded blueprint crop.
+      const prompt = `You are a senior HVAC MEP estimator reading ONLY the specific Main Line duct run highlighted in amber/cyan (vertices P1..Pn, segments S1..Sn-1) on this crowded blueprint crop.
 ${roiInfo}
-${ptsInfo}${hintsSnippet}
+${ptsInfo}${segmentsInfo}${mainNameHint}${focusInstruction}${hintsSnippet}
 
 Tasks:
-1. Identify the duct's "system" ("SUPPLY"|"RETURN"|"EXHAUST"|"FRESH"|"FLEX"|"MAIN_DUCT"|"OTHER") and "shape" ("RECTANGULAR"|"ROUND"|"FLEX").
-2. Read the exact duct cross-section size from labels/annotations along the highlighted amber path:
+1. Identify the main line's "mainLineName" (concise equipment/trunk name if visible, e.g. "Supply Trunk AHU-1", or keep empty string if none), "system" ("SUPPLY"|"RETURN"|"EXHAUST"|"FRESH"|"FLEX"|"MAIN_DUCT"|"OTHER") and default "shape" ("RECTANGULAR"|"ROUND"|"FLEX").
+2. Read the primary duct cross-section size from labels/annotations along the highlighted amber path:
    - For rectangular duct (e.g., "600x400", "500/300"): return integer "widthMm" and "heightMm".
    - For round/flex duct (e.g., "Ø250"): return integer "diameterMm".
    - If a bottom/centerline elevation height tag is visible (e.g., "EL+3200", "BOP 2800", "FFL+3.20m"): return integer "elevationMm" (else 0).
-3. Inspect each vertex/turn (0-based vertexIndex) along P1..Pn and list visible fittings/events in "detectedEvents":
+3. For EVERY segment S1..Sn-1 (0-based segmentIndex) — and especially any focused segment or segment after a reducer/change — return an entry in "segments" with:
+   - "segmentIndex" (0-based integer)
+   - "name": nearby room/zone/branch/equipment tag (e.g. "Zone A", "VAV-04") in ${targetLang} (or empty string)
+   - "shape": "RECTANGULAR" | "ROUND" | "FLEX"
+   - "widthMm", "heightMm", "diameterMm", "elevationMm", "cfm" (0 if unknown)
+   - "info": short engineering note in ${targetLang} (insulation, damper/branch detail, or nearby tag summary).
+4. Inspect each vertex/turn (0-based vertexIndex) along P1..Pn and list visible fittings/events in "detectedEvents":
    - "fittingType": strictly one of "ELBOW_90", "ELBOW_45", "ELBOW_ARC", "OFFSET", "TEE_CONNECTION", "REDUCER", "DAMPER", "END_CAP"
    - Look closely for curved arc elbows ("ELBOW_ARC"), miter elbows, Z/S offsets ("OFFSET"), branch takeoffs/tees ("TEE_CONNECTION" with "connectionSize" if labeled), reducers/transitions ("REDUCER"), and dampers ("DAMPER").
    - Set "angleDeg" (e.g., 90 or 45), "arcRadiusMm" (0 if unknown), "heelRadiusMm" (0 if unknown), "arcLengthMm" (total elbow arc length in mm, 0 if unknown), "offsetDepthMm" (0 if unknown), and a short "note" in ${targetLang}.
    - ${radiusPrefNote}
-4. Write a concise 1-sentence "summary" in ${targetLang}.`;
+5. Write a concise 1-sentence "summary" in ${targetLang}.`;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -859,12 +894,31 @@ Tasks:
             type: Type.OBJECT,
             properties: {
               summary: { type: Type.STRING },
+              mainLineName: { type: Type.STRING },
               system: { type: Type.STRING },
               shape: { type: Type.STRING },
               widthMm: { type: Type.INTEGER },
               heightMm: { type: Type.INTEGER },
               diameterMm: { type: Type.INTEGER },
               elevationMm: { type: Type.INTEGER },
+              segments: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    segmentIndex: { type: Type.INTEGER },
+                    name: { type: Type.STRING },
+                    shape: { type: Type.STRING },
+                    widthMm: { type: Type.INTEGER },
+                    heightMm: { type: Type.INTEGER },
+                    diameterMm: { type: Type.INTEGER },
+                    elevationMm: { type: Type.INTEGER },
+                    cfm: { type: Type.INTEGER },
+                    info: { type: Type.STRING },
+                  },
+                  required: ['segmentIndex'],
+                },
+              },
               detectedEvents: {
                 type: Type.ARRAY,
                 items: {

@@ -298,20 +298,24 @@ export function buildDoubleWallDuctSvgData(
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX' | undefined,
   calibration: PageCalibration | undefined,
   pageWidthPx: number,
-  pageHeightPx: number
+  pageHeightPx: number,
+  segmentWidthsMm?: Array<number | undefined>
 ): DoubleWallDuctSvgData | null {
   if (points.length < 2 || !calibration) return null;
   const mmPerHeight = getScaleFactorPerHeight(calibration, 'mm');
   if (!mmPerHeight || mmPerHeight <= 0) return null;
 
   const isRound = shape === 'ROUND' || shape === 'FLEX';
-  const startWidthMm = isRound
+  const fallbackWidthMm = isRound
     ? baseDiameterMm && baseDiameterMm > 0
       ? baseDiameterMm
       : baseWidthMm
     : baseWidthMm && baseWidthMm > 0
       ? baseWidthMm
       : baseDiameterMm;
+
+  const firstSegW = segmentWidthsMm?.[0];
+  const startWidthMm = firstSegW && firstSegW > 0 ? firstSegW : fallbackWidthMm;
 
   if (!startWidthMm || startWidthMm <= 0) return null;
 
@@ -335,14 +339,16 @@ export function buildDoubleWallDuctSvgData(
     const p1 = points[i];
     const p2 = points[i + 1];
     const curve = curveBySeg.get(i);
+    const explicitSegW = segmentWidthsMm?.[i];
+    const segStartW = explicitSegW && explicitSegW > 0 ? explicitSegW : currW;
     const nextW =
       curve?.kind === 'REDUCER'
         ? isRound
-          ? curve.endDiameterMm || curve.endWidthMm || currW
-          : curve.endWidthMm || curve.endDiameterMm || currW
-        : currW;
+          ? curve.endDiameterMm || curve.endWidthMm || segStartW
+          : curve.endWidthMm || curve.endDiameterMm || segStartW
+        : segStartW;
 
-    const hw1 = clampHalfPx(currW);
+    const hw1 = clampHalfPx(segStartW);
     const hw2 = clampHalfPx(nextW);
 
     let segSamples: NormalizedPoint[] | null = null;

@@ -2,6 +2,7 @@ import {
   DuctSectionSizingSegment,
   DuctSectionSizingSummary,
   DuctSegmentCurve,
+  DuctSegmentSpec,
   DuctVelocityStatus,
   DuctVertexEvent,
   NormalizedPoint,
@@ -141,6 +142,7 @@ function formatSectionSizeText(
 
 /**
  * Resolves per-segment duct sections with mid-run Reducer size carry-forward,
+ * explicit per-segment `segments` overrides (name, size, shape, elevation, CFM, info),
  * vertical ΔEL riser duct additions, and ASHRAE velocity / friction drop checks.
  */
 export function resolveRunSectionsWithElevations(
@@ -154,6 +156,7 @@ export function resolveRunSectionsWithElevations(
     cfm?: number;
     segmentCurves?: DuctSegmentCurve[];
     events?: DuctVertexEvent[];
+    segments?: DuctSegmentSpec[];
   },
   calibration: PageCalibration | undefined,
   aspectRatio: number,
@@ -180,6 +183,10 @@ export function resolveRunSectionsWithElevations(
   if (meta.segmentCurves) {
     for (const c of meta.segmentCurves) curveBySeg.set(c.segmentIndex, c);
   }
+  const segSpecByIdx = new Map<number, DuctSegmentSpec>();
+  if (meta.segments) {
+    for (const s of meta.segments) segSpecByIdx.set(s.segmentIndex, s);
+  }
   const eventByVertex = new Map<number, DuctVertexEvent>();
   const reducerEventBySeg = new Map<number, DuctVertexEvent>();
   if (meta.events) {
@@ -192,6 +199,7 @@ export function resolveRunSectionsWithElevations(
     }
   }
 
+  let currShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' = meta.shape;
   let currW = meta.widthMm;
   let currH = meta.heightMm;
   let currD = meta.diameterMm;
@@ -207,12 +215,14 @@ export function resolveRunSectionsWithElevations(
   let maxFrictionPaPerM = 0;
   let hasSizeChanges = false;
   let hasElevationChanges = false;
+  let prevSectionEl: number | undefined = currEl;
 
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
     const b = points[i + 1];
     const curve = curveBySeg.get(i);
     const startVertexEv = eventByVertex.get(i);
+    const segOverride = segSpecByIdx.get(i);
 
     let riserDeltaMm = 0;
     if (
@@ -233,6 +243,28 @@ export function resolveRunSectionsWithElevations(
       currCfm = startVertexEv.downstreamCfm;
     }
 
+    const effShape = segOverride?.shape ?? currShape;
+    const effEl =
+      segOverride?.elevationMm !== undefined && Number.isFinite(segOverride.elevationMm)
+        ? Math.round(segOverride.elevationMm)
+        : currEl;
+    if (
+      segOverride?.elevationMm !== undefined &&
+      Number.isFinite(segOverride.elevationMm) &&
+      prevSectionEl !== undefined &&
+      Number.isFinite(prevSectionEl)
+    ) {
+      const segElDelta = Math.abs(effEl! - prevSectionEl);
+      if (segElDelta >= 50) {
+        riserDeltaMm = Math.max(riserDeltaMm, segElDelta);
+        hasElevationChanges = true;
+      }
+    }
+    prevSectionEl = effEl;
+
+    const effCfm =
+      segOverride?.cfm !== undefined && segOverride.cfm > 0 ? segOverride.cfm : currCfm;
+
     const iso =
       curve?.kind === 'ELBOW_ARC' && curve.apex
         ? solveCircularArcFromThreePoints(a, curve.apex, b, aspect).arcLengthIso
@@ -242,8 +274,15 @@ export function resolveRunSectionsWithElevations(
     const segRiserElbows = segRiserM > 0 ? 2 : 0;
     const segTotalM = segHorizM + segRiserM;
 
-    const pStartM = calcPerimeterMeters(meta.shape, currW, currH, currD);
     const redSource = curve?.kind === 'REDUCER' ? curve : reducerEventBySeg.get(i);
+    const hasExplicitSegSize = Boolean(
+      segOverride &&
+        (segOverride.shape ||
+          (segOverride.widthMm !== undefined && segOverride.widthMm > 0) ||
+          (segOverride.heightMm !== undefined && segOverride.heightMm > 0) ||
+          (segOverride.diameterMm !== undefined && segOverride.diameterMm > 0))
+    );
+
     let effW = currW;
     let effH = currH;
     let effD = currD;
@@ -251,36 +290,66 @@ export function resolveRunSectionsWithElevations(
 
     if (
       redSource &&
-      (redSource.endWidthMm || redSource.endHeightMm || redSource.endDiameterMm)
+      (redSource.endWidthMm ||
+        redSource.endHeightMm ||
+        redSource.endDiameterMm ||
+        hasExplicitSegSize)
     ) {
       hasSizeChanges = true;
-      const nextW = redSource.endWidthMm ?? currW;
-      const nextH = redSource.endHeightMm ?? currH;
-      const nextD = redSource.endDiameterMm ?? currD;
-      const pEndM = calcPerimeterMeters(meta.shape, nextW, nextH, nextD);
+      const pStartM = calcPerimeterMeters(currShape, currW, currH, currD);
+      const isNextRound = effShape === 'ROUND' || effShape === 'FLEX';
+      const nextW = isNextRound
+        ? undefined
+        : (redSource.endWidthMm ?? segOverride?.widthMm ?? currW);
+      const nextH = isNextRound
+        ? undefined
+        : (redSource.endHeightMm ?? segOverride?.heightMm ?? currH);
+      const nextD = isNextRound
+        ? (redSource.endDiameterMm ?? segOverride?.diameterMm ?? segOverride?.widthMm ?? currD)
+        : undefined;
+      const pEndM = calcPerimeterMeters(effShape, nextW, nextH, nextD);
       const avgPerimM =
         pStartM > 0 && pEndM > 0
           ? (pStartM + pEndM) * 0.5
           : Math.max(pStartM, pEndM);
-      segAreaSqM = segHorizM * avgPerimM + segRiserM * pStartM;
+      segAreaSqM = effShape === 'FLEX' ? 0 : segHorizM * avgPerimM + segRiserM * pStartM;
+      currShape = effShape;
       currW = nextW;
       currH = nextH;
       currD = nextD;
       effW = nextW;
       effH = nextH;
       effD = nextD;
-    } else if (pStartM > 0) {
-      segAreaSqM = segTotalM * pStartM;
+    } else if (hasExplicitSegSize && segOverride) {
+      const isSegRound = effShape === 'ROUND' || effShape === 'FLEX';
+      if (isSegRound) {
+        effD = segOverride.diameterMm ?? segOverride.widthMm ?? (currShape === effShape ? currD : undefined);
+        effW = undefined;
+        effH = undefined;
+      } else {
+        effW = segOverride.widthMm ?? (currShape === 'RECTANGULAR' ? currW : undefined);
+        effH = segOverride.heightMm ?? (currShape === 'RECTANGULAR' ? currH : undefined);
+        effD = undefined;
+      }
+      const pSegM = calcPerimeterMeters(effShape, effW, effH, effD);
+      if (pSegM > 0 && effShape !== 'FLEX') {
+        segAreaSqM = segTotalM * pSegM;
+      }
+    } else {
+      const pStartM = calcPerimeterMeters(effShape, currW, currH, currD);
+      if (pStartM > 0 && effShape !== 'FLEX') {
+        segAreaSqM = segTotalM * pStartM;
+      }
     }
 
-    const airflow = computeDuctAirflowMetrics(meta.shape, effW, effH, effD, currCfm);
+    const airflow = computeDuctAirflowMetrics(effShape, effW, effH, effD, effCfm);
     if ((airflow.velocityMs ?? 0) > maxVelocityMs) maxVelocityMs = airflow.velocityMs ?? 0;
     if ((airflow.frictionPaPerM ?? 0) > maxFrictionPaPerM) {
       maxFrictionPaPerM = airflow.frictionPaPerM ?? 0;
     }
 
     const maxSideMm =
-      meta.shape === 'ROUND' || meta.shape === 'FLEX'
+      effShape === 'ROUND' || effShape === 'FLEX'
         ? effD ?? effW ?? 0
         : Math.max(effW ?? 0, effH ?? effW ?? 0);
 
@@ -289,22 +358,41 @@ export function resolveRunSectionsWithElevations(
     riserElbowsCount += segRiserElbows;
     totalSurfaceAreaSqM += segAreaSqM;
 
+    const sizeText = formatSectionSizeText(effShape, effW, effH, effD);
+    if (sections.length > 0) {
+      const firstSec = sections[0];
+      if (firstSec.sizeText !== sizeText || firstSec.shape !== effShape) {
+        hasSizeChanges = true;
+      }
+    }
+
     sections.push({
       segmentIndex: i,
-      shape: meta.shape,
-      sizeText: formatSectionSizeText(meta.shape, effW, effH, effD),
+      ...(segOverride?.name?.trim() ? { name: segOverride.name.trim() } : {}),
+      ...(segOverride?.info?.trim() ? { info: segOverride.info.trim() } : {}),
+      ...(segOverride?.source ? { source: segOverride.source } : {}),
+      hasOverride: Boolean(
+        segOverride &&
+          (segOverride.name?.trim() ||
+            segOverride.info?.trim() ||
+            hasExplicitSegSize ||
+            segOverride.elevationMm !== undefined ||
+            segOverride.cfm !== undefined)
+      ),
+      shape: effShape,
+      sizeText,
       widthMm: effW,
       heightMm: effH,
       diameterMm: effD,
-      elevationMm: currEl,
+      elevationMm: effEl,
       riserDeltaMm,
       riserLengthMeters: segRiserM,
       riserElbowsAdded: segRiserElbows,
       horizontalLengthMeters: segHorizM,
       totalLengthMeters: segTotalM,
       surfaceAreaSqM: segAreaSqM,
-      gaugeLabel: meta.shape === 'FLEX' ? 'FLEX' : maxSideMm > 0 ? getSmacnaGaugeLabel(maxSideMm) : '—',
-      cfm: currCfm,
+      gaugeLabel: effShape === 'FLEX' ? 'FLEX' : maxSideMm > 0 ? getSmacnaGaugeLabel(maxSideMm) : '—',
+      cfm: effCfm,
       velocityMs: airflow.velocityMs,
       velocityFpm: airflow.velocityFpm,
       frictionPaPerM: airflow.frictionPaPerM,
@@ -317,23 +405,30 @@ export function resolveRunSectionsWithElevations(
   if (
     lastEv?.downstreamElevationMm !== undefined &&
     Number.isFinite(lastEv.downstreamElevationMm) &&
-    currEl !== undefined
+    prevSectionEl !== undefined
   ) {
-    const endDelta = Math.abs(Math.round(lastEv.downstreamElevationMm) - currEl);
+    const endDelta = Math.abs(Math.round(lastEv.downstreamElevationMm) - prevSectionEl);
     if (endDelta >= 50) {
       const endRiserM = endDelta / 1000;
-      const pLastM = calcPerimeterMeters(meta.shape, currW, currH, currD);
+      const lastSec = sections[sections.length - 1];
+      const lastShape = lastSec?.shape ?? meta.shape;
+      const pLastM = calcPerimeterMeters(
+        lastShape,
+        lastSec?.widthMm ?? currW,
+        lastSec?.heightMm ?? currH,
+        lastSec?.diameterMm ?? currD
+      );
+      const endAreaM2 = lastShape === 'FLEX' ? 0 : endRiserM * pLastM;
       hasElevationChanges = true;
       riserLengthMeters += endRiserM;
       riserElbowsCount += 2;
-      totalSurfaceAreaSqM += endRiserM * pLastM;
-      if (sections.length > 0) {
-        const lastSec = sections[sections.length - 1];
+      totalSurfaceAreaSqM += endAreaM2;
+      if (lastSec) {
         lastSec.riserDeltaMm += endDelta;
         lastSec.riserLengthMeters += endRiserM;
         lastSec.riserElbowsAdded += 2;
         lastSec.totalLengthMeters += endRiserM;
-        lastSec.surfaceAreaSqM += endRiserM * pLastM;
+        lastSec.surfaceAreaSqM += endAreaM2;
       }
     }
   }

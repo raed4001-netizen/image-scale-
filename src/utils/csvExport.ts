@@ -14,6 +14,7 @@ import {
   formatNumeric,
 } from './geometry';
 
+import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
 import {
   buildQuantitiesDuctCsvSection,
   computeDuctRunLengthAndGiArea,
@@ -188,14 +189,17 @@ export function buildMeasurementsCsv(
         width: cal?.pageWidthPx ?? 1000,
         height: cal?.pageHeightPx ?? 1000,
       };
+      if (item.ductMeta) {
+        const aspect = dims.width / Math.max(1, dims.height);
+        return computeDuctRunLengthAndGiArea(item.points, item.ductMeta, cal, aspect).netLengthMeters;
+      }
       const m = computePolylineMetrics(
         item.points,
         dims.width,
         dims.height,
         cal,
         'm',
-        language,
-        item.ductMeta?.segmentCurves
+        language
       );
       return m.calibrated ? m.totalValue : 0;
     },
@@ -210,6 +214,32 @@ export function buildMeasurementsCsv(
       };
       const aspect = dims.width / Math.max(1, dims.height);
       return computeDuctRunLengthAndGiArea(item.points, item.ductMeta, cal, aspect).surfaceAreaSqM;
+    },
+    (idx) => {
+      const item = filtered[idx];
+      if (!item?.ductMeta || item.points.length < 2) return [];
+      const cal = calibrations[item.pageIndex];
+      const dims = pageDimensions[item.pageIndex] ?? {
+        width: cal?.pageWidthPx ?? 1000,
+        height: cal?.pageHeightPx ?? 1000,
+      };
+      const aspect = dims.width / Math.max(1, dims.height);
+      const resolved = resolveRunSectionsWithElevations(item.points, item.ductMeta, cal, aspect);
+      return resolved.sections.map((sec) => ({
+        segmentIndex: sec.segmentIndex,
+        name: sec.name,
+        shape: sec.shape,
+        widthMm: sec.widthMm,
+        heightMm: sec.heightMm,
+        diameterMm: sec.diameterMm,
+        elevationMm: sec.elevationMm,
+        cfm: sec.cfm,
+        lengthMeters: sec.totalLengthMeters,
+        giAreaSqM: sec.surfaceAreaSqM,
+        gaugeLabel: sec.gaugeLabel,
+        source: sec.source,
+        info: sec.info,
+      }));
     }
   );
   const csvBody = ductSection ? `${baseBody}\r\n${ductSection}` : baseBody;

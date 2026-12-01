@@ -1549,6 +1549,30 @@ export function buildFullHvacBomCsv(input: {
             .map(escapeCsvCell)
             .join(',')
         );
+        const showSegBreakdown =
+          r.segments &&
+          (r.segments.length > 1 || r.segments.some((s) => s.name || s.info || s.hasOverride));
+        if (showSegBreakdown) {
+          for (const seg of r.segments) {
+            const segLabel = `  -> S${seg.segmentIndex + 1}${seg.name ? ` · ${seg.name}` : ''}`;
+            lines.push(
+              [
+                segLabel,
+                t.ductSystems[r.system],
+                seg.sizeText,
+                seg.elevationMm ?? '—',
+                seg.gaugeLabel,
+                seg.netLengthMeters.toFixed(2),
+                seg.buyLengthMeters.toFixed(2),
+                '',
+                seg.buyAreaSqM > 0 ? seg.buyAreaSqM.toFixed(2) : '—',
+                seg.info || (seg.cfm ? `${seg.cfm} CFM` : '—'),
+              ]
+                .map(escapeCsvCell)
+                .join(',')
+            );
+          }
+        }
       }
     }
 
@@ -2158,6 +2182,7 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
         color: SYSTEM_COLORS[system] || '#00E5FF',
         strokeWidth: 2.6,
         createdAt: nowTs + runSeq,
+        cadLayerName: layerName,
         ductMeta: {
           system,
           shape,

@@ -14,6 +14,7 @@ import {
 export interface BranchForkDraftPlan {
   branchStartPoint: NormalizedPoint;
   branchMeta: {
+    mainLineName: string;
     system: HvacSystemCategory;
     shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
     widthMm: string;
@@ -86,6 +87,7 @@ export function buildBranchForkDraft(input: {
   return {
     branchStartPoint: { ...vertexPoint },
     branchMeta: {
+      mainLineName: '',
       system: parentMeta.system,
       shape: parentMeta.shape,
       widthMm: isRound ? '' : String(nextW),
