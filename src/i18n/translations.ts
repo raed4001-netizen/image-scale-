@@ -671,6 +671,45 @@ export interface TranslationDict {
   ductAutoReducerOnChangeLabel: string;
   ductZoneNamePlaceholder: string;
   ductSplitNewLineHint: string;
+  ductDimUnitLabel: string;
+  ductWidthUnitLabel: (u: 'mm' | 'cm') => string;
+  ductHeightUnitLabel: (u: 'mm' | 'cm') => string;
+  ductDiameterUnitLabel: (u: 'mm' | 'cm') => string;
+  ductElevationUnitLabel: (u: 'mm' | 'cm') => string;
+  ductReducerEndWidthUnitLabel: (u: 'mm' | 'cm') => string;
+  ductReducerEndHeightUnitLabel: (u: 'mm' | 'cm') => string;
+  ductReducerEndDiaUnitLabel: (u: 'mm' | 'cm') => string;
+  ductOffsetDepthUnitLabel: (u: 'mm' | 'cm') => string;
+  ductReducerAlignLabel: string;
+  ductAlignMiddle: string;
+  ductAlignFlatTop: string;
+  ductAlignFlatBottom: string;
+  ductAlignMiddleShort: string;
+  ductAlignFlatTopShort: string;
+  ductAlignFlatBottomShort: string;
+  ductEccentricSideLabel: string;
+  ductSideCenter: string;
+  ductSideLeft: string;
+  ductSideRight: string;
+  ductElRefLabel: string;
+  ductElRefCl: string;
+  ductElRefBop: string;
+  ductElRefTop: string;
+  ductOffsetDropLabel: string;
+  ductOffsetRiseLabel: string;
+  ductOffsetLateralLabel: string;
+  ductOffsetSlantLabel: string;
+  ductOffsetElbowsLabel: (deg: number) => string;
+  ductOffsetAutoSyncedHint: string;
+  ductReducerTwoWaySyncHint: string;
+  ductQuickChipsTitle: string;
+  ductSegKindLabel: string;
+  ductSegKindStraight: string;
+  ductSegKindReducer: string;
+  ductSegKindOffset: string;
+  ductAutoTag: string;
+  ductAutoReducerToast: (segLabel: string, fromSize: string, toSize: string) => string;
+  ductAutoOffsetToast: (segLabel: string, depthText: string) => string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1428,6 +1467,47 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductAutoReducerOnChangeLabel: 'Auto Reducer',
     ductZoneNamePlaceholder: 'Zone name (optional)...',
     ductSplitNewLineHint: 'Or split into separate downstream run',
+    ductDimUnitLabel: 'Input Unit',
+    ductWidthUnitLabel: (u) => `Width (${u})`,
+    ductHeightUnitLabel: (u) => `Height (${u})`,
+    ductDiameterUnitLabel: (u) => `Dia Ø (${u})`,
+    ductElevationUnitLabel: (u) => `Elev (${u})`,
+    ductReducerEndWidthUnitLabel: (u) => `End W (${u})`,
+    ductReducerEndHeightUnitLabel: (u) => `End H (${u})`,
+    ductReducerEndDiaUnitLabel: (u) => `End Ø (${u})`,
+    ductOffsetDepthUnitLabel: (u) => `Offset (${u})`,
+    ductReducerAlignLabel: 'Level Align',
+    ductAlignMiddle: 'Middle',
+    ductAlignFlatTop: 'Flat Top',
+    ductAlignFlatBottom: 'Flat Bottom',
+    ductAlignMiddleShort: 'MID',
+    ductAlignFlatTopShort: 'FOT',
+    ductAlignFlatBottomShort: 'FOB',
+    ductEccentricSideLabel: 'Cheek',
+    ductSideCenter: 'Center',
+    ductSideLeft: 'Left',
+    ductSideRight: 'Right',
+    ductElRefLabel: 'Ref',
+    ductElRefCl: 'CL',
+    ductElRefBop: 'BOP',
+    ductElRefTop: 'TOP',
+    ductOffsetDropLabel: 'Drop ↓',
+    ductOffsetRiseLabel: 'Rise ↑',
+    ductOffsetLateralLabel: 'Lateral ↔',
+    ductOffsetSlantLabel: '3D Len',
+    ductOffsetElbowsLabel: (deg) => `2×${deg}° Elbows`,
+    ductOffsetAutoSyncedHint: 'Auto from ΔEL',
+    ductReducerTwoWaySyncHint: '2-way synced with reducer & next seg',
+    ductQuickChipsTitle: 'Segments',
+    ductSegKindLabel: 'Seg Type',
+    ductSegKindStraight: 'Straight',
+    ductSegKindReducer: 'Reducer',
+    ductSegKindOffset: 'Offset',
+    ductAutoTag: 'Auto',
+    ductAutoReducerToast: (segLabel, fromSize, toSize) =>
+      `${segLabel} auto-detected as Reducer (${fromSize} → ${toSize})`,
+    ductAutoOffsetToast: (segLabel, depthText) =>
+      `${segLabel} auto-detected as Offset (${depthText})`,
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2187,5 +2267,46 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductAutoReducerOnChangeLabel: 'نقّاص تلقائي',
     ductZoneNamePlaceholder: 'اسم المنطقة (اختياري)...',
     ductSplitNewLineHint: 'أو فصل كمسار مستقل',
+    ductDimUnitLabel: 'وحدة الإدخال',
+    ductWidthUnitLabel: (u) => `العرض (${u})`,
+    ductHeightUnitLabel: (u) => `الارتفاع (${u})`,
+    ductDiameterUnitLabel: (u) => `القطر Ø (${u})`,
+    ductElevationUnitLabel: (u) => `المنسوب (${u})`,
+    ductReducerEndWidthUnitLabel: (u) => `عرض النهاية (${u})`,
+    ductReducerEndHeightUnitLabel: (u) => `ارتفاع النهاية (${u})`,
+    ductReducerEndDiaUnitLabel: (u) => `قطر النهاية Ø (${u})`,
+    ductOffsetDepthUnitLabel: (u) => `الأوفست (${u})`,
+    ductReducerAlignLabel: 'محاذاة المنسوب',
+    ductAlignMiddle: 'منتصف',
+    ductAlignFlatTop: 'مسطح علوي',
+    ductAlignFlatBottom: 'مسطح سفلي',
+    ductAlignMiddleShort: 'MID',
+    ductAlignFlatTopShort: 'FOT',
+    ductAlignFlatBottomShort: 'FOB',
+    ductEccentricSideLabel: 'الجانب',
+    ductSideCenter: 'وسط',
+    ductSideLeft: 'يسار',
+    ductSideRight: 'يمين',
+    ductElRefLabel: 'المرجع',
+    ductElRefCl: 'CL',
+    ductElRefBop: 'BOP',
+    ductElRefTop: 'TOP',
+    ductOffsetDropLabel: 'هبوط ↓',
+    ductOffsetRiseLabel: 'صعود ↑',
+    ductOffsetLateralLabel: 'إزاحة ↔',
+    ductOffsetSlantLabel: 'الطول 3D',
+    ductOffsetElbowsLabel: (deg) => `2× كوع ${deg}°`,
+    ductOffsetAutoSyncedHint: 'محسوب تلقائياً من فرق المنسوب',
+    ductReducerTwoWaySyncHint: 'مرتبط ثنائياً مع النقّاص والقطعة التالية',
+    ductQuickChipsTitle: 'القطع',
+    ductSegKindLabel: 'نوع القطعة',
+    ductSegKindStraight: 'مستقيم',
+    ductSegKindReducer: 'نقّاص',
+    ductSegKindOffset: 'أوفست',
+    ductAutoTag: 'تلقائي',
+    ductAutoReducerToast: (segLabel, fromSize, toSize) =>
+      `تم تحويل ${segLabel} تلقائياً إلى نقّاص (${fromSize} ← ${toSize})`,
+    ductAutoOffsetToast: (segLabel, depthText) =>
+      `تم تحويل ${segLabel} تلقائياً إلى أوفست (${depthText})`,
   },
 };

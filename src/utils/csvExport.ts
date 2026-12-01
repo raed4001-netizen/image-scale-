@@ -16,6 +16,10 @@ import {
 
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
 import {
+  DuctDimUnit,
+  resolveDuctSegmentDisplayNameAndInfo,
+} from './hvacFittingAutoNameInfo';
+import {
   buildQuantitiesDuctCsvSection,
   computeDuctRunLengthAndGiArea,
 } from './smartDuctPathEngine';
@@ -35,7 +39,8 @@ export function buildMeasurementsCsv(
   pageDimensions: Record<number, { width: number; height: number }>,
   displayUnit: MeasurementUnit,
   language: AppLanguage,
-  scopePageIndex?: number
+  scopePageIndex?: number,
+  ductDimUnit: DuctDimUnit = displayUnit === 'cm' ? 'cm' : 'mm'
 ): { csvContent: string; filename: string } {
   const t = TRANSLATIONS[language];
   const filtered =
@@ -225,22 +230,36 @@ export function buildMeasurementsCsv(
       };
       const aspect = dims.width / Math.max(1, dims.height);
       const resolved = resolveRunSectionsWithElevations(item.points, item.ductMeta, cal, aspect);
-      return resolved.sections.map((sec) => ({
-        segmentIndex: sec.segmentIndex,
-        name: sec.name,
-        shape: sec.shape,
-        widthMm: sec.widthMm,
-        heightMm: sec.heightMm,
-        diameterMm: sec.diameterMm,
-        elevationMm: sec.elevationMm,
-        cfm: sec.cfm,
-        lengthMeters: sec.totalLengthMeters,
-        giAreaSqM: sec.surfaceAreaSqM,
-        gaugeLabel: sec.gaugeLabel,
-        source: sec.source,
-        info: sec.info,
-      }));
-    }
+      return resolved.sections.map((sec, secPos) => {
+        const spec = item.ductMeta?.segments?.find((s) => s.segmentIndex === sec.segmentIndex);
+        const curve = item.ductMeta?.segmentCurves?.find((c) => c.segmentIndex === sec.segmentIndex);
+        const display = resolveDuctSegmentDisplayNameAndInfo({
+          segmentIndex: sec.segmentIndex,
+          spec,
+          section: sec,
+          prevSection: secPos > 0 ? resolved.sections[secPos - 1] : undefined,
+          curve,
+          language,
+          dimUnit: ductDimUnit,
+        });
+        return {
+          segmentIndex: sec.segmentIndex,
+          name: spec?.name?.trim() || (display.isAutoName ? display.displayName : sec.name),
+          shape: sec.shape,
+          widthMm: sec.widthMm,
+          heightMm: sec.heightMm,
+          diameterMm: sec.diameterMm,
+          elevationMm: sec.elevationMm,
+          cfm: sec.cfm,
+          lengthMeters: sec.totalLengthMeters,
+          giAreaSqM: sec.surfaceAreaSqM,
+          gaugeLabel: sec.gaugeLabel,
+          source: sec.source,
+          info: display.displayInfo || sec.info,
+        };
+      });
+    },
+    ductDimUnit
   );
   const csvBody = ductSection ? `${baseBody}\r\n${ductSection}` : baseBody;
   // UTF-8 BOM for clean Arabic support in Microsoft Excel

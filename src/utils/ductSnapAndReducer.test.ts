@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import {
   buildReducerContinueTransition,
   buildSegmentSpecFromActiveZone,
+  computeElevationTriad,
   createActiveDuctZoneFromMeta,
   findNearestUserVertex,
+  formatMmForUnit,
   hasZoneSizeChanged,
+  parseDisplayDimToMm,
+  propagateElevationAcrossReducer,
+  reconcileDuctRunTransitions,
   resolveDoubleWallSegmentStartWidths,
   resolveDuctSnapPolicy,
   resolveInLineReducerSegmentTransition,
@@ -304,5 +309,313 @@ test('hasZoneSizeChanged detects Active Zone size edits and resolveDoubleWallSeg
     600
   );
   assert.deepEqual(startWidths, [600, 600, 400]);
+});
+
+test('formatMmForUnit and parseDisplayDimToMm roundtrip cm/mm cleanly including decimals and negatives', () => {
+  assert.equal(formatMmForUnit(400, 'cm'), '40');
+  assert.equal(formatMmForUnit(25, 'cm'), '2.5');
+  assert.equal(formatMmForUnit(-200, 'cm'), '-20');
+  assert.equal(formatMmForUnit(400, 'mm'), '400');
+
+  assert.equal(parseDisplayDimToMm('40', 'cm'), 400);
+  assert.equal(parseDisplayDimToMm('2.5', 'cm'), 25);
+  assert.equal(parseDisplayDimToMm('-20', 'cm', true), -200);
+  assert.equal(parseDisplayDimToMm('0', 'cm', false), undefined);
+  assert.equal(parseDisplayDimToMm('0', 'cm', true), 0);
+  assert.equal(parseDisplayDimToMm('350', 'mm'), 350);
+});
+
+test('computeElevationTriad and propagateElevationAcrossReducer compute Middle, Flat Top, and Flat Bottom triads', () => {
+  const upTriad = computeElevationTriad(3000, 'CL', 400);
+  assert.deepEqual(upTriad, { bopMm: 2800, clMm: 3000, topMm: 3200 });
+
+  const bopTriad = computeElevationTriad(2800, 'BOP', 400);
+  assert.deepEqual(bopTriad, { bopMm: 2800, clMm: 3000, topMm: 3200 });
+
+  const topTriad = computeElevationTriad(3200, 'TOP', 400);
+  assert.deepEqual(topTriad, { bopMm: 2800, clMm: 3000, topMm: 3200 });
+
+  // Reducing 400h -> 300h with FLAT_TOP preserves TOP = 3200 => CL = 3050, BOP = 2900
+  const flatTopNext = propagateElevationAcrossReducer(upTriad, 300, 'FLAT_TOP');
+  assert.deepEqual(flatTopNext, { topMm: 3200, clMm: 3050, bopMm: 2900 });
+
+  // Reducing 400h -> 300h with FLAT_BOTTOM preserves BOP = 2800 => CL = 2950, TOP = 3100
+  const flatBottomNext = propagateElevationAcrossReducer(upTriad, 300, 'FLAT_BOTTOM');
+  assert.deepEqual(flatBottomNext, { bopMm: 2800, clMm: 2950, topMm: 3100 });
+
+  // Concentric MIDDLE preserves CL = 3000 => BOP = 2850, TOP = 3150
+  const middleNext = propagateElevationAcrossReducer(upTriad, 300, 'MIDDLE');
+  assert.deepEqual(middleNext, { bopMm: 2850, clMm: 3000, topMm: 3150 });
+});
+
+test('reconcileDuctRunTransitions performs two-way Reducer sync and Flat Top level shift across P1->P2->P3->P4', () => {
+  // Backward sync: P1->P2 = 400x400, P2->P3 = REDUCER, user sets P3->P4 = 400x300
+  const backward = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 3000,
+      elevationRef: 'CL',
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 3000 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300 },
+    ],
+    segmentCurves: [{ segmentIndex: 1, kind: 'REDUCER', endWidthMm: 400, endHeightMm: 400 }],
+    events: [{ vertexIndex: 2, segmentIndex: 1, fittingType: 'REDUCER' }],
+    trigger: { kind: 'SEGMENT_SIZE', segmentIndex: 2 },
+  });
+
+  const redCurve = backward.segmentCurves.find((c) => c.segmentIndex === 1);
+  const redSpec = backward.segments.find((s) => s.segmentIndex === 1);
+  const redEv = backward.events.find((e) => e.vertexIndex === 2);
+  assert.equal(redCurve?.endWidthMm, 400);
+  assert.equal(redCurve?.endHeightMm, 300);
+  assert.equal(redSpec?.widthMm, 400);
+  assert.equal(redSpec?.heightMm, 300);
+  assert.equal(redEv?.connectionSize, '400×300');
+
+  // Forward sync: changing REDUCER segment 1 alignment to FLAT_TOP updates segment 2 CL to 3050 (TOP=3200 preserved)
+  const forwardAlign = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 3000,
+      elevationRef: 'CL',
+    },
+    segments: backward.segments.map((s) =>
+      s.segmentIndex === 1 ? { ...s, reducerAlignment: 'FLAT_TOP' as const } : s
+    ),
+    segmentCurves: backward.segmentCurves,
+    events: backward.events,
+    trigger: { kind: 'SEGMENT_ALIGNMENT', segmentIndex: 1 },
+  });
+
+  const seg2After = forwardAlign.segments.find((s) => s.segmentIndex === 2);
+  const curveAfter = forwardAlign.segmentCurves.find((c) => c.segmentIndex === 1);
+  assert.equal(curveAfter?.reducerAlignment, 'FLAT_TOP');
+  assert.equal(seg2After?.widthMm, 400);
+  assert.equal(seg2After?.heightMm, 300);
+  assert.equal(seg2After?.elevationMm, 3050);
+});
+
+test('reconcileDuctRunTransitions derives and clears vertical OFFSET drop/rise between differing levels and supports forward depth edits', () => {
+  // P1->P2 at EL 300mm (30cm), P2->P3 is OFFSET, P3->P4 at EL 200mm (20cm) => 100mm DROP
+  const derivedDrop = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 300,
+      elevationRef: 'CL',
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 300 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 200 },
+    ],
+    segmentCurves: [],
+    events: [],
+    trigger: { kind: 'OFFSET_TOGGLE', segmentIndex: 1 },
+  });
+
+  const offCurve = derivedDrop.segmentCurves.find((c) => c.segmentIndex === 1);
+  const offSpec = derivedDrop.segments.find((s) => s.segmentIndex === 1);
+  const offEv = derivedDrop.events.find((e) => e.vertexIndex === 2);
+  assert.equal(offCurve?.kind, 'OFFSET');
+  assert.equal(offCurve?.offsetDepthMm, 100);
+  assert.equal(offCurve?.offsetDirection, 'DROP');
+  assert.equal(offCurve?.offsetElbowAngleDeg, 45);
+  assert.equal(offSpec?.offsetDepthMm, 100);
+  assert.equal(offSpec?.offsetDirection, 'DROP');
+  assert.equal(offEv?.fittingType, 'OFFSET');
+  assert.equal(offEv?.offsetDepthMm, 100);
+
+  // Setting P3->P4 back to 300mm (matching P1->P2) clears derived depth and reverts to LATERAL
+  const clearedEqual = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 300,
+      elevationRef: 'CL',
+    },
+    segments: derivedDrop.segments.map((s) =>
+      s.segmentIndex === 2 ? { ...s, elevationMm: 300 } : s
+    ),
+    segmentCurves: derivedDrop.segmentCurves,
+    events: derivedDrop.events,
+    trigger: { kind: 'SEGMENT_EL', segmentIndex: 2 },
+  });
+
+  const clearedCurve = clearedEqual.segmentCurves.find((c) => c.segmentIndex === 1);
+  const clearedSpec = clearedEqual.segments.find((s) => s.segmentIndex === 1);
+  assert.equal(clearedCurve?.offsetDepthMm, undefined);
+  assert.equal(clearedCurve?.offsetDirection, 'LATERAL');
+  assert.equal(clearedSpec?.offsetDepthMm, undefined);
+  assert.equal(clearedSpec?.offsetDirection, 'LATERAL');
+
+  // Forward sync: editing offset depth = 150mm RISE on P2->P3 updates P3->P4 elevationMm from 300 -> 450
+  const forwardOffset = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 300,
+      elevationRef: 'CL',
+    },
+    segments: clearedEqual.segments.map((s) =>
+      s.segmentIndex === 1
+        ? { ...s, offsetDepthMm: 150, offsetDirection: 'RISE' as const }
+        : s
+    ),
+    segmentCurves: clearedEqual.segmentCurves,
+    events: clearedEqual.events,
+    trigger: { kind: 'OFFSET_DEPTH', segmentIndex: 1 },
+  });
+
+  const downAfterOffset = forwardOffset.segments.find((s) => s.segmentIndex === 2);
+  assert.equal(downAfterOffset?.elevationMm, 450);
+});
+
+test('reconcileDuctRunTransitions auto-promotes unmarked P2-P3 to REDUCER when P1-P2 and P3-P4 sizes differ, and auto-reverts when sizes match again', () => {
+  // User drew P1-P2 (400x400), P2-P3 (left unmarked/inherited 400x400), P3-P4 (400x300)
+  const promoted = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 3000,
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300 },
+    ],
+    segmentCurves: [],
+    events: [],
+    segmentLengthsMeters: [3.0, 1.2, 3.0],
+    trigger: { kind: 'SEGMENT_SPEC', segmentIndex: 2 },
+  });
+
+  assert.equal(promoted.autoPromotedTransitions.length, 1);
+  assert.equal(promoted.autoPromotedTransitions[0].segmentIndex, 1);
+  assert.equal(promoted.autoPromotedTransitions[0].kind, 'REDUCER');
+  assert.equal(promoted.autoPromotedTransitions[0].fromSize, '400×400');
+  assert.equal(promoted.autoPromotedTransitions[0].toSize, '400×300');
+
+  const redCurve = promoted.segmentCurves.find((c) => c.segmentIndex === 1);
+  const redSpec = promoted.segments.find((s) => s.segmentIndex === 1);
+  const redEv = promoted.events.find((e) => e.vertexIndex === 2);
+  assert.equal(redCurve?.kind, 'REDUCER');
+  assert.equal(redCurve?.endWidthMm, 400);
+  assert.equal(redCurve?.endHeightMm, 300);
+  assert.equal(redSpec?.autoDetectedKind, 'REDUCER');
+  assert.equal(redEv?.fittingType, 'REDUCER');
+  assert.equal(redEv?.connectionSize, '400×300');
+
+  // If user edits P3-P4 back to 400x400, auto-detected P2-P3 reducer cleanly reverts to Straight
+  const reverted = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 3000,
+    },
+    segments: promoted.segments.map((s) =>
+      s.segmentIndex === 2 ? { ...s, widthMm: 400, heightMm: 400 } : s
+    ),
+    segmentCurves: promoted.segmentCurves,
+    events: promoted.events,
+    trigger: { kind: 'SEGMENT_SIZE', segmentIndex: 2 },
+  });
+  assert.equal(reverted.segmentCurves.some((c) => c.segmentIndex === 1 && c.kind === 'REDUCER'), false);
+  assert.equal(reverted.segments.find((s) => s.segmentIndex === 1)?.autoDetectedKind, undefined);
+
+  // Manual STRAIGHT_TOGGLE locks P2-P3 against re-promotion even if sizes differ
+  const locked = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: { shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+    segments: promoted.segments,
+    segmentCurves: promoted.segmentCurves,
+    events: promoted.events,
+    trigger: { kind: 'STRAIGHT_TOGGLE', segmentIndex: 1 },
+  });
+  assert.equal(locked.segmentCurves.some((c) => c.segmentIndex === 1), false);
+  assert.equal(locked.segments.find((s) => s.segmentIndex === 1)?.manualStraightLock, true);
+
+  const staysStraight = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: { shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+    segments: locked.segments.map((s) =>
+      s.segmentIndex === 2 ? { ...s, widthMm: 350, heightMm: 250 } : s
+    ),
+    segmentCurves: locked.segmentCurves,
+    events: locked.events,
+    trigger: { kind: 'SEGMENT_SIZE', segmentIndex: 2 },
+  });
+  assert.equal(staysStraight.segmentCurves.some((c) => c.segmentIndex === 1 && c.kind === 'REDUCER'), false);
+});
+
+test('reconcileDuctRunTransitions auto-promotes short P2-P3 span to OFFSET on level change without misclassifying long spans', () => {
+  // Short 0.8m bridge between EL 300mm and EL 200mm => auto-OFFSET 100mm DROP
+  const shortAutoOffset = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 300,
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 300 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 200 },
+    ],
+    segmentCurves: [],
+    events: [],
+    segmentLengthsMeters: [3.2, 0.8, 2.8],
+    trigger: { kind: 'SEGMENT_EL', segmentIndex: 2 },
+  });
+
+  assert.equal(shortAutoOffset.autoPromotedTransitions.length, 1);
+  assert.equal(shortAutoOffset.autoPromotedTransitions[0].kind, 'OFFSET');
+  assert.equal(shortAutoOffset.autoPromotedTransitions[0].offsetDepthMm, 100);
+  assert.equal(shortAutoOffset.autoPromotedTransitions[0].offsetDirection, 'DROP');
+  assert.equal(shortAutoOffset.segmentCurves.find((c) => c.segmentIndex === 1)?.kind, 'OFFSET');
+  assert.equal(shortAutoOffset.segments.find((s) => s.segmentIndex === 1)?.autoDetectedKind, 'OFFSET');
+
+  // Long 4.0m middle span between EL 300mm and EL 200mm should NOT become a slanted offset
+  const longSpanNoOffset = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 400,
+      elevationMm: 300,
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 300 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400 },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 200 },
+    ],
+    segmentCurves: [],
+    events: [],
+    segmentLengthsMeters: [3.2, 4.0, 2.8],
+    trigger: { kind: 'SEGMENT_EL', segmentIndex: 2 },
+  });
+
+  assert.equal(longSpanNoOffset.autoPromotedTransitions.length, 0);
+  assert.equal(longSpanNoOffset.segmentCurves.some((c) => c.segmentIndex === 1 && c.kind === 'OFFSET'), false);
 });
 

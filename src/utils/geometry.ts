@@ -330,9 +330,11 @@ export function buildDoubleWallDuctSvgData(
     x: number;
     y: number;
     halfW: number;
+    shiftPx: number;
   }
   const nodes: SampleNode[] = [];
   let currW = startWidthMm;
+  let currShiftPx = 0;
   const clampHalfPx = (wMm: number) => Math.max(2, Math.min(360, wMm * 0.5 * pxPerMm));
 
   for (let i = 0; i < points.length - 1; i++) {
@@ -350,6 +352,15 @@ export function buildDoubleWallDuctSvgData(
 
     const hw1 = clampHalfPx(segStartW);
     const hw2 = clampHalfPx(nextW);
+    const deltaHalf = hw2 - hw1;
+    let nextShiftPx = currShiftPx;
+    if (curve?.kind === 'REDUCER') {
+      if (curve.eccentricSide === 'LEFT') {
+        nextShiftPx = currShiftPx - deltaHalf;
+      } else if (curve.eccentricSide === 'RIGHT') {
+        nextShiftPx = currShiftPx + deltaHalf;
+      }
+    }
 
     let segSamples: NormalizedPoint[] | null = null;
     if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
@@ -368,15 +379,27 @@ export function buildDoubleWallDuctSvgData(
           x: segSamples[s].x * pageWidthPx,
           y: segSamples[s].y * pageHeightPx,
           halfW: hw1 + (hw2 - hw1) * frac,
+          shiftPx: currShiftPx + (nextShiftPx - currShiftPx) * frac,
         });
       }
     } else {
       if (i === 0) {
-        nodes.push({ x: p1.x * pageWidthPx, y: p1.y * pageHeightPx, halfW: hw1 });
+        nodes.push({
+          x: p1.x * pageWidthPx,
+          y: p1.y * pageHeightPx,
+          halfW: hw1,
+          shiftPx: currShiftPx,
+        });
       }
-      nodes.push({ x: p2.x * pageWidthPx, y: p2.y * pageHeightPx, halfW: hw2 });
+      nodes.push({
+        x: p2.x * pageWidthPx,
+        y: p2.y * pageHeightPx,
+        halfW: hw2,
+        shiftPx: nextShiftPx,
+      });
     }
     currW = nextW;
+    currShiftPx = nextShiftPx;
   }
 
   if (nodes.length < 2) return null;
@@ -441,9 +464,10 @@ export function buildDoubleWallDuctSvgData(
       ny = n2y;
     }
 
-    const offset = curr.halfW * miterScale;
-    leftPts.push({ x: curr.x + nx * offset, y: curr.y + ny * offset });
-    rightPts.push({ x: curr.x - nx * offset, y: curr.y - ny * offset });
+    const leftOffset = (curr.shiftPx + curr.halfW) * miterScale;
+    const rightOffset = (curr.shiftPx - curr.halfW) * miterScale;
+    leftPts.push({ x: curr.x + nx * leftOffset, y: curr.y + ny * leftOffset });
+    rightPts.push({ x: curr.x + nx * rightOffset, y: curr.y + ny * rightOffset });
   }
 
   const fmt = (p: { x: number; y: number }) => `${p.x.toFixed(2)} ${p.y.toFixed(2)}`;

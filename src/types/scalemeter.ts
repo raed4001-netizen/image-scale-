@@ -52,6 +52,14 @@ export type DuctSnapMode = 'STRAIGHT' | 'FREE' | 'CAD';
 
 export type DuctElbowRadiusRef = 'CENTERLINE' | 'HEEL';
 
+export type DuctReducerAlignment = 'MIDDLE' | 'FLAT_TOP' | 'FLAT_BOTTOM';
+
+export type DuctElevationRef = 'CL' | 'BOP' | 'TOP';
+
+export type DuctEccentricSide = 'CENTER' | 'LEFT' | 'RIGHT';
+
+export type DuctOffsetDirection = 'RISE' | 'DROP' | 'LATERAL';
+
 export type DuctVertexFittingType =
   | 'NONE'
   | 'ELBOW_90'
@@ -103,9 +111,12 @@ export interface DuctVertexEvent {
   arcLengthMm?: number;
   heelArcLengthMm?: number;
   offsetDepthMm?: number;
+  offsetDirection?: DuctOffsetDirection;
   endWidthMm?: number;
   endHeightMm?: number;
   endDiameterMm?: number;
+  reducerAlignment?: DuctReducerAlignment;
+  eccentricSide?: DuctEccentricSide;
   connectionSize?: string;
   downstreamElevationMm?: number;
   downstreamCfm?: number;
@@ -121,7 +132,11 @@ export interface DuctSegmentCurve {
   endWidthMm?: number;
   endHeightMm?: number;
   endDiameterMm?: number;
+  reducerAlignment?: DuctReducerAlignment;
+  eccentricSide?: DuctEccentricSide;
   offsetDepthMm?: number;
+  offsetDirection?: DuctOffsetDirection;
+  offsetElbowAngleDeg?: number;
   angleDeg?: number;
   arcRadiusMm?: number;
   heelRadiusMm?: number;
@@ -139,9 +154,17 @@ export interface DuctSegmentSpec {
   heightMm?: number;
   diameterMm?: number;
   elevationMm?: number;
+  elevationRef?: DuctElevationRef;
+  reducerAlignment?: DuctReducerAlignment;
+  eccentricSide?: DuctEccentricSide;
+  offsetDepthMm?: number;
+  offsetDirection?: DuctOffsetDirection;
+  offsetElbowAngleDeg?: number;
   cfm?: number;
   info?: string;
   source?: DuctSegmentEditSource;
+  autoDetectedKind?: 'REDUCER' | 'OFFSET';
+  manualStraightLock?: boolean;
 }
 
 export interface DuctRunMetadata {
@@ -152,6 +175,7 @@ export interface DuctRunMetadata {
   heightMm?: number;
   diameterMm?: number;
   elevationMm?: number;
+  elevationRef?: DuctElevationRef;
   cfm?: number;
   connectorStyle?: 'TDC' | 'SLIP_DRIVE';
   turnVanes?: boolean;
@@ -213,6 +237,7 @@ export interface UserPreferences {
   highlightLayerShapes?: boolean;
   geometrySnapEnabled?: boolean;
   ductSnapMode?: DuctSnapMode;
+  ductDimensionUnit?: 'mm' | 'cm';
 }
 
 export interface PdfDimensionTextHint {
@@ -928,7 +953,23 @@ export interface DuctSectionSizingSegment {
   widthMm?: number;
   heightMm?: number;
   diameterMm?: number;
+  startShape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  startWidthMm?: number;
+  startHeightMm?: number;
+  startDiameterMm?: number;
   elevationMm?: number;
+  elevationRef?: DuctElevationRef;
+  bopMm?: number;
+  clMm?: number;
+  topMm?: number;
+  isReducer?: boolean;
+  reducerAlignment?: DuctReducerAlignment;
+  eccentricSide?: DuctEccentricSide;
+  isOffset?: boolean;
+  offsetDepthMm?: number;
+  offsetDirection?: DuctOffsetDirection;
+  offsetElbowAngleDeg?: number;
+  offsetSlantLengthMeters?: number;
   riserDeltaMm: number;
   riserLengthMeters: number;
   riserElbowsAdded: number;

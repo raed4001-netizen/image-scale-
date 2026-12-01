@@ -89,6 +89,7 @@ interface DuctOrderDrawerProps {
   calibration: PageCalibration | undefined;
   cadAutoScale?: CadAutoScaleInfo | null;
   displayUnit: MeasurementUnit;
+  ductDimUnit?: 'mm' | 'cm';
   isolatedLayerIndex: number | null;
   systemFilter: HvacSystemCategory | 'ALL';
   onChangeSystemFilter: (sys: HvacSystemCategory | 'ALL') => void;
@@ -174,6 +175,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   calibration,
   cadAutoScale,
   displayUnit,
+  ductDimUnit: propDuctDimUnit,
   isolatedLayerIndex,
   systemFilter,
   onChangeSystemFilter,
@@ -213,6 +215,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
+  const ductDimUnit: 'mm' | 'cm' = propDuctDimUnit ?? (displayUnit === 'cm' ? 'cm' : 'mm');
   const [activeTab, setActiveTab] = useState<DuctDrawerTab>('LAYERS');
   const [wallMode, setWallMode] = useState<DuctWallMode>('AUTO');
   const [wastePercent, setWastePercent] = useState<number>(10);
@@ -484,6 +487,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       systemFilter,
       excludedRunIds: excludedDrawnRunIds,
       language,
+      dimUnit: ductDimUnit,
     });
   }, [
     isOpen,
@@ -496,6 +500,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     systemFilter,
     excludedDrawnRunIds,
     language,
+    ductDimUnit,
   ]);
 
   const procurementOrder = useMemo(() => {
@@ -1948,6 +1953,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                                 calibration={calibration}
                                 pageWidthPx={pageWidthPx}
                                 pageHeightPx={pageHeightPx}
+                                dimUnit={ductDimUnit}
                                 onUpdateDuctMeasurement={onUpdateDuctMeasurement}
                                 onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
                                 onOpenEditDuctSpecs={onOpenEditDuctSpecs}
@@ -2245,6 +2251,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               pageWidthPx={pageWidthPx}
               pageHeightPx={pageHeightPx}
               calibration={calibration}
+              dimUnit={ductDimUnit}
               onSelectMeasurement={onSelectMeasurement}
               onUpdateDuctMeasurement={onUpdateDuctMeasurement}
               onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}

@@ -38,6 +38,12 @@ import {
   getEffectiveElbowWidthMm,
 } from '../utils/smartDuctPathEngine';
 
+import {
+  DuctDimUnit,
+  resolveDuctSegmentDisplayNameAndInfo,
+  resolveDuctVertexFittingDisplayNameAndInfo,
+} from '../utils/hvacFittingAutoNameInfo';
+
 const SYSTEM_OPTIONS: readonly HvacSystemCategory[] = [
   'SUPPLY',
   'RETURN',
@@ -61,6 +67,7 @@ interface DuctMainLineExpandedEditorProps {
   calibration: PageCalibration | undefined;
   pageWidthPx: number;
   pageHeightPx: number;
+  dimUnit?: DuctDimUnit;
   ductDetails?: QuantitiesDuctRunDetails | null;
   onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segIdx: number) => void;
@@ -75,6 +82,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
   calibration,
   pageWidthPx,
   pageHeightPx,
+  dimUnit = 'mm',
   ductDetails: precomputedDetails,
   onUpdateDuctMeasurement,
   onAutoFillDuctSegmentFromCad,
@@ -99,8 +107,8 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
 
   const ductDetails = useMemo(() => {
     if (precomputedDetails) return precomputedDetails;
-    return computeQuantitiesDuctDetails(item, calibration, w, h, language);
-  }, [precomputedDetails, item, calibration, w, h, language]);
+    return computeQuantitiesDuctDetails(item, calibration, w, h, language, dimUnit);
+  }, [precomputedDetails, item, calibration, w, h, language, dimUnit]);
 
   if (!item.ductMeta || !ductDetails) return null;
 
@@ -426,13 +434,24 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
               const segSpec: DuctSegmentSpec | undefined = segSpecs.find(
                 (s) => s.segmentIndex === segIdx
               );
+              const segCurve = dm.segmentCurves?.find((c) => c.segmentIndex === segIdx);
               const sec = ductDetails.sections[segIdx];
+              const prevSec = segIdx > 0 ? ductDetails.sections[segIdx - 1] : undefined;
+              const segDisp = resolveDuctSegmentDisplayNameAndInfo({
+                segmentIndex: segIdx,
+                spec: segSpec,
+                section: sec,
+                prevSection: prevSec,
+                curve: segCurve,
+                language,
+                dimUnit,
+                fallbackSegmentPrefix: t.ductSegmentPrefix,
+              });
               const segKey = `${item.id}:${segIdx}`;
               const isSegOpen = expandedSegKey === segKey;
               const effShape = segSpec?.shape ?? sec?.shape ?? dm.shape;
               const segRound = effShape === 'ROUND' || effShape === 'FLEX';
-              const segTitle =
-                segSpec?.name?.trim() || sec?.name || `${t.ductSegmentPrefix} ${segIdx + 1}`;
+              const segTitle = segDisp.displayName;
               const sourceText =
                 segSpec?.source === 'AI'
                   ? t.ductSegSourceAi
@@ -459,6 +478,11 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                         <span dir="auto" className="truncate text-[11px] font-medium text-[#F1F5F9]">
                           {segTitle}
                         </span>
+                        {segDisp.isAutoName && (
+                          <span className="font-mono-tabular shrink-0 text-[9px] font-semibold text-[#38BDF8]">
+                            · {t.ductAutoTag}
+                          </span>
+                        )}
                         <span className="shrink-0 text-[10px] text-[#64748B]">
                           · {sourceText}
                         </span>
@@ -478,9 +502,18 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                           <span className="text-[#34D399]">· {sec.gaugeLabel}</span>
                         )}
                       </div>
-                      {segSpec?.info?.trim() && (
-                        <div dir="auto" className="mt-0.5 truncate text-[10px] text-[#94A3B8]">
-                          {segSpec.info.trim()}
+                      {segDisp.displayInfo && (
+                        <div
+                          dir="auto"
+                          className={`font-mono-tabular mt-0.5 truncate text-[10px] ${
+                            segDisp.kind === 'REDUCER'
+                              ? 'text-[#7DD3FC]'
+                              : segDisp.kind === 'OFFSET'
+                                ? 'text-[#C4B5FD]'
+                                : 'text-[#94A3B8]'
+                          }`}
+                        >
+                          {segDisp.displayInfo}
                         </div>
                       )}
                     </div>
@@ -588,12 +621,12 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             dir="auto"
                             data-testid={`${testIdPrefix}-seg-name-${item.id}-${segIdx}`}
                             value={segSpec?.name ?? ''}
-                            placeholder={t.ductSegNamePlaceholder}
+                            placeholder={segDisp.autoName || t.ductSegNamePlaceholder}
                             onChange={(e) => {
                               const next = updateDuctMeasurementSegment(
                                 item,
                                 segIdx,
-                                { name: e.target.value, source: 'MANUAL' },
+                                { name: e.target.value || undefined, source: 'MANUAL' },
                                 opts
                               );
                               onUpdateDuctMeasurement(item.id, next);
@@ -611,12 +644,12 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             dir="auto"
                             data-testid={`${testIdPrefix}-seg-info-${item.id}-${segIdx}`}
                             value={segSpec?.info ?? ''}
-                            placeholder={t.ductSegInfoPlaceholder}
+                            placeholder={segDisp.autoInfo || t.ductSegInfoPlaceholder}
                             onChange={(e) => {
                               const next = updateDuctMeasurementSegment(
                                 item,
                                 segIdx,
-                                { info: e.target.value, source: 'MANUAL' },
+                                { info: e.target.value || undefined, source: 'MANUAL' },
                                 opts
                               );
                               onUpdateDuctMeasurement(item.id, next);
@@ -878,7 +911,27 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
           {ductDetails.pointEvents.map((ev: DuctVertexEvent) => {
             const ptKey = `${item.id}:${ev.vertexIndex}`;
             const isPtOpen = expandedPointKey === ptKey;
-            const shortDetail = formatDuctPointEventShortDetail(ev, language);
+            const adjSecIdx = Math.max(
+              0,
+              Math.min(Math.max(0, item.points.length - 2), ev.vertexIndex - 1)
+            );
+            const adjSec = ductDetails.sections[adjSecIdx];
+            const evDisp = resolveDuctVertexFittingDisplayNameAndInfo({
+              event: ev,
+              section: adjSec,
+              baseMeta: dm,
+              language,
+              dimUnit,
+            });
+            const shortDetail =
+              ev.fittingType !== 'NONE' && evDisp.displayInfo
+                ? evDisp.displayName
+                  ? `${evDisp.displayName} · ${evDisp.displayInfo}`
+                  : evDisp.displayInfo
+                : formatDuctPointEventShortDetail(ev, language, dimUnit, {
+                    section: adjSec,
+                    baseMeta: dm,
+                  });
             const isFitting = ev.fittingType !== 'NONE';
             const resolvedHeelR =
               ev.heelRadiusMm &&
@@ -1334,7 +1387,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                       dir="auto"
                       data-testid={`${testIdPrefix}-pt-note-${item.id}-${ev.vertexIndex}`}
                       value={ev.note ?? ''}
-                      placeholder={t.ductVertexNotePlaceholder}
+                      placeholder={evDisp.autoInfo || t.ductVertexNotePlaceholder}
                       onChange={(e) => {
                         const next = upsertDuctMeasurementVertexEvent(
                           item,

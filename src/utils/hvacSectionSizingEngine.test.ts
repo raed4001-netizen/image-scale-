@@ -98,4 +98,104 @@ describe('hvacSectionSizingEngine', () => {
     assert.equal(ok.velocityStatus, 'OK');
     assert.ok(Math.abs((ok.velocityMs ?? 0) - 4.72) < 0.1);
   });
+
+  it('computes 3D slant length, GI area, and 2x offset elbows for parametric vertical OFFSET between differing segment levels', () => {
+    // P1->P2: 3.0m @ EL 300mm (30cm)
+    // P2->P3: 2.0m horizontal plan, OFFSET, EL derived from P1->P2 (300) and P3->P4 (200) -> 100mm (10cm) DROP
+    // P3->P4: 2.0m @ EL 200mm (20cm)
+    const summary = resolveRunSectionsWithElevations(
+      [
+        { x: 0.1, y: 0.2 },
+        { x: 0.4, y: 0.2 }, // 3.0m
+        { x: 0.6, y: 0.2 }, // 2.0m
+        { x: 0.8, y: 0.2 }, // 2.0m
+      ],
+      {
+        shape: 'RECTANGULAR',
+        widthMm: 400,
+        heightMm: 400,
+        elevationMm: 300,
+        elevationRef: 'CL',
+        segmentCurves: [{ segmentIndex: 1, kind: 'OFFSET' }],
+        segments: [
+          { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 300 },
+          {
+            segmentIndex: 1,
+            shape: 'RECTANGULAR',
+            widthMm: 400,
+            heightMm: 400,
+            offsetDepthMm: 100,
+            offsetDirection: 'DROP',
+            offsetElbowAngleDeg: 45,
+          },
+          { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 400, elevationMm: 200 },
+        ],
+      },
+      cal,
+      1
+    );
+
+    const expectedSlant = Math.hypot(2.0, 0.1);
+    assert.equal(summary.sections[1].isOffset, true);
+    assert.equal(summary.sections[1].offsetDepthMm, 100);
+    assert.equal(summary.sections[1].offsetDirection, 'DROP');
+    assert.ok(Math.abs((summary.sections[1].offsetSlantLengthMeters ?? 0) - expectedSlant) < 0.001);
+    assert.equal(summary.riserElbowsCount, 2); // Not double-counted on P3->P4
+    assert.ok(Math.abs(summary.riserLengthMeters) < 0.001);
+    assert.ok(Math.abs(summary.totalLengthMeters - (3.0 + expectedSlant + 2.0)) < 0.005);
+    assert.ok(Math.abs(summary.sections[1].surfaceAreaSqM - expectedSlant * 1.6) < 0.01);
+  });
+
+  it('tracks FLAT_TOP reducer elevation triad without emitting bogus vertical riser elbows', () => {
+    const summary = resolveRunSectionsWithElevations(
+      [
+        { x: 0.1, y: 0.2 },
+        { x: 0.4, y: 0.2 },
+        { x: 0.6, y: 0.2 },
+        { x: 0.9, y: 0.2 },
+      ],
+      {
+        shape: 'RECTANGULAR',
+        widthMm: 800,
+        heightMm: 400,
+        elevationMm: 3000,
+        elevationRef: 'CL',
+        segmentCurves: [
+          {
+            segmentIndex: 1,
+            kind: 'REDUCER',
+            endWidthMm: 500,
+            endHeightMm: 300,
+            reducerAlignment: 'FLAT_TOP',
+          },
+        ],
+        segments: [
+          { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 800, heightMm: 400, elevationMm: 3000 },
+          {
+            segmentIndex: 1,
+            shape: 'RECTANGULAR',
+            widthMm: 500,
+            heightMm: 300,
+            reducerAlignment: 'FLAT_TOP',
+            elevationMm: 3050,
+          },
+          { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 500, heightMm: 300, elevationMm: 3050 },
+        ],
+      },
+      cal,
+      1
+    );
+
+    // 800x400 @ CL 3000 => TOP = 3200, BOP = 2800. FLAT_TOP to 500x300 => TOP = 3200, CL = 3050, BOP = 2900
+    assert.equal(summary.sections[0].topMm, 3200);
+    assert.equal(summary.sections[0].clMm, 3000);
+    assert.equal(summary.sections[0].bopMm, 2800);
+    assert.equal(summary.sections[1].topMm, 3200);
+    assert.equal(summary.sections[1].clMm, 3050);
+    assert.equal(summary.sections[1].bopMm, 2900);
+    assert.equal(summary.sections[2].topMm, 3200);
+    assert.equal(summary.sections[2].clMm, 3050);
+    assert.equal(summary.riserElbowsCount, 0);
+  });
 });
+

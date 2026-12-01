@@ -26,6 +26,7 @@ import {
   formatFabricationCutListText,
 } from '../utils/hvacCutListEngine';
 import { triggerBlobDownload } from '../utils/exportEngine';
+import { DuctDimUnit } from '../utils/hvacFittingAutoNameInfo';
 import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
@@ -38,6 +39,7 @@ interface DuctFabricationTabProps {
   pageWidthPx: number;
   pageHeightPx: number;
   calibration: PageCalibration | undefined;
+  dimUnit?: DuctDimUnit;
   onSelectMeasurement?: (item: MeasurementItem) => void;
   onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segmentIndex: number) => void;
@@ -52,6 +54,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
   pageWidthPx,
   pageHeightPx,
   calibration,
+  dimUnit = 'mm',
   onSelectMeasurement,
   onUpdateDuctMeasurement,
   onAutoFillDuctSegmentFromCad,
@@ -85,6 +88,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
         language,
         standardJointMm,
         connectorStyle,
+        dimUnit,
       }),
     [
       drawnDuctMeasurements,
@@ -94,6 +98,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
       language,
       standardJointMm,
       connectorStyle,
+      dimUnit,
     ]
   );
 
@@ -238,6 +243,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
               calibration={calibration}
               pageWidthPx={pageWidthPx}
               pageHeightPx={pageHeightPx}
+              dimUnit={dimUnit}
               onUpdateDuctMeasurement={onUpdateDuctMeasurement}
               onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
               onOpenEditDuctSpecs={onOpenEditDuctSpecs}

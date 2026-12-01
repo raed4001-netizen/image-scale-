@@ -23,10 +23,15 @@ import {
 } from 'lucide-react';
 import {
   AppLanguage,
+  DuctEccentricSide,
   DuctElbowRadiusRef,
+  DuctElevationRef,
   DuctLineInfoSnapshot,
+  DuctOffsetDirection,
   DuctPlacementMode,
+  DuctReducerAlignment,
   DuctSectionSizingSegment,
+  DuctSegmentCurve,
   DuctSegmentSpec,
   DuctSnapMode,
   DuctVertexEvent,
@@ -43,7 +48,17 @@ import {
   getEffectiveElbowWidthMm,
 } from '../utils/smartDuctPathEngine';
 import { computeDuctAirflowMetrics } from '../utils/hvacSectionSizingEngine';
-import { ActiveDuctZoneState } from '../utils/ductSnapAndReducer';
+import {
+  ActiveDuctZoneState,
+  computeElevationTriad,
+  formatMmForUnit,
+  getDuctSectionVerticalHeightMm,
+  parseDisplayDimToMm,
+} from '../utils/ductSnapAndReducer';
+import {
+  resolveDuctSegmentDisplayNameAndInfo,
+  resolveDuctVertexFittingDisplayNameAndInfo,
+} from '../utils/hvacFittingAutoNameInfo';
 
 export interface SmartDuctDraftMetaState {
   mainLineName: string;
@@ -53,6 +68,7 @@ export interface SmartDuctDraftMetaState {
   heightMm: string;
   diameterMm: string;
   elevationMm: string;
+  elevationRef?: DuctElevationRef;
   cfm: string;
   notes: string;
   sizeTagSource?: 'AUTO_TEXT' | 'AUTO_WALL_WIDTH' | 'MANUAL' | 'AI';
@@ -68,6 +84,8 @@ export interface ReducerEndMetaState {
   widthMm: string;
   heightMm: string;
   diameterMm: string;
+  reducerAlignment?: DuctReducerAlignment;
+  eccentricSide?: DuctEccentricSide;
 }
 
 interface SmartDuctRunHudProps {
@@ -76,6 +94,8 @@ interface SmartDuctRunHudProps {
   onChangeDrawMode: (mode: 'P2P' | 'AUTO') => void;
   ductSnapMode?: DuctSnapMode;
   onChangeDuctSnapMode?: (mode: DuctSnapMode) => void;
+  dimUnit?: 'mm' | 'cm';
+  onChangeDimUnit?: (unit: 'mm' | 'cm') => void;
   placementMode: DuctPlacementMode;
   onChangePlacementMode: (mode: DuctPlacementMode) => void;
   pendingArcApex?: NormalizedPoint | null;
@@ -123,10 +143,12 @@ interface SmartDuctRunHudProps {
   onAttachNearbySymbols?: () => void;
   nearbySymbolsCount?: number;
   segments?: DuctSegmentSpec[];
+  segmentCurves?: DuctSegmentCurve[];
   resolvedSections?: DuctSectionSizingSegment[];
   focusedSegmentIndex?: number | null;
   onSelectSegment?: (segIdx: number | null) => void;
   onUpdateSegmentSpec?: (segIdx: number, patch: Partial<DuctSegmentSpec> | null) => void;
+  onChangeSegmentKind?: (segIdx: number, kind: 'STRAIGHT' | 'REDUCER' | 'OFFSET') => void;
   onAiReadSegment?: (segIdx: number) => void;
   aiReadingSegmentIndex?: number | null;
   onCadFillSegment?: (segIdx: number) => void;
@@ -184,12 +206,82 @@ function getEventAccentColor(type: DuctVertexFittingType): string {
   }
 }
 
+interface DimNumberInputProps {
+  valueMm?: number | string;
+  dimUnit: 'mm' | 'cm';
+  onChangeMm: (mmStr: string, mmNum?: number) => void;
+  placeholderMm?: string;
+  allowNegative?: boolean;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
+  testId?: string;
+  className?: string;
+}
+
+const DimNumberInput: React.FC<DimNumberInputProps> = ({
+  valueMm,
+  dimUnit,
+  onChangeMm,
+  placeholderMm,
+  allowNegative = false,
+  inputRef,
+  testId,
+  className = '',
+}) => {
+  const [focused, setFocused] = useState(false);
+  const formattedCanonical = formatMmForUnit(valueMm, dimUnit);
+  const [rawText, setRawText] = useState(formattedCanonical);
+
+  useEffect(() => {
+    if (!focused) {
+      setRawText(formatMmForUnit(valueMm, dimUnit));
+    }
+  }, [valueMm, dimUnit, focused]);
+
+  const formattedPlaceholder = placeholderMm
+    ? formatMmForUnit(placeholderMm, dimUnit)
+    : '';
+
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      inputMode="decimal"
+      data-testid={testId}
+      value={focused ? rawText : formattedCanonical}
+      placeholder={formattedPlaceholder}
+      onFocus={() => {
+        setFocused(true);
+        setRawText(formatMmForUnit(valueMm, dimUnit));
+      }}
+      onBlur={() => {
+        setFocused(false);
+        setRawText(formatMmForUnit(valueMm, dimUnit));
+      }}
+      onChange={(e) => {
+        const nextRaw = e.target.value;
+        setRawText(nextRaw);
+        if (nextRaw.trim() === '') {
+          onChangeMm('', undefined);
+          return;
+        }
+        const parsed = parseDisplayDimToMm(nextRaw, dimUnit, allowNegative);
+        if (parsed !== undefined) {
+          onChangeMm(String(parsed), parsed);
+        }
+      }}
+      className={className}
+    />
+  );
+};
+
 export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   language,
   drawMode,
   onChangeDrawMode,
   ductSnapMode = 'STRAIGHT',
   onChangeDuctSnapMode,
+  dimUnit = 'mm',
+  onChangeDimUnit,
   placementMode,
   onChangePlacementMode,
   pendingArcApex,
@@ -235,10 +327,12 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   onAttachNearbySymbols,
   nearbySymbolsCount = 0,
   segments = [],
+  segmentCurves = [],
   resolvedSections = [],
   focusedSegmentIndex,
   onSelectSegment,
   onUpdateSegmentSpec,
+  onChangeSegmentKind,
   onAiReadSegment,
   aiReadingSegmentIndex = null,
   onCadFillSegment,
@@ -303,6 +397,25 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
     if (selectedVertexIdx === null) return null;
     return events.find((ev) => ev.vertexIndex === selectedVertexIdx) ?? null;
   }, [events, selectedVertexIdx]);
+
+  const numericDraftBaseMeta = useMemo(
+    () => ({
+      shape: draftMeta.shape,
+      widthMm: Number(draftMeta.widthMm) || undefined,
+      heightMm: Number(draftMeta.heightMm) || undefined,
+      diameterMm: Number(draftMeta.diameterMm) || undefined,
+      elbowRadiusMode: draftMeta.elbowRadiusMode,
+      defaultElbowRadiusMm: Number(draftMeta.defaultElbowRadiusMm) || undefined,
+    }),
+    [
+      draftMeta.shape,
+      draftMeta.widthMm,
+      draftMeta.heightMm,
+      draftMeta.diameterMm,
+      draftMeta.elbowRadiusMode,
+      draftMeta.defaultElbowRadiusMm,
+    ]
+  );
 
   const isRoundOrFlex = draftMeta.shape === 'ROUND' || draftMeta.shape === 'FLEX';
 
@@ -695,21 +808,19 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5">
+            <div className="grid grid-cols-3 gap-1.5">
               {zoneRound ? (
                 <label className="col-span-2 block">
                   <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
-                    {t.ductDiameterMmLabel}
+                    {t.ductDiameterUnitLabel(dimUnit)}
                   </span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={25}
-                    data-testid="duct-active-zone-dia-input"
-                    value={activeZone.diameterMm}
-                    placeholder={draftMeta.diameterMm || '250'}
-                    onChange={(e) =>
-                      onChangeActiveZone({ diameterMm: e.target.value, isOverriddenFromMain: true })
+                  <DimNumberInput
+                    dimUnit={dimUnit}
+                    testId="duct-active-zone-dia-input"
+                    valueMm={activeZone.diameterMm}
+                    placeholderMm={draftMeta.diameterMm || '250'}
+                    onChangeMm={(mmStr) =>
+                      onChangeActiveZone({ diameterMm: mmStr, isOverriddenFromMain: true })
                     }
                     className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
                   />
@@ -718,40 +829,52 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 <>
                   <label className="block">
                     <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
-                      {t.ductWidthMmLabel}
+                      {t.ductWidthUnitLabel(dimUnit)}
                     </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={50}
-                      data-testid="duct-active-zone-width-input"
-                      value={activeZone.widthMm}
-                      placeholder={draftMeta.widthMm || '400'}
-                      onChange={(e) =>
-                        onChangeActiveZone({ widthMm: e.target.value, isOverriddenFromMain: true })
+                    <DimNumberInput
+                      dimUnit={dimUnit}
+                      testId="duct-active-zone-width-input"
+                      valueMm={activeZone.widthMm}
+                      placeholderMm={draftMeta.widthMm || '400'}
+                      onChangeMm={(mmStr) =>
+                        onChangeActiveZone({ widthMm: mmStr, isOverriddenFromMain: true })
                       }
                       className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
                     />
                   </label>
                   <label className="block">
                     <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
-                      {t.ductHeightMmLabel}
+                      {t.ductHeightUnitLabel(dimUnit)}
                     </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={50}
-                      data-testid="duct-active-zone-height-input"
-                      value={activeZone.heightMm}
-                      placeholder={draftMeta.heightMm || '400'}
-                      onChange={(e) =>
-                        onChangeActiveZone({ heightMm: e.target.value, isOverriddenFromMain: true })
+                    <DimNumberInput
+                      dimUnit={dimUnit}
+                      testId="duct-active-zone-height-input"
+                      valueMm={activeZone.heightMm}
+                      placeholderMm={draftMeta.heightMm || '400'}
+                      onChangeMm={(mmStr) =>
+                        onChangeActiveZone({ heightMm: mmStr, isOverriddenFromMain: true })
                       }
                       className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
                     />
                   </label>
                 </>
               )}
+              <label className="block">
+                <span className="mb-0.5 block text-[9.5px] text-[#38BDF8]">
+                  {t.ductElevationUnitLabel(dimUnit)}
+                </span>
+                <DimNumberInput
+                  dimUnit={dimUnit}
+                  allowNegative
+                  testId="duct-active-zone-el-input"
+                  valueMm={activeZone.elevationMm}
+                  placeholderMm={draftMeta.elevationMm || '3000'}
+                  onChangeMm={(mmStr) =>
+                    onChangeActiveZone({ elevationMm: mmStr, isOverriddenFromMain: true })
+                  }
+                  className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#38BDF8] placeholder-[#475569] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                />
+              </label>
             </div>
           </div>
         );
@@ -794,6 +917,8 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
       {placementMode === 'REDUCER' && onChangeReducerEndMeta && reducerEndMeta && (() => {
         const reducerShape = reducerEndMeta.shape ?? draftMeta.shape;
         const reducerIsRound = reducerShape === 'ROUND' || reducerShape === 'FLEX';
+        const activeAlign: DuctReducerAlignment = reducerEndMeta.reducerAlignment ?? 'MIDDLE';
+        const activeSide: DuctEccentricSide = reducerEndMeta.eccentricSide ?? 'CENTER';
         return (
           <div
             data-testid="duct-reducer-end-inputs"
@@ -833,16 +958,14 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               {reducerIsRound ? (
                 <label className="col-span-2 block">
                   <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
-                    {t.ductReducerEndDiaLabel}
+                    {t.ductReducerEndDiaUnitLabel(dimUnit)}
                   </span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={25}
-                    data-testid="duct-reducer-end-dia-input"
-                    value={reducerEndMeta.diameterMm}
-                    placeholder="250"
-                    onChange={(e) => onChangeReducerEndMeta({ diameterMm: e.target.value })}
+                  <DimNumberInput
+                    dimUnit={dimUnit}
+                    testId="duct-reducer-end-dia-input"
+                    valueMm={reducerEndMeta.diameterMm}
+                    placeholderMm="250"
+                    onChangeMm={(mmStr) => onChangeReducerEndMeta({ diameterMm: mmStr })}
                     className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
                   />
                 </label>
@@ -850,36 +973,95 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 <>
                   <label className="block">
                     <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
-                      {t.ductReducerEndWidthLabel}
+                      {t.ductReducerEndWidthUnitLabel(dimUnit)}
                     </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={50}
-                      data-testid="duct-reducer-end-width-input"
-                      value={reducerEndMeta.widthMm}
-                      placeholder="400"
-                      onChange={(e) => onChangeReducerEndMeta({ widthMm: e.target.value })}
+                    <DimNumberInput
+                      dimUnit={dimUnit}
+                      testId="duct-reducer-end-width-input"
+                      valueMm={reducerEndMeta.widthMm}
+                      placeholderMm="400"
+                      onChangeMm={(mmStr) => onChangeReducerEndMeta({ widthMm: mmStr })}
                       className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
                     />
                   </label>
                   <label className="block">
                     <span className="mb-0.5 block text-[10px] text-[#7DD3FC]">
-                      {t.ductReducerEndHeightLabel}
+                      {t.ductReducerEndHeightUnitLabel(dimUnit)}
                     </span>
-                    <input
-                      type="number"
-                      min={0}
-                      step={50}
-                      data-testid="duct-reducer-end-height-input"
-                      value={reducerEndMeta.heightMm}
-                      placeholder="300"
-                      onChange={(e) => onChangeReducerEndMeta({ heightMm: e.target.value })}
+                    <DimNumberInput
+                      dimUnit={dimUnit}
+                      testId="duct-reducer-end-height-input"
+                      valueMm={reducerEndMeta.heightMm}
+                      placeholderMm="300"
+                      onChangeMm={(mmStr) => onChangeReducerEndMeta({ heightMm: mmStr })}
                       className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
                     />
                   </label>
                 </>
               )}
+            </div>
+
+            {/* Reducer Vertical Alignment (Middle | Flat Top | Flat Bottom) + Plan Cheek */}
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="shrink-0 text-[9.5px] font-semibold text-[#7DD3FC]">
+                  {t.ductReducerAlignLabel}
+                </span>
+                <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[9.5px]">
+                  {(
+                    [
+                      { id: 'MIDDLE', label: t.ductAlignMiddle },
+                      { id: 'FLAT_TOP', label: t.ductAlignFlatTop },
+                      { id: 'FLAT_BOTTOM', label: t.ductAlignFlatBottom },
+                    ] as const
+                  ).map((al) => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      data-testid={`duct-reducer-align-${al.id.toLowerCase()}`}
+                      aria-pressed={activeAlign === al.id}
+                      onClick={() => onChangeReducerEndMeta({ reducerAlignment: al.id })}
+                      className={`min-h-[26px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                        activeAlign === al.id
+                          ? 'bg-[#38BDF8] text-[#0B0F14]'
+                          : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {al.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="shrink-0 text-[9.5px] font-semibold text-[#94A3B8]">
+                  {t.ductEccentricSideLabel}
+                </span>
+                <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[9.5px]">
+                  {(
+                    [
+                      { id: 'CENTER', label: t.ductSideCenter },
+                      { id: 'LEFT', label: t.ductSideLeft },
+                      { id: 'RIGHT', label: t.ductSideRight },
+                    ] as const
+                  ).map((sd) => (
+                    <button
+                      key={sd.id}
+                      type="button"
+                      data-testid={`duct-reducer-side-${sd.id.toLowerCase()}`}
+                      aria-pressed={activeSide === sd.id}
+                      onClick={() => onChangeReducerEndMeta({ eccentricSide: sd.id })}
+                      className={`min-h-[26px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                        activeSide === sd.id
+                          ? 'bg-[#1B2430] text-[#38BDF8]'
+                          : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {sd.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <p className="text-[9.5px] text-[#7DD3FC]/80">{t.ductReducerTwoWaySyncHint}</p>
             </div>
 
             {!isEditingExisting && draftPoints.length >= 2 && onReducerContinueNewSize && (
@@ -1024,18 +1206,16 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         {isRoundOrFlex ? (
           <label className="col-span-2 block">
             <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
-              {t.ductDiameterMmLabel}
+              {t.ductDiameterUnitLabel(dimUnit)}
             </span>
-            <input
-              ref={diameterInputRef}
-              type="number"
-              min={0}
-              step={25}
-              data-testid="smart-duct-diameter-input"
-              value={draftMeta.diameterMm}
-              placeholder="250"
-              onChange={(e) =>
-                onChangeDraftMeta({ diameterMm: e.target.value, sizeTagSource: 'MANUAL' })
+            <DimNumberInput
+              inputRef={diameterInputRef}
+              dimUnit={dimUnit}
+              testId="smart-duct-diameter-input"
+              valueMm={draftMeta.diameterMm}
+              placeholderMm="250"
+              onChangeMm={(mmStr) =>
+                onChangeDraftMeta({ diameterMm: mmStr, sizeTagSource: 'MANUAL' })
               }
               className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
             />
@@ -1044,18 +1224,16 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           <>
             <label className="block">
               <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
-                {t.ductWidthMmLabel}
+                {t.ductWidthUnitLabel(dimUnit)}
               </span>
-              <input
-                ref={widthInputRef}
-                type="number"
-                min={0}
-                step={50}
-                data-testid="smart-duct-width-input"
-                value={draftMeta.widthMm}
-                placeholder="600"
-                onChange={(e) =>
-                  onChangeDraftMeta({ widthMm: e.target.value, sizeTagSource: 'MANUAL' })
+              <DimNumberInput
+                inputRef={widthInputRef}
+                dimUnit={dimUnit}
+                testId="smart-duct-width-input"
+                valueMm={draftMeta.widthMm}
+                placeholderMm="600"
+                onChangeMm={(mmStr) =>
+                  onChangeDraftMeta({ widthMm: mmStr, sizeTagSource: 'MANUAL' })
                 }
                 className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
               />
@@ -1063,17 +1241,15 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
 
             <label className="block">
               <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
-                {t.ductHeightMmLabel}
+                {t.ductHeightUnitLabel(dimUnit)}
               </span>
-              <input
-                type="number"
-                min={0}
-                step={50}
-                data-testid="smart-duct-height-input"
-                value={draftMeta.heightMm}
-                placeholder="400"
-                onChange={(e) =>
-                  onChangeDraftMeta({ heightMm: e.target.value, sizeTagSource: 'MANUAL' })
+              <DimNumberInput
+                dimUnit={dimUnit}
+                testId="smart-duct-height-input"
+                valueMm={draftMeta.heightMm}
+                placeholderMm="400"
+                onChangeMm={(mmStr) =>
+                  onChangeDraftMeta({ heightMm: mmStr, sizeTagSource: 'MANUAL' })
                 }
                 className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
               />
@@ -1083,15 +1259,15 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
 
         <label className="block">
           <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
-            {t.ductElevationMmLabel}
+            {t.ductElevationUnitLabel(dimUnit)}
           </span>
-          <input
-            type="number"
-            step={100}
-            data-testid="smart-duct-elevation-input"
-            value={draftMeta.elevationMm}
-            placeholder="3200"
-            onChange={(e) => onChangeDraftMeta({ elevationMm: e.target.value })}
+          <DimNumberInput
+            dimUnit={dimUnit}
+            allowNegative
+            testId="smart-duct-elevation-input"
+            valueMm={draftMeta.elevationMm}
+            placeholderMm="3200"
+            onChangeMm={(mmStr) => onChangeDraftMeta({ elevationMm: mmStr })}
             className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
           />
         </label>
@@ -1112,6 +1288,62 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           />
         </label>
       </div>
+
+      {/* Elevation Reference Selector (CL | BOP | TOP) + Live Triad Readout */}
+      {(() => {
+        const elRef: DuctElevationRef = draftMeta.elevationRef ?? 'CL';
+        const elRaw = Number(draftMeta.elevationMm);
+        const vertH = getDuctSectionVerticalHeightMm(
+          draftMeta.shape,
+          Number(draftMeta.heightMm) || undefined,
+          Number(draftMeta.widthMm) || undefined,
+          Number(draftMeta.diameterMm) || undefined
+        );
+        const triad =
+          draftMeta.elevationMm.trim() !== '' && Number.isFinite(elRaw)
+            ? computeElevationTriad(elRaw, elRef, vertH)
+            : null;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-md border border-[#243040] bg-[#0B0F14]/85 px-2 py-1 text-[10px]">
+            <div className="flex items-center gap-1">
+              <span className="shrink-0 font-semibold text-[#94A3B8]">{t.ductElRefLabel}</span>
+              <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5">
+                {(
+                  [
+                    { id: 'CL', label: t.ductElRefCl },
+                    { id: 'BOP', label: t.ductElRefBop },
+                    { id: 'TOP', label: t.ductElRefTop },
+                  ] as const
+                ).map((rf) => (
+                  <button
+                    key={rf.id}
+                    type="button"
+                    data-testid={`smart-duct-el-ref-${rf.id.toLowerCase()}`}
+                    aria-pressed={elRef === rf.id}
+                    onClick={() => onChangeDraftMeta({ elevationRef: rf.id })}
+                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold transition-colors ${
+                      elRef === rf.id
+                        ? 'bg-[#38BDF8] text-[#0B0F14]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {rf.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {triad && (
+              <span
+                dir="ltr"
+                data-testid="smart-duct-el-triad"
+                className="font-mono-tabular text-[9.5px] font-semibold text-[#7DD3FC]"
+              >
+                BOP {formatMmForUnit(triad.bopMm, dimUnit)} · CL {formatMmForUnit(triad.clMm, dimUnit)} · TOP {formatMmForUnit(triad.topMm, dimUnit)} {dimUnit}
+              </span>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Live Airflow Velocity & Branch Hierarchy Pill */}
       {(airflowMetrics?.velocityMs !== undefined || draftMeta.branchLabel) && (
@@ -1217,16 +1449,93 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             </button>
           </div>
 
+          {/* Quick Segment Chips Strip (P1-P2, P2-P3 RED, P3-P4 OFF) */}
+          <div className="space-y-1">
+            <span className="block text-[9.5px] font-semibold text-[#94A3B8]">
+              {t.ductQuickChipsTitle}
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {Array.from({ length: draftPoints.length - 1 }, (_, segIdx) => {
+                const sec = resolvedSections[segIdx];
+                const prevSec = segIdx > 0 ? resolvedSections[segIdx - 1] : undefined;
+                const spec = segments.find((s) => s.segmentIndex === segIdx);
+                const curve = segmentCurves.find((c) => c.segmentIndex === segIdx);
+                const segDisp = resolveDuctSegmentDisplayNameAndInfo({
+                  segmentIndex: segIdx,
+                  spec,
+                  section: sec,
+                  prevSection: prevSec,
+                  curve,
+                  language,
+                  dimUnit,
+                  fallbackSegmentPrefix: t.ductSegmentPrefix,
+                });
+                const isRed = Boolean(sec?.isReducer || curve?.kind === 'REDUCER');
+                const isOff = Boolean(sec?.isOffset || curve?.kind === 'OFFSET');
+                const isSelected = selectedSegmentIdx === segIdx;
+                const tag = isRed
+                  ? segDisp.displayName
+                  : isOff
+                    ? sec?.offsetDepthMm
+                      ? `${segDisp.displayName} ${sec.offsetDirection === 'DROP' ? '↓' : sec.offsetDirection === 'RISE' ? '↑' : ''}${formatMmForUnit(sec.offsetDepthMm, dimUnit)}${dimUnit}`
+                      : segDisp.displayName
+                    : spec?.name?.trim()
+                      ? spec.name.trim()
+                      : sec?.sizeText && sec.sizeText !== '—'
+                        ? sec.sizeText
+                        : '';
+                return (
+                  <button
+                    key={segIdx}
+                    type="button"
+                    data-testid={`duct-quick-seg-chip-${segIdx}`}
+                    onClick={() => setSelectedSegmentIdx(isSelected ? null : segIdx)}
+                    className={`font-mono-tabular min-h-[28px] rounded border px-1.5 py-0.5 text-[10px] font-bold transition-colors sm:min-h-0 ${
+                      isSelected
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                        : isRed
+                          ? 'border-[#38BDF8]/60 bg-[#38BDF8]/12 text-[#7DD3FC] hover:bg-[#38BDF8]/22'
+                          : isOff
+                            ? 'border-[#A78BFA]/60 bg-[#A78BFA]/12 text-[#C4B5FD] hover:bg-[#A78BFA]/22'
+                            : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#F59E0B]'
+                    }`}
+                  >
+                    P{segIdx + 1}–P{segIdx + 2}
+                    {tag ? ` · ${tag}` : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="space-y-1">
             {Array.from({ length: draftPoints.length - 1 }, (_, segIdx) => {
               const spec = segments.find((s) => s.segmentIndex === segIdx);
+              const curve = segmentCurves.find((c) => c.segmentIndex === segIdx);
               const sec = resolvedSections[segIdx];
+              const prevSec = segIdx > 0 ? resolvedSections[segIdx - 1] : undefined;
+              const segDisplay = resolveDuctSegmentDisplayNameAndInfo({
+                segmentIndex: segIdx,
+                spec,
+                section: sec,
+                prevSection: prevSec,
+                curve,
+                language,
+                dimUnit,
+                fallbackSegmentPrefix: t.ductSegmentPrefix,
+              });
               const isExpanded = selectedSegmentIdx === segIdx;
               const segMode =
                 segmentModeByIndex[segIdx] ?? (spec?.source === 'AI' ? 'AI' : 'NORMAL');
               const effShape = spec?.shape ?? sec?.shape ?? draftMeta.shape;
               const segIsRound = effShape === 'ROUND' || effShape === 'FLEX';
               const isSegAiBusy = isAiReading && aiReadingSegmentIndex === segIdx;
+              const segKind: 'STRAIGHT' | 'REDUCER' | 'OFFSET' =
+                curve?.kind === 'REDUCER' || sec?.isReducer
+                  ? 'REDUCER'
+                  : curve?.kind === 'OFFSET' || sec?.isOffset
+                    ? 'OFFSET'
+                    : 'STRAIGHT';
               const sourceText =
                 spec?.source === 'AI'
                   ? t.ductSegSourceAi
@@ -1243,10 +1552,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     : sec?.hasOverride
                       ? 'text-[#38BDF8]'
                       : 'text-[#64748B]';
-              const displayTitle =
-                spec?.name?.trim() ||
-                sec?.name ||
-                `${t.ductSegmentPrefix} ${segIdx + 1}`;
+              const displayTitle = segDisplay.displayName;
+              const effElRef: DuctElevationRef =
+                spec?.elevationRef ?? sec?.elevationRef ?? draftMeta.elevationRef ?? 'CL';
 
               return (
                 <div
@@ -1267,11 +1575,21 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono-tabular shrink-0 text-[10px] font-bold text-[#F59E0B]">
-                          S{segIdx + 1}
+                          P{segIdx + 1}–P{segIdx + 2}
                         </span>
                         <span className="truncate text-[10.5px] font-semibold text-[#F1F5F9]">
                           {displayTitle}
                         </span>
+                        {segKind === 'REDUCER' && (
+                          <span className="font-mono-tabular shrink-0 text-[9px] font-bold text-[#38BDF8]">
+                            · RED{spec?.autoDetectedKind === 'REDUCER' ? ` · ${t.ductAutoTag}` : ''}
+                          </span>
+                        )}
+                        {segKind === 'OFFSET' && (
+                          <span className="font-mono-tabular shrink-0 text-[9px] font-bold text-[#A78BFA]">
+                            · OFF{spec?.autoDetectedKind === 'OFFSET' ? ` · ${t.ductAutoTag}` : ''}
+                          </span>
+                        )}
                         <span className={`font-mono-tabular shrink-0 text-[9px] font-semibold ${sourceCls}`}>
                           · {sourceText}
                         </span>
@@ -1290,7 +1608,27 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         {sec && sec.gaugeLabel !== '—' && (
                           <span className="text-[#34D399]">· {sec.gaugeLabel}</span>
                         )}
+                        {sec?.clMm !== undefined && (
+                          <span className="text-[#7DD3FC]">
+                            · CL {formatMmForUnit(sec.clMm, dimUnit)}
+                          </span>
+                        )}
                       </div>
+                      {segDisplay.displayInfo && (
+                        <div
+                          dir="auto"
+                          data-testid={`duct-segment-info-text-${segIdx}`}
+                          className={`mt-0.5 truncate text-[9.5px] font-mono-tabular ${
+                            segKind === 'REDUCER'
+                              ? 'text-[#7DD3FC]'
+                              : segKind === 'OFFSET'
+                                ? 'text-[#C4B5FD]'
+                                : 'text-[#94A3B8]'
+                          }`}
+                        >
+                          {segDisplay.displayInfo}
+                        </div>
+                      )}
                     </div>
                     {isExpanded ? (
                       <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
@@ -1304,6 +1642,39 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       data-testid={`duct-segment-editor-${segIdx}`}
                       className="space-y-1.5 border-t border-[#243040] px-2 py-2"
                     >
+                      {/* Segment Type Switcher: Straight | Reducer | Offset */}
+                      {onChangeSegmentKind && (
+                        <div className="flex items-center gap-1.5">
+                          <span className="shrink-0 text-[9.5px] font-semibold text-[#94A3B8]">
+                            {t.ductSegKindLabel}
+                          </span>
+                          <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[9.5px]">
+                            {(
+                              [
+                                { id: 'STRAIGHT', label: t.ductSegKindStraight, activeCls: 'bg-[#F59E0B] text-[#0B0F14]' },
+                                { id: 'REDUCER', label: t.ductSegKindReducer, activeCls: 'bg-[#38BDF8] text-[#0B0F14]' },
+                                { id: 'OFFSET', label: t.ductSegKindOffset, activeCls: 'bg-[#A78BFA] text-[#0B0F14]' },
+                              ] as const
+                            ).map((kd) => (
+                              <button
+                                key={kd.id}
+                                type="button"
+                                data-testid={`duct-seg-kind-${kd.id.toLowerCase()}-${segIdx}`}
+                                aria-pressed={segKind === kd.id}
+                                onClick={() => onChangeSegmentKind(segIdx, kd.id)}
+                                className={`min-h-[26px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                                  segKind === kd.id
+                                    ? kd.activeCls
+                                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                }`}
+                              >
+                                {kd.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Normal / AI Switch + Use Main Reset */}
                       <div className="flex items-center gap-1.5">
                         <div className="flex flex-1 items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
@@ -1395,10 +1766,10 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                             type="text"
                             data-testid="duct-seg-name-input"
                             value={spec?.name ?? ''}
-                            placeholder={t.ductSegNamePlaceholder}
+                            placeholder={segDisplay.autoName || t.ductSegNamePlaceholder}
                             onChange={(e) =>
                               onUpdateSegmentSpec(segIdx, {
-                                name: e.target.value,
+                                name: e.target.value || undefined,
                                 source: 'MANUAL',
                               })
                             }
@@ -1442,24 +1813,22 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         </div>
                       </div>
 
-                      {/* Dimensions + Elevation + CFM */}
+                      {/* Dimensions + Elevation + CFM (Unit-Aware mm/cm) */}
                       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
                         {segIsRound ? (
                           <label className="col-span-2 block">
                             <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
-                              {t.ductDiameterMmLabel}
+                              {t.ductDiameterUnitLabel(dimUnit)}
                             </span>
-                            <input
-                              type="number"
-                              min={0}
-                              step={25}
-                              data-testid="duct-seg-dia-input"
-                              value={spec?.diameterMm ?? ''}
-                              placeholder={draftMeta.diameterMm || '250'}
-                              onChange={(e) =>
+                            <DimNumberInput
+                              dimUnit={dimUnit}
+                              testId="duct-seg-dia-input"
+                              valueMm={spec?.diameterMm ?? sec?.diameterMm}
+                              placeholderMm={draftMeta.diameterMm || '250'}
+                              onChangeMm={(_, mmNum) =>
                                 onUpdateSegmentSpec(segIdx, {
                                   shape: effShape,
-                                  diameterMm: e.target.value ? Number(e.target.value) : undefined,
+                                  diameterMm: mmNum,
                                   source: 'MANUAL',
                                 })
                               }
@@ -1470,19 +1839,17 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                           <>
                             <label className="block">
                               <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
-                                {t.ductWidthMmLabel}
+                                {t.ductWidthUnitLabel(dimUnit)}
                               </span>
-                              <input
-                                type="number"
-                                min={0}
-                                step={50}
-                                data-testid="duct-seg-width-input"
-                                value={spec?.widthMm ?? ''}
-                                placeholder={draftMeta.widthMm || '600'}
-                                onChange={(e) =>
+                              <DimNumberInput
+                                dimUnit={dimUnit}
+                                testId="duct-seg-width-input"
+                                valueMm={spec?.widthMm ?? sec?.widthMm}
+                                placeholderMm={draftMeta.widthMm || '600'}
+                                onChangeMm={(_, mmNum) =>
                                   onUpdateSegmentSpec(segIdx, {
                                     shape: 'RECTANGULAR',
-                                    widthMm: e.target.value ? Number(e.target.value) : undefined,
+                                    widthMm: mmNum,
                                     source: 'MANUAL',
                                   })
                                 }
@@ -1491,19 +1858,17 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                             </label>
                             <label className="block">
                               <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
-                                {t.ductHeightMmLabel}
+                                {t.ductHeightUnitLabel(dimUnit)}
                               </span>
-                              <input
-                                type="number"
-                                min={0}
-                                step={50}
-                                data-testid="duct-seg-height-input"
-                                value={spec?.heightMm ?? ''}
-                                placeholder={draftMeta.heightMm || '400'}
-                                onChange={(e) =>
+                              <DimNumberInput
+                                dimUnit={dimUnit}
+                                testId="duct-seg-height-input"
+                                valueMm={spec?.heightMm ?? sec?.heightMm}
+                                placeholderMm={draftMeta.heightMm || '400'}
+                                onChangeMm={(_, mmNum) =>
                                   onUpdateSegmentSpec(segIdx, {
                                     shape: 'RECTANGULAR',
-                                    heightMm: e.target.value ? Number(e.target.value) : undefined,
+                                    heightMm: mmNum,
                                     source: 'MANUAL',
                                   })
                                 }
@@ -1514,23 +1879,23 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         )}
 
                         <label className="block">
-                          <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
-                            {t.ductElevationMmLabel}
+                          <span className="mb-0.5 block text-[9.5px] text-[#38BDF8]">
+                            {t.ductElevationUnitLabel(dimUnit)}
                           </span>
-                          <input
-                            type="number"
-                            step={100}
-                            data-testid="duct-seg-elevation-input"
-                            value={spec?.elevationMm ?? ''}
-                            placeholder={draftMeta.elevationMm || '3200'}
-                            onChange={(e) =>
+                          <DimNumberInput
+                            dimUnit={dimUnit}
+                            allowNegative
+                            testId="duct-seg-elevation-input"
+                            valueMm={spec?.elevationMm ?? sec?.elevationMm}
+                            placeholderMm={draftMeta.elevationMm || '3200'}
+                            onChangeMm={(_, mmNum) =>
                               onUpdateSegmentSpec(segIdx, {
-                                elevationMm:
-                                  e.target.value !== '' ? Number(e.target.value) : undefined,
+                                elevationMm: mmNum,
+                                elevationRef: effElRef,
                                 source: 'MANUAL',
                               })
                             }
-                            className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                            className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#38BDF8] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
                           />
                         </label>
 
@@ -1556,18 +1921,242 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         </label>
                       </div>
 
+                      {/* Segment EL Ref (CL/BOP/TOP) & BOP/CL/TOP Triad */}
+                      <div className="flex flex-wrap items-center justify-between gap-1 rounded border border-[#243040] bg-[#0B0F14]/85 px-1.5 py-1 text-[9.5px]">
+                        <div className="flex items-center gap-1">
+                          <span className="text-[#94A3B8]">{t.ductElRefLabel}</span>
+                          {(['CL', 'BOP', 'TOP'] as const).map((rf) => (
+                            <button
+                              key={rf}
+                              type="button"
+                              data-testid={`duct-seg-el-ref-${rf.toLowerCase()}-${segIdx}`}
+                              aria-pressed={effElRef === rf}
+                              onClick={() =>
+                                onUpdateSegmentSpec(segIdx, {
+                                  elevationRef: rf,
+                                  source: 'MANUAL',
+                                })
+                              }
+                              className={`rounded px-1.5 py-0.5 font-bold transition-colors ${
+                                effElRef === rf
+                                  ? 'bg-[#38BDF8] text-[#0B0F14]'
+                                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                              }`}
+                            >
+                              {rf === 'CL' ? t.ductElRefCl : rf === 'BOP' ? t.ductElRefBop : t.ductElRefTop}
+                            </button>
+                          ))}
+                        </div>
+                        {sec?.bopMm !== undefined && sec?.clMm !== undefined && sec?.topMm !== undefined && (
+                          <span dir="ltr" className="font-mono-tabular font-semibold text-[#7DD3FC]">
+                            BOP {formatMmForUnit(sec.bopMm, dimUnit)} · CL {formatMmForUnit(sec.clMm, dimUnit)} · TOP {formatMmForUnit(sec.topMm, dimUnit)}
+                          </span>
+                        )}
+                      </div>
+
+                      {/* Parametric Reducer Controls inside Segment Editor */}
+                      {segKind === 'REDUCER' && (() => {
+                        const segAlign: DuctReducerAlignment =
+                          spec?.reducerAlignment ?? curve?.reducerAlignment ?? sec?.reducerAlignment ?? 'MIDDLE';
+                        const segSide: DuctEccentricSide =
+                          spec?.eccentricSide ?? curve?.eccentricSide ?? sec?.eccentricSide ?? 'CENTER';
+                        return (
+                          <div
+                            data-testid={`duct-seg-reducer-controls-${segIdx}`}
+                            className="space-y-1 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 p-1.5 text-[9.5px]"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="shrink-0 font-semibold text-[#7DD3FC]">
+                                {t.ductReducerAlignLabel}
+                              </span>
+                              <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                                {(
+                                  [
+                                    { id: 'MIDDLE', label: t.ductAlignMiddle },
+                                    { id: 'FLAT_TOP', label: t.ductAlignFlatTop },
+                                    { id: 'FLAT_BOTTOM', label: t.ductAlignFlatBottom },
+                                  ] as const
+                                ).map((al) => (
+                                  <button
+                                    key={al.id}
+                                    type="button"
+                                    data-testid={`duct-seg-align-${al.id.toLowerCase()}-${segIdx}`}
+                                    aria-pressed={segAlign === al.id}
+                                    onClick={() =>
+                                      onUpdateSegmentSpec(segIdx, {
+                                        reducerAlignment: al.id,
+                                        source: 'MANUAL',
+                                      })
+                                    }
+                                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                                      segAlign === al.id
+                                        ? 'bg-[#38BDF8] text-[#0B0F14]'
+                                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                    }`}
+                                  >
+                                    {al.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="shrink-0 font-semibold text-[#94A3B8]">
+                                {t.ductEccentricSideLabel}
+                              </span>
+                              <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                                {(
+                                  [
+                                    { id: 'CENTER', label: t.ductSideCenter },
+                                    { id: 'LEFT', label: t.ductSideLeft },
+                                    { id: 'RIGHT', label: t.ductSideRight },
+                                  ] as const
+                                ).map((sd) => (
+                                  <button
+                                    key={sd.id}
+                                    type="button"
+                                    data-testid={`duct-seg-side-${sd.id.toLowerCase()}-${segIdx}`}
+                                    aria-pressed={segSide === sd.id}
+                                    onClick={() =>
+                                      onUpdateSegmentSpec(segIdx, {
+                                        eccentricSide: sd.id,
+                                        source: 'MANUAL',
+                                      })
+                                    }
+                                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                                      segSide === sd.id
+                                        ? 'bg-[#1B2430] text-[#38BDF8]'
+                                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                    }`}
+                                  >
+                                    {sd.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <p className="text-[#7DD3FC]/85">{t.ductReducerTwoWaySyncHint}</p>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Parametric Elevation Offset Controls inside Segment Editor */}
+                      {segKind === 'OFFSET' && (() => {
+                        const offDir: DuctOffsetDirection =
+                          spec?.offsetDirection ?? curve?.offsetDirection ?? sec?.offsetDirection ?? 'DROP';
+                        const offDepth =
+                          spec?.offsetDepthMm ?? curve?.offsetDepthMm ?? sec?.offsetDepthMm;
+                        const offAngle =
+                          spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? sec?.offsetElbowAngleDeg ?? 45;
+                        const slantM = sec?.offsetSlantLengthMeters;
+                        return (
+                          <div
+                            data-testid={`duct-seg-offset-controls-${segIdx}`}
+                            className="space-y-1.5 rounded border border-[#A78BFA]/45 bg-[#A78BFA]/10 p-1.5 text-[9.5px]"
+                          >
+                            <div className="flex items-center justify-between gap-1.5">
+                              <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                                {(
+                                  [
+                                    { id: 'DROP', label: t.ductOffsetDropLabel },
+                                    { id: 'RISE', label: t.ductOffsetRiseLabel },
+                                    { id: 'LATERAL', label: t.ductOffsetLateralLabel },
+                                  ] as const
+                                ).map((od) => (
+                                  <button
+                                    key={od.id}
+                                    type="button"
+                                    data-testid={`duct-seg-offset-dir-${od.id.toLowerCase()}-${segIdx}`}
+                                    aria-pressed={offDir === od.id}
+                                    onClick={() =>
+                                      onUpdateSegmentSpec(segIdx, {
+                                        offsetDirection: od.id,
+                                        source: 'MANUAL',
+                                      })
+                                    }
+                                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                                      offDir === od.id
+                                        ? 'bg-[#A78BFA] text-[#0B0F14]'
+                                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                    }`}
+                                  >
+                                    {od.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                                {([45, 90] as const).map((deg) => (
+                                  <button
+                                    key={deg}
+                                    type="button"
+                                    data-testid={`duct-seg-offset-angle-${deg}-${segIdx}`}
+                                    aria-pressed={offAngle === deg}
+                                    onClick={() =>
+                                      onUpdateSegmentSpec(segIdx, {
+                                        offsetElbowAngleDeg: deg,
+                                        source: 'MANUAL',
+                                      })
+                                    }
+                                    className={`font-mono-tabular rounded px-1.5 py-0.5 font-bold transition-colors ${
+                                      offAngle === deg
+                                        ? 'bg-[#A78BFA] text-[#0B0F14]'
+                                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                    }`}
+                                  >
+                                    {deg}°
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <label className="flex-1">
+                                <span className="mb-0.5 block text-[#C4B5FD]">
+                                  {t.ductOffsetDepthUnitLabel(dimUnit)}
+                                </span>
+                                <DimNumberInput
+                                  dimUnit={dimUnit}
+                                  testId={`duct-seg-offset-depth-${segIdx}`}
+                                  valueMm={offDepth}
+                                  placeholderMm="100"
+                                  onChangeMm={(_, mmNum) =>
+                                    onUpdateSegmentSpec(segIdx, {
+                                      offsetDepthMm: mmNum,
+                                      offsetDirection: offDir,
+                                      offsetElbowAngleDeg: offAngle,
+                                      source: 'MANUAL',
+                                    })
+                                  }
+                                  className="font-mono-tabular min-h-[30px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-0"
+                                />
+                              </label>
+                              <div dir="ltr" className="font-mono-tabular space-y-0.5 text-end text-[#C4B5FD]">
+                                {slantM !== undefined && slantM > 0 && (
+                                  <div className="font-bold">
+                                    {t.ductOffsetSlantLabel}: {slantM.toFixed(2)} m
+                                  </div>
+                                )}
+                                <div className="text-[9px] text-[#A78BFA]">
+                                  {t.ductOffsetElbowsLabel(offAngle)}
+                                </div>
+                              </div>
+                            </div>
+
+                            <p className="text-[#C4B5FD]/85">{t.ductOffsetAutoSyncedHint}</p>
+                          </div>
+                        );
+                      })()}
+
                       <input
                         type="text"
                         data-testid="duct-seg-info-input"
                         value={spec?.info ?? ''}
-                        placeholder={t.ductSegInfoPlaceholder}
+                        placeholder={segDisplay.autoInfo || t.ductSegInfoPlaceholder}
                         onChange={(e) =>
                           onUpdateSegmentSpec(segIdx, {
-                            info: e.target.value,
+                            info: e.target.value || undefined,
                             source: 'MANUAL',
                           })
                         }
-                        className="min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                        className="min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F59E0B] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
                       />
                     </div>
                   )}
@@ -1594,11 +2183,32 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             {events.map((ev) => {
               const accent = getEventAccentColor(ev.fittingType);
               const isSelected = selectedVertexIdx === ev.vertexIndex;
-              const shortText = getDuctFittingEventShortLabel(
-                ev,
-                language,
-                draftMeta.elbowRadiusMode
+              const adjSecIdx = Math.max(
+                0,
+                Math.min(Math.max(0, draftPoints.length - 2), ev.vertexIndex - 1)
               );
+              const adjSec = resolvedSections[adjSecIdx];
+              const evDisp =
+                ev.fittingType !== 'NONE'
+                  ? resolveDuctVertexFittingDisplayNameAndInfo({
+                      event: ev,
+                      section: adjSec,
+                      baseMeta: numericDraftBaseMeta,
+                      language,
+                      dimUnit,
+                    })
+                  : null;
+              const shortText = evDisp
+                ? evDisp.displayInfo
+                  ? `${evDisp.displayName} · ${evDisp.displayInfo}`
+                  : evDisp.displayName
+                : getDuctFittingEventShortLabel(
+                    ev,
+                    language,
+                    draftMeta.elbowRadiusMode,
+                    dimUnit,
+                    numericDraftBaseMeta
+                  );
               return (
                 <button
                   key={ev.vertexIndex}
@@ -2006,10 +2616,27 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 type="text"
                 data-testid="duct-vertex-note-input"
                 value={activeVertexEvent.note ?? ''}
-                placeholder={t.ductVertexNotePlaceholder}
+                placeholder={
+                  resolveDuctVertexFittingDisplayNameAndInfo({
+                    event: activeVertexEvent,
+                    section:
+                      resolvedSections[
+                        Math.max(
+                          0,
+                          Math.min(
+                            Math.max(0, draftPoints.length - 2),
+                            activeVertexEvent.vertexIndex - 1
+                          )
+                        )
+                      ],
+                    baseMeta: numericDraftBaseMeta,
+                    language,
+                    dimUnit,
+                  }).autoInfo || t.ductVertexNotePlaceholder
+                }
                 onChange={(e) =>
                   onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
-                    note: e.target.value,
+                    note: e.target.value || undefined,
                     detectedFromCad: false,
                   })
                 }
@@ -2265,14 +2892,36 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  aria-label={t.cancel}
-                  onClick={() => setMobileSheetOpen(false)}
-                  className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
-                >
-                  <X className="h-4 w-4" aria-hidden="true" />
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {onChangeDimUnit && (
+                    <div className="flex items-center rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+                      {(['mm', 'cm'] as const).map((u) => (
+                        <button
+                          key={u}
+                          type="button"
+                          data-testid={`duct-mobile-dim-unit-${u}`}
+                          aria-pressed={dimUnit === u}
+                          onClick={() => onChangeDimUnit(u)}
+                          className={`rounded px-1.5 py-0.5 font-mono-tabular font-bold uppercase ${
+                            dimUnit === u
+                              ? 'bg-[#38BDF8] text-[#0B0F14]'
+                              : 'text-[#94A3B8]'
+                          }`}
+                        >
+                          {u}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t.cancel}
+                    onClick={() => setMobileSheetOpen(false)}
+                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
               </div>
               {renderDuctFormBody()}
             </section>
@@ -2326,6 +2975,30 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {onChangeDimUnit && (
+            <div
+              title={t.ductDimUnitLabel}
+              className="flex items-center rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[9.5px]"
+            >
+              {(['mm', 'cm'] as const).map((u) => (
+                <button
+                  key={u}
+                  type="button"
+                  data-testid={`duct-dim-unit-${u}`}
+                  aria-pressed={dimUnit === u}
+                  onClick={() => onChangeDimUnit(u)}
+                  className={`font-mono-tabular rounded px-1.5 py-0.5 font-bold uppercase transition-colors ${
+                    dimUnit === u
+                      ? 'bg-[#38BDF8] text-[#0B0F14]'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {u}
+                </button>
+              ))}
+            </div>
+          )}
+
           {collapsed && draftPoints.length >= 2 && (
             <button
               type="button"

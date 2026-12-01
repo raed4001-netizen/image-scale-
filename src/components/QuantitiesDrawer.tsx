@@ -27,6 +27,7 @@ import {
   summarizeQuantitiesTotalsFromRows,
   updateDuctMeasurementMainLine,
 } from '../utils/quantitiesDuctSummary';
+import { DuctDimUnit } from '../utils/hvacFittingAutoNameInfo';
 import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
@@ -44,6 +45,7 @@ interface QuantitiesDrawerProps {
   measurements: MeasurementItem[];
   calibrations: Record<number, PageCalibration | undefined>;
   displayUnit: MeasurementUnit;
+  ductDimUnit?: DuctDimUnit;
   selectedId: string | null;
   hoveredMeasurementId?: string | null;
   onSelectMeasurement: (item: MeasurementItem) => void;
@@ -67,6 +69,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   measurements,
   calibrations,
   displayUnit,
+  ductDimUnit: propDuctDimUnit,
   selectedId,
   hoveredMeasurementId,
   onSelectMeasurement,
@@ -79,6 +82,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   onClearScopeMeasurements,
   onClose,
 }) => {
+  const ductDimUnit: DuctDimUnit = propDuctDimUnit ?? (displayUnit === 'cm' ? 'cm' : 'mm');
   const t = TRANSLATIONS[language];
   const [scope, setScope] = useState<'PAGE' | 'ALL'>('PAGE');
   const [searchQuery, setSearchQuery] = useState('');
@@ -112,9 +116,19 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         pageHeightPx,
         displayUnit,
         language,
-        t.typeNames.NOTE
+        t.typeNames.NOTE,
+        ductDimUnit
       ),
-    [filteredByScope, calibrations, pageWidthPx, pageHeightPx, displayUnit, language, t.typeNames.NOTE]
+    [
+      filteredByScope,
+      calibrations,
+      pageWidthPx,
+      pageHeightPx,
+      displayUnit,
+      language,
+      t.typeNames.NOTE,
+      ductDimUnit,
+    ]
   );
 
   const allScopeRows = computedSummary.rows;
@@ -188,7 +202,8 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
       dimsMap,
       displayUnit,
       language,
-      scope === 'PAGE' ? currentPageIndex : undefined
+      scope === 'PAGE' ? currentPageIndex : undefined,
+      ductDimUnit
     );
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     triggerBlobDownload(blob, filename);
@@ -205,6 +220,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         calibration={cal}
         pageWidthPx={cal?.pageWidthPx ?? pageWidthPx}
         pageHeightPx={cal?.pageHeightPx ?? pageHeightPx}
+        dimUnit={ductDimUnit}
         ductDetails={ductDetails}
         onUpdateDuctMeasurement={onUpdateDuctMeasurement}
         onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}

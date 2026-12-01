@@ -31,6 +31,11 @@ import {
   getDuctFittingEventShortLabel,
   summarizeDuctVertexEvents,
 } from './smartDuctPathEngine';
+import {
+  DuctDimUnit,
+  resolveDuctSegmentDisplayNameAndInfo,
+  resolveDuctVertexFittingDisplayNameAndInfo,
+} from './hvacFittingAutoNameInfo';
 
 export const STANDARD_GI_SHEET_WIDTH_M = 1.22;
 export const STANDARD_GI_SHEET_HEIGHT_M = 2.44;
@@ -255,6 +260,7 @@ export function extractDrawnDuctRuns(input: {
   systemFilter?: HvacSystemCategory | 'ALL';
   excludedRunIds?: ReadonlySet<string>;
   language: AppLanguage;
+  dimUnit?: DuctDimUnit;
 }): DrawnDuctRunOrderRow[] {
   const {
     measurements,
@@ -266,6 +272,7 @@ export function extractDrawnDuctRuns(input: {
     systemFilter = 'ALL',
     excludedRunIds,
     language,
+    dimUnit = 'mm',
   } = input;
 
   const metersPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'm') : null;
@@ -294,7 +301,20 @@ export function extractDrawnDuctRuns(input: {
 
     const { sizeText: baseSizeText, perimeterMeters, maxDimMm, isFlex } = getDrawnRunSizeSpec(dm);
     const segmentRows: DrawnDuctSegmentOrderRow[] = resolvedSections
-      ? resolvedSections.sections.map((sec) => {
+      ? resolvedSections.sections.map((sec, secPos, arr) => {
+          const spec = dm.segments?.find((s) => s.segmentIndex === sec.segmentIndex);
+          const curve = dm.segmentCurves?.find((c) => c.segmentIndex === sec.segmentIndex);
+          const segDisplay = resolveDuctSegmentDisplayNameAndInfo({
+            segmentIndex: sec.segmentIndex,
+            spec,
+            section: sec,
+            prevSection: secPos > 0 ? arr[secPos - 1] : undefined,
+            curve,
+            language,
+            dimUnit,
+          });
+          const effectiveName = spec?.name?.trim() || (segDisplay.isAutoName ? segDisplay.displayName : sec.name);
+          const effectiveInfo = spec?.info?.trim() || segDisplay.displayInfo || sec.info;
           const segIsFlex = sec.shape === 'FLEX' || dm.system === 'FLEX';
           const segNetLen = sec.totalLengthMeters;
           const segBuyLen = segNetLen * wasteMul;
@@ -302,13 +322,13 @@ export function extractDrawnDuctRuns(input: {
           const segBuyArea = segNetArea * wasteMul;
           return {
             segmentIndex: sec.segmentIndex,
-            ...(sec.name ? { name: sec.name } : {}),
+            ...(effectiveName ? { name: effectiveName } : {}),
             shape: sec.shape,
             sizeText: sec.sizeText !== '—' ? `${sec.sizeText} mm` : baseSizeText,
             gaugeLabel: segIsFlex ? 'FLEX' : sec.gaugeLabel,
             ...(sec.elevationMm !== undefined ? { elevationMm: sec.elevationMm } : {}),
             ...(sec.cfm !== undefined ? { cfm: sec.cfm } : {}),
-            ...(sec.info ? { info: sec.info } : {}),
+            ...(effectiveInfo ? { info: effectiveInfo } : {}),
             ...(sec.source ? { source: sec.source } : {}),
             ...(sec.hasOverride ? { hasOverride: true } : {}),
             netLengthMeters: segNetLen,
@@ -368,15 +388,27 @@ export function extractDrawnDuctRuns(input: {
         ev.downstreamElevationMm !== undefined ||
         ev.downstreamCfm !== undefined;
       if (!hasMeta) continue;
+      const segIdxForEv = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
+      const secForEv = resolvedSections?.sections[
+        Math.min((resolvedSections.sections.length || 1) - 1, Math.max(0, segIdxForEv))
+      ];
+      const resolvedEv = resolveDuctVertexFittingDisplayNameAndInfo({
+        event: ev,
+        section: secForEv,
+        baseMeta: dm,
+        language,
+        dimUnit,
+      });
       const short =
         ev.fittingType !== 'NONE'
-          ? getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode)
+          ? resolvedEv.displayInfo ||
+            getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode, dimUnit, dm)
           : '';
-      if (short) eventChips.push(short);
+      if (short) eventChips.push(resolvedEv.displayName ? `${resolvedEv.displayName} · ${short}` : short);
       pointDetails.push({
         vertexIndex: ev.vertexIndex,
         fittingType: ev.fittingType,
-        label: TRANSLATIONS[language].ductVertexTypes[ev.fittingType],
+        label: resolvedEv.displayName || TRANSLATIONS[language].ductVertexTypes[ev.fittingType],
         detail: short,
         ...(ev.downstreamElevationMm !== undefined
           ? { downstreamElevationMm: ev.downstreamElevationMm }

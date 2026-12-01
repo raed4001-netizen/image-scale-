@@ -32,6 +32,12 @@ import {
   summarizeMixedDuctGaugeLabel,
   summarizeMixedDuctSizeLabel,
 } from './ductMainLineSegments';
+import { formatMmForUnit } from './ductSnapAndReducer';
+import {
+  DuctDimUnit,
+  resolveDuctSegmentDisplayNameAndInfo,
+  resolveDuctVertexFittingDisplayNameAndInfo,
+} from './hvacFittingAutoNameInfo';
 
 export interface CadArcElbowHit {
   curve: CadCurvePrimitive;
@@ -885,6 +891,7 @@ export function analyzeDuctDraftPath(input: {
       heightMm,
       diameterMm,
       elevationMm: manualMeta?.elevationMm,
+      elevationRef: manualMeta?.elevationRef,
       cfm: manualMeta?.cfm,
       segmentCurves,
       events: autoEvents,
@@ -1005,11 +1012,42 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
 export function getDuctFittingEventShortLabel(
   ev: DuctVertexEvent,
   language: AppLanguage,
-  elbowRadiusMode: DuctElbowRadiusRef = 'CENTERLINE'
+  elbowRadiusMode: DuctElbowRadiusRef = 'CENTERLINE',
+  dimUnit: DuctDimUnit = 'mm',
+  contextMeta?: {
+    shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+    widthMm?: number;
+    heightMm?: number;
+    diameterMm?: number;
+    defaultElbowRadiusMm?: number;
+  }
 ): string {
   const ar = language === 'ar';
+  const unitTag = ar ? (dimUnit === 'cm' ? 'سم' : 'مم') : dimUnit;
   const elTag =
-    ev.downstreamElevationMm !== undefined ? ` ΔEL${ev.downstreamElevationMm}` : '';
+    ev.downstreamElevationMm !== undefined
+      ? ` ΔEL${formatMmForUnit(ev.downstreamElevationMm, dimUnit)}`
+      : '';
+  if (contextMeta) {
+    const resolved = resolveDuctVertexFittingDisplayNameAndInfo({
+      event: ev,
+      baseMeta: {
+        shape: contextMeta.shape ?? 'RECTANGULAR',
+        widthMm: contextMeta.widthMm,
+        heightMm: contextMeta.heightMm,
+        diameterMm: contextMeta.diameterMm,
+        elbowRadiusMode,
+        defaultElbowRadiusMm: contextMeta.defaultElbowRadiusMm,
+      },
+      language,
+      dimUnit,
+    });
+    if (resolved.displayName && resolved.displayInfo) {
+      return `${resolved.displayName} · ${resolved.displayInfo}`;
+    }
+    if (resolved.displayName) return resolved.displayName;
+    if (resolved.displayInfo) return resolved.displayInfo;
+  }
   switch (ev.fittingType) {
     case 'ELBOW_90':
       return (ar
@@ -1026,11 +1064,11 @@ export function getDuctFittingEventShortLabel(
           : ev.arcRadiusMm ?? ev.heelRadiusMm;
       const radiusSuffix =
         elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
-          ? ` RH${ev.heelRadiusMm}`
+          ? ` RH${formatMmForUnit(ev.heelRadiusMm, dimUnit)}`
           : ev.arcRadiusMm
-            ? ` R${ev.arcRadiusMm}`
+            ? ` R${formatMmForUnit(ev.arcRadiusMm, dimUnit)}`
             : ev.heelRadiusMm
-              ? ` RH${ev.heelRadiusMm}`
+              ? ` RH${formatMmForUnit(ev.heelRadiusMm, dimUnit)}`
               : '';
       const arcLenMm =
         (elbowRadiusMode === 'HEEL' && ev.heelArcLengthMm
@@ -1039,25 +1077,39 @@ export function getDuctFittingEventShortLabel(
         computeElbowArcLengthMm(activeR, ev.angleDeg);
       const lenSuffix = arcLenMm
         ? ar
-          ? ` قوس ${arcLenMm}mm`
-          : ` L${arcLenMm}mm`
+          ? ` قوس ${formatMmForUnit(arcLenMm, dimUnit)}${unitTag}`
+          : ` L${formatMmForUnit(arcLenMm, dimUnit)}${unitTag}`
         : '';
       return (ar
         ? `كوع آرك ${ev.angleDeg ?? 90}°${lenSuffix}${radiusSuffix}`
         : `Arc ${ev.angleDeg ?? 90}°${lenSuffix}${radiusSuffix}`) + elTag;
     }
-    case 'OFFSET':
+    case 'OFFSET': {
+      const dirSym =
+        ev.offsetDirection === 'DROP'
+          ? ' ↓'
+          : ev.offsetDirection === 'RISE'
+            ? ' ↑'
+            : '';
       return (ar
-        ? `أوفست${ev.offsetDepthMm ? ` ${ev.offsetDepthMm}mm` : ''}`
-        : `Offset${ev.offsetDepthMm ? ` ${ev.offsetDepthMm}mm` : ''}`) + elTag;
+        ? `أوفست${ev.offsetDepthMm ? ` ${formatMmForUnit(ev.offsetDepthMm, dimUnit)}${unitTag}` : ''}${dirSym}`
+        : `Offset${ev.offsetDepthMm ? ` ${formatMmForUnit(ev.offsetDepthMm, dimUnit)}${unitTag}` : ''}${dirSym}`) + elTag;
+    }
     case 'TEE_CONNECTION':
       return (ar
         ? `كونيكشن${ev.connectionSize ? ` (${ev.connectionSize})` : ''}`
         : `Conn${ev.connectionSize ? ` (${ev.connectionSize})` : ''}`) + elTag;
-    case 'REDUCER':
+    case 'REDUCER': {
+      const alignTag =
+        ev.reducerAlignment === 'FLAT_TOP'
+          ? ' FOT'
+          : ev.reducerAlignment === 'FLAT_BOTTOM'
+            ? ' FOB'
+            : '';
       return (ar
-        ? `نقّاص${ev.connectionSize ? ` →${ev.connectionSize}` : ''}`
-        : `Reducer${ev.connectionSize ? ` →${ev.connectionSize}` : ''}`) + elTag;
+        ? `نقّاص${ev.connectionSize ? ` →${ev.connectionSize}` : ''}${alignTag}`
+        : `Reducer${ev.connectionSize ? ` →${ev.connectionSize}` : ''}${alignTag}`) + elTag;
+    }
     case 'DAMPER':
       return (ar ? 'دنبر' : 'Damper') + elTag;
     case 'DIFFUSER':
@@ -1207,7 +1259,8 @@ export function buildQuantitiesDuctCsvSection(
   computeMeters: (idx: number) => number,
   language: AppLanguage,
   computeGiAreaSqM?: (idx: number) => number,
-  getSegments?: (idx: number) => QuantitiesCsvSegmentRowInput[]
+  getSegments?: (idx: number) => QuantitiesCsvSegmentRowInput[],
+  dimUnit: DuctDimUnit = 'mm'
 ): string {
   const ductItems = items.filter((m) => m.ductMeta);
   if (ductItems.length === 0) return '';
@@ -1297,9 +1350,20 @@ export function buildQuantitiesDuctCsvSection(
       }
     } else if (segCount > 1 && dm.segments && dm.segments.length > 0) {
       for (const spec of dm.segments) {
+        const curve = dm.segmentCurves?.find((sc) => sc.segmentIndex === spec.segmentIndex);
+        const resolvedSeg = resolveDuctSegmentDisplayNameAndInfo({
+          segmentIndex: spec.segmentIndex,
+          spec,
+          curve,
+          language,
+          dimUnit,
+        });
+        const segDisplayTitle =
+          spec.name?.trim() || (resolvedSeg.isAutoName ? resolvedSeg.displayName : '');
+        const segDisplayInfo = resolvedSeg.displayInfo;
         rows.push(
           [
-            esc(`  -> S${spec.segmentIndex + 1}${spec.name ? `: ${spec.name}` : ''}`),
+            esc(`  -> S${spec.segmentIndex + 1}${segDisplayTitle ? `: ${segDisplayTitle}` : ''}`),
             dm.system,
             spec.shape ?? dm.shape,
             spec.widthMm ?? '',
@@ -1315,7 +1379,7 @@ export function buildQuantitiesDuctCsvSection(
             '',
             '',
             '',
-            esc([spec.cfm ? `${spec.cfm} CFM` : '', spec.source ?? '', spec.info ?? ''].filter(Boolean).join(' | ')),
+            esc([spec.cfm ? `${spec.cfm} CFM` : '', spec.source ?? '', segDisplayInfo].filter(Boolean).join(' | ')),
           ].join(',')
         );
       }
@@ -1332,7 +1396,27 @@ export function buildQuantitiesDuctCsvSection(
       .sort((a, b) => a.vertexIndex - b.vertexIndex);
 
     for (const ev of sortedEvents) {
-      const evDetail = getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode);
+      const segIdxForEv = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
+      const matchingSegRow = segRows.find((s) => s.segmentIndex === segIdxForEv);
+      const resolvedEv = resolveDuctVertexFittingDisplayNameAndInfo({
+        event: ev,
+        section: matchingSegRow
+          ? {
+              shape: matchingSegRow.shape,
+              widthMm: matchingSegRow.widthMm,
+              heightMm: matchingSegRow.heightMm,
+              diameterMm: matchingSegRow.diameterMm,
+              totalLengthMeters: matchingSegRow.lengthMeters,
+            }
+          : undefined,
+        baseMeta: dm,
+        language,
+        dimUnit,
+      });
+      const evDetail =
+        resolvedEv.displayName && resolvedEv.autoInfo
+          ? `${resolvedEv.displayName} · ${resolvedEv.autoInfo}`
+          : getDuctFittingEventShortLabel(ev, language, dm.elbowRadiusMode, dimUnit, dm);
       const extraNoteParts = [
         evDetail,
         ev.downstreamElevationMm !== undefined ? `ΔEL:${ev.downstreamElevationMm}mm` : '',

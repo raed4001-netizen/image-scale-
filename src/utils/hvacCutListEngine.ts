@@ -9,8 +9,14 @@ import {
   PageCalibration,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
+import { formatMmForUnit } from './ductSnapAndReducer';
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
-import { computeElbowArcLengthMm } from './smartDuctPathEngine';
+import {
+  DuctDimUnit,
+  formatDuctSizeTupleForUnit,
+  resolveDuctSegmentDisplayNameAndInfo,
+  resolveDuctVertexFittingDisplayNameAndInfo,
+} from './hvacFittingAutoNameInfo';
 
 export interface BuildFabricationCutListInput {
   measurements: MeasurementItem[];
@@ -20,6 +26,7 @@ export interface BuildFabricationCutListInput {
   language: AppLanguage;
   standardJointMm?: number;
   connectorStyle?: DuctConnectorStyle;
+  dimUnit?: DuctDimUnit;
 }
 
 export function buildHvacFabricationCutList(
@@ -33,6 +40,7 @@ export function buildHvacFabricationCutList(
     language,
     standardJointMm = 1200,
     connectorStyle = 'TDC',
+    dimUnit = 'mm',
   } = input;
 
   const t = TRANSLATIONS[language];
@@ -62,7 +70,7 @@ export function buildHvacFabricationCutList(
     vanesPerPiece: number,
     count = 1
   ) => {
-    const key = `${kind}::${system}::${sizeDetail}`;
+    const key = `${kind}::${system}::${label}::${sizeDetail}`;
     const prev = fittingMap.get(key);
     if (prev) {
       prev.count += count;
@@ -85,7 +93,15 @@ export function buildHvacFabricationCutList(
     const dm = m.ductMeta;
     const resolved = resolveRunSectionsWithElevations(m.points, dm, calibration, aspect);
 
-    for (const sec of resolved.sections) {
+    const offsetHandledSegs = new Set<number>();
+    const reducerHandledSegs = new Set<number>();
+
+    for (let secPos = 0; secPos < resolved.sections.length; secPos++) {
+      const sec = resolved.sections[secPos];
+      const prevSec = secPos > 0 ? resolved.sections[secPos - 1] : undefined;
+      const spec = dm.segments?.find((s) => s.segmentIndex === sec.segmentIndex);
+      const curve = dm.segmentCurves?.find((c) => c.segmentIndex === sec.segmentIndex);
+
       // Group straight lengths + risers per size/gauge
       const straightLenMm = Math.round(sec.totalLengthMeters * 1000);
       if (straightLenMm >= 50) {
@@ -115,15 +131,71 @@ export function buildHvacFabricationCutList(
         bucket.segmentPiecesMm.push(straightLenMm);
       }
 
-      if (sec.riserElbowsAdded > 0 && sec.riserDeltaMm >= 50) {
-        addFitting(
-          'RISER_ELBOW',
-          language === 'ar' ? 'كوع رايزر عمودي ΔEL' : 'Vertical Riser Elbow',
-          dm.system,
-          `${sec.sizeText} (ΔEL ${sec.riserDeltaMm}mm)`,
-          0,
-          sec.riserElbowsAdded
-        );
+      if (sec.isReducer) {
+        reducerHandledSegs.add(sec.segmentIndex);
+        const disp = resolveDuctSegmentDisplayNameAndInfo({
+          segmentIndex: sec.segmentIndex,
+          spec,
+          section: sec,
+          prevSection: prevSec,
+          curve,
+          language,
+          dimUnit,
+        });
+        addFitting('REDUCER', disp.displayName, dm.system, disp.displayInfo || sec.sizeText, 0, 1);
+      }
+
+      if (sec.isOffset) {
+        offsetHandledSegs.add(sec.segmentIndex);
+        const disp = resolveDuctSegmentDisplayNameAndInfo({
+          segmentIndex: sec.segmentIndex,
+          spec,
+          section: sec,
+          prevSection: prevSec,
+          curve,
+          language,
+          dimUnit,
+        });
+        addFitting('OFFSET', disp.displayName, dm.system, disp.displayInfo || sec.sizeText, 0, 1);
+      }
+
+      if (sec.riserElbowsAdded > 0 && (sec.riserDeltaMm >= 50 || sec.isOffset)) {
+        const sizeInUnit =
+          formatDuctSizeTupleForUnit(
+            sec.shape,
+            sec.widthMm,
+            sec.heightMm,
+            sec.diameterMm,
+            dimUnit
+          ) || sec.sizeText;
+        if (sec.isOffset) {
+          const angle = sec.offsetElbowAngleDeg ?? 45;
+          const dirArrow =
+            sec.offsetDirection === 'DROP' ? '↓' : sec.offsetDirection === 'RISE' ? '↑' : '↔';
+          const depthTxt = sec.offsetDepthMm
+            ? `${dirArrow}${formatMmForUnit(sec.offsetDepthMm, dimUnit)}${dimUnit}`
+            : dirArrow;
+          const slantTxt = sec.offsetSlantLengthMeters
+            ? ` 3D L ${formatMmForUnit(Math.round(sec.offsetSlantLengthMeters * 1000), dimUnit)}${dimUnit}`
+            : '';
+          addFitting(
+            'OFFSET_ELBOW',
+            language === 'ar' ? `كوع أوفست ${angle}°` : `Offset Elbow ${angle}°`,
+            dm.system,
+            `${sizeInUnit} ${dimUnit} (${depthTxt}${slantTxt})`,
+            0,
+            sec.riserElbowsAdded
+          );
+        } else {
+          addFitting(
+            'RISER_ELBOW',
+            language === 'ar' ? 'كوع رايزر عمودي ΔEL' : 'Vertical Riser Elbow',
+            dm.system,
+            `${sizeInUnit} ${dimUnit} (ΔEL ${formatMmForUnit(sec.riserDeltaMm, dimUnit)}${dimUnit})`,
+            0,
+            sec.riserElbowsAdded
+          );
+        }
       }
     }
 
@@ -136,55 +208,41 @@ export function buildHvacFabricationCutList(
       const baseSize = sec?.sizeText || '—';
       const wForVanes = sec?.widthMm ?? dm.widthMm ?? 400;
 
-      if (ev.fittingType === 'ELBOW_90') {
+      if (ev.fittingType === 'ELBOW_90' || ev.fittingType === 'ELBOW_45' || ev.fittingType === 'ELBOW_ARC') {
+        const disp = resolveDuctVertexFittingDisplayNameAndInfo({
+          event: ev,
+          section: sec,
+          baseMeta: dm,
+          language,
+          dimUnit,
+        });
         const vanes =
-          dm.shape === 'RECTANGULAR' && dm.turnVanes !== false
+          ev.fittingType === 'ELBOW_90' && dm.shape === 'RECTANGULAR' && dm.turnVanes !== false
             ? Math.max(3, Math.ceil(wForVanes / 100))
-            : 0;
-        addFitting('ELBOW_90', t.ductVertexTypes.ELBOW_90, dm.system, baseSize, vanes, 1);
-      } else if (ev.fittingType === 'ELBOW_45') {
-        const vanes =
-          dm.shape === 'RECTANGULAR' && dm.turnVanes !== false
-            ? Math.max(2, Math.ceil(wForVanes / 140))
-            : 0;
-        addFitting('ELBOW_45', t.ductVertexTypes.ELBOW_45, dm.system, baseSize, vanes, 1);
-      } else if (ev.fittingType === 'ELBOW_ARC') {
-        const activeR =
-          dm.elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
-            ? `RH${ev.heelRadiusMm}`
-            : ev.arcRadiusMm
-              ? `R${ev.arcRadiusMm}`
-              : '';
-        const arcLen =
-          (dm.elbowRadiusMode === 'HEEL' && ev.heelArcLengthMm
-            ? ev.heelArcLengthMm
-            : ev.arcLengthMm) ??
-          computeElbowArcLengthMm(
-            dm.elbowRadiusMode === 'HEEL' ? ev.heelRadiusMm ?? ev.arcRadiusMm : ev.arcRadiusMm,
-            ev.angleDeg
-          );
-        const detail = [baseSize, activeR, arcLen ? `L${arcLen}mm` : '']
-          .filter(Boolean)
-          .join(' ');
-        addFitting('ELBOW_ARC', t.ductVertexTypes.ELBOW_ARC, dm.system, detail, 0, 1);
+            : ev.fittingType === 'ELBOW_45' && dm.shape === 'RECTANGULAR' && dm.turnVanes !== false
+              ? Math.max(2, Math.ceil(wForVanes / 140))
+              : 0;
+        addFitting(ev.fittingType, disp.displayName, dm.system, disp.displayInfo || baseSize, vanes, 1);
       } else if (ev.fittingType === 'OFFSET') {
-        const detail = [
-          baseSize,
-          ev.offsetDepthMm ? `${ev.offsetDepthMm}mm` : '',
-        ]
-          .filter(Boolean)
-          .join(' ');
-        addFitting('OFFSET', t.ductVertexTypes.OFFSET, dm.system, detail, 0, 1);
+        if (offsetHandledSegs.has(segIdx)) continue;
+        const disp = resolveDuctVertexFittingDisplayNameAndInfo({
+          event: ev,
+          section: sec,
+          baseMeta: dm,
+          language,
+          dimUnit,
+        });
+        addFitting('OFFSET', disp.displayName, dm.system, disp.displayInfo || baseSize, 0, 1);
       } else if (ev.fittingType === 'REDUCER') {
-        const endTxt = ev.connectionSize
-          ? ev.connectionSize
-          : ev.endDiameterMm
-            ? `Ø${ev.endDiameterMm}`
-            : ev.endWidthMm
-              ? `${ev.endWidthMm}×${ev.endHeightMm || dm.heightMm || ev.endWidthMm}`
-              : '';
-        const detail = endTxt ? `${baseSize} → ${endTxt}` : baseSize;
-        addFitting('REDUCER', t.ductVertexTypes.REDUCER, dm.system, detail, 0, 1);
+        if (reducerHandledSegs.has(segIdx)) continue;
+        const disp = resolveDuctVertexFittingDisplayNameAndInfo({
+          event: ev,
+          section: sec,
+          baseMeta: dm,
+          language,
+          dimUnit,
+        });
+        addFitting('REDUCER', disp.displayName, dm.system, disp.displayInfo || baseSize, 0, 1);
       } else if (ev.fittingType === 'TEE_CONNECTION') {
         const detail = ev.connectionSize ? `${baseSize} → ${ev.connectionSize}` : baseSize;
         addFitting('TEE_CONNECTION', t.ductVertexTypes.TEE_CONNECTION, dm.system, detail, 0, 1);

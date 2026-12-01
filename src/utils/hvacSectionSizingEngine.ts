@@ -1,4 +1,8 @@
 import {
+  DuctEccentricSide,
+  DuctElevationRef,
+  DuctOffsetDirection,
+  DuctReducerAlignment,
   DuctSectionSizingSegment,
   DuctSectionSizingSummary,
   DuctSegmentCurve,
@@ -8,6 +12,12 @@ import {
   NormalizedPoint,
   PageCalibration,
 } from '../types/scalemeter';
+import {
+  computeElevationTriad,
+  getDuctSectionVerticalHeightMm,
+  getElevationValueForRef,
+  propagateElevationAcrossReducer,
+} from './ductSnapAndReducer';
 import {
   getScaleFactorPerHeight,
   isotropicDistance,
@@ -142,8 +152,9 @@ function formatSectionSizeText(
 
 /**
  * Resolves per-segment duct sections with mid-run Reducer size carry-forward,
- * explicit per-segment `segments` overrides (name, size, shape, elevation, CFM, info),
- * vertical ΔEL riser duct additions, and ASHRAE velocity / friction drop checks.
+ * reducer vertical alignment (`MIDDLE` / `FLAT_TOP` / `FLAT_BOTTOM`) & `BOP/CL/TOP` triad,
+ * explicit per-segment `segments` overrides, vertical ΔEL riser duct additions,
+ * 3D slant `OFFSET` depth/length/elbows, and ASHRAE velocity / friction drop checks.
  */
 export function resolveRunSectionsWithElevations(
   points: NormalizedPoint[],
@@ -153,6 +164,7 @@ export function resolveRunSectionsWithElevations(
     heightMm?: number;
     diameterMm?: number;
     elevationMm?: number;
+    elevationRef?: DuctElevationRef;
     cfm?: number;
     segmentCurves?: DuctSegmentCurve[];
     events?: DuctVertexEvent[];
@@ -189,12 +201,16 @@ export function resolveRunSectionsWithElevations(
   }
   const eventByVertex = new Map<number, DuctVertexEvent>();
   const reducerEventBySeg = new Map<number, DuctVertexEvent>();
+  const offsetEventBySeg = new Map<number, DuctVertexEvent>();
   if (meta.events) {
     for (const ev of meta.events) {
       eventByVertex.set(ev.vertexIndex, ev);
       if (ev.fittingType === 'REDUCER') {
         const segIdx = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
         reducerEventBySeg.set(segIdx, ev);
+      } else if (ev.fittingType === 'OFFSET') {
+        const segIdx = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
+        offsetEventBySeg.set(segIdx, ev);
       }
     }
   }
@@ -204,11 +220,13 @@ export function resolveRunSectionsWithElevations(
   let currH = meta.heightMm;
   let currD = meta.diameterMm;
   let currEl = meta.elevationMm;
+  let currElRef: DuctElevationRef = meta.elevationRef ?? 'CL';
   let currCfm = overrideStartCfm ?? meta.cfm;
 
   const sections: DuctSectionSizingSegment[] = [];
   let horizontalLengthMeters = 0;
   let riserLengthMeters = 0;
+  let totalLengthMeters = 0;
   let riserElbowsCount = 0;
   let totalSurfaceAreaSqM = 0;
   let maxVelocityMs = 0;
@@ -216,6 +234,15 @@ export function resolveRunSectionsWithElevations(
   let hasSizeChanges = false;
   let hasElevationChanges = false;
   let prevSectionEl: number | undefined = currEl;
+  let prevSectionClMm: number | undefined =
+    currEl !== undefined
+      ? computeElevationTriad(
+          currEl,
+          currElRef,
+          getDuctSectionVerticalHeightMm(currShape, currH, currW, currD)
+        ).clMm
+      : undefined;
+  let elConsumedAtVertex = -1;
 
   for (let i = 0; i < points.length - 1; i++) {
     const a = points[i];
@@ -224,13 +251,22 @@ export function resolveRunSectionsWithElevations(
     const startVertexEv = eventByVertex.get(i);
     const segOverride = segSpecByIdx.get(i);
 
+    const prevShape = currShape;
+    const prevW = currW;
+    const prevH = currH;
+    const prevD = currD;
+
+    const effShape = segOverride?.shape ?? currShape;
+    const effElRef: DuctElevationRef = segOverride?.elevationRef ?? currElRef;
+    const isStartEvConsumedTransition = elConsumedAtVertex === i;
+
     let riserDeltaMm = 0;
     if (
       startVertexEv?.downstreamElevationMm !== undefined &&
       Number.isFinite(startVertexEv.downstreamElevationMm)
     ) {
       const nextEl = Math.round(startVertexEv.downstreamElevationMm);
-      if (currEl !== undefined && Number.isFinite(currEl)) {
+      if (!isStartEvConsumedTransition && currEl !== undefined && Number.isFinite(currEl)) {
         riserDeltaMm = Math.abs(nextEl - currEl);
       }
       if (riserDeltaMm >= 50) {
@@ -243,24 +279,19 @@ export function resolveRunSectionsWithElevations(
       currCfm = startVertexEv.downstreamCfm;
     }
 
-    const effShape = segOverride?.shape ?? currShape;
-    const effEl =
-      segOverride?.elevationMm !== undefined && Number.isFinite(segOverride.elevationMm)
-        ? Math.round(segOverride.elevationMm)
-        : currEl;
-    if (
-      segOverride?.elevationMm !== undefined &&
-      Number.isFinite(segOverride.elevationMm) &&
-      prevSectionEl !== undefined &&
-      Number.isFinite(prevSectionEl)
-    ) {
-      const segElDelta = Math.abs(effEl! - prevSectionEl);
-      if (segElDelta >= 50) {
-        riserDeltaMm = Math.max(riserDeltaMm, segElDelta);
-        hasElevationChanges = true;
-      }
-    }
-    prevSectionEl = effEl;
+    const curveIsOffset = curve?.kind === 'OFFSET';
+    const offsetEvForSeg = offsetEventBySeg.get(i);
+    const isOffsetSeg = curveIsOffset || Boolean(offsetEvForSeg);
+    const redSource = curve?.kind === 'REDUCER' ? curve : reducerEventBySeg.get(i);
+    const isReducerSeg = Boolean(redSource);
+
+    const hasExplicitSegSize = Boolean(
+      segOverride &&
+        (segOverride.shape ||
+          (segOverride.widthMm !== undefined && segOverride.widthMm > 0) ||
+          (segOverride.heightMm !== undefined && segOverride.heightMm > 0) ||
+          (segOverride.diameterMm !== undefined && segOverride.diameterMm > 0))
+    );
 
     const effCfm =
       segOverride?.cfm !== undefined && segOverride.cfm > 0 ? segOverride.cfm : currCfm;
@@ -270,23 +301,17 @@ export function resolveRunSectionsWithElevations(
         ? solveCircularArcFromThreePoints(a, curve.apex, b, aspect).arcLengthIso
         : isotropicDistance(a, b, aspect);
     const segHorizM = (iso * mmPerHeight) / 1000;
-    const segRiserM = riserDeltaMm >= 50 ? riserDeltaMm / 1000 : 0;
-    const segRiserElbows = segRiserM > 0 ? 2 : 0;
-    const segTotalM = segHorizM + segRiserM;
-
-    const redSource = curve?.kind === 'REDUCER' ? curve : reducerEventBySeg.get(i);
-    const hasExplicitSegSize = Boolean(
-      segOverride &&
-        (segOverride.shape ||
-          (segOverride.widthMm !== undefined && segOverride.widthMm > 0) ||
-          (segOverride.heightMm !== undefined && segOverride.heightMm > 0) ||
-          (segOverride.diameterMm !== undefined && segOverride.diameterMm > 0))
-    );
 
     let effW = currW;
     let effH = currH;
     let effD = currD;
-    let segAreaSqM = 0;
+
+    const reducerAlignment: DuctReducerAlignment | undefined = isReducerSeg
+      ? curve?.reducerAlignment ?? segOverride?.reducerAlignment ?? redSource?.reducerAlignment ?? 'MIDDLE'
+      : undefined;
+    const eccentricSide: DuctEccentricSide | undefined = isReducerSeg
+      ? curve?.eccentricSide ?? segOverride?.eccentricSide ?? redSource?.eccentricSide ?? 'CENTER'
+      : undefined;
 
     if (
       redSource &&
@@ -296,30 +321,16 @@ export function resolveRunSectionsWithElevations(
         hasExplicitSegSize)
     ) {
       hasSizeChanges = true;
-      const pStartM = calcPerimeterMeters(currShape, currW, currH, currD);
       const isNextRound = effShape === 'ROUND' || effShape === 'FLEX';
-      const nextW = isNextRound
+      effW = isNextRound
         ? undefined
         : (redSource.endWidthMm ?? segOverride?.widthMm ?? currW);
-      const nextH = isNextRound
+      effH = isNextRound
         ? undefined
         : (redSource.endHeightMm ?? segOverride?.heightMm ?? currH);
-      const nextD = isNextRound
+      effD = isNextRound
         ? (redSource.endDiameterMm ?? segOverride?.diameterMm ?? segOverride?.widthMm ?? currD)
         : undefined;
-      const pEndM = calcPerimeterMeters(effShape, nextW, nextH, nextD);
-      const avgPerimM =
-        pStartM > 0 && pEndM > 0
-          ? (pStartM + pEndM) * 0.5
-          : Math.max(pStartM, pEndM);
-      segAreaSqM = effShape === 'FLEX' ? 0 : segHorizM * avgPerimM + segRiserM * pStartM;
-      currShape = effShape;
-      currW = nextW;
-      currH = nextH;
-      currD = nextD;
-      effW = nextW;
-      effH = nextH;
-      effD = nextD;
     } else if (hasExplicitSegSize && segOverride) {
       const isSegRound = effShape === 'ROUND' || effShape === 'FLEX';
       if (isSegRound) {
@@ -331,16 +342,192 @@ export function resolveRunSectionsWithElevations(
         effH = segOverride.heightMm ?? (currShape === 'RECTANGULAR' ? currH : undefined);
         effD = undefined;
       }
+    }
+
+    let effEl =
+      !isOffsetSeg &&
+      !isReducerSeg &&
+      segOverride?.elevationMm !== undefined &&
+      Number.isFinite(segOverride.elevationMm)
+        ? Math.round(segOverride.elevationMm)
+        : currEl;
+
+    if (
+      !isOffsetSeg &&
+      !isReducerSeg &&
+      segOverride?.elevationMm !== undefined &&
+      Number.isFinite(segOverride.elevationMm) &&
+      prevSectionEl !== undefined &&
+      Number.isFinite(prevSectionEl) &&
+      !isStartEvConsumedTransition
+    ) {
+      const segElDelta = Math.abs(effEl! - prevSectionEl);
+      if (segElDelta >= 50) {
+        riserDeltaMm = Math.max(riserDeltaMm, segElDelta);
+        hasElevationChanges = true;
+      }
+    }
+
+    // Offset calculation (3D slant length, depth, direction, 2x elbows)
+    let segOffsetDepthMm: number | undefined;
+    let segOffsetDir: DuctOffsetDirection | undefined;
+    let segOffsetAngleDeg: number | undefined;
+    let segOffsetSlantM: number | undefined;
+    let nextDownElForPrevOffset: number | undefined;
+    let nextDownClForPrevOffset: number | undefined;
+
+    if (isOffsetSeg) {
+      segOffsetAngleDeg =
+        segOverride?.offsetElbowAngleDeg ??
+        curve?.offsetElbowAngleDeg ??
+        offsetEvForSeg?.angleDeg ??
+        45;
+      const explicitDepth =
+        segOverride?.offsetDepthMm ?? curve?.offsetDepthMm ?? offsetEvForSeg?.offsetDepthMm;
+      const explicitDir =
+        segOverride?.offsetDirection ?? curve?.offsetDirection ?? offsetEvForSeg?.offsetDirection;
+
+      const nextSegSp = segSpecByIdx.get(i + 1);
+      const endEv = eventByVertex.get(i + 1);
+      const nextElRaw =
+        nextSegSp?.elevationMm ??
+        (i + 1 >= points.length - 1 ? segOverride?.elevationMm : undefined) ??
+        endEv?.downstreamElevationMm;
+      const nextShape = nextSegSp?.shape ?? effShape;
+      const nextVertH = getDuctSectionVerticalHeightMm(
+        nextShape,
+        nextSegSp?.heightMm ?? effH,
+        nextSegSp?.widthMm ?? effW,
+        nextSegSp?.diameterMm ?? effD
+      );
+      const nextRef = nextSegSp?.elevationRef ?? effElRef;
+
+      if (
+        prevSectionClMm !== undefined &&
+        nextElRaw !== undefined &&
+        Number.isFinite(nextElRaw)
+      ) {
+        const nextTriad = computeElevationTriad(nextElRaw, nextRef, nextVertH);
+        const deltaCl = nextTriad.clMm - prevSectionClMm;
+        const absDelta = Math.abs(Math.round(deltaCl));
+        if (absDelta > 0) {
+          segOffsetDepthMm = absDelta;
+          segOffsetDir = deltaCl < 0 ? 'DROP' : 'RISE';
+          nextDownElForPrevOffset = Math.round(nextElRaw);
+          nextDownClForPrevOffset = nextTriad.clMm;
+        } else {
+          segOffsetDepthMm = explicitDepth && explicitDepth > 0 ? Math.round(explicitDepth) : undefined;
+          segOffsetDir = segOffsetDepthMm ? explicitDir ?? 'LATERAL' : 'LATERAL';
+        }
+      } else if (explicitDepth && explicitDepth > 0) {
+        segOffsetDepthMm = Math.round(explicitDepth);
+        segOffsetDir = explicitDir ?? 'LATERAL';
+        if (prevSectionClMm !== undefined && (segOffsetDir === 'DROP' || segOffsetDir === 'RISE')) {
+          const signed = segOffsetDir === 'DROP' ? -segOffsetDepthMm : segOffsetDepthMm;
+          nextDownClForPrevOffset = prevSectionClMm + signed;
+          const nextTriad = computeElevationTriad(nextDownClForPrevOffset, 'CL', nextVertH);
+          nextDownElForPrevOffset = getElevationValueForRef(nextTriad, nextRef);
+        }
+      } else {
+        segOffsetDir = explicitDir ?? 'LATERAL';
+      }
+    }
+
+    const hasVerticalOffset =
+      isOffsetSeg &&
+      segOffsetDepthMm !== undefined &&
+      segOffsetDepthMm > 0 &&
+      (segOffsetDir === 'DROP' || segOffsetDir === 'RISE');
+
+    let segRiserM = !isOffsetSeg && riserDeltaMm >= 50 ? riserDeltaMm / 1000 : 0;
+    let segRiserElbows = segRiserM > 0 ? 2 : 0;
+    let segTotalM = segHorizM + segRiserM;
+
+    if (hasVerticalOffset && segOffsetDepthMm) {
+      hasElevationChanges = true;
+      segOffsetSlantM = Math.hypot(segHorizM, segOffsetDepthMm / 1000);
+      segTotalM = segOffsetSlantM;
+      segRiserM = 0;
+      segRiserElbows = 2;
+      riserDeltaMm = segOffsetDepthMm;
+      elConsumedAtVertex = i + 1;
+    } else if (isOffsetSeg) {
+      segOffsetSlantM = segHorizM;
+    }
+
+    // Surface area & carry-forward
+    let segAreaSqM = 0;
+    if (
+      redSource &&
+      (redSource.endWidthMm ||
+        redSource.endHeightMm ||
+        redSource.endDiameterMm ||
+        hasExplicitSegSize)
+    ) {
+      const pStartM = calcPerimeterMeters(prevShape, prevW, prevH, prevD);
+      const pEndM = calcPerimeterMeters(effShape, effW, effH, effD);
+      const avgPerimM =
+        pStartM > 0 && pEndM > 0
+          ? (pStartM + pEndM) * 0.5
+          : Math.max(pStartM, pEndM);
+      segAreaSqM = effShape === 'FLEX' ? 0 : segHorizM * avgPerimM + segRiserM * pStartM;
+      currShape = effShape;
+      currW = effW;
+      currH = effH;
+      currD = effD;
+
+      // Compute aligned downstream elevation if upstream triad exists & no explicit downstream override
+      const prevVertH = getDuctSectionVerticalHeightMm(prevShape, prevH, prevW, prevD);
+      const nextVertH = getDuctSectionVerticalHeightMm(effShape, effH, effW, effD);
+      if (effEl !== undefined && prevVertH > 0 && nextVertH > 0) {
+        const upTriad = computeElevationTriad(effEl, effElRef, prevVertH);
+        const downTriad = propagateElevationAcrossReducer(
+          upTriad,
+          nextVertH,
+          reducerAlignment ?? 'MIDDLE'
+        );
+        const alignedEl = getElevationValueForRef(downTriad, effElRef);
+        const nextSpec = segSpecByIdx.get(i + 1);
+        if (nextSpec?.elevationMm === undefined) {
+          currEl = alignedEl;
+          elConsumedAtVertex = i + 1;
+        }
+        effEl = alignedEl;
+      } else if (segOverride?.elevationMm !== undefined && Number.isFinite(segOverride.elevationMm)) {
+        effEl = Math.round(segOverride.elevationMm);
+      }
+    } else if (hasExplicitSegSize && segOverride) {
       const pSegM = calcPerimeterMeters(effShape, effW, effH, effD);
       if (pSegM > 0 && effShape !== 'FLEX') {
         segAreaSqM = segTotalM * pSegM;
       }
+      currShape = effShape;
+      currW = effW;
+      currH = effH;
+      currD = effD;
     } else {
-      const pStartM = calcPerimeterMeters(effShape, currW, currH, currD);
+      const pStartM = calcPerimeterMeters(effShape, effW, effH, effD);
       if (pStartM > 0 && effShape !== 'FLEX') {
         segAreaSqM = segTotalM * pStartM;
       }
     }
+
+    const vertHForTriad = getDuctSectionVerticalHeightMm(effShape, effH, effW, effD);
+    const triad =
+      effEl !== undefined && Number.isFinite(effEl)
+        ? computeElevationTriad(effEl, effElRef, vertHForTriad)
+        : undefined;
+
+    if (hasVerticalOffset && nextDownElForPrevOffset !== undefined) {
+      currEl = nextDownElForPrevOffset;
+      prevSectionEl = nextDownElForPrevOffset;
+      prevSectionClMm = nextDownClForPrevOffset ?? triad?.clMm;
+    } else {
+      currEl = effEl;
+      prevSectionEl = effEl;
+      prevSectionClMm = triad?.clMm;
+    }
+    currElRef = effElRef;
 
     const airflow = computeDuctAirflowMetrics(effShape, effW, effH, effD, effCfm);
     if ((airflow.velocityMs ?? 0) > maxVelocityMs) maxVelocityMs = airflow.velocityMs ?? 0;
@@ -355,6 +542,7 @@ export function resolveRunSectionsWithElevations(
 
     horizontalLengthMeters += segHorizM;
     riserLengthMeters += segRiserM;
+    totalLengthMeters += segTotalM;
     riserElbowsCount += segRiserElbows;
     totalSurfaceAreaSqM += segAreaSqM;
 
@@ -377,7 +565,9 @@ export function resolveRunSectionsWithElevations(
             segOverride.info?.trim() ||
             hasExplicitSegSize ||
             segOverride.elevationMm !== undefined ||
-            segOverride.cfm !== undefined)
+            segOverride.cfm !== undefined ||
+            isReducerSeg ||
+            isOffsetSeg)
       ),
       shape: effShape,
       sizeText,
@@ -385,6 +575,30 @@ export function resolveRunSectionsWithElevations(
       heightMm: effH,
       diameterMm: effD,
       elevationMm: effEl,
+      elevationRef: effElRef,
+      bopMm: triad?.bopMm,
+      clMm: triad?.clMm,
+      topMm: triad?.topMm,
+      ...(isReducerSeg
+        ? {
+            isReducer: true,
+            reducerAlignment,
+            eccentricSide,
+            startShape: prevShape,
+            ...(prevW !== undefined ? { startWidthMm: prevW } : {}),
+            ...(prevH !== undefined ? { startHeightMm: prevH } : {}),
+            ...(prevD !== undefined ? { startDiameterMm: prevD } : {}),
+          }
+        : {}),
+      ...(isOffsetSeg
+        ? {
+            isOffset: true,
+            offsetDepthMm: segOffsetDepthMm,
+            offsetDirection: segOffsetDir,
+            offsetElbowAngleDeg: segOffsetAngleDeg,
+            offsetSlantLengthMeters: segOffsetSlantM,
+          }
+        : {}),
       riserDeltaMm,
       riserLengthMeters: segRiserM,
       riserElbowsAdded: segRiserElbows,
@@ -405,7 +619,8 @@ export function resolveRunSectionsWithElevations(
   if (
     lastEv?.downstreamElevationMm !== undefined &&
     Number.isFinite(lastEv.downstreamElevationMm) &&
-    prevSectionEl !== undefined
+    prevSectionEl !== undefined &&
+    elConsumedAtVertex !== points.length - 1
   ) {
     const endDelta = Math.abs(Math.round(lastEv.downstreamElevationMm) - prevSectionEl);
     if (endDelta >= 50) {
@@ -421,6 +636,7 @@ export function resolveRunSectionsWithElevations(
       const endAreaM2 = lastShape === 'FLEX' ? 0 : endRiserM * pLastM;
       hasElevationChanges = true;
       riserLengthMeters += endRiserM;
+      totalLengthMeters += endRiserM;
       riserElbowsCount += 2;
       totalSurfaceAreaSqM += endAreaM2;
       if (lastSec) {
@@ -437,7 +653,7 @@ export function resolveRunSectionsWithElevations(
     sections,
     horizontalLengthMeters,
     riserLengthMeters,
-    totalLengthMeters: horizontalLengthMeters + riserLengthMeters,
+    totalLengthMeters,
     riserElbowsCount,
     totalSurfaceAreaSqM,
     maxVelocityMs,

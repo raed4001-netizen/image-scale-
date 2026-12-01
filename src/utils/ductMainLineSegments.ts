@@ -23,9 +23,17 @@ export function hasSegmentSpecContent(seg: DuctSegmentSpec): boolean {
       (seg.heightMm !== undefined && seg.heightMm > 0) ||
       (seg.diameterMm !== undefined && seg.diameterMm > 0) ||
       (seg.elevationMm !== undefined && Number.isFinite(seg.elevationMm)) ||
+      seg.elevationRef ||
+      seg.reducerAlignment ||
+      seg.eccentricSide ||
+      (seg.offsetDepthMm !== undefined && seg.offsetDepthMm > 0) ||
+      seg.offsetDirection ||
+      (seg.offsetElbowAngleDeg !== undefined && seg.offsetElbowAngleDeg > 0) ||
       (seg.cfm !== undefined && seg.cfm > 0) ||
       seg.info?.trim() ||
-      seg.source
+      seg.source ||
+      seg.autoDetectedKind ||
+      seg.manualStraightLock
   );
 }
 
@@ -48,9 +56,21 @@ export function sanitizeDuctSegmentsList(
       ...(s.elevationMm !== undefined && Number.isFinite(s.elevationMm)
         ? { elevationMm: Math.round(s.elevationMm) }
         : {}),
+      ...(s.elevationRef ? { elevationRef: s.elevationRef } : {}),
+      ...(s.reducerAlignment ? { reducerAlignment: s.reducerAlignment } : {}),
+      ...(s.eccentricSide ? { eccentricSide: s.eccentricSide } : {}),
+      ...(s.offsetDepthMm !== undefined && s.offsetDepthMm > 0
+        ? { offsetDepthMm: Math.round(s.offsetDepthMm) }
+        : {}),
+      ...(s.offsetDirection ? { offsetDirection: s.offsetDirection } : {}),
+      ...(s.offsetElbowAngleDeg !== undefined && s.offsetElbowAngleDeg > 0
+        ? { offsetElbowAngleDeg: Math.round(s.offsetElbowAngleDeg) }
+        : {}),
       ...(s.cfm && s.cfm > 0 ? { cfm: Math.round(s.cfm) } : {}),
       ...(s.info?.trim() ? { info: s.info.trim() } : {}),
       ...(s.source ? { source: s.source } : {}),
+      ...(s.autoDetectedKind ? { autoDetectedKind: s.autoDetectedKind } : {}),
+      ...(s.manualStraightLock ? { manualStraightLock: true } : {}),
     };
     if (hasSegmentSpecContent(cleaned)) {
       byIdx.set(s.segmentIndex, cleaned);
