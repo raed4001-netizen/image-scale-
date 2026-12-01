@@ -17,10 +17,11 @@ import {
   solveCircularArcFromThreePoints,
 } from './geometry';
 import { LoadedDocument, renderDocumentPage } from './pdfEngine';
+import { buildQuantitiesOfflineHtml } from './offlineHtmlExport';
 import { exportDocumentToSvg } from './svgExport';
 
 export interface ExportOptions {
-  format: 'PDF' | 'PNG' | 'SVG';
+  format: 'PDF' | 'PNG' | 'SVG' | 'HTML';
   scope: 'CURRENT' | 'ALL';
   currentPageIndex: number;
   includeScaleBar: boolean;
@@ -440,6 +441,31 @@ export async function buildExportFile(
   options: ExportOptions
 ): Promise<{ blob: Blob; filename: string; mimeType: string }> {
   const safeBase = project.title.replace(/[^\p{L}\p{N}_-]+/gu, '_').replace(/^_+|_+$/g, '') || 'ScaleMeter';
+
+  if (options.format === 'HTML') {
+    const pageDimensions: Record<number, { width: number; height: number }> = {};
+    for (let i = 0; i < doc.pageCount; i++) {
+      const cal = calibrations[i];
+      if (cal?.pageWidthPx && cal?.pageHeightPx) {
+        pageDimensions[i] = { width: cal.pageWidthPx, height: cal.pageHeightPx };
+      }
+    }
+    const { htmlContent, filename } = buildQuantitiesOfflineHtml({
+      project,
+      measurements,
+      calibrations,
+      pageDimensions,
+      displayUnit: options.displayUnit,
+      language: options.language,
+      scopePageIndex: options.scope === 'CURRENT' ? options.currentPageIndex : undefined,
+    });
+    const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+    return {
+      blob,
+      filename,
+      mimeType: 'text/html',
+    };
+  }
 
   if (options.format === 'SVG') {
     const hiddenSet =

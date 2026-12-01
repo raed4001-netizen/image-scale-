@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Compass,
   Copy,
+  CornerUpRight,
   Download,
   Eye,
   Focus,
@@ -72,6 +73,7 @@ import {
   DuctFittingGroupRow,
   DuctCorridorBoundary,
   DuctLayerSizeGroupRow,
+  DuctLeaderTagLink,
   DuctLineInfoSnapshot,
   DuctPlacementMode,
   DuctRunMetadata,
@@ -261,6 +263,10 @@ import {
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
+import {
+  ParsedHvacCalloutInfo,
+  readDuctTagOrLeaderAtClick,
+} from '../utils/hvacLeaderTagEngine';
 import {
   findNearbySymbolsForDuctPath,
   mergeAiSmartScanIntoViewport,
@@ -732,6 +738,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     null
   );
   const [draftAttachedSymbols, setDraftAttachedSymbols] = useState<DuctAttachedSymbol[]>([]);
+  const [ductLeaderPickTarget, setDuctLeaderPickTarget] = useState<{
+    mode: 'DRAFT_MAIN' | 'DRAFT_SEGMENT' | 'MEASUREMENT_SEGMENT';
+    itemId?: string;
+    segIdx?: number;
+    returnToDrawer?: 'QUANTITIES' | 'DUCT_ORDER';
+  } | null>(null);
+  const [isAiReadingLeader, setIsAiReadingLeader] = useState(false);
+  const [activeLeaderTether, setActiveLeaderTether] = useState<DuctLeaderTagLink | null>(null);
 
   // Export modal, SHX updates, DWG revision diff & toast
   const [isExportOpen, setIsExportOpen] = useState(false);
@@ -2982,6 +2996,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setDuctSystemManuallySet(false);
     setDuctShapeManuallyLocked(false);
     setDraftAttachedSymbols([]);
+    setActiveLeaderTether(null);
+    setDuctLeaderPickTarget((prev) => (prev?.mode === 'MEASUREMENT_SEGMENT' ? prev : null));
     setTouchAimState(null);
     setDuctDraftMeta((prev) => {
       const next = {
@@ -5696,12 +5712,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           ...(det.heightMm ? { heightMm: det.heightMm } : {}),
           ...(det.diameterMm ? { diameterMm: det.diameterMm } : {}),
           ...(det.elevationMm !== undefined ? { elevationMm: det.elevationMm } : {}),
+          ...(det.elevationRef ? { elevationRef: det.elevationRef } : {}),
           ...(det.cfm !== undefined ? { cfm: det.cfm } : {}),
           ...(det.info ? { info: det.info } : {}),
+          ...(det.leaderLink ? { leaderLink: det.leaderLink } : {}),
           source: 'CAD',
         },
         { language, calibration: cal, aspectRatio: aspect }
       );
+      if (det.leaderLink) {
+        setActiveLeaderTether(det.leaderLink);
+      }
       handleUpdateDuctMeasurement(item.id, { ...next, pushUndo: true });
     },
     [
@@ -6162,6 +6183,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       : (crosshairResolved.point ?? crosshairNorm);
     if (!pt) return;
 
+    if (ductLeaderPickTarget) {
+      void handlePickLeaderTagAtPoint(pt, shiftHeld);
+      return;
+    }
+
     if (
       activeTool === 'DUCT' &&
       ductDrawMode === 'AUTO' &&
@@ -6247,6 +6273,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     commitPolylineDistance,
     commitTracedGiantDuct,
     commitToolPointAt,
+    ductLeaderPickTarget,
+    shiftHeld,
   ]);
 
   const activeDuctSmartGuide = useMemo(
@@ -6488,6 +6516,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setIsAiSelectOpen(false);
         setIsAiTapMode(false);
         setIsAiTraceMode(false);
+        setDuctLeaderPickTarget(null);
         setAiScannedShapes([]);
         setAiScannedSummary(null);
         setIsPageNavOpen(false);
@@ -8024,6 +8053,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         } else {
           showToast(t.ductSymbolMatchNoneNotice);
         }
+        return;
+      }
+
+      if (ductLeaderPickTarget && renderedPage) {
+        lastTapRef.current = null;
+        void handlePickLeaderTagAtPoint(rawNorm, shiftHeld || e.shiftKey);
         return;
       }
 
@@ -10026,10 +10061,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ...(det.heightMm ? { heightMm: det.heightMm } : {}),
         ...(det.diameterMm ? { diameterMm: det.diameterMm } : {}),
         ...(det.elevationMm !== undefined ? { elevationMm: det.elevationMm } : {}),
+        ...(det.elevationRef ? { elevationRef: det.elevationRef } : {}),
         ...(det.cfm !== undefined ? { cfm: det.cfm } : {}),
         ...(det.info ? { info: det.info } : {}),
+        ...(det.leaderLink ? { leaderLink: det.leaderLink } : {}),
         source: 'CAD',
       });
+      if (det.leaderLink) {
+        setActiveLeaderTether(det.leaderLink);
+      }
     },
     [
       renderedPage,
@@ -10044,6 +10084,342 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       handleUpdateDuctSegmentSpec,
     ]
   );
+
+  const handlePickLeaderTagAtPoint = async (clickPt: NormalizedPoint, keepMode = false) => {
+    if (!renderedPage || !ductLeaderPickTarget) return;
+    const target = ductLeaderPickTarget;
+    const targetItem =
+      target.mode === 'MEASUREMENT_SEGMENT' && target.itemId
+        ? measurements.find((m) => m.id === target.itemId)
+        : undefined;
+
+    let ductPointsForLink: NormalizedPoint[] = activeDuctPoints;
+    if (
+      target.mode === 'MEASUREMENT_SEGMENT' &&
+      targetItem &&
+      target.segIdx !== undefined &&
+      target.segIdx >= 0 &&
+      target.segIdx + 1 < targetItem.points.length
+    ) {
+      ductPointsForLink = [
+        targetItem.points[target.segIdx],
+        targetItem.points[target.segIdx + 1],
+      ];
+    } else if (
+      target.mode === 'DRAFT_SEGMENT' &&
+      target.segIdx !== undefined &&
+      target.segIdx >= 0 &&
+      target.segIdx + 1 < activeDuctPoints.length
+    ) {
+      ductPointsForLink = [
+        activeDuctPoints[target.segIdx],
+        activeDuctPoints[target.segIdx + 1],
+      ];
+    }
+
+    const pool =
+      renderedPage.vectorSegments.length > 0
+        ? renderedPage.vectorSegments
+        : getFastRecognitionPool(clickPt);
+    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+
+    const res = readDuctTagOrLeaderAtClick({
+      clickPoint: clickPt,
+      ductPoints: ductPointsForLink,
+      segments: pool,
+      textAnnotations: cadTextAnnotationsList,
+      layers: dwgLayers,
+      hiddenLayerIndices,
+      spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
+      aspectRatio: aspect,
+    });
+
+    let parsed: ParsedHvacCalloutInfo = res.parsed;
+    let resolvedLink: DuctLeaderTagLink | undefined = res.leaderLink;
+    let sourceUsed: 'CAD' | 'AI' = 'CAD';
+
+    if (!parsed.found && res.needsAiFallback) {
+      setIsAiReadingLeader(true);
+      try {
+        const centerPt = res.suggestedCropCenter ?? clickPt;
+        const halfSpan = 0.085;
+        const roi: NormalizedRect = {
+          x: Math.max(0, Math.min(1 - halfSpan * 2, centerPt.x - halfSpan)),
+          y: Math.max(0, Math.min(1 - halfSpan * 2, centerPt.y - halfSpan)),
+          w: Math.min(1, halfSpan * 2),
+          h: Math.min(1, halfSpan * 2),
+        };
+        const cropW = 512;
+        const cropH = Math.max(
+          256,
+          Math.min(
+            768,
+            Math.round(
+              (cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width)
+            )
+          )
+        );
+        let cropCanvas: HTMLCanvasElement;
+        if (doc?.sourceType === 'DWG' && activeDwgScene) {
+          cropCanvas = renderDwgSceneToCanvas(
+            activeDwgScene,
+            cropW,
+            cropH,
+            { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
+            1.25,
+            {
+              darkTheme: cadDarkMode,
+              lineWeight: cadLineWeight,
+              hiddenLayerIndices,
+            }
+          );
+        } else {
+          cropCanvas = document.createElement('canvas');
+          cropCanvas.width = cropW;
+          cropCanvas.height = cropH;
+          const cctx = cropCanvas.getContext('2d');
+          if (!cctx) throw new Error('Canvas encoding unavailable');
+          cctx.drawImage(
+            renderedPage.canvas,
+            roi.x * renderedPage.width,
+            roi.y * renderedPage.height,
+            roi.w * renderedPage.width,
+            roi.h * renderedPage.height,
+            0,
+            0,
+            cropW,
+            cropH
+          );
+        }
+        const cctx = cropCanvas.getContext('2d');
+        if (cctx) {
+          const cx = ((centerPt.x - roi.x) / Math.max(1e-6, roi.w)) * cropW;
+          const cy = ((centerPt.y - roi.y) / Math.max(1e-6, roi.h)) * cropH;
+          cctx.save();
+          cctx.strokeStyle = '#00E5FF';
+          cctx.lineWidth = 2;
+          cctx.beginPath();
+          cctx.arc(cx, cy, 12, 0, Math.PI * 2);
+          cctx.stroke();
+          cctx.restore();
+        }
+        const dataUrl = cropCanvas.toDataURL('image/jpeg', 0.88);
+        const imageBase64 = dataUrl.split(',')[1] || '';
+
+        const resp = await fetch('/api/ai/read-callout-tag', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            imageBase64,
+            mimeType: 'image/jpeg',
+            language,
+            contextHint: res.leaderLink?.rawTagText,
+          }),
+        });
+        const aiJson = (await resp.json()) as {
+          found?: boolean;
+          shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+          widthMm?: number;
+          heightMm?: number;
+          diameterMm?: number;
+          elevationMm?: number;
+          elevationRef?: DuctElevationRef;
+          cfm?: number;
+          system?: HvacSystemCategory;
+          name?: string;
+          rawText?: string;
+          error?: string;
+        };
+        if (!resp.ok) {
+          throw new Error(aiJson.error || t.ductPickLeaderNoTagToast);
+        }
+        if (aiJson.found) {
+          sourceUsed = 'AI';
+          parsed = {
+            found: true,
+            ...(aiJson.shape ? { shape: aiJson.shape } : {}),
+            ...(aiJson.widthMm ? { widthMm: aiJson.widthMm } : {}),
+            ...(aiJson.heightMm ? { heightMm: aiJson.heightMm } : {}),
+            ...(aiJson.diameterMm ? { diameterMm: aiJson.diameterMm } : {}),
+            ...(aiJson.elevationMm !== undefined ? { elevationMm: aiJson.elevationMm } : {}),
+            ...(aiJson.elevationRef ? { elevationRef: aiJson.elevationRef } : {}),
+            ...(aiJson.cfm !== undefined ? { cfm: aiJson.cfm } : {}),
+            ...(aiJson.system ? { system: aiJson.system } : {}),
+            ...(aiJson.name ? { name: aiJson.name } : {}),
+            ...(aiJson.rawText ? { info: aiJson.rawText } : {}),
+            rawTexts: aiJson.rawText ? [aiJson.rawText] : [],
+          };
+          if (resolvedLink) {
+            resolvedLink = {
+              ...resolvedLink,
+              tagAnchor: centerPt,
+              ...(aiJson.rawText ? { rawTagText: aiJson.rawText } : {}),
+            };
+          }
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : t.ductPickLeaderNoTagToast;
+        showToast(msg);
+      } finally {
+        setIsAiReadingLeader(false);
+      }
+    }
+
+    if (!parsed.found) {
+      showToast(t.ductPickLeaderNoTagToast);
+      if (target.mode === 'MEASUREMENT_SEGMENT') {
+        if (target.returnToDrawer === 'QUANTITIES') setIsQuantitiesOpen(true);
+        else if (target.returnToDrawer === 'DUCT_ORDER') setIsDuctOrderOpen(true);
+      }
+      if (!keepMode) {
+        setDuctLeaderPickTarget(null);
+      }
+      return;
+    }
+
+    const sizeSummary =
+      parsed.matchedSizeTag ||
+      ((parsed.shape === 'ROUND' || parsed.shape === 'FLEX') && parsed.diameterMm
+        ? `Ø${parsed.diameterMm}`
+        : parsed.widthMm
+          ? `${parsed.widthMm}×${parsed.heightMm ?? ''}`
+          : '');
+    const elSummary =
+      parsed.elevationMm !== undefined
+        ? `${parsed.elevationRef ?? 'EL'} ${parsed.elevationMm >= 0 ? '+' : ''}${parsed.elevationMm}`
+        : '';
+    const summaryText =
+      [
+        sizeSummary,
+        elSummary,
+        parsed.cfm !== undefined ? `${parsed.cfm} CFM` : '',
+        parsed.name ?? '',
+      ]
+        .filter(Boolean)
+        .join(' · ') ||
+      parsed.rawTexts[0] ||
+      t.ductLeaderTagBadge;
+
+    const segPatch: Partial<DuctSegmentSpec> = {
+      ...(parsed.name ? { name: parsed.name } : {}),
+      ...(parsed.shape ? { shape: parsed.shape } : {}),
+      ...(parsed.widthMm ? { widthMm: parsed.widthMm } : {}),
+      ...(parsed.heightMm ? { heightMm: parsed.heightMm } : {}),
+      ...(parsed.diameterMm ? { diameterMm: parsed.diameterMm } : {}),
+      ...(parsed.elevationMm !== undefined ? { elevationMm: parsed.elevationMm } : {}),
+      ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
+      ...(parsed.cfm !== undefined ? { cfm: parsed.cfm } : {}),
+      ...(parsed.info ? { info: parsed.info } : {}),
+      ...(resolvedLink ? { leaderLink: resolvedLink } : {}),
+      source: sourceUsed,
+    };
+
+    if (target.mode === 'MEASUREMENT_SEGMENT' && targetItem && target.segIdx !== undefined) {
+      const cal = calibrations[targetItem.pageIndex];
+      const itemAspect =
+        (cal?.pageWidthPx ?? renderedPage.width) /
+        Math.max(1, cal?.pageHeightPx ?? renderedPage.height);
+      const next = updateDuctMeasurementSegment(targetItem, target.segIdx, segPatch, {
+        language,
+        calibration: cal,
+        aspectRatio: itemAspect,
+      });
+      if (parsed.system && (!targetItem.ductMeta?.system || targetItem.ductMeta.system === 'OTHER')) {
+        next.ductMeta = { ...next.ductMeta, system: parsed.system };
+      }
+      handleUpdateDuctMeasurement(targetItem.id, { ...next, pushUndo: true });
+      if (target.returnToDrawer === 'QUANTITIES') {
+        setIsQuantitiesOpen(true);
+      } else if (target.returnToDrawer === 'DUCT_ORDER') {
+        setIsDuctOrderOpen(true);
+      }
+    } else if (
+      (target.mode === 'DRAFT_SEGMENT' || focusedDuctSegmentIndex !== null) &&
+      activeDuctPoints.length >= 2
+    ) {
+      const targetSegIdx =
+        target.segIdx ??
+        focusedDuctSegmentIndex ??
+        Math.max(0, activeDuctPoints.length - 2);
+      handleUpdateDuctSegmentSpec(targetSegIdx, segPatch);
+      if (targetSegIdx >= activeDuctPoints.length - 2 && !editingDuctMeasurement) {
+        setActiveDuctZone((prev) => ({
+          ...prev,
+          ...(parsed.name ? { name: parsed.name } : {}),
+          ...(parsed.shape ? { shape: parsed.shape } : {}),
+          ...(parsed.widthMm ? { widthMm: String(parsed.widthMm), diameterMm: '' } : {}),
+          ...(parsed.heightMm ? { heightMm: String(parsed.heightMm) } : {}),
+          ...(parsed.diameterMm
+            ? { diameterMm: String(parsed.diameterMm), widthMm: '', heightMm: '' }
+            : {}),
+          ...(parsed.elevationMm !== undefined
+            ? { elevationMm: String(parsed.elevationMm) }
+            : {}),
+          ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
+          ...(parsed.cfm !== undefined ? { cfm: String(parsed.cfm) } : {}),
+          isOverriddenFromMain: true,
+        }));
+      }
+    } else {
+      setDuctDraftMeta((prev) => {
+        const nextShape =
+          !ductShapeManuallyLocked && parsed.shape ? parsed.shape : prev.shape;
+        const next: SmartDuctDraftMetaState = {
+          ...prev,
+          shape: nextShape,
+          ...(!ductSystemManuallySet && parsed.system && parsed.system !== 'OTHER'
+            ? { system: parsed.system }
+            : {}),
+          ...(parsed.widthMm
+            ? { widthMm: String(parsed.widthMm), diameterMm: '' }
+            : {}),
+          ...(parsed.heightMm ? { heightMm: String(parsed.heightMm) } : {}),
+          ...(parsed.diameterMm
+            ? { diameterMm: String(parsed.diameterMm), widthMm: '', heightMm: '' }
+            : {}),
+          ...(parsed.elevationMm !== undefined
+            ? { elevationMm: String(parsed.elevationMm) }
+            : {}),
+          ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
+          ...(parsed.cfm !== undefined ? { cfm: String(parsed.cfm) } : {}),
+          ...(!prev.mainLineName.trim() && parsed.name
+            ? { mainLineName: parsed.name }
+            : {}),
+          ...(parsed.info && !prev.notes.trim() ? { notes: parsed.info } : {}),
+          ...(parsed.widthMm || parsed.diameterMm
+            ? { sizeTagSource: sourceUsed === 'AI' ? 'AI' : 'AUTO_TEXT' }
+            : {}),
+        };
+        return next;
+      });
+      if (!editingDuctMeasurement) {
+        setActiveDuctZone((prev) => ({
+          ...prev,
+          ...(parsed.shape && !ductShapeManuallyLocked ? { shape: parsed.shape } : {}),
+          ...(parsed.widthMm ? { widthMm: String(parsed.widthMm), diameterMm: '' } : {}),
+          ...(parsed.heightMm ? { heightMm: String(parsed.heightMm) } : {}),
+          ...(parsed.diameterMm
+            ? { diameterMm: String(parsed.diameterMm), widthMm: '', heightMm: '' }
+            : {}),
+          ...(parsed.elevationMm !== undefined
+            ? { elevationMm: String(parsed.elevationMm) }
+            : {}),
+          ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
+          ...(parsed.cfm !== undefined ? { cfm: String(parsed.cfm) } : {}),
+        }));
+      }
+      if (activeDuctPoints.length >= 2 && resolvedLink) {
+        const latestSegIdx = Math.max(0, activeDuctPoints.length - 2);
+        handleUpdateDuctSegmentSpec(latestSegIdx, segPatch);
+      }
+    }
+
+    setActiveLeaderTether(resolvedLink ?? null);
+    showToast(t.ductPickLeaderAppliedToast(summaryText));
+    if (!keepMode) {
+      setDuctLeaderPickTarget(null);
+    }
+  };
 
   const handleRunAiTracePath = async (tapNorm: NormalizedPoint) => {
     if (!renderedPage) return;
@@ -10529,6 +10905,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       shapeManuallyLocked: ductShapeManuallyLocked,
       nearbySymbols: mergedSmartViewport.symbols,
       analysis: smartDuctAnalysis,
+      segments: renderedPage.vectorSegments,
+      spatialIndex: renderedPage.spatialIndex,
+      hiddenLayerIndices,
     });
   }, [
     renderedPage,
@@ -10562,6 +10941,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ductShapeManuallyLocked,
     mergedSmartViewport.symbols,
     smartDuctAnalysis,
+    hiddenLayerIndices,
   ]);
   liveDuctLineInfoRef.current = liveDuctLineInfo;
 
@@ -11728,6 +12108,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   isAiTapMode ||
                   isAiTraceMode ||
                   isDuctBoxScanMode ||
+                  Boolean(ductLeaderPickTarget) ||
                   activeTool !== 'PAN'
                 ? 'cursor-crosshair'
                 : 'cursor-grab active:cursor-grabbing'
@@ -13631,6 +14012,59 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   }
 
                   return null;
+                })()}
+
+                {/* Leader-Arrow Callout Tether Overlay */}
+                {(() => {
+                  const tetherLink = liveDuctLineInfo?.leaderTagLink ?? activeLeaderTether;
+                  if (!tetherLink) return null;
+                  const W = renderedPage.width;
+                  const H = renderedPage.height;
+                  const tetherPts =
+                    tetherLink.leaderPolyline && tetherLink.leaderPolyline.length >= 2
+                      ? tetherLink.leaderPolyline
+                      : [tetherLink.ductAttachPoint, tetherLink.tagAnchor];
+                  return (
+                    <g data-testid="duct-leader-tether-overlay" className="pointer-events-none">
+                      <polyline
+                        points={tetherPts
+                          .map((pt) => `${pt.x * W},${pt.y * H}`)
+                          .join(' ')}
+                        fill="none"
+                        stroke="#00E5FF"
+                        strokeOpacity={0.9}
+                        strokeWidth={2.3 * inv}
+                        strokeDasharray={`${5 * inv} ${3.5 * inv}`}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                      <circle
+                        cx={tetherLink.ductAttachPoint.x * W}
+                        cy={tetherLink.ductAttachPoint.y * H}
+                        r={5.2 * inv}
+                        fill="#F59E0B"
+                        stroke="#0B0F14"
+                        strokeWidth={1.5 * inv}
+                      />
+                      <circle
+                        cx={tetherLink.tagAnchor.x * W}
+                        cy={tetherLink.tagAnchor.y * H}
+                        r={10.5 * inv}
+                        fill="#00E5FF"
+                        fillOpacity={0.2}
+                        stroke="#00E5FF"
+                        strokeWidth={1.4 * inv}
+                      />
+                      <circle
+                        cx={tetherLink.tagAnchor.x * W}
+                        cy={tetherLink.tagAnchor.y * H}
+                        r={5.2 * inv}
+                        fill="#00E5FF"
+                        stroke="#0B0F14"
+                        strokeWidth={1.5 * inv}
+                      />
+                    </g>
+                  );
                 })()}
 
                 {/* Bulk Duct Box Scan Marquee Selection Box */}
@@ -15904,8 +16338,61 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     editingDuctMeasurement?.id
                   )
                 }
+                isPickingLeader={Boolean(ductLeaderPickTarget)}
+                isAiReadingLeader={isAiReadingLeader}
+                onTogglePickLeader={() => {
+                  setDuctLeaderPickTarget((prev) =>
+                    prev
+                      ? null
+                      : focusedDuctSegmentIndex !== null
+                        ? { mode: 'DRAFT_SEGMENT', segIdx: focusedDuctSegmentIndex }
+                        : { mode: 'DRAFT_MAIN' }
+                  );
+                }}
               />
             )}
+
+          {/* Active Leader/Callout Pick Mode Canvas Banner */}
+          {ductLeaderPickTarget && (
+            <div
+              data-testid="duct-pick-leader-canvas-banner"
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`pointer-events-auto absolute left-1/2 z-40 flex w-[calc(100vw-24px)] max-w-md -translate-x-1/2 items-center gap-2 rounded-xl border border-[#00E5FF]/65 bg-[#0B0F14]/95 px-3 py-1.5 text-[11px] text-[#E0F2FE] shadow-xl backdrop-blur-md sm:w-auto sm:text-xs ${
+                draftPoints.length > 0
+                  ? 'bottom-[74px] sm:bottom-[82px]'
+                  : 'bottom-3 sm:bottom-4'
+              }`}
+            >
+              {isAiReadingLeader ? (
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#00E5FF]" aria-hidden="true" />
+              ) : (
+                <CornerUpRight className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+              )}
+              <span className="min-w-0 flex-1 font-medium leading-snug">
+                {isAiReadingLeader ? t.ductPickLeaderReadingAi : t.ductPickLeaderActiveHint}
+              </span>
+              <button
+                type="button"
+                data-testid="duct-pick-leader-cancel-btn"
+                aria-label={t.cancel}
+                onClick={() => {
+                  const returnDrawer =
+                    ductLeaderPickTarget.mode === 'MEASUREMENT_SEGMENT'
+                      ? ductLeaderPickTarget.returnToDrawer
+                      : undefined;
+                  setDuctLeaderPickTarget(null);
+                  if (returnDrawer === 'QUANTITIES') {
+                    setIsQuantitiesOpen(true);
+                  } else if (returnDrawer === 'DUCT_ORDER') {
+                    setIsDuctOrderOpen(true);
+                  }
+                }}
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:h-6 sm:w-6"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          )}
 
           {/* Floating AI Prompt, Tap-Area & Disjointed Trace Path Selector Bar */}
           <AiSelectLineBar
@@ -16098,6 +16585,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           {selectedMeasurement &&
             renderedPage &&
             !pendingQuickScale &&
+            !ductLeaderPickTarget &&
             editingDuctMeasurement === null &&
             draftPoints.length === 0 && (
               <FloatingMeasurementEditBar
@@ -16736,6 +17224,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             }}
             onUpdateDuctMeasurement={handleUpdateDuctMeasurement}
             onAutoFillDuctSegmentFromCad={handleAutoFillQuantitiesSegmentFromCad}
+            onStartPickLeaderForSegment={(item, segIdx) => {
+              if (item.pageIndex !== currentPageIndex) {
+                setCurrentPageIndex(item.pageIndex);
+              }
+              setSelectedId(item.id);
+              focusMeasurementOnCanvas(item);
+              setIsDuctOrderOpen(false);
+              setDuctLeaderPickTarget({
+                mode: 'MEASUREMENT_SEGMENT',
+                itemId: item.id,
+                segIdx,
+                returnToDrawer: 'DUCT_ORDER',
+              });
+            }}
             onOpenEditDuctSpecs={(item) => {
               if (item.pageIndex !== currentPageIndex) {
                 setCurrentPageIndex(item.pageIndex);
@@ -16792,8 +17294,23 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               }
             }}
             onUpdateLabel={handleUpdateLabel}
+            onUpdateMeasurementStyle={handleUpdateStyle}
             onUpdateDuctMeasurement={handleUpdateDuctMeasurement}
             onAutoFillDuctSegmentFromCad={handleAutoFillQuantitiesSegmentFromCad}
+            onStartPickLeaderForSegment={(item, segIdx) => {
+              if (item.pageIndex !== currentPageIndex) {
+                setCurrentPageIndex(item.pageIndex);
+              }
+              setSelectedId(item.id);
+              focusMeasurementOnCanvas(item);
+              setIsQuantitiesOpen(false);
+              setDuctLeaderPickTarget({
+                mode: 'MEASUREMENT_SEGMENT',
+                itemId: item.id,
+                segIdx,
+                returnToDrawer: 'QUANTITIES',
+              });
+            }}
             onOpenEditDuctSpecs={(item) => {
               if (item.pageIndex !== currentPageIndex) {
                 setCurrentPageIndex(item.pageIndex);
@@ -16842,6 +17359,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 onClick={() => {
                   setActiveTool(mode);
                   resetDuctDraftState();
+                  setDuctLeaderPickTarget(null);
                   setIsAiSelectOpen(false);
                   setIsAiTapMode(false);
                   setIsAiTraceMode(false);

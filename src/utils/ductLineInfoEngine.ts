@@ -4,6 +4,7 @@ import {
   CadTextAnnotation,
   DuctCenterlineSnapResult,
   DuctCorridorBoundary,
+  DuctLeaderTagLink,
   DuctLineInfoSnapshot,
   DuctRunMetadata,
   DuctSegmentCurve,
@@ -14,8 +15,10 @@ import {
   MeasurementUnit,
   NormalizedPoint,
   PageCalibration,
+  PdfVectorSegment,
   SmartDetectedHvacSymbol,
   SmartDuctShapeSource,
+  SpatialIndexLike,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
@@ -28,6 +31,7 @@ import {
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
 import { computeDuctAirflowMetrics, parseCfmFromCadText } from './hvacSectionSizingEngine';
+import { detectLeaderTagForDuctSegment } from './hvacLeaderTagEngine';
 import type { CadArcElbowHit, SmartDuctDraftAnalysis } from './smartDuctPathEngine';
 import { computeDuctRunLengthAndGiArea, getDuctFittingEventShortLabel } from './smartDuctPathEngine';
 import {
@@ -166,6 +170,9 @@ export interface ResolveDuctLineInfoInput {
   shapeManuallyLocked?: boolean;
   nearbySymbols?: SmartDetectedHvacSymbol[];
   analysis?: SmartDuctDraftAnalysis | null;
+  segments?: PdfVectorSegment[];
+  spatialIndex?: SpatialIndexLike;
+  hiddenLayerIndices?: ReadonlySet<number>;
 }
 
 /**
@@ -195,6 +202,9 @@ export function resolveDuctLineInfo(
     shapeManuallyLocked = false,
     nearbySymbols = [],
     analysis = null,
+    segments = [],
+    spatialIndex,
+    hiddenLayerIndices,
   } = input;
 
   const t = TRANSLATIONS[language];
@@ -303,6 +313,91 @@ export function resolveDuctLineInfo(
           inferredSystemFromText = textSys;
           bestTextSysDist = d;
         }
+      }
+    }
+  }
+
+  let leaderTagLink: DuctLeaderTagLink | undefined;
+  const corridorWidthIsoHint =
+    corridorGuide?.widthNormIso ??
+    centerlineHit?.widthNormIso ??
+    giantDuctHit?.widthNormIso ??
+    0;
+
+  if (
+    segments.length > 0 &&
+    textAnnotations.length > 0 &&
+    (!bestSizeTag || !bestElTag || !bestCfmTag)
+  ) {
+    const segPairs: Array<[NormalizedPoint, NormalizedPoint]> = [];
+    if (corridorSegment) segPairs.push(corridorSegment);
+    for (let i = draftPoints.length - 2; i >= 0; i--) {
+      segPairs.push([draftPoints[i], draftPoints[i + 1]]);
+    }
+
+    for (const [sp1, sp2] of segPairs) {
+      const leaderRes = detectLeaderTagForDuctSegment({
+        p1: sp1,
+        p2: sp2,
+        segments,
+        textAnnotations,
+        layers,
+        hiddenLayerIndices,
+        spatialIndex,
+        aspectRatio: aspect,
+        ductHalfWidthIso: corridorWidthIsoHint > 0 ? corridorWidthIsoHint * 0.5 : 0.015,
+      });
+      if (leaderRes?.found) {
+        const lp = leaderRes.parsed;
+        if (!bestSizeTag && (lp.widthMm || lp.diameterMm)) {
+          const parsedFromLeader =
+            lp.shape === 'ROUND' || lp.shape === 'FLEX'
+              ? lp.diameterMm
+                ? {
+                    sizeKey: `Ø${lp.diameterMm}`,
+                    shape: 'ROUND' as const,
+                    widthMm: lp.diameterMm,
+                    perimeterMeters: (Math.PI * lp.diameterMm) / 1000,
+                  }
+                : null
+              : lp.widthMm && lp.heightMm
+                ? {
+                    sizeKey: `${lp.widthMm}x${lp.heightMm}`,
+                    shape: 'RECTANGULAR' as const,
+                    widthMm: lp.widthMm,
+                    heightMm: lp.heightMm,
+                    perimeterMeters: (2 * (lp.widthMm + lp.heightMm)) / 1000,
+                  }
+                : null;
+          if (parsedFromLeader) {
+            bestSizeTag = {
+              parsed: parsedFromLeader,
+              rawText: lp.matchedSizeTag ?? lp.rawTexts[0] ?? '',
+              dist: 0,
+            };
+          }
+        }
+        if (!bestElTag && lp.elevationMm !== undefined) {
+          bestElTag = {
+            elMm: lp.elevationMm,
+            rawText: lp.matchedElevationTag ?? `EL ${lp.elevationMm}`,
+            dist: 0,
+          };
+        }
+        if (!bestCfmTag && lp.cfm !== undefined) {
+          bestCfmTag = {
+            cfm: lp.cfm,
+            rawText: lp.matchedCfmTag ?? `${lp.cfm} CFM`,
+            dist: 0,
+          };
+        }
+        if (!inferredSystemFromText && lp.system) {
+          inferredSystemFromText = lp.system;
+        }
+        if (leaderRes.leaderLink && !leaderTagLink) {
+          leaderTagLink = leaderRes.leaderLink;
+        }
+        if (bestSizeTag && bestElTag && bestCfmTag) break;
       }
     }
   }
@@ -651,5 +746,6 @@ export function resolveDuctLineInfo(
     nearbyTeesCount: symMatch?.counts.tees ?? 0,
     snappedPoint: probePoint,
     corridorSegment,
+    ...(leaderTagLink ? { leaderTagLink } : {}),
   };
 }

@@ -8,6 +8,7 @@ import {
   deleteVertexFromDuctMeasurement,
   filterQuantitiesRows,
   formatDuctPointEventShortDetail,
+  setDuctMeasurementSegmentKind,
   summarizeQuantitiesTotalsFromRows,
   updateDuctMeasurementMainLine,
   updateDuctMeasurementSegment,
@@ -312,5 +313,65 @@ describe('quantitiesDuctSummary', () => {
     assert.equal(drawnOrderRows[0].pointDetails[0].note, 'Clear beam');
     assert.equal(drawnOrderRows[0].pointDetails[1].vertexIndex, 2);
     assert.equal(drawnOrderRows[0].pointDetails[1].fittingType, 'ELBOW_90');
+  });
+
+  it('switches segment kind cleanly between Straight, Reducer, and Offset and recalculates GI/counts', () => {
+    const run = makeAhuRun();
+    run.ductMeta!.events = [{ vertexIndex: 2, fittingType: 'ELBOW_90', angleDeg: 90 }];
+
+    // Switch S1 to Offset (Drop 300mm @ 45deg)
+    const asOffset = setDuctMeasurementSegmentKind(run, 0, 'OFFSET', {
+      language: 'en',
+      calibration: CALIBRATION,
+      aspectRatio: 1,
+    });
+    assert.equal(asOffset.ductMeta.segmentCurves?.[0]?.kind, 'OFFSET');
+    assert.equal(asOffset.ductMeta.segments?.[0]?.offsetDirection, 'DROP');
+    assert.equal(asOffset.ductMeta.segments?.[0]?.offsetDepthMm, 250);
+
+    // Switch S2 to Reducer (400x300)
+    const runWithS1Off: MeasurementItem = {
+      ...run,
+      ductMeta: asOffset.ductMeta,
+      label: asOffset.label,
+    };
+    const withS2Size = updateDuctMeasurementSegment(
+      runWithS1Off,
+      1,
+      { widthMm: 400, heightMm: 300, source: 'MANUAL' },
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    const asReducer = setDuctMeasurementSegmentKind(
+      { ...runWithS1Off, ductMeta: withS2Size.ductMeta, label: withS2Size.label },
+      1,
+      'REDUCER',
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    const reducerDetails = computeQuantitiesRowsAndTotals(
+      [{ ...runWithS1Off, ductMeta: asReducer.ductMeta, label: asReducer.label }],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note'
+    );
+    assert.equal(reducerDetails.rows[0].ductDetails?.fittingCounts.offsets, 1);
+    assert.equal(reducerDetails.rows[0].ductDetails?.fittingCounts.reducers, 1);
+    // P3 ELBOW_90 was preserved
+    assert.equal(reducerDetails.rows[0].ductDetails?.fittingCounts.elbows90, 1);
+
+    // Switch S1 back to Straight -> manualStraightLock set, offset curve cleared
+    const backToStraight = setDuctMeasurementSegmentKind(
+      { ...runWithS1Off, ductMeta: asReducer.ductMeta, label: asReducer.label },
+      0,
+      'STRAIGHT',
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(backToStraight.ductMeta.segments?.find((s) => s.segmentIndex === 0)?.manualStraightLock, true);
+    assert.equal(
+      backToStraight.ductMeta.segmentCurves?.some((c) => c.segmentIndex === 0 && c.kind === 'OFFSET'),
+      false
+    );
   });
 });

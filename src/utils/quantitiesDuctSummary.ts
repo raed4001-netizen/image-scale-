@@ -307,15 +307,31 @@ export function computeQuantitiesDuctDetails(
       : null;
 
   const evCounts = summarizeDuctVertexEvents(dm.events ?? []);
+  const coveredOffsetSegs = new Set<number>();
+  const coveredReducerSegs = new Set<number>();
+  for (const ev of dm.events ?? []) {
+    const linkedSeg = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
+    if (ev.fittingType === 'OFFSET') coveredOffsetSegs.add(linkedSeg);
+    if (ev.fittingType === 'REDUCER') coveredReducerSegs.add(linkedSeg);
+  }
+  const extraSectionOffsets = sections.filter(
+    (s) => s.isOffset && !coveredOffsetSegs.has(s.segmentIndex)
+  ).length;
+  const extraSectionReducers = sections.filter(
+    (s) => s.isReducer && !coveredReducerSegs.has(s.segmentIndex)
+  ).length;
+
+  const totalOffsets = evCounts.offsets + extraSectionOffsets;
+  const totalReducers = evCounts.reducers + extraSectionReducers;
   const riserElbows = resolved?.riserElbowsCount ?? 0;
   const riserCount = sections.filter((s) => s.riserDeltaMm >= 50).length;
   const totalFittings =
     evCounts.elbows90 +
     evCounts.elbows45 +
     evCounts.elbowsArc +
-    evCounts.offsets +
+    totalOffsets +
     evCounts.connections +
-    evCounts.reducers +
+    totalReducers +
     evCounts.dampers +
     evCounts.diffusers +
     evCounts.vavUnits +
@@ -324,6 +340,8 @@ export function computeQuantitiesDuctDetails(
 
   const fittingCounts: DuctFittingSummaryCounts = {
     ...evCounts,
+    offsets: totalOffsets,
+    reducers: totalReducers,
     riserElbows,
     riserCount,
     totalFittings,
@@ -351,14 +369,14 @@ export function computeQuantitiesDuctDetails(
     const cnt = evCounts.elbows90 + evCounts.elbows45;
     bits.push(ar ? `${ltr(String(cnt))} كوع` : `${cnt} Elbow`);
   }
-  if (evCounts.offsets > 0) {
-    bits.push(ar ? `${ltr(String(evCounts.offsets))} أوفست` : `${evCounts.offsets} Offset`);
+  if (totalOffsets > 0) {
+    bits.push(ar ? `${ltr(String(totalOffsets))} أوفست` : `${totalOffsets} Offset`);
   }
   if (evCounts.connections > 0) {
     bits.push(ar ? `${ltr(String(evCounts.connections))} كونيكشن` : `${evCounts.connections} Conn`);
   }
-  if (evCounts.reducers > 0) {
-    bits.push(ar ? `${ltr(String(evCounts.reducers))} نقّاص` : `${evCounts.reducers} Red`);
+  if (totalReducers > 0) {
+    bits.push(ar ? `${ltr(String(totalReducers))} نقّاص` : `${totalReducers} Red`);
   }
   if (evCounts.dampers > 0) {
     bits.push(ar ? `${ltr(String(evCounts.dampers))} دنبر` : `${evCounts.dampers} Damper`);
@@ -738,9 +756,142 @@ export function updateDuctMeasurementSegment(
     );
   }
 
+  let nextCurves = [...(prev.segmentCurves ?? [])];
+  if (patch !== null) {
+    const mergedSpec = nextSegments.find((s) => s.segmentIndex === segIdx);
+    nextCurves = nextCurves.map((c) => {
+      if (c.segmentIndex !== segIdx) return c;
+      if (c.kind === 'REDUCER') {
+        return {
+          ...c,
+          ...(patch.widthMm !== undefined ? { endWidthMm: patch.widthMm } : {}),
+          ...(patch.heightMm !== undefined ? { endHeightMm: patch.heightMm } : {}),
+          ...(patch.diameterMm !== undefined ? { endDiameterMm: patch.diameterMm } : {}),
+          ...(patch.reducerAlignment !== undefined
+            ? { reducerAlignment: patch.reducerAlignment }
+            : {}),
+          ...(patch.eccentricSide !== undefined ? { eccentricSide: patch.eccentricSide } : {}),
+        };
+      }
+      if (c.kind === 'OFFSET') {
+        return {
+          ...c,
+          ...(patch.offsetDepthMm !== undefined ? { offsetDepthMm: patch.offsetDepthMm } : {}),
+          ...(patch.offsetDirection !== undefined
+            ? { offsetDirection: patch.offsetDirection }
+            : {}),
+          ...(patch.offsetElbowAngleDeg !== undefined
+            ? { offsetElbowAngleDeg: patch.offsetElbowAngleDeg }
+            : {}),
+          ...(mergedSpec?.offsetDepthMm !== undefined && patch.offsetDepthMm === undefined
+            ? { offsetDepthMm: mergedSpec.offsetDepthMm }
+            : {}),
+        };
+      }
+      return c;
+    });
+  }
+
   const nextMeta: DuctRunMetadata = {
     ...prev,
     segments: nextSegments.length > 0 ? nextSegments : undefined,
+    segmentCurves: nextCurves.length > 0 ? nextCurves : undefined,
+  };
+
+  return {
+    ductMeta: nextMeta,
+    label: rebuildDuctLabel(item.points, nextMeta, options),
+  };
+}
+
+export function setDuctMeasurementSegmentKind(
+  item: MeasurementItem,
+  segIdx: number,
+  kind: 'STRAIGHT' | 'REDUCER' | 'OFFSET',
+  options: DuctMutationOptions
+): { ductMeta: DuctRunMetadata; label: string } {
+  const prev = item.ductMeta ?? {
+    system: 'SUPPLY',
+    shape: 'RECTANGULAR',
+    events: [],
+  };
+  const maxSegs = Math.max(0, item.points.length - 1);
+  const existingSpec = (prev.segments ?? []).find((s) => s.segmentIndex === segIdx) ?? {
+    segmentIndex: segIdx,
+  };
+  const prevCurves = prev.segmentCurves ?? [];
+  const filteredCurves = prevCurves.filter(
+    (c) => !(c.segmentIndex === segIdx && (c.kind === 'REDUCER' || c.kind === 'OFFSET'))
+  );
+
+  // Sync any vertex event tied specifically to this segment when switching kinds
+  const nextEvents = [...(prev.events ?? [])].filter((ev) => {
+    const tiedSeg = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
+    if (tiedSeg !== segIdx) return true;
+    if (kind === 'STRAIGHT' && (ev.fittingType === 'REDUCER' || ev.fittingType === 'OFFSET')) {
+      return false;
+    }
+    if (kind === 'REDUCER' && ev.fittingType === 'OFFSET') return false;
+    if (kind === 'OFFSET' && ev.fittingType === 'REDUCER') return false;
+    return true;
+  });
+
+  let nextSpec: DuctSegmentSpec = {
+    ...existingSpec,
+    segmentIndex: segIdx,
+    source: 'MANUAL',
+  };
+
+  if (kind === 'STRAIGHT') {
+    delete nextSpec.autoDetectedKind;
+    delete nextSpec.reducerAlignment;
+    delete nextSpec.eccentricSide;
+    delete nextSpec.offsetDepthMm;
+    delete nextSpec.offsetDirection;
+    delete nextSpec.offsetElbowAngleDeg;
+    nextSpec.manualStraightLock = true;
+  } else if (kind === 'REDUCER') {
+    delete nextSpec.manualStraightLock;
+    delete nextSpec.offsetDepthMm;
+    delete nextSpec.offsetDirection;
+    delete nextSpec.offsetElbowAngleDeg;
+    nextSpec.autoDetectedKind = 'REDUCER';
+    nextSpec.reducerAlignment = nextSpec.reducerAlignment ?? 'MIDDLE';
+    nextSpec.eccentricSide = nextSpec.eccentricSide ?? 'CENTER';
+    filteredCurves.push({
+      segmentIndex: segIdx,
+      kind: 'REDUCER',
+      ...(nextSpec.widthMm ? { endWidthMm: nextSpec.widthMm } : {}),
+      ...(nextSpec.heightMm ? { endHeightMm: nextSpec.heightMm } : {}),
+      ...(nextSpec.diameterMm ? { endDiameterMm: nextSpec.diameterMm } : {}),
+      reducerAlignment: nextSpec.reducerAlignment,
+      eccentricSide: nextSpec.eccentricSide,
+    });
+  } else {
+    delete nextSpec.manualStraightLock;
+    delete nextSpec.reducerAlignment;
+    delete nextSpec.eccentricSide;
+    nextSpec.autoDetectedKind = 'OFFSET';
+    nextSpec.offsetDirection = nextSpec.offsetDirection ?? 'DROP';
+    nextSpec.offsetDepthMm = nextSpec.offsetDepthMm ?? 250;
+    nextSpec.offsetElbowAngleDeg = nextSpec.offsetElbowAngleDeg ?? 45;
+    filteredCurves.push({
+      segmentIndex: segIdx,
+      kind: 'OFFSET',
+      offsetDirection: nextSpec.offsetDirection,
+      offsetDepthMm: nextSpec.offsetDepthMm,
+      offsetElbowAngleDeg: nextSpec.offsetElbowAngleDeg,
+    });
+  }
+
+  const otherSegs = (prev.segments ?? []).filter((s) => s.segmentIndex !== segIdx);
+  const nextSegments = sanitizeDuctSegmentsList([...otherSegs, nextSpec], maxSegs);
+
+  const nextMeta: DuctRunMetadata = {
+    ...prev,
+    events: nextEvents,
+    segments: nextSegments.length > 0 ? nextSegments : undefined,
+    segmentCurves: filteredCurves.length > 0 ? filteredCurves : undefined,
   };
 
   return {

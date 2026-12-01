@@ -1,6 +1,8 @@
 import {
   CadLayerInfo,
   CadTextAnnotation,
+  DuctElevationRef,
+  DuctLeaderTagLink,
   DuctSectionSizingSegment,
   DuctSegmentSpec,
   HvacSystemCategory,
@@ -14,6 +16,10 @@ import { detectVectorDuctCenterline } from './ductCenterlineEngine';
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
 import { parseCfmFromCadText } from './hvacSectionSizingEngine';
+import {
+  detectLeaderTagForDuctSegment,
+  parseElevationWithRefFromCadText,
+} from './hvacLeaderTagEngine';
 
 export function hasSegmentSpecContent(seg: DuctSegmentSpec): boolean {
   return Boolean(
@@ -33,8 +39,32 @@ export function hasSegmentSpecContent(seg: DuctSegmentSpec): boolean {
       seg.info?.trim() ||
       seg.source ||
       seg.autoDetectedKind ||
-      seg.manualStraightLock
+      seg.manualStraightLock ||
+      Boolean(seg.leaderLink?.tagAnchor && seg.leaderLink?.ductAttachPoint)
   );
+}
+
+function cloneLeaderLink(link: DuctLeaderTagLink | undefined): DuctLeaderTagLink | undefined {
+  if (!link || !link.tagAnchor || !link.ductAttachPoint) return undefined;
+  return {
+    tagAnchor: {
+      x: Math.max(0, Math.min(1, Number(link.tagAnchor.x) || 0)),
+      y: Math.max(0, Math.min(1, Number(link.tagAnchor.y) || 0)),
+    },
+    ductAttachPoint: {
+      x: Math.max(0, Math.min(1, Number(link.ductAttachPoint.x) || 0)),
+      y: Math.max(0, Math.min(1, Number(link.ductAttachPoint.y) || 0)),
+    },
+    ...(Array.isArray(link.leaderPolyline) && link.leaderPolyline.length >= 2
+      ? {
+          leaderPolyline: link.leaderPolyline.slice(0, 16).map((pt) => ({
+            x: Math.max(0, Math.min(1, Number(pt.x) || 0)),
+            y: Math.max(0, Math.min(1, Number(pt.y) || 0)),
+          })),
+        }
+      : {}),
+    ...(link.rawTagText?.trim() ? { rawTagText: link.rawTagText.trim().slice(0, 120) } : {}),
+  };
 }
 
 export function sanitizeDuctSegmentsList(
@@ -46,6 +76,7 @@ export function sanitizeDuctSegmentsList(
   for (const s of segments) {
     if (!Number.isInteger(s.segmentIndex) || s.segmentIndex < 0) continue;
     if (maxSegments !== undefined && s.segmentIndex >= maxSegments) continue;
+    const sanitizedLeader = cloneLeaderLink(s.leaderLink);
     const cleaned: DuctSegmentSpec = {
       segmentIndex: s.segmentIndex,
       ...(s.name?.trim() ? { name: s.name.trim() } : {}),
@@ -71,6 +102,7 @@ export function sanitizeDuctSegmentsList(
       ...(s.source ? { source: s.source } : {}),
       ...(s.autoDetectedKind ? { autoDetectedKind: s.autoDetectedKind } : {}),
       ...(s.manualStraightLock ? { manualStraightLock: true } : {}),
+      ...(sanitizedLeader ? { leaderLink: sanitizedLeader } : {}),
     };
     if (hasSegmentSpecContent(cleaned)) {
       byIdx.set(s.segmentIndex, cleaned);
@@ -183,10 +215,12 @@ export interface LocalSegmentCadDetection {
   heightMm?: number;
   diameterMm?: number;
   elevationMm?: number;
+  elevationRef?: DuctElevationRef;
   cfm?: number;
   system?: HvacSystemCategory;
   info?: string;
   matchedTexts: string[];
+  leaderLink?: DuctLeaderTagLink;
 }
 
 function pointToSegmentDistIso(
@@ -253,9 +287,12 @@ export function detectLocalSegmentDuctInfo(input: {
   let heightMm: number | undefined;
   let diameterMm: number | undefined;
   let elevationMm: number | undefined;
+  let elevationRef: DuctElevationRef | undefined;
   let cfm: number | undefined;
   let system: HvacSystemCategory | undefined;
   let inferredName: string | undefined;
+  let leaderLink: DuctLeaderTagLink | undefined;
+  let wallWidthNormIso = 0;
   const matchedTexts: string[] = [];
 
   if (textAnnotations.length > 0) {
@@ -287,10 +324,17 @@ export function detectLocalSegmentDuctInfo(input: {
         }
       }
 
-      const parsedEl = parseElevationMmFromCadText(txt);
-      if (parsedEl !== undefined && elevationMm === undefined) {
-        elevationMm = parsedEl;
+      const parsedElWithRef = parseElevationWithRefFromCadText(txt);
+      if (parsedElWithRef && elevationMm === undefined) {
+        elevationMm = parsedElWithRef.elevationMm;
+        elevationRef = parsedElWithRef.elevationRef;
         if (!matchedTexts.includes(txt)) matchedTexts.push(txt);
+      } else {
+        const parsedEl = parseElevationMmFromCadText(txt);
+        if (parsedEl !== undefined && elevationMm === undefined) {
+          elevationMm = parsedEl;
+          if (!matchedTexts.includes(txt)) matchedTexts.push(txt);
+        }
       }
 
       const parsedCfm = parseCfmFromCadText(txt);
@@ -314,6 +358,7 @@ export function detectLocalSegmentDuctInfo(input: {
       maxSearchIso: 0.04,
     });
     if (cl) {
+      wallWidthNormIso = cl.widthNormIso;
       if (cl.layerIndex !== undefined) {
         const lName = layers.find((l) => l.index === cl.layerIndex)?.name ?? '';
         const sys = classifyHvacLayerSystem(lName);
@@ -325,6 +370,60 @@ export function detectLocalSegmentDuctInfo(input: {
           widthMm = rawW;
           shape = shape ?? 'RECTANGULAR';
         }
+      }
+    }
+  }
+
+  // Fallback: trace any leader arrow touching this segment out to distant stacked callouts
+  const missingSizeOrSpecs =
+    (!widthMm && !diameterMm) ||
+    elevationMm === undefined ||
+    cfm === undefined ||
+    !inferredName;
+  if (missingSizeOrSpecs && segments.length > 0 && textAnnotations.length > 0) {
+    const leaderRes = detectLeaderTagForDuctSegment({
+      p1,
+      p2,
+      segments,
+      textAnnotations,
+      layers,
+      hiddenLayerIndices,
+      spatialIndex,
+      aspectRatio: aspect,
+      ductHalfWidthIso: wallWidthNormIso > 0 ? wallWidthNormIso * 0.5 : 0.015,
+    });
+    if (leaderRes?.found) {
+      const lp = leaderRes.parsed;
+      if (!widthMm && !diameterMm) {
+        if (lp.shape === 'ROUND' || lp.shape === 'FLEX') {
+          if (lp.diameterMm) {
+            shape = lp.shape;
+            diameterMm = lp.diameterMm;
+          }
+        } else if (lp.widthMm) {
+          shape = 'RECTANGULAR';
+          widthMm = lp.widthMm;
+          if (lp.heightMm) heightMm = lp.heightMm;
+        }
+      }
+      if (elevationMm === undefined && lp.elevationMm !== undefined) {
+        elevationMm = lp.elevationMm;
+        if (lp.elevationRef) elevationRef = lp.elevationRef;
+      }
+      if (cfm === undefined && lp.cfm !== undefined) {
+        cfm = lp.cfm;
+      }
+      if (!system && lp.system) {
+        system = lp.system;
+      }
+      if (!inferredName && lp.name) {
+        inferredName = lp.name;
+      }
+      for (const raw of lp.rawTexts) {
+        if (!matchedTexts.includes(raw)) matchedTexts.push(raw);
+      }
+      if (leaderRes.leaderLink) {
+        leaderLink = leaderRes.leaderLink;
       }
     }
   }
@@ -352,10 +451,12 @@ export function detectLocalSegmentDuctInfo(input: {
     ...(heightMm ? { heightMm } : {}),
     ...(diameterMm ? { diameterMm } : {}),
     ...(elevationMm !== undefined ? { elevationMm } : {}),
+    ...(elevationRef ? { elevationRef } : {}),
     ...(cfm !== undefined ? { cfm } : {}),
     ...(system ? { system } : {}),
     ...(infoParts.length > 0 ? { info: infoParts.join(' · ') } : {}),
     matchedTexts,
+    ...(leaderLink ? { leaderLink } : {}),
   };
 }
 

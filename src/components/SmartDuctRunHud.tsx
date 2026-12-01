@@ -157,6 +157,9 @@ interface SmartDuctRunHudProps {
   autoReducerOnZoneChange?: boolean;
   onToggleAutoReducerOnZoneChange?: () => void;
   activeSegmentLengthText?: string | null;
+  isPickingLeader?: boolean;
+  isAiReadingLeader?: boolean;
+  onTogglePickLeader?: () => void;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -341,6 +344,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   autoReducerOnZoneChange = true,
   onToggleAutoReducerOnZoneChange,
   activeSegmentLengthText = null,
+  isPickingLeader = false,
+  isAiReadingLeader = false,
+  onTogglePickLeader,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
@@ -483,6 +489,14 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             <div className="flex min-w-0 items-center gap-1.5">
               <Info className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
               <span className="font-semibold text-[#F1F5F9] truncate">{t.ductLineInfoTitle}</span>
+              {ductLineInfo.leaderTagLink && (
+                <span
+                  data-testid="duct-leader-tag-badge"
+                  className="shrink-0 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#00E5FF]"
+                >
+                  {t.ductLeaderTagBadge}
+                </span>
+              )}
             </div>
             <span className="font-mono-tabular shrink-0 text-[10px] font-semibold text-[#F59E0B]">
               {t.ductSystems[ductLineInfo.system]}
@@ -1171,7 +1185,35 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           )}
         </div>
 
-        <div className="flex w-full items-center gap-1.5 sm:w-auto">
+        <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
+          {onTogglePickLeader && (
+            <button
+              type="button"
+              data-testid="duct-pick-leader-btn"
+              aria-pressed={isPickingLeader}
+              disabled={isAiReading || isAiReadingLeader}
+              onClick={() => {
+                onTogglePickLeader();
+                if (isMobileViewport && !isPickingLeader) {
+                  setMobileSheetOpen(false);
+                }
+              }}
+              className={`flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-45 whitespace-nowrap sm:min-h-0 sm:flex-none ${
+                isPickingLeader
+                  ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF] shadow-[0_0_10px_rgba(0,229,255,0.22)]'
+                  : 'border-[#00E5FF]/45 bg-[#00E5FF]/10 text-[#7DD3FC] hover:bg-[#00E5FF]/20'
+              }`}
+            >
+              {isAiReadingLeader ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : (
+                <CornerUpRight className="h-3 w-3" aria-hidden="true" />
+              )}
+              <span>
+                {isAiReadingLeader ? t.ductPickLeaderReadingAi : t.ductPickLeaderBtn}
+              </span>
+            </button>
+          )}
           {onAutoAlignRun && (
             <button
               type="button"
@@ -1200,6 +1242,16 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </button>
         </div>
       </div>
+
+      {isPickingLeader && (
+        <div
+          data-testid="duct-pick-leader-hint"
+          className="flex items-center gap-1.5 rounded-md border border-[#00E5FF]/55 bg-[#00E5FF]/12 px-2 py-1 text-[10.5px] font-medium text-[#7DD3FC]"
+        >
+          <CornerUpRight className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+          <span>{t.ductPickLeaderActiveHint}</span>
+        </div>
+      )}
 
       {/* Width / Height / Diameter / Elevation / CFM */}
       <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
@@ -2796,6 +2848,28 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {onTogglePickLeader && (
+              <button
+                type="button"
+                data-testid="smart-duct-mobile-pick-leader-btn"
+                aria-label={t.ductPickLeaderBtn}
+                aria-pressed={isPickingLeader}
+                title={t.ductPickLeaderBtn}
+                disabled={isAiReading || isAiReadingLeader}
+                onClick={onTogglePickLeader}
+                className={`flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg border transition-colors disabled:opacity-45 ${
+                  isPickingLeader
+                    ? 'border-[#00E5FF] bg-[#00E5FF]/22 text-[#00E5FF]'
+                    : 'border-[#00E5FF]/45 bg-[#00E5FF]/10 text-[#7DD3FC]'
+                }`}
+              >
+                {isAiReadingLeader ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+              </button>
+            )}
             {onChangeDuctSnapMode && (
               <button
                 type="button"

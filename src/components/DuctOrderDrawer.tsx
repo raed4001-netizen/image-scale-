@@ -129,6 +129,7 @@ interface DuctOrderDrawerProps {
   onOpenQuantitiesForRun?: (item: MeasurementItem) => void;
   onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segmentIndex: number) => void;
+  onStartPickLeaderForSegment?: (item: MeasurementItem, segmentIndex: number) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onDeleteMeasurement?: (id: string) => void;
   onClose: () => void;
@@ -210,6 +211,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   onOpenQuantitiesForRun,
   onUpdateDuctMeasurement,
   onAutoFillDuctSegmentFromCad,
+  onStartPickLeaderForSegment,
   onOpenEditDuctSpecs,
   onDeleteMeasurement,
   onClose,
@@ -1350,6 +1352,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                                           pageHeightPx={pageHeightPx}
                                           onUpdateDuctMeasurement={onUpdateDuctMeasurement}
                                           onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+                                          onStartPickLeaderForSegment={onStartPickLeaderForSegment}
                                           onOpenEditDuctSpecs={onOpenEditDuctSpecs}
                                           onDeleteRun={onDeleteMeasurement}
                                           testIdPrefix="duct-layer-edit"
@@ -1956,6 +1959,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                                 dimUnit={ductDimUnit}
                                 onUpdateDuctMeasurement={onUpdateDuctMeasurement}
                                 onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+                                onStartPickLeaderForSegment={onStartPickLeaderForSegment}
                                 onOpenEditDuctSpecs={onOpenEditDuctSpecs}
                                 onDeleteRun={onDeleteMeasurement}
                                 testIdPrefix="duct-order-edit"

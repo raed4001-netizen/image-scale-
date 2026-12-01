@@ -30,7 +30,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
-  const [format, setFormat] = useState<'PDF' | 'PNG' | 'SVG'>('PDF');
+  const [format, setFormat] = useState<'PDF' | 'PNG' | 'SVG' | 'HTML'>('PDF');
   const [scope, setScope] = useState<'CURRENT' | 'ALL'>(
     project.pageCount > 1 ? 'ALL' : 'CURRENT'
   );
@@ -61,7 +61,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
   const buildOpts = (): ExportOptions => ({
     format,
-    scope: format === 'PDF' ? scope : 'CURRENT',
+    scope: format === 'PDF' || format === 'HTML' ? scope : 'CURRENT',
     currentPageIndex,
     includeScaleBar,
     includeNotes,
@@ -106,11 +106,11 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <span className="mb-2 block text-xs font-medium text-[#94A3B8]">
               {t.exportFormat}
             </span>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <button
                 type="button"
                 onClick={() => setFormat('PDF')}
-                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors whitespace-nowrap sm:text-sm ${
                   format === 'PDF'
                     ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -122,7 +122,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => setFormat('PNG')}
-                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors whitespace-nowrap sm:text-sm ${
                   format === 'PNG'
                     ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -134,7 +134,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => setFormat('SVG')}
-                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2.5 text-sm font-medium transition-colors whitespace-nowrap ${
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors whitespace-nowrap sm:text-sm ${
                   format === 'SVG'
                     ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -143,14 +143,30 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 <FileCode2 className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span>{t.formatSvg}</span>
               </button>
+              <button
+                type="button"
+                data-testid="export-format-html"
+                onClick={() => setFormat('HTML')}
+                className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 text-xs font-medium transition-colors whitespace-nowrap sm:text-sm ${
+                  format === 'HTML'
+                    ? 'border-[#00E5FF] bg-[#00E5FF]/10 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <FileCode2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t.formatHtml}</span>
+              </button>
             </div>
             {format === 'SVG' && (
               <p className="mt-2 text-xs text-[#94A3B8]">{t.formatSvgDesc}</p>
             )}
+            {format === 'HTML' && (
+              <p className="mt-2 text-xs text-[#94A3B8]">{t.formatHtmlDesc}</p>
+            )}
           </div>
 
-          {/* Scope selector for multi-page PDFs */}
-          {format === 'PDF' && project.pageCount > 1 && (
+          {/* Scope selector for multi-page PDF / HTML */}
+          {(format === 'PDF' || format === 'HTML') && project.pageCount > 1 && (
             <div>
               <span className="mb-2 block text-xs font-medium text-[#94A3B8]">
                 {t.exportScope}
@@ -182,27 +198,29 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             </div>
           )}
 
-          {/* Layer visibility toggles */}
-          <div className="space-y-2 border-t border-[#243040] pt-4">
-            <label className="flex min-h-[40px] cursor-pointer items-center justify-between py-1">
-              <span className="text-sm text-[#F1F5F9]">{t.includeScaleBar}</span>
-              <input
-                type="checkbox"
-                checked={includeScaleBar}
-                onChange={(e) => setIncludeScaleBar(e.target.checked)}
-                className="h-4 w-4 accent-[#00E5FF]"
-              />
-            </label>
-            <label className="flex min-h-[40px] cursor-pointer items-center justify-between py-1">
-              <span className="text-sm text-[#F1F5F9]">{t.includeNotes}</span>
-              <input
-                type="checkbox"
-                checked={includeNotes}
-                onChange={(e) => setIncludeNotes(e.target.checked)}
-                className="h-4 w-4 accent-[#00E5FF]"
-              />
-            </label>
-          </div>
+          {/* Layer visibility toggles (drawing exports only) */}
+          {format !== 'HTML' && (
+            <div className="space-y-2 border-t border-[#243040] pt-4">
+              <label className="flex min-h-[40px] cursor-pointer items-center justify-between py-1">
+                <span className="text-sm text-[#F1F5F9]">{t.includeScaleBar}</span>
+                <input
+                  type="checkbox"
+                  checked={includeScaleBar}
+                  onChange={(e) => setIncludeScaleBar(e.target.checked)}
+                  className="h-4 w-4 accent-[#00E5FF]"
+                />
+              </label>
+              <label className="flex min-h-[40px] cursor-pointer items-center justify-between py-1">
+                <span className="text-sm text-[#F1F5F9]">{t.includeNotes}</span>
+                <input
+                  type="checkbox"
+                  checked={includeNotes}
+                  onChange={(e) => setIncludeNotes(e.target.checked)}
+                  className="h-4 w-4 accent-[#00E5FF]"
+                />
+              </label>
+            </div>
+          )}
 
           {isExporting && (
             <p className="text-center text-xs font-medium text-[#00E5FF]">

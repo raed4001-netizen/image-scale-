@@ -194,6 +194,176 @@ Tasks:
     }
   });
 
+  app.post('/api/ai/read-callout-tag', async (req, res) => {
+    try {
+      const {
+        imageBase64,
+        mimeType,
+        language,
+        contextHint,
+      } = req.body as {
+        imageBase64?: string;
+        mimeType?: string;
+        language?: 'ar' | 'en';
+        contextHint?: string;
+      };
+
+      if (!imageBase64 || typeof imageBase64 !== 'string' || imageBase64.length > 6_000_000) {
+        res.status(400).json({ error: 'Invalid or missing callout image payload.' });
+        return;
+      }
+
+      const safeMime =
+        mimeType === 'image/png' || mimeType === 'image/webp' ? mimeType : 'image/jpeg';
+
+      const ai = getAiClient();
+      const targetLang = language === 'ar' ? 'Arabic' : 'English';
+      const safeHint =
+        typeof contextHint === 'string' && contextHint.trim()
+          ? `\nContext near cursor: ${contextHint.trim().slice(0, 120)}`
+          : '';
+
+      const prompt = `Read the HVAC mechanical duct callout / annotation tag centered inside this drawing crop (often at the end of a leader arrow).
+Extract any engineering parameters shown in the callout cluster:
+- "found": true if a readable HVAC duct size, elevation, airflow CFM, or unit/duct tag exists near the crosshair center; false otherwise.
+- "shape": "RECTANGULAR" (W x H), "ROUND" (ØD or D dia), "FLEX", or "" if unknown.
+- "widthMm" & "heightMm": integer millimeters for rectangular duct (0 if unknown). Convert inches/cm if needed or read mm directly.
+- "diameterMm": integer millimeters for round/flex duct (0 if unknown).
+- "elevationMm": signed integer millimeters relative to floor/datum (e.g. "BOP +3.20m" -> 3200, "EL +2850" -> 2850, "CL -450" -> -450; 0 only if explicitly zero or omit/use elevationFound).
+- "hasElevation": boolean true only if an elevation value was actually read in the text.
+- "elevationRef": "BOP", "TOP", "CL", or "" if unspecified.
+- "cfm": integer airflow in CFM (0 if not shown).
+- "system": "SUPPLY", "RETURN", "EXHAUST", "FRESH", "FLEX", "MAIN_DUCT", or "" if unclear.
+- "name": equipment/zone/trunk label like "AHU-1 SA" or "VAV-03" in original code or concise ${targetLang} ("" if none).
+- "rawText": exact combined text string read from the callout (e.g. "600x400 / BOP +3.20m / 1400 CFM").${safeHint}`;
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: safeMime,
+                data: imageBase64,
+              },
+            },
+            { text: prompt },
+          ],
+        },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              found: { type: Type.BOOLEAN },
+              shape: { type: Type.STRING },
+              widthMm: { type: Type.INTEGER },
+              heightMm: { type: Type.INTEGER },
+              diameterMm: { type: Type.INTEGER },
+              hasElevation: { type: Type.BOOLEAN },
+              elevationMm: { type: Type.INTEGER },
+              elevationRef: { type: Type.STRING },
+              cfm: { type: Type.INTEGER },
+              system: { type: Type.STRING },
+              name: { type: Type.STRING },
+              rawText: { type: Type.STRING },
+            },
+            required: ['found', 'rawText'],
+          },
+        },
+      });
+
+      const rawJson = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawJson) as Record<string, unknown>;
+      const validShapes = new Set(['RECTANGULAR', 'ROUND', 'FLEX']);
+      const validElevRefs = new Set(['BOP', 'TOP', 'CL']);
+      const validSystems = new Set([
+        'SUPPLY',
+        'RETURN',
+        'EXHAUST',
+        'FRESH',
+        'FLEX',
+        'MAIN_DUCT',
+        'OTHER',
+      ]);
+
+      const shapeStr = typeof parsed.shape === 'string' ? parsed.shape.toUpperCase() : '';
+      const elevRefStr =
+        typeof parsed.elevationRef === 'string' ? parsed.elevationRef.toUpperCase() : '';
+      const sysStr = typeof parsed.system === 'string' ? parsed.system.toUpperCase() : '';
+
+      const widthMm =
+        typeof parsed.widthMm === 'number' && parsed.widthMm >= 50 && parsed.widthMm <= 5000
+          ? Math.round(parsed.widthMm)
+          : undefined;
+      const heightMm =
+        typeof parsed.heightMm === 'number' && parsed.heightMm >= 50 && parsed.heightMm <= 5000
+          ? Math.round(parsed.heightMm)
+          : undefined;
+      const diameterMm =
+        typeof parsed.diameterMm === 'number' && parsed.diameterMm >= 50 && parsed.diameterMm <= 5000
+          ? Math.round(parsed.diameterMm)
+          : undefined;
+      const hasElevation = Boolean(parsed.hasElevation);
+      const elevationMm =
+        hasElevation &&
+        typeof parsed.elevationMm === 'number' &&
+        parsed.elevationMm >= -5000 &&
+        parsed.elevationMm <= 30000
+          ? Math.round(parsed.elevationMm)
+          : undefined;
+      const cfm =
+        typeof parsed.cfm === 'number' && parsed.cfm > 0 && parsed.cfm <= 500000
+          ? Math.round(parsed.cfm)
+          : undefined;
+      const name =
+        typeof parsed.name === 'string' && parsed.name.trim()
+          ? parsed.name.trim().slice(0, 48)
+          : undefined;
+      const rawText =
+        typeof parsed.rawText === 'string' && parsed.rawText.trim()
+          ? parsed.rawText.trim().slice(0, 160)
+          : '';
+
+      const hasAnyField = Boolean(
+        widthMm ||
+          diameterMm ||
+          elevationMm !== undefined ||
+          cfm !== undefined ||
+          name
+      );
+
+      res.json({
+        found: Boolean(parsed.found) && hasAnyField,
+        ...(validShapes.has(shapeStr) ? { shape: shapeStr } : {}),
+        ...(widthMm ? { widthMm } : {}),
+        ...(heightMm ? { heightMm } : {}),
+        ...(diameterMm ? { diameterMm } : {}),
+        ...(elevationMm !== undefined ? { elevationMm } : {}),
+        ...(validElevRefs.has(elevRefStr) ? { elevationRef: elevRefStr } : {}),
+        ...(cfm !== undefined ? { cfm } : {}),
+        ...(validSystems.has(sysStr) ? { system: sysStr } : {}),
+        ...(name ? { name } : {}),
+        rawText,
+      });
+    } catch (err: unknown) {
+      let message =
+        err instanceof Error ? err.message : 'Unexpected server error reading callout tag.';
+      try {
+        const parsedErr = JSON.parse(message) as { error?: { message?: string } };
+        if (parsedErr?.error?.message) {
+          message = parsedErr.error.message;
+        }
+      } catch {
+        // Keep raw message
+      }
+      const statusCode =
+        message.includes('GEMINI_API_KEY') || message.includes('API_KEY') ? 500 : 502;
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
   app.post('/api/ai/select-line', async (req, res) => {
     try {
       const {

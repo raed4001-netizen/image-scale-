@@ -1,0 +1,264 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  detectLeaderTagForDuctSegment,
+  gatherStackedCalloutCluster,
+  parseElevationWithRefFromCadText,
+  parseHvacCalloutTexts,
+  readDuctTagOrLeaderAtClick,
+  traceLeaderChainFromPoint,
+} from './hvacLeaderTagEngine';
+import { detectLocalSegmentDuctInfo, sanitizeDuctSegmentsList } from './ductMainLineSegments';
+import { resolveDuctLineInfo } from './ductLineInfoEngine';
+import type { CadTextAnnotation, PdfVectorSegment } from '../types/scalemeter';
+
+function seg(x1: number, y1: number, x2: number, y2: number, layerIndex = 2): PdfVectorSegment {
+  return {
+    p1: { x: x1, y: y1 },
+    p2: { x: x2, y: y2 },
+    lengthNorm: Math.hypot(x2 - x1, y2 - y1),
+    layerIndex,
+  };
+}
+
+describe('hvacLeaderTagEngine', () => {
+  it('parses stacked callout text clusters including size, elevation ref (BOP/TOP/CL), CFM, system, and unit tag', () => {
+    const elBop = parseElevationWithRefFromCadText('BOP +3.20m');
+    assert.deepEqual(elBop, { elevationMm: 3200, elevationRef: 'BOP' });
+
+    const elTop = parseElevationWithRefFromCadText('TOP 3850 mm');
+    assert.deepEqual(elTop, { elevationMm: 3850, elevationRef: 'TOP' });
+
+    const parsed = parseHvacCalloutTexts([
+      '600x400',
+      'BOP +3.20m',
+      '1,400 CFM',
+      'AHU-1 SA (25mm INSUL)',
+    ]);
+    assert.equal(parsed.found, true);
+    assert.equal(parsed.shape, 'RECTANGULAR');
+    assert.equal(parsed.widthMm, 600);
+    assert.equal(parsed.heightMm, 400);
+    assert.equal(parsed.elevationMm, 3200);
+    assert.equal(parsed.elevationRef, 'BOP');
+    assert.equal(parsed.cfm, 1400);
+    assert.equal(parsed.system, 'SUPPLY');
+    assert.ok(parsed.name?.includes('AHU-1'));
+    assert.ok(parsed.info?.includes('600x400'));
+  });
+
+  it('readDuctTagOrLeaderAtClick extracts distant stacked callouts and tethers back to active duct', () => {
+    const textAnnotations: CadTextAnnotation[] = [
+      { text: '800x400', x: 0.72, y: 0.18, layerIndex: 2 },
+      { text: 'BOP +3450', x: 0.72, y: 0.195, layerIndex: 2 },
+      { text: '2200 CFM', x: 0.72, y: 0.21, layerIndex: 2 },
+      // Far away unrelated tag must NOT be pulled into cluster
+      { text: '200x200', x: 0.2, y: 0.85, layerIndex: 2 },
+    ];
+
+    const res = readDuctTagOrLeaderAtClick({
+      clickPoint: { x: 0.72, y: 0.19 },
+      ductPoints: [
+        { x: 0.2, y: 0.5 },
+        { x: 0.8, y: 0.5 },
+      ],
+      segments: [],
+      textAnnotations,
+      aspectRatio: 1,
+    });
+
+    assert.equal(res.found, true);
+    assert.equal(res.parsed.widthMm, 800);
+    assert.equal(res.parsed.heightMm, 400);
+    assert.equal(res.parsed.elevationMm, 3450);
+    assert.equal(res.parsed.elevationRef, 'BOP');
+    assert.equal(res.parsed.cfm, 2200);
+    assert.ok(res.leaderLink);
+    assert.ok(Math.abs(res.leaderLink.ductAttachPoint.y - 0.5) < 1e-6);
+    assert.ok(Math.abs(res.leaderLink.tagAnchor.x - 0.72) < 0.01);
+  });
+
+  it('traces a bent leader arrow with landing shelf and chevron barbs when clicking mid-leader', () => {
+    const segments: PdfVectorSegment[] = [
+      // Arrowhead tiny barbs at duct attach point (0.4, 0.5) — should NOT break leader tracing
+      seg(0.4, 0.5, 0.405, 0.492),
+      seg(0.4, 0.5, 0.409, 0.497),
+      // Diagonal leader shaft from duct (0.4, 0.5) up-right to elbow (0.55, 0.30)
+      seg(0.4, 0.5, 0.55, 0.3),
+      // Horizontal landing shelf from (0.55, 0.30) to (0.64, 0.30)
+      seg(0.55, 0.3, 0.64, 0.3),
+    ];
+    const textAnnotations: CadTextAnnotation[] = [
+      { text: 'Ø315', x: 0.68, y: 0.295, layerIndex: 2 },
+      { text: 'EL +2900', x: 0.68, y: 0.312, layerIndex: 2 },
+      { text: '650 CFM', x: 0.68, y: 0.328, layerIndex: 2 },
+    ];
+
+    const chain = traceLeaderChainFromPoint({ x: 0.48, y: 0.39 }, segments, {
+      aspectRatio: 1,
+    });
+    assert.ok(chain);
+    assert.ok(chain.polyline.length >= 3);
+
+    const clickRes = readDuctTagOrLeaderAtClick({
+      clickPoint: { x: 0.48, y: 0.39 }, // middle of diagonal leader shaft
+      ductPoints: [
+        { x: 0.2, y: 0.5 },
+        { x: 0.7, y: 0.5 },
+      ],
+      segments,
+      textAnnotations,
+      aspectRatio: 1,
+    });
+
+    assert.equal(clickRes.found, true);
+    assert.equal(clickRes.parsed.shape, 'ROUND');
+    assert.equal(clickRes.parsed.diameterMm, 315);
+    assert.equal(clickRes.parsed.elevationMm, 2900);
+    assert.equal(clickRes.parsed.cfm, 650);
+    assert.ok(clickRes.leaderLink);
+    assert.ok(Math.abs(clickRes.leaderLink.ductAttachPoint.x - 0.4) < 0.01);
+    assert.ok(Math.abs(clickRes.leaderLink.ductAttachPoint.y - 0.5) < 0.01);
+  });
+
+  it('passively detects leader arrow touching a duct segment and skips unrelated disconnected text', () => {
+    const segments: PdfVectorSegment[] = [
+      // Duct walls at y=0.58..0.62
+      seg(0.2, 0.58, 0.7, 0.58, 1),
+      seg(0.2, 0.62, 0.7, 0.62, 1),
+      // Leader starting at wall y=0.58 up to elbow (0.48, 0.42) then horizontal shelf to (0.58, 0.42)
+      seg(0.38, 0.58, 0.48, 0.42, 2),
+      seg(0.48, 0.42, 0.58, 0.42, 2),
+      // Arrowhead barbs
+      seg(0.38, 0.58, 0.384, 0.571, 2),
+      seg(0.38, 0.58, 0.389, 0.574, 2),
+    ];
+    const textAnnotations: CadTextAnnotation[] = [
+      // Distant tag connected via the leader above (well outside local 0.06 text search)
+      { text: '1000x500', x: 0.61, y: 0.415, layerIndex: 2 },
+      { text: 'TOP +4.10m', x: 0.61, y: 0.43, layerIndex: 2 },
+      { text: '3200 CFM', x: 0.61, y: 0.445, layerIndex: 2 },
+      // Disconnected closer-ish tag with no leader
+      { text: '250x250', x: 0.15, y: 0.45, layerIndex: 2 },
+    ];
+
+    const passive = detectLeaderTagForDuctSegment({
+      p1: { x: 0.2, y: 0.6 },
+      p2: { x: 0.7, y: 0.6 },
+      segments,
+      textAnnotations,
+      aspectRatio: 1,
+      ductHalfWidthIso: 0.02,
+    });
+
+    assert.ok(passive?.found);
+    assert.equal(passive?.parsed.widthMm, 1000);
+    assert.equal(passive?.parsed.heightMm, 500);
+    assert.equal(passive?.parsed.elevationMm, 4100);
+    assert.equal(passive?.parsed.elevationRef, 'TOP');
+    assert.equal(passive?.parsed.cfm, 3200);
+    assert.ok(passive?.leaderLink?.leaderPolyline && passive.leaderLink.leaderPolyline.length >= 3);
+
+    // No leader pointing to unrelated text -> returns null
+    const none = detectLeaderTagForDuctSegment({
+      p1: { x: 0.2, y: 0.9 },
+      p2: { x: 0.7, y: 0.9 },
+      segments: [],
+      textAnnotations,
+      aspectRatio: 1,
+    });
+    assert.equal(none, null);
+  });
+
+  it('requests AI raster fallback with suggestedCropCenter when leader vector has no CAD text', () => {
+    const segments: PdfVectorSegment[] = [
+      seg(0.3, 0.6, 0.45, 0.35),
+      seg(0.45, 0.35, 0.55, 0.35),
+    ];
+
+    const res = readDuctTagOrLeaderAtClick({
+      clickPoint: { x: 0.38, y: 0.47 },
+      ductPoints: [
+        { x: 0.1, y: 0.6 },
+        { x: 0.8, y: 0.6 },
+      ],
+      segments,
+      textAnnotations: [],
+      aspectRatio: 1,
+    });
+
+    assert.equal(res.found, false);
+    assert.equal(res.needsAiFallback, true);
+    assert.ok(res.suggestedCropCenter);
+    assert.ok(Math.abs(res.suggestedCropCenter.x - 0.55) < 0.01);
+    assert.ok(Math.abs(res.suggestedCropCenter.y - 0.35) < 0.01);
+  });
+
+  it('gatherStackedCalloutCluster keeps companion lines and excludes distant layer-mismatched notes', () => {
+    const cluster = gatherStackedCalloutCluster(
+      { x: 0.5, y: 0.5 },
+      [
+        { text: '500x300', x: 0.5, y: 0.495, layerIndex: 1 },
+        { text: 'EL +3100', x: 0.505, y: 0.512, layerIndex: 1 },
+        { text: 'WRONG LAYER', x: 0.502, y: 0.525, layerIndex: 9 },
+        { text: 'TOO FAR', x: 0.7, y: 0.5, layerIndex: 1 },
+      ],
+      1
+    );
+    assert.deepEqual(cluster.texts, ['500x300', 'EL +3100']);
+  });
+
+  it('integrates distant leader callouts through detectLocalSegmentDuctInfo and resolveDuctLineInfo', () => {
+    const segments: PdfVectorSegment[] = [
+      seg(0.2, 0.58, 0.7, 0.58, 1),
+      seg(0.2, 0.62, 0.7, 0.62, 1),
+      seg(0.42, 0.58, 0.52, 0.36, 2),
+      seg(0.52, 0.36, 0.62, 0.36, 2),
+    ];
+    const textAnnotations: CadTextAnnotation[] = [
+      { text: '900x450', x: 0.65, y: 0.355, layerIndex: 2 },
+      { text: 'BOP +3.60m', x: 0.65, y: 0.37, layerIndex: 2 },
+      { text: '2600 CFM', x: 0.65, y: 0.385, layerIndex: 2 },
+    ];
+
+    const segInfo = detectLocalSegmentDuctInfo({
+      p1: { x: 0.2, y: 0.6 },
+      p2: { x: 0.7, y: 0.6 },
+      segments,
+      textAnnotations,
+      aspectRatio: 1,
+    });
+    assert.equal(segInfo.found, true);
+    assert.equal(segInfo.widthMm, 900);
+    assert.equal(segInfo.heightMm, 450);
+    assert.equal(segInfo.elevationMm, 3600);
+    assert.equal(segInfo.elevationRef, 'BOP');
+    assert.equal(segInfo.cfm, 2600);
+    assert.ok(segInfo.leaderLink);
+
+    const sanitized = sanitizeDuctSegmentsList([
+      { segmentIndex: 0, widthMm: 900, heightMm: 450, leaderLink: segInfo.leaderLink },
+    ]);
+    assert.equal(sanitized.length, 1);
+    assert.ok(sanitized[0].leaderLink);
+
+    const liveInfo = resolveDuctLineInfo({
+      cursorNorm: { x: 0.45, y: 0.6 },
+      draftPoints: [
+        { x: 0.2, y: 0.6 },
+        { x: 0.7, y: 0.6 },
+      ],
+      textAnnotations,
+      segments,
+      displayUnit: 'm',
+      aspectRatio: 1,
+      language: 'en',
+    });
+    assert.ok(liveInfo);
+    assert.equal(liveInfo?.widthMm, 900);
+    assert.equal(liveInfo?.heightMm, 450);
+    assert.equal(liveInfo?.elevationMm, 3600);
+    assert.equal(liveInfo?.cfm, 2600);
+    assert.ok(liveInfo?.leaderTagLink);
+  });
+});

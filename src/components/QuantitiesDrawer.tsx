@@ -2,7 +2,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  Crosshair,
   Download,
+  FileCode2,
+  Maximize2,
+  Minimize2,
+  Palette,
   Search,
   TableProperties,
   Trash2,
@@ -19,6 +24,8 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { formatNumeric } from '../utils/geometry';
 import { buildMeasurementsCsv } from '../utils/csvExport';
 import { triggerBlobDownload } from '../utils/exportEngine';
+import { buildQuantitiesOfflineHtml } from '../utils/offlineHtmlExport';
+import { buildQuantitiesBreakdown } from '../utils/quantitiesBreakdown';
 import {
   computeQuantitiesRowsAndTotals,
   filterQuantitiesRows,
@@ -32,6 +39,9 @@ import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
 } from './DuctMainLineExpandedEditor';
+import { DuctRunCategoryBreakdown } from './DuctRunCategoryBreakdown';
+
+const QUICK_EDIT_COLORS = ['#00E5FF', '#34D399', '#F59E0B', '#FB7185', '#A78BFA', '#F1F5F9'] as const;
 
 export type { DuctMeasurementUpdatePayload };
 
@@ -51,8 +61,10 @@ interface QuantitiesDrawerProps {
   onSelectMeasurement: (item: MeasurementItem) => void;
   onHoverMeasurement?: (id: string | null) => void;
   onUpdateLabel: (id: string, label: string) => void;
+  onUpdateMeasurementStyle?: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segIdx: number) => void;
+  onStartPickLeaderForSegment?: (item: MeasurementItem, segIdx: number) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onDeleteMeasurement: (id: string) => void;
   onClearScopeMeasurements?: (scope: 'PAGE' | 'ALL') => void;
@@ -75,8 +87,10 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   onSelectMeasurement,
   onHoverMeasurement,
   onUpdateLabel,
+  onUpdateMeasurementStyle,
   onUpdateDuctMeasurement,
   onAutoFillDuctSegmentFromCad,
+  onStartPickLeaderForSegment,
   onOpenEditDuctSpecs,
   onDeleteMeasurement,
   onClearScopeMeasurements,
@@ -89,6 +103,14 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   const [typeFilter, setTypeFilter] = useState<QuantitiesTypeFilter>('ALL');
   const [showAllRows, setShowAllRows] = useState(false);
   const [expandedDuctIds, setExpandedDuctIds] = useState<Record<string, boolean>>({});
+  const [isWideView, setIsWideView] = useState(false);
+  const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
+  const [editorFocusTarget, setEditorFocusTarget] = useState<{
+    runId: string;
+    segIdx?: number;
+    vertexIndex?: number;
+    nonce: number;
+  } | null>(null);
 
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
@@ -150,6 +172,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     ductRunCount,
   } = useMemo(() => summarizeQuantitiesTotalsFromRows(filteredRows), [filteredRows]);
 
+  const breakdownSummary = useMemo(
+    () => buildQuantitiesBreakdown(rows, language, ductDimUnit),
+    [rows, language, ductDimUnit]
+  );
+
   const visibleDuctRows = useMemo(
     () => rows.filter((r) => Boolean(r.ductDetails)),
     [rows]
@@ -209,10 +236,39 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     triggerBlobDownload(blob, filename);
   };
 
+  const handleExportHtml = () => {
+    const dimsMap: Record<number, { width: number; height: number }> = {
+      [currentPageIndex]: { width: pageWidthPx, height: pageHeightPx },
+    };
+    const { htmlContent, filename } = buildQuantitiesOfflineHtml({
+      project,
+      measurements,
+      calibrations,
+      pageDimensions: dimsMap,
+      displayUnit,
+      language,
+      scopePageIndex: scope === 'PAGE' ? currentPageIndex : undefined,
+      ductDimUnit,
+    });
+    const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+    triggerBlobDownload(blob, filename);
+  };
+
+  const jumpToDuctChildEditor = (runId: string, target: { segIdx?: number; vertexIndex?: number }) => {
+    setExpandedDuctIds((prev) => ({ ...prev, [runId]: true }));
+    setEditorFocusTarget({
+      runId,
+      segIdx: target.segIdx,
+      vertexIndex: target.vertexIndex,
+      nonce: Date.now(),
+    });
+  };
+
   const renderExpandedMainLinePanel = (row: QuantitiesComputedRow) => {
     const { item, ductDetails } = row;
     if (!item.ductMeta || !ductDetails) return null;
     const cal = calibrations[item.pageIndex];
+    const focusMatch = editorFocusTarget?.runId === item.id ? editorFocusTarget : null;
     return (
       <DuctMainLineExpandedEditor
         item={item}
@@ -224,7 +280,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         ductDetails={ductDetails}
         onUpdateDuctMeasurement={onUpdateDuctMeasurement}
         onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
+        onStartPickLeaderForSegment={onStartPickLeaderForSegment}
         onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+        initialFocusSegIdx={focusMatch?.segIdx}
+        initialFocusVertexIdx={focusMatch?.vertexIndex}
+        focusNonce={focusMatch?.nonce}
         testIdPrefix="quantity"
       />
     );
@@ -241,7 +301,9 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
       <aside
         aria-label={t.quantitiesTitle}
-        className="fixed inset-x-0 bottom-0 z-40 flex max-h-[78dvh] w-full shrink-0 flex-col overflow-hidden rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:w-[440px] sm:max-w-[440px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
+        className={`fixed inset-x-0 bottom-0 z-40 flex max-h-[82dvh] w-full shrink-0 flex-col overflow-hidden rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl transition-[width,max-width] duration-200 sm:static sm:z-20 sm:h-full sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none ${
+          isWideView ? 'sm:w-[820px] sm:max-w-[820px]' : 'sm:w-[500px] sm:max-w-[500px]'
+        }`}
       >
         {/* Mobile Grab Affordance */}
         <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
@@ -249,10 +311,12 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-4 py-2.5 sm:py-3">
-          <div className="flex min-w-0 items-center gap-2">
+        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-3.5 py-2.5 sm:py-3">
+          <div className="flex min-w-0 items-center gap-1.5">
             <TableProperties className="h-4 w-4 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-            <h2 className="truncate text-sm font-semibold text-[#F1F5F9]">{t.quantitiesTitle}</h2>
+            <h2 className="whitespace-nowrap text-[13px] font-semibold text-[#F1F5F9]">
+              {t.quantitiesTitle}
+            </h2>
             {rows.length > 0 && (
               <span className="font-mono-tabular shrink-0 text-[11px] text-[#94A3B8]">
                 ({rows.length})
@@ -285,6 +349,31 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                 </button>
               </div>
             )}
+
+            <button
+              type="button"
+              data-testid="quantities-wide-toggle"
+              onClick={() => setIsWideView((v) => !v)}
+              title={isWideView ? t.quantitiesCompactViewBtn : t.quantitiesWideViewBtn}
+              aria-label={isWideView ? t.quantitiesCompactViewBtn : t.quantitiesWideViewBtn}
+              aria-pressed={isWideView}
+              className="hidden min-h-0 shrink-0 items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[10.5px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap sm:inline-flex"
+            >
+              {isWideView ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {isWideView
+                  ? language === 'ar'
+                    ? 'تصغير'
+                    : 'Compact'
+                  : language === 'ar'
+                    ? 'توسيع'
+                    : 'Wide'}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -369,6 +458,32 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                 </button>
               )}
             </div>
+
+            {/* Categorized Straight / Reducer / Offset / Elbow KPI Strip */}
+            {ductRunCount > 0 && (
+              <div
+                data-testid="quantities-category-kpi-strip"
+                className="font-mono-tabular flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px]"
+              >
+                <span className="rounded border border-[#10B981]/35 bg-[#10B981]/10 px-1.5 py-0.5 font-semibold text-[#6EE7B7]">
+                  {t.quantitiesCatStraight}:{' '}
+                  <b dir="ltr">{breakdownSummary.totals.totalStraightLengthMeters.toFixed(2)}</b>{' '}
+                  {language === 'ar' ? 'م' : 'm'} ({breakdownSummary.totals.totalStraightCount})
+                </span>
+                <span className="rounded border border-[#38BDF8]/35 bg-[#38BDF8]/10 px-1.5 py-0.5 font-semibold text-[#7DD3FC]">
+                  {t.quantitiesCatReducer}:{' '}
+                  <b dir="ltr">{breakdownSummary.totals.totalReducerCount}</b>
+                </span>
+                <span className="rounded border border-[#A78BFA]/35 bg-[#A78BFA]/10 px-1.5 py-0.5 font-semibold text-[#C4B5FD]">
+                  {t.quantitiesCatOffset}:{' '}
+                  <b dir="ltr">{breakdownSummary.totals.totalOffsetCount}</b>
+                </span>
+                <span className="rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-1.5 py-0.5 font-semibold text-[#FCD34D]">
+                  {t.quantitiesCatElbow}:{' '}
+                  <b dir="ltr">{breakdownSummary.totals.totalElbowCount}</b>
+                </span>
+              </div>
+            )}
           </div>
         )}
 
@@ -487,35 +602,41 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                           )}
 
                           {ductDetails && (
-                            <div className="flex items-center justify-between gap-2">
-                              {ductDetails.ductSummaryLine && (
-                                <div
-                                  dir={language === 'ar' ? 'rtl' : 'ltr'}
-                                  className="font-mono-tabular min-w-0 flex-1 truncate text-[11px] text-[#F59E0B]"
-                                >
-                                  {ductDetails.ductSummaryLine}
-                                </div>
+                            <div className="space-y-1.5">
+                              {breakdownSummary.byRunId[item.id] && (
+                                <DuctRunCategoryBreakdown
+                                  breakdown={breakdownSummary.byRunId[item.id]}
+                                  language={language}
+                                  onJumpToSegment={(segIdx) =>
+                                    jumpToDuctChildEditor(item.id, { segIdx })
+                                  }
+                                  onJumpToPoint={(vertexIndex) =>
+                                    jumpToDuctChildEditor(item.id, { vertexIndex })
+                                  }
+                                />
                               )}
-                              <button
-                                type="button"
-                                data-testid={`quantity-expand-mobile-${item.id}`}
-                                aria-expanded={isExpanded}
-                                onClick={() => toggleDuctExpanded(item.id)}
-                                className="flex min-h-[38px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap"
-                              >
-                                <span>
-                                  {t.quantitiesExpandSummary(
-                                    item.points.length,
-                                    segCount,
-                                    ductDetails.fittingCounts.totalFittings
+                              <div className="flex items-center justify-end">
+                                <button
+                                  type="button"
+                                  data-testid={`quantity-expand-mobile-${item.id}`}
+                                  aria-expanded={isExpanded}
+                                  onClick={() => toggleDuctExpanded(item.id)}
+                                  className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap"
+                                >
+                                  <span>
+                                    {t.quantitiesExpandSummary(
+                                      item.points.length,
+                                      segCount,
+                                      ductDetails.fittingCounts.totalFittings
+                                    )}
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                                   )}
-                                </span>
-                                {isExpanded ? (
-                                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                                ) : (
-                                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                                )}
-                              </button>
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -530,17 +651,23 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               {/* Desktop / Tablet Structured Table */}
               <table className="hidden w-full table-fixed border-collapse text-xs sm:table">
                 <colgroup>
-                  <col className="w-[74px]" />
+                  <col className="w-[76px]" />
                   <col />
-                  <col className="w-[96px]" />
-                  <col className="w-[38px]" />
+                  {isWideView && <col className="w-[345px]" />}
+                  <col className="w-[116px]" />
+                  <col className="w-[62px]" />
                 </colgroup>
                 <thead className="sticky top-0 z-10 border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
                   <tr>
                     <th className="px-2.5 py-2 text-start font-medium">{t.quantitiesColType}</th>
                     <th className="px-2 py-2 text-start font-medium">{t.quantitiesColLabel}</th>
+                    {isWideView && (
+                      <th className="px-2 py-2 text-start font-medium">
+                        {t.quantitiesBreakdownTitle}
+                      </th>
+                    )}
                     <th className="px-2 py-2 text-end font-medium">{t.quantitiesColPrimary}</th>
-                    <th className="w-[38px] px-1.5 py-2" />
+                    <th className="w-[64px] px-1.5 py-2" />
                   </tr>
                 </thead>
                 <tbody
@@ -552,7 +679,9 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                     const isSelected = item.id === selectedId;
                     const isHovered = item.id === hoveredMeasurementId;
                     const isExpanded = Boolean(expandedDuctIds[item.id]);
+                    const isStyleEditing = editingStyleId === item.id;
                     const segCount = Math.max(0, item.points.length - 1);
+                    const runBd = breakdownSummary.byRunId[item.id];
 
                     return (
                       <React.Fragment key={item.id}>
@@ -601,27 +730,44 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                                 }`}
                               />
                             ) : (
-                              <input
-                                type="text"
-                                dir="auto"
-                                aria-label={t.labelInputTitle}
-                                value={item.label}
-                                placeholder={t.labelPlaceholder}
-                                onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-                                className="min-h-[28px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14]"
-                              />
-                            )}
-
-                            {ductDetails && (
-                              <div className="mt-0.5 space-y-1 px-1.5">
-                                {ductDetails.ductSummaryLine && (
-                                  <div
-                                    dir={language === 'ar' ? 'rtl' : 'ltr'}
-                                    className="font-mono-tabular text-[10.5px] text-[#F59E0B]"
-                                  >
-                                    {ductDetails.ductSummaryLine}
+                              <div className="space-y-1">
+                                <input
+                                  type="text"
+                                  dir="auto"
+                                  aria-label={t.labelInputTitle}
+                                  value={item.label}
+                                  placeholder={t.labelPlaceholder}
+                                  onChange={(e) => onUpdateLabel(item.id, e.target.value)}
+                                  className="min-h-[28px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14]"
+                                />
+                                {isStyleEditing && onUpdateMeasurementStyle && (
+                                  <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1">
+                                    <span className="text-[10px] text-[#94A3B8]">
+                                      {t.quantitiesColorLabel}:
+                                    </span>
+                                    {QUICK_EDIT_COLORS.map((clr) => (
+                                      <button
+                                        key={clr}
+                                        type="button"
+                                        aria-label={clr}
+                                        onClick={() =>
+                                          onUpdateMeasurementStyle(item.id, { color: clr })
+                                        }
+                                        className={`h-4 w-4 rounded-full border transition-transform ${
+                                          item.color === clr
+                                            ? 'scale-110 border-white'
+                                            : 'border-[#243040]'
+                                        }`}
+                                        style={{ backgroundColor: clr }}
+                                      />
+                                    ))}
                                   </div>
                                 )}
+                              </div>
+                            )}
+
+                            {ductDetails && !isWideView && (
+                              <div className="mt-0.5 px-1.5">
                                 <button
                                   type="button"
                                   data-testid={`quantity-expand-${item.id}`}
@@ -645,8 +791,52 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                               </div>
                             )}
                           </td>
+
+                          {isWideView && (
+                            <td className="px-2 py-2 align-top" onClick={(e) => e.stopPropagation()}>
+                              {ductDetails && runBd ? (
+                                <div className="space-y-1">
+                                  <DuctRunCategoryBreakdown
+                                    breakdown={runBd}
+                                    language={language}
+                                    onJumpToSegment={(segIdx) =>
+                                      jumpToDuctChildEditor(item.id, { segIdx })
+                                    }
+                                    onJumpToPoint={(vertexIndex) =>
+                                      jumpToDuctChildEditor(item.id, { vertexIndex })
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    data-testid={`quantity-expand-${item.id}`}
+                                    aria-expanded={isExpanded}
+                                    onClick={() => toggleDuctExpanded(item.id)}
+                                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
+                                  >
+                                    <span>
+                                      {t.quantitiesExpandSummary(
+                                        item.points.length,
+                                        segCount,
+                                        ductDetails.fittingCounts.totalFittings
+                                      )}
+                                    </span>
+                                    {isExpanded ? (
+                                      <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                    ) : (
+                                      <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                    )}
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-[#64748B]">
+                                  {item.cadLayerName || '—'}
+                                </span>
+                              )}
+                            </td>
+                          )}
+
                           <td
-                            dir={item.type === 'NOTE' ? 'auto' : 'ltr'}
+                            dir="auto"
                             className={`font-mono-tabular overflow-hidden px-2 py-2.5 text-end align-top ${
                               item.type === 'NOTE' ? '' : 'whitespace-nowrap'
                             }`}
@@ -671,21 +861,87 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                               </div>
                             )}
                           </td>
-                          <td className="px-2 py-2 align-top text-end" onClick={(e) => e.stopPropagation()}>
-                            <button
-                              type="button"
-                              onClick={() => onDeleteMeasurement(item.id)}
-                              aria-label={t.deleteMeasurement}
-                              className="flex min-h-[30px] min-w-[30px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#FB7185]"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                          <td
+                            className="px-1.5 py-2 align-top text-end"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <div className="flex items-center justify-end gap-0.5">
+                              {!item.ductMeta && onUpdateMeasurementStyle ? (
+                                <button
+                                  type="button"
+                                  data-testid={`quantity-style-${item.id}`}
+                                  title={t.quantitiesColorLabel}
+                                  aria-label={t.quantitiesColorLabel}
+                                  onClick={() =>
+                                    setEditingStyleId(isStyleEditing ? null : item.id)
+                                  }
+                                  className={`flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 transition-colors ${
+                                    isStyleEditing
+                                      ? 'text-[#00E5FF]'
+                                      : 'text-[#64748B] hover:text-[#00E5FF]'
+                                  }`}
+                                >
+                                  <Palette className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  title={t.quantitiesLocateBtn}
+                                  aria-label={t.quantitiesLocateBtn}
+                                  onClick={() => onSelectMeasurement(item)}
+                                  className="flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#00E5FF]"
+                                >
+                                  <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => onDeleteMeasurement(item.id)}
+                                aria-label={t.deleteMeasurement}
+                                className="flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#FB7185]"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
 
+                        {ductDetails && !isWideView && (
+                          <tr
+                            className={
+                              isSelected ? 'bg-[#1B2430]/75' : 'bg-[#0E141B]/45'
+                            }
+                            onMouseEnter={() => onHoverMeasurement?.(item.id)}
+                          >
+                            <td colSpan={4} className="px-3 pb-2.5 pt-0">
+                              {runBd ? (
+                                <DuctRunCategoryBreakdown
+                                  breakdown={runBd}
+                                  language={language}
+                                  onJumpToSegment={(segIdx) =>
+                                    jumpToDuctChildEditor(item.id, { segIdx })
+                                  }
+                                  onJumpToPoint={(vertexIndex) =>
+                                    jumpToDuctChildEditor(item.id, { vertexIndex })
+                                  }
+                                />
+                              ) : (
+                                ductDetails.ductSummaryLine && (
+                                  <div
+                                    dir={language === 'ar' ? 'rtl' : 'ltr'}
+                                    className="font-mono-tabular text-[10.5px] text-[#F59E0B]"
+                                  >
+                                    {ductDetails.ductSummaryLine}
+                                  </div>
+                                )
+                              )}
+                            </td>
+                          </tr>
+                        )}
+
                         {ductDetails && isExpanded && (
                           <tr>
-                            <td colSpan={4} className="p-0">
+                            <td colSpan={isWideView ? 5 : 4} className="p-0">
                               {renderExpandedMainLinePanel(row)}
                             </td>
                           </tr>
@@ -776,22 +1032,34 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
             </div>
           )}
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              data-testid="quantities-export-csv-btn"
               disabled={rows.length === 0}
               onClick={handleExportCsv}
-              className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-3 py-2 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] disabled:opacity-40 whitespace-nowrap sm:min-h-0"
+              className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-3 py-2 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] disabled:opacity-40 whitespace-nowrap sm:min-h-0"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.quantitiesExportCsv}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="quantities-export-html-btn"
+              disabled={rows.length === 0}
+              onClick={handleExportHtml}
+              className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-3 py-2 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 disabled:opacity-40 whitespace-nowrap sm:min-h-0"
+            >
+              <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.quantitiesExportHtml}</span>
             </button>
 
             {onClearScopeMeasurements && rows.length > 0 && (
               <button
                 type="button"
                 onClick={() => onClearScopeMeasurements(scope)}
-                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-3 py-2 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 whitespace-nowrap shrink-0 sm:min-h-0"
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-3 py-2 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 whitespace-nowrap shrink-0 sm:min-h-0"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t.clearPageMeasurements}</span>

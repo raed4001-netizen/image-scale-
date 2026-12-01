@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
+  CornerUpRight,
   Cpu,
   ExternalLink,
   Plus,
@@ -43,6 +44,7 @@ import {
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
+import { DuctSegmentFittingFields } from './DuctSegmentFittingFields';
 
 const SYSTEM_OPTIONS: readonly HvacSystemCategory[] = [
   'SUPPLY',
@@ -71,9 +73,13 @@ interface DuctMainLineExpandedEditorProps {
   ductDetails?: QuantitiesDuctRunDetails | null;
   onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segIdx: number) => void;
+  onStartPickLeaderForSegment?: (item: MeasurementItem, segIdx: number) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onDeleteRun?: (id: string) => void;
   testIdPrefix?: string;
+  initialFocusSegIdx?: number | null;
+  initialFocusVertexIdx?: number | null;
+  focusNonce?: number;
 }
 
 export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProps> = ({
@@ -86,13 +92,37 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
   ductDetails: precomputedDetails,
   onUpdateDuctMeasurement,
   onAutoFillDuctSegmentFromCad,
+  onStartPickLeaderForSegment,
   onOpenEditDuctSpecs,
   onDeleteRun,
   testIdPrefix = 'quantity',
+  initialFocusSegIdx,
+  initialFocusVertexIdx,
+  focusNonce,
 }) => {
   const t = TRANSLATIONS[language];
-  const [expandedSegKey, setExpandedSegKey] = useState<string | null>(null);
-  const [expandedPointKey, setExpandedPointKey] = useState<string | null>(null);
+  const [expandedSegKey, setExpandedSegKey] = useState<string | null>(
+    initialFocusSegIdx !== null && initialFocusSegIdx !== undefined
+      ? `${item.id}:${initialFocusSegIdx}`
+      : null
+  );
+  const [expandedPointKey, setExpandedPointKey] = useState<string | null>(
+    initialFocusVertexIdx !== null && initialFocusVertexIdx !== undefined
+      ? `${item.id}:${initialFocusVertexIdx}`
+      : null
+  );
+
+  React.useEffect(() => {
+    if (initialFocusSegIdx !== null && initialFocusSegIdx !== undefined) {
+      setExpandedSegKey(`${item.id}:${initialFocusSegIdx}`);
+    }
+  }, [item.id, initialFocusSegIdx, focusNonce]);
+
+  React.useEffect(() => {
+    if (initialFocusVertexIdx !== null && initialFocusVertexIdx !== undefined) {
+      setExpandedPointKey(`${item.id}:${initialFocusVertexIdx}`);
+    }
+  }, [item.id, initialFocusVertexIdx, focusNonce]);
 
   const w = calibration?.pageWidthPx ?? pageWidthPx;
   const h = calibration?.pageHeightPx ?? pageHeightPx;
@@ -562,7 +592,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                           ))}
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1">
                           {onAutoFillDuctSegmentFromCad && (
                             <button
                               type="button"
@@ -573,6 +603,19 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             >
                               <Cpu className="h-3 w-3" aria-hidden="true" />
                               <span>{t.quantitiesSegCadBtn}</span>
+                            </button>
+                          )}
+
+                          {onStartPickLeaderForSegment && (
+                            <button
+                              type="button"
+                              data-testid={`${testIdPrefix}-seg-leader-${item.id}-${segIdx}`}
+                              onClick={() => onStartPickLeaderForSegment(item, segIdx)}
+                              title={t.ductPickLeaderBtn}
+                              className="flex min-h-[30px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/10 px-2 py-0.5 text-[10px] font-semibold text-[#7DD3FC] hover:bg-[#00E5FF]/20 sm:min-h-[24px]"
+                            >
+                              <CornerUpRight className="h-3 w-3" aria-hidden="true" />
+                              <span>{t.ductPickLeaderShortBtn}</span>
                             </button>
                           )}
 
@@ -610,6 +653,20 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                           )}
                         </div>
                       </div>
+
+                      <DuctSegmentFittingFields
+                        item={item}
+                        segIdx={segIdx}
+                        spec={segSpec}
+                        section={sec}
+                        prevSection={prevSec}
+                        curve={segCurve}
+                        language={language}
+                        dimUnit={dimUnit}
+                        mutationOpts={opts}
+                        testIdPrefix={testIdPrefix}
+                        onUpdate={(payload) => onUpdateDuctMeasurement(item.id, payload)}
+                      />
 
                       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                         <label className="block min-w-0">
@@ -1085,8 +1142,40 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
 
                       {ev.fittingType === 'OFFSET' && (() => {
                         const offsetGeo = computeDuctOffsetGeometry(ev.offsetDepthMm, ev.angleDeg);
+                        const offDir = ev.offsetDirection ?? 'LATERAL';
                         return (
                           <>
+                            <div className="col-span-2 flex items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10px]">
+                              {(
+                                [
+                                  { id: 'DROP', label: t.ductOffsetDropLabel },
+                                  { id: 'RISE', label: t.ductOffsetRiseLabel },
+                                  { id: 'LATERAL', label: t.ductOffsetLateralLabel },
+                                ] as const
+                              ).map((d) => (
+                                <button
+                                  key={d.id}
+                                  type="button"
+                                  aria-pressed={offDir === d.id}
+                                  onClick={() => {
+                                    const next = upsertDuctMeasurementVertexEvent(
+                                      item,
+                                      ev.vertexIndex,
+                                      { offsetDirection: d.id, detectedFromCad: false },
+                                      opts
+                                    );
+                                    onUpdateDuctMeasurement(item.id, next);
+                                  }}
+                                  className={`min-h-[30px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[22px] ${
+                                    offDir === d.id
+                                      ? 'bg-[#A78BFA]/25 text-[#C4B5FD]'
+                                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                  }`}
+                                >
+                                  {d.label}
+                                </button>
+                              ))}
+                            </div>
                             <label className="block">
                               <span className="mb-0.5 block text-[9.5px] text-[#C4B5FD]">
                                 {t.ductOffsetDepthMmLabel}
@@ -1200,60 +1289,28 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                         </>
                       )}
 
-                      {ev.fittingType === 'REDUCER' &&
-                        (isMainRound ? (
-                          <label className="col-span-2 block">
-                            <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
-                              {t.ductReducerEndDiaLabel}
-                            </span>
-                            <input
-                              type="number"
-                              min={0}
-                              step={25}
-                              dir="ltr"
-                              value={ev.endDiameterMm ?? ''}
-                              placeholder="250"
-                              onChange={(e) => {
-                                const val = e.target.value ? Number(e.target.value) : undefined;
-                                const next = upsertDuctMeasurementVertexEvent(
-                                  item,
-                                  ev.vertexIndex,
-                                  {
-                                    endDiameterMm: val,
-                                    connectionSize: val ? `Ø${val}` : undefined,
-                                    detectedFromCad: false,
-                                  },
-                                  opts
-                                );
-                                onUpdateDuctMeasurement(item.id, next);
-                              }}
-                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
-                            />
-                          </label>
-                        ) : (
-                          <>
-                            <label className="block">
+                      {ev.fittingType === 'REDUCER' && (
+                        <>
+                          {isMainRound ? (
+                            <label className="col-span-2 block">
                               <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
-                                {t.ductReducerEndWidthLabel}
+                                {t.ductReducerEndDiaLabel}
                               </span>
                               <input
                                 type="number"
                                 min={0}
-                                step={50}
+                                step={25}
                                 dir="ltr"
-                                value={ev.endWidthMm ?? ''}
-                                placeholder="400"
+                                value={ev.endDiameterMm ?? ''}
+                                placeholder="250"
                                 onChange={(e) => {
-                                  const wVal = e.target.value ? Number(e.target.value) : undefined;
-                                  const hVal = ev.endHeightMm;
+                                  const val = e.target.value ? Number(e.target.value) : undefined;
                                   const next = upsertDuctMeasurementVertexEvent(
                                     item,
                                     ev.vertexIndex,
                                     {
-                                      endWidthMm: wVal,
-                                      connectionSize: wVal
-                                        ? `${wVal}×${hVal ?? wVal}`
-                                        : undefined,
+                                      endDiameterMm: val,
+                                      connectionSize: val ? `Ø${val}` : undefined,
                                       detectedFromCad: false,
                                     },
                                     opts
@@ -1263,39 +1320,138 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
                               />
                             </label>
-                            <label className="block">
-                              <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
-                                {t.ductReducerEndHeightLabel}
-                              </span>
-                              <input
-                                type="number"
-                                min={0}
-                                step={50}
-                                dir="ltr"
-                                value={ev.endHeightMm ?? ''}
-                                placeholder="300"
-                                onChange={(e) => {
-                                  const hVal = e.target.value ? Number(e.target.value) : undefined;
-                                  const wVal = ev.endWidthMm;
-                                  const next = upsertDuctMeasurementVertexEvent(
-                                    item,
-                                    ev.vertexIndex,
-                                    {
-                                      endHeightMm: hVal,
-                                      connectionSize: wVal
-                                        ? `${wVal}×${hVal ?? wVal}`
-                                        : undefined,
-                                      detectedFromCad: false,
-                                    },
-                                    opts
-                                  );
-                                  onUpdateDuctMeasurement(item.id, next);
-                                }}
-                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
-                              />
-                            </label>
-                          </>
-                        ))}
+                          ) : (
+                            <>
+                              <label className="block">
+                                <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
+                                  {t.ductReducerEndWidthLabel}
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={50}
+                                  dir="ltr"
+                                  value={ev.endWidthMm ?? ''}
+                                  placeholder="400"
+                                  onChange={(e) => {
+                                    const wVal = e.target.value ? Number(e.target.value) : undefined;
+                                    const hVal = ev.endHeightMm;
+                                    const next = upsertDuctMeasurementVertexEvent(
+                                      item,
+                                      ev.vertexIndex,
+                                      {
+                                        endWidthMm: wVal,
+                                        connectionSize: wVal
+                                          ? `${wVal}×${hVal ?? wVal}`
+                                          : undefined,
+                                        detectedFromCad: false,
+                                      },
+                                      opts
+                                    );
+                                    onUpdateDuctMeasurement(item.id, next);
+                                  }}
+                                  className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                                />
+                              </label>
+                              <label className="block">
+                                <span className="mb-0.5 block text-[9.5px] text-[#7DD3FC]">
+                                  {t.ductReducerEndHeightLabel}
+                                </span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  step={50}
+                                  dir="ltr"
+                                  value={ev.endHeightMm ?? ''}
+                                  placeholder="300"
+                                  onChange={(e) => {
+                                    const hVal = e.target.value ? Number(e.target.value) : undefined;
+                                    const wVal = ev.endWidthMm;
+                                    const next = upsertDuctMeasurementVertexEvent(
+                                      item,
+                                      ev.vertexIndex,
+                                      {
+                                        endHeightMm: hVal,
+                                        connectionSize: wVal
+                                          ? `${wVal}×${hVal ?? wVal}`
+                                          : undefined,
+                                        detectedFromCad: false,
+                                      },
+                                      opts
+                                    );
+                                    onUpdateDuctMeasurement(item.id, next);
+                                  }}
+                                  className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                                />
+                              </label>
+                            </>
+                          )}
+                          <div className="col-span-2 grid grid-cols-2 gap-1.5">
+                            <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10px]">
+                              {(
+                                [
+                                  { id: 'MIDDLE', label: t.ductAlignMiddleShort },
+                                  { id: 'FLAT_TOP', label: t.ductAlignFlatTopShort },
+                                  { id: 'FLAT_BOTTOM', label: t.ductAlignFlatBottomShort },
+                                ] as const
+                              ).map((a) => (
+                                <button
+                                  key={a.id}
+                                  type="button"
+                                  aria-pressed={(ev.reducerAlignment ?? 'MIDDLE') === a.id}
+                                  onClick={() => {
+                                    const next = upsertDuctMeasurementVertexEvent(
+                                      item,
+                                      ev.vertexIndex,
+                                      { reducerAlignment: a.id, detectedFromCad: false },
+                                      opts
+                                    );
+                                    onUpdateDuctMeasurement(item.id, next);
+                                  }}
+                                  className={`min-h-[28px] flex-1 rounded px-1 py-0.5 font-semibold sm:min-h-[22px] ${
+                                    (ev.reducerAlignment ?? 'MIDDLE') === a.id
+                                      ? 'bg-[#38BDF8]/20 text-[#7DD3FC]'
+                                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                  }`}
+                                >
+                                  {a.label}
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10px]">
+                              {(
+                                [
+                                  { id: 'CENTER', label: t.ductSideCenter },
+                                  { id: 'LEFT', label: t.ductSideLeft },
+                                  { id: 'RIGHT', label: t.ductSideRight },
+                                ] as const
+                              ).map((sd) => (
+                                <button
+                                  key={sd.id}
+                                  type="button"
+                                  aria-pressed={(ev.eccentricSide ?? 'CENTER') === sd.id}
+                                  onClick={() => {
+                                    const next = upsertDuctMeasurementVertexEvent(
+                                      item,
+                                      ev.vertexIndex,
+                                      { eccentricSide: sd.id, detectedFromCad: false },
+                                      opts
+                                    );
+                                    onUpdateDuctMeasurement(item.id, next);
+                                  }}
+                                  className={`min-h-[28px] flex-1 rounded px-1 py-0.5 font-semibold sm:min-h-[22px] ${
+                                    (ev.eccentricSide ?? 'CENTER') === sd.id
+                                      ? 'bg-[#38BDF8]/20 text-[#7DD3FC]'
+                                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                                  }`}
+                                >
+                                  {sd.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
 
                       {(ev.fittingType === 'TEE_CONNECTION' ||
                         ev.fittingType === 'DAMPER' ||

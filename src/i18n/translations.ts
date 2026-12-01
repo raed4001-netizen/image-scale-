@@ -313,6 +313,8 @@ export interface TranslationDict {
   engineCadIndexing: (percent: number) => string;
   formatSvg: string;
   formatSvgDesc: string;
+  formatHtml: string;
+  formatHtmlDesc: string;
   shxFontsTitle: string;
   shxUploadBtn: string;
   shxMissingHint: string;
@@ -710,6 +712,31 @@ export interface TranslationDict {
   ductAutoTag: string;
   ductAutoReducerToast: (segLabel: string, fromSize: string, toSize: string) => string;
   ductAutoOffsetToast: (segLabel: string, depthText: string) => string;
+  quantitiesExportHtml: string;
+  quantitiesWideViewBtn: string;
+  quantitiesCompactViewBtn: string;
+  quantitiesCatStraight: string;
+  quantitiesCatReducer: string;
+  quantitiesCatOffset: string;
+  quantitiesCatElbow: string;
+  quantitiesCatFittings: string;
+  quantitiesLocateBtn: string;
+  quantitiesEditItemBtn: string;
+  quantitiesColorLabel: string;
+  quantitiesBreakdownTitle: string;
+  quantitiesOffsetDirLabel: string;
+  quantitiesOffsetAngleLabel: string;
+  quantitiesHtmlStraightSchedule: string;
+  quantitiesHtmlReducerSchedule: string;
+  quantitiesHtmlOffsetSchedule: string;
+  quantitiesHtmlElbowSchedule: string;
+  ductPickLeaderBtn: string;
+  ductPickLeaderShortBtn: string;
+  ductPickLeaderActiveHint: string;
+  ductPickLeaderReadingAi: string;
+  ductPickLeaderAppliedToast: (summary: string) => string;
+  ductPickLeaderNoTagToast: string;
+  ductLeaderTagBadge: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1062,6 +1089,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     engineCadIndexing: (percent) => `Indexing CAD snap & shapes (${percent}%)...`,
     formatSvg: 'Vector SVG',
     formatSvgDesc: 'Layered CAD vector SVG with linetypes, reusable block definitions, and SHX glyph paths.',
+    formatHtml: 'Offline HTML',
+    formatHtmlDesc: 'Standalone interactive Quantities & HVAC Duct Schedules report (.html) — works offline in any browser & prints cleanly to PDF.',
     shxFontsTitle: 'SHX CAD Fonts',
     shxUploadBtn: 'Upload .shx',
     shxMissingHint: 'Missing .shx',
@@ -1508,6 +1537,31 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       `${segLabel} auto-detected as Reducer (${fromSize} → ${toSize})`,
     ductAutoOffsetToast: (segLabel, depthText) =>
       `${segLabel} auto-detected as Offset (${depthText})`,
+    quantitiesExportHtml: 'Offline HTML',
+    quantitiesWideViewBtn: 'Wide Table',
+    quantitiesCompactViewBtn: 'Compact',
+    quantitiesCatStraight: 'Straight',
+    quantitiesCatReducer: 'Reducer',
+    quantitiesCatOffset: 'Offset',
+    quantitiesCatElbow: 'Elbow',
+    quantitiesCatFittings: 'Fittings',
+    quantitiesLocateBtn: 'Locate on plan',
+    quantitiesEditItemBtn: 'Edit',
+    quantitiesColorLabel: 'Color',
+    quantitiesBreakdownTitle: 'Run Breakdown',
+    quantitiesOffsetDirLabel: 'Offset Direction',
+    quantitiesOffsetAngleLabel: 'Elbow Angle',
+    quantitiesHtmlStraightSchedule: 'Straight Ducts Schedule',
+    quantitiesHtmlReducerSchedule: 'Reducers & Transitions Schedule',
+    quantitiesHtmlOffsetSchedule: 'Offsets Schedule',
+    quantitiesHtmlElbowSchedule: 'Elbows & Fittings Schedule',
+    ductPickLeaderBtn: 'Pick Tag / Arrow',
+    ductPickLeaderShortBtn: 'Tag / Arrow',
+    ductPickLeaderActiveHint: 'Click any arrow, leader line, or distant W×H / EL / CFM label on the drawing to feed the active duct.',
+    ductPickLeaderReadingAi: 'Reading tag...',
+    ductPickLeaderAppliedToast: (summary: string) => `Fed from tag: ${summary}`,
+    ductPickLeaderNoTagToast: 'No duct size, elevation, or CFM tag found at that location.',
+    ductLeaderTagBadge: 'Leader Tag',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -1859,6 +1913,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     engineCadIndexing: (percent) => `فهرسة نقاط الالتقاط والأشكال (${percent}%)...`,
     formatSvg: 'متجهات SVG',
     formatSvgDesc: 'تصدير متجهات CAD نظيفة مع الطبقات وأنواع الخطوط والبلوكات ونصوص SHX.',
+    formatHtml: 'تقرير HTML أوفلاين',
+    formatHtmlDesc: 'تقرير HTML تفاعلي مستقل لجدول الكميات وتفاصيل الدكت — يعمل بدون إنترنت في أي متصفح ويطبع إلى PDF.',
     shxFontsTitle: 'خطوط أوتوكاد SHX',
     shxUploadBtn: 'رفع خط .shx',
     shxMissingHint: 'غير مرفوع',
@@ -2308,5 +2364,30 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       `تم تحويل ${segLabel} تلقائياً إلى نقّاص (${fromSize} ← ${toSize})`,
     ductAutoOffsetToast: (segLabel, depthText) =>
       `تم تحويل ${segLabel} تلقائياً إلى أوفست (${depthText})`,
+    quantitiesExportHtml: 'تصدير HTML أوفلاين',
+    quantitiesWideViewBtn: 'توسيع الجدول',
+    quantitiesCompactViewBtn: 'تصغير',
+    quantitiesCatStraight: 'مستقيم',
+    quantitiesCatReducer: 'نقّاص',
+    quantitiesCatOffset: 'أوفست',
+    quantitiesCatElbow: 'كوع',
+    quantitiesCatFittings: 'ملحقات',
+    quantitiesLocateBtn: 'تحديد على المخطط',
+    quantitiesEditItemBtn: 'تعديل',
+    quantitiesColorLabel: 'اللون',
+    quantitiesBreakdownTitle: 'تفصيل المسار',
+    quantitiesOffsetDirLabel: 'اتجاه الأوفست',
+    quantitiesOffsetAngleLabel: 'زاوية الكوع',
+    quantitiesHtmlStraightSchedule: 'جدول القطع المستقيمة (Straight Ducts)',
+    quantitiesHtmlReducerSchedule: 'جدول النقّاصات والانتقالات (Reducers)',
+    quantitiesHtmlOffsetSchedule: 'جدول الأوفستات (Offsets)',
+    quantitiesHtmlElbowSchedule: 'جدول الأكواع والملحقات (Elbows & Fittings)',
+    ductPickLeaderBtn: 'قراءة سهم / تاج',
+    ductPickLeaderShortBtn: 'سهم / تاج',
+    ductPickLeaderActiveHint: 'انقر على أي سهم أو خط إشارة أو نص مقاس/منسوب/CFM بعيد على المخطط لتغذية الدكت النشط تلقائياً.',
+    ductPickLeaderReadingAi: 'جاري قراءة التاج...',
+    ductPickLeaderAppliedToast: (summary: string) => `تمت تغذية الدكت من التاج: ${summary}`,
+    ductPickLeaderNoTagToast: 'لم يُعثر على مقاس أو منسوب أو CFM في هذا الموضع.',
+    ductLeaderTagBadge: 'تاج بسهم إشارة',
   },
 };

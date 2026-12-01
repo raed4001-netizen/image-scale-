@@ -146,6 +146,13 @@ export interface DuctSegmentCurve {
 
 export type DuctSegmentEditSource = 'MANUAL' | 'AI' | 'CAD';
 
+export interface DuctLeaderTagLink {
+  tagAnchor: NormalizedPoint;
+  ductAttachPoint: NormalizedPoint;
+  leaderPolyline?: NormalizedPoint[];
+  rawTagText?: string;
+}
+
 export interface DuctSegmentSpec {
   segmentIndex: number;
   name?: string;
@@ -165,6 +172,7 @@ export interface DuctSegmentSpec {
   source?: DuctSegmentEditSource;
   autoDetectedKind?: 'REDUCER' | 'OFFSET';
   manualStraightLock?: boolean;
+  leaderLink?: DuctLeaderTagLink;
 }
 
 export interface DuctRunMetadata {
@@ -1140,6 +1148,7 @@ export interface DuctLineInfoSnapshot {
   nearbyTeesCount?: number;
   snappedPoint: NormalizedPoint;
   corridorSegment?: [NormalizedPoint, NormalizedPoint];
+  leaderTagLink?: DuctLeaderTagLink;
 }
 
 export interface SmartDetectedDuctLine {
