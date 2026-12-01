@@ -597,6 +597,197 @@ export function hasZoneSizeChanged(
   return Boolean((prevW && nextW && prevW !== nextW) || (prevH && nextH && prevH !== nextH));
 }
 
+export interface MainDuctSizeSnapshot {
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  elevationMm?: number;
+  elevationRef?: DuctElevationRef;
+  cfm?: number;
+}
+
+function sameOptionalNum(a: number | undefined, b: number | undefined): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  return Math.round(a) === Math.round(b);
+}
+
+/**
+ * Propagates Main Line shape/dimension edits to non-divergent main trunk segments so changing
+ * main duct width/diameter immediately updates drawn segments and the double-wall highlight
+ * without overwriting downstream reducer branches that intentionally diverged.
+ */
+export function propagateMainDuctSizeToSegments(
+  segments: DuctSegmentSpec[] | undefined,
+  prevMain: MainDuctSizeSnapshot,
+  nextMain: MainDuctSizeSnapshot,
+  options?: {
+    syncShape?: boolean;
+    syncWidth?: boolean;
+    syncHeight?: boolean;
+    syncDiameter?: boolean;
+    syncElevation?: boolean;
+    syncCfm?: boolean;
+    forceFirstSegment?: boolean;
+  }
+): DuctSegmentSpec[] {
+  if (!segments || segments.length === 0) return [];
+  const syncShape = options?.syncShape ?? prevMain.shape !== nextMain.shape;
+  const syncWidth =
+    options?.syncWidth ?? !sameOptionalNum(prevMain.widthMm, nextMain.widthMm);
+  const syncHeight =
+    options?.syncHeight ?? !sameOptionalNum(prevMain.heightMm, nextMain.heightMm);
+  const syncDiameter =
+    options?.syncDiameter ?? !sameOptionalNum(prevMain.diameterMm, nextMain.diameterMm);
+  const syncElevation =
+    options?.syncElevation ??
+    (!sameOptionalNum(prevMain.elevationMm, nextMain.elevationMm) ||
+      (nextMain.elevationRef !== undefined && prevMain.elevationRef !== nextMain.elevationRef));
+  const syncCfm = options?.syncCfm ?? !sameOptionalNum(prevMain.cfm, nextMain.cfm);
+
+  const nextRound = nextMain.shape === 'ROUND' || nextMain.shape === 'FLEX';
+
+  const updated = segments.map((seg) => {
+    const isTransitionSeg = Boolean(
+      seg.reducerAlignment ||
+        seg.eccentricSide ||
+        seg.offsetDepthMm !== undefined ||
+        seg.offsetDirection !== undefined ||
+        seg.autoDetectedKind === 'REDUCER' ||
+        seg.autoDetectedKind === 'OFFSET'
+    );
+    if (isTransitionSeg) return seg;
+
+    const segShape = seg.shape ?? prevMain.shape;
+    const shapeMatchesPrev = seg.shape === undefined || segShape === prevMain.shape;
+    const widthMatchesPrev =
+      seg.widthMm === undefined ||
+      prevMain.widthMm === undefined ||
+      sameOptionalNum(seg.widthMm, prevMain.widthMm);
+    const heightMatchesPrev =
+      seg.heightMm === undefined ||
+      prevMain.heightMm === undefined ||
+      sameOptionalNum(seg.heightMm, prevMain.heightMm);
+    const diaMatchesPrev =
+      seg.diameterMm === undefined ||
+      prevMain.diameterMm === undefined ||
+      sameOptionalNum(seg.diameterMm, prevMain.diameterMm);
+
+    const tracksMainSize =
+      (options?.forceFirstSegment && seg.segmentIndex === 0) ||
+      (shapeMatchesPrev &&
+        (prevMain.shape === 'ROUND' || prevMain.shape === 'FLEX'
+          ? diaMatchesPrev
+          : widthMatchesPrev && heightMatchesPrev));
+
+    if (!tracksMainSize && !syncElevation && !syncCfm) {
+      return seg;
+    }
+
+    const nextSeg: DuctSegmentSpec = { ...seg };
+
+    if (tracksMainSize) {
+      if (syncShape) {
+        nextSeg.shape = nextMain.shape;
+        if (nextRound) {
+          nextSeg.widthMm = undefined;
+          nextSeg.heightMm = undefined;
+          if (nextMain.diameterMm !== undefined) {
+            nextSeg.diameterMm = nextMain.diameterMm;
+          }
+        } else {
+          nextSeg.diameterMm = undefined;
+          if (nextMain.widthMm !== undefined) nextSeg.widthMm = nextMain.widthMm;
+          if (nextMain.heightMm !== undefined) nextSeg.heightMm = nextMain.heightMm;
+        }
+      }
+      if (!nextRound) {
+        if (syncWidth) {
+          nextSeg.widthMm = nextMain.widthMm;
+          nextSeg.diameterMm = undefined;
+        }
+        if (syncHeight) {
+          nextSeg.heightMm = nextMain.heightMm;
+        }
+      } else {
+        if (syncDiameter) {
+          nextSeg.diameterMm = nextMain.diameterMm;
+          nextSeg.widthMm = undefined;
+          nextSeg.heightMm = undefined;
+        }
+      }
+    }
+
+    if (
+      syncElevation &&
+      (seg.segmentIndex === 0 ||
+        seg.elevationMm === undefined ||
+        sameOptionalNum(seg.elevationMm, prevMain.elevationMm))
+    ) {
+      nextSeg.elevationMm = nextMain.elevationMm;
+      nextSeg.elevationRef = nextMain.elevationRef;
+    }
+
+    if (
+      syncCfm &&
+      (seg.segmentIndex === 0 ||
+        seg.cfm === undefined ||
+        sameOptionalNum(seg.cfm, prevMain.cfm))
+    ) {
+      nextSeg.cfm = nextMain.cfm;
+    }
+
+    return nextSeg;
+  });
+
+  return updated;
+}
+
+/**
+ * Overlays live Main Line editor changes onto an existing MeasurementItem's ductMeta
+ * so canvas double-wall highlights resize immediately during live editing.
+ */
+export function overlayLiveMainDraftMetaOnDuctMeta(
+  savedMeta: DuctRunMetadata,
+  liveMain: MainDuctSizeSnapshot & {
+    mainLineName?: string;
+    system?: HvacSystemCategory;
+    notes?: string;
+  }
+): DuctRunMetadata {
+  const prevMain: MainDuctSizeSnapshot = {
+    shape: savedMeta.shape,
+    widthMm: savedMeta.widthMm,
+    heightMm: savedMeta.heightMm,
+    diameterMm: savedMeta.diameterMm,
+    elevationMm: savedMeta.elevationMm,
+    elevationRef: savedMeta.elevationRef ?? 'CL',
+    cfm: savedMeta.cfm,
+  };
+  const nextSegments = propagateMainDuctSizeToSegments(
+    savedMeta.segments,
+    prevMain,
+    liveMain,
+    { forceFirstSegment: true }
+  );
+  const nextRound = liveMain.shape === 'ROUND' || liveMain.shape === 'FLEX';
+  return {
+    ...savedMeta,
+    ...(liveMain.mainLineName !== undefined ? { mainLineName: liveMain.mainLineName } : {}),
+    ...(liveMain.system !== undefined ? { system: liveMain.system } : {}),
+    shape: liveMain.shape,
+    widthMm: nextRound ? undefined : liveMain.widthMm,
+    heightMm: nextRound ? undefined : liveMain.heightMm,
+    diameterMm: nextRound ? liveMain.diameterMm : undefined,
+    elevationMm: liveMain.elevationMm,
+    ...(liveMain.elevationRef ? { elevationRef: liveMain.elevationRef } : {}),
+    ...(liveMain.cfm !== undefined ? { cfm: liveMain.cfm } : {}),
+    ...(liveMain.notes !== undefined ? { notes: liveMain.notes } : {}),
+    ...(savedMeta.segments ? { segments: nextSegments } : {}),
+  };
+}
+
 export interface InLineReducerTransitionResult {
   segmentCurve: DuctSegmentCurve;
   vertexEvent: DuctVertexEvent;

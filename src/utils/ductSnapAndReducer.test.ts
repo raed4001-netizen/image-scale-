@@ -8,8 +8,10 @@ import {
   findNearestUserVertex,
   formatMmForUnit,
   hasZoneSizeChanged,
+  overlayLiveMainDraftMetaOnDuctMeta,
   parseDisplayDimToMm,
   propagateElevationAcrossReducer,
+  propagateMainDuctSizeToSegments,
   reconcileDuctRunTransitions,
   resolveDoubleWallSegmentStartWidths,
   resolveDuctSnapPolicy,
@@ -618,4 +620,62 @@ test('reconcileDuctRunTransitions auto-promotes short P2-P3 span to OFFSET on le
   assert.equal(longSpanNoOffset.autoPromotedTransitions.length, 0);
   assert.equal(longSpanNoOffset.segmentCurves.some((c) => c.segmentIndex === 1 && c.kind === 'OFFSET'), false);
 });
+
+test('propagateMainDuctSizeToSegments updates uniform main segments & switches shapes while preserving reducer branches', () => {
+  const prevSegs = [
+    { segmentIndex: 0, shape: 'RECTANGULAR' as const, widthMm: 400, heightMm: 300, elevationMm: 3000 },
+    {
+      segmentIndex: 1,
+      shape: 'RECTANGULAR' as const,
+      widthMm: 300,
+      heightMm: 250,
+      autoDetectedKind: 'REDUCER' as const,
+      reducerAlignment: 'MIDDLE' as const,
+    },
+    { segmentIndex: 2, shape: 'RECTANGULAR' as const, widthMm: 300, heightMm: 250, elevationMm: 3000 },
+  ];
+
+  // Expand Main Line 400x300 -> 1200x400: seg 0 updates, REDUCER seg 1 and 300x250 branch seg 2 stay intact
+  const expanded = propagateMainDuctSizeToSegments(
+    prevSegs,
+    { shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3000 },
+    { shape: 'RECTANGULAR', widthMm: 1200, heightMm: 400, elevationMm: 3200 },
+    { forceFirstSegment: true }
+  );
+  assert.equal(expanded[0].widthMm, 1200);
+  assert.equal(expanded[0].heightMm, 400);
+  assert.equal(expanded[0].elevationMm, 3200);
+  assert.equal(expanded[1].widthMm, 300);
+  assert.equal(expanded[2].widthMm, 300);
+
+  // Switch RECTANGULAR -> ROUND Ø600
+  const roundSwitched = propagateMainDuctSizeToSegments(
+    [{ segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 1200, heightMm: 400 }],
+    { shape: 'RECTANGULAR', widthMm: 1200, heightMm: 400 },
+    { shape: 'ROUND', diameterMm: 600 },
+    { forceFirstSegment: true }
+  );
+  assert.equal(roundSwitched[0].shape, 'ROUND');
+  assert.equal(roundSwitched[0].diameterMm, 600);
+  assert.equal(roundSwitched[0].widthMm, undefined);
+  assert.equal(roundSwitched[0].heightMm, undefined);
+
+  // Live editing overlay keeps savedMeta immutable while updating live segments and shape
+  const live = overlayLiveMainDraftMetaOnDuctMeta(
+    {
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 300,
+      events: [],
+      segments: [{ segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300 }],
+    },
+    { shape: 'RECTANGULAR', widthMm: 1000, heightMm: 500 }
+  );
+  assert.equal(live.widthMm, 1000);
+  assert.equal(live.heightMm, 500);
+  assert.equal(live.segments?.[0].widthMm, 1000);
+  assert.equal(live.segments?.[0].heightMm, 500);
+});
+
 

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDoubleWallDuctSvgData,
   convertArea,
   convertLength,
   computeAngleDegrees,
@@ -490,6 +491,55 @@ test('buildShapeBreakdown computes exact Circle and Arc Radius, Diameter, Circum
   assert.ok(Math.abs((arcBreakdown.curveMetrics.sweepAngleDeg ?? 0) - 90) < 0.2);
   assert.equal(arcBreakdown.totalLengthText, '3.93 m');
 });
+
+test('buildDoubleWallDuctSvgData scales double-wall casing proportionally even when page calibration is not set', () => {
+  const pts = [
+    { x: 0.2, y: 0.5 },
+    { x: 0.7, y: 0.5 },
+  ];
+
+  // Uncalibrated sheet (calibration = undefined): still renders double-wall casing and scales cleanly
+  const smallUncal = buildDoubleWallDuctSvgData(
+    pts,
+    undefined,
+    400,
+    undefined,
+    'RECTANGULAR',
+    undefined,
+    1400,
+    1000,
+    [400]
+  );
+  const largeUncal = buildDoubleWallDuctSvgData(
+    pts,
+    undefined,
+    1200,
+    undefined,
+    'RECTANGULAR',
+    undefined,
+    1400,
+    1000,
+    [1200]
+  );
+  const roundUncal = buildDoubleWallDuctSvgData(
+    pts,
+    undefined,
+    undefined,
+    800,
+    'ROUND',
+    undefined,
+    1400,
+    1000,
+    [800]
+  );
+
+  assert.ok(smallUncal);
+  assert.ok(largeUncal);
+  assert.ok(roundUncal);
+  assert.ok(largeUncal.effectiveWidthPx > smallUncal.effectiveWidthPx * 2.5);
+  assert.ok(roundUncal.effectiveWidthPx > smallUncal.effectiveWidthPx * 1.8);
+});
+
 
 
 

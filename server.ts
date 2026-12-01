@@ -201,11 +201,13 @@ Tasks:
         mimeType,
         language,
         contextHint,
+        isBoxSelection,
       } = req.body as {
         imageBase64?: string;
         mimeType?: string;
         language?: 'ar' | 'en';
         contextHint?: string;
+        isBoxSelection?: boolean;
       };
 
       if (!imageBase64 || typeof imageBase64 !== 'string' || imageBase64.length > 6_000_000) {
@@ -220,22 +222,26 @@ Tasks:
       const targetLang = language === 'ar' ? 'Arabic' : 'English';
       const safeHint =
         typeof contextHint === 'string' && contextHint.trim()
-          ? `\nContext near cursor: ${contextHint.trim().slice(0, 120)}`
+          ? `\nContext near selection: ${contextHint.trim().slice(0, 120)}`
           : '';
 
-      const prompt = `Read the HVAC mechanical duct callout / annotation tag centered inside this drawing crop (often at the end of a leader arrow).
-Extract any engineering parameters shown in the callout cluster:
-- "found": true if a readable HVAC duct size, elevation, airflow CFM, or unit/duct tag exists near the crosshair center; false otherwise.
+      const focusInstruction = isBoxSelection
+        ? 'A bright cyan rectangle is drawn on this image. Read ONLY the HVAC mechanical duct callout / size / elevation / airflow text located STRICTLY INSIDE that cyan rectangle. Completely ignore all other callouts, duct sizes, and numbers outside the cyan rectangle.'
+        : 'Read ONLY the single HVAC mechanical duct callout / annotation tag directly at the bright cyan crosshair/circle reticle center (ignore neighboring callouts elsewhere in the image).';
+
+      const prompt = `${focusInstruction}
+Extract any engineering parameters shown in the target callout:
+- "found": true if a readable HVAC duct size, elevation, airflow CFM, or unit/duct tag exists inside the target area; false otherwise.
 - "shape": "RECTANGULAR" (W x H), "ROUND" (ØD or D dia), "FLEX", or "" if unknown.
 - "widthMm" & "heightMm": integer millimeters for rectangular duct (0 if unknown). Convert inches/cm if needed or read mm directly.
 - "diameterMm": integer millimeters for round/flex duct (0 if unknown).
-- "elevationMm": signed integer millimeters relative to floor/datum (e.g. "BOP +3.20m" -> 3200, "EL +2850" -> 2850, "CL -450" -> -450; 0 only if explicitly zero or omit/use elevationFound).
+- "elevationMm": signed integer millimeters relative to floor/datum (e.g. "BOP +3.20m" -> 3200, "EL +2850" -> 2850, "CL -450" -> -450; 0 only if explicitly zero).
 - "hasElevation": boolean true only if an elevation value was actually read in the text.
 - "elevationRef": "BOP", "TOP", "CL", or "" if unspecified.
 - "cfm": integer airflow in CFM (0 if not shown).
 - "system": "SUPPLY", "RETURN", "EXHAUST", "FRESH", "FLEX", "MAIN_DUCT", or "" if unclear.
 - "name": equipment/zone/trunk label like "AHU-1 SA" or "VAV-03" in original code or concise ${targetLang} ("" if none).
-- "rawText": exact combined text string read from the callout (e.g. "600x400 / BOP +3.20m / 1400 CFM").${safeHint}`;
+- "rawText": exact combined text string read inside the target area (e.g. "600x400 / BOP +3.20m / 1400 CFM").${safeHint}`;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -288,32 +294,32 @@ Extract any engineering parameters shown in the callout cluster:
         'OTHER',
       ]);
 
-      const shapeStr = typeof parsed.shape === 'string' ? parsed.shape.toUpperCase() : '';
-      const elevRefStr =
+      let shapeStr = typeof parsed.shape === 'string' ? parsed.shape.toUpperCase() : '';
+      let elevRefStr =
         typeof parsed.elevationRef === 'string' ? parsed.elevationRef.toUpperCase() : '';
-      const sysStr = typeof parsed.system === 'string' ? parsed.system.toUpperCase() : '';
+      let sysStr = typeof parsed.system === 'string' ? parsed.system.toUpperCase() : '';
 
-      const widthMm =
+      let widthMm =
         typeof parsed.widthMm === 'number' && parsed.widthMm >= 50 && parsed.widthMm <= 5000
           ? Math.round(parsed.widthMm)
           : undefined;
-      const heightMm =
+      let heightMm =
         typeof parsed.heightMm === 'number' && parsed.heightMm >= 50 && parsed.heightMm <= 5000
           ? Math.round(parsed.heightMm)
           : undefined;
-      const diameterMm =
+      let diameterMm =
         typeof parsed.diameterMm === 'number' && parsed.diameterMm >= 50 && parsed.diameterMm <= 5000
           ? Math.round(parsed.diameterMm)
           : undefined;
       const hasElevation = Boolean(parsed.hasElevation);
-      const elevationMm =
+      let elevationMm =
         hasElevation &&
         typeof parsed.elevationMm === 'number' &&
         parsed.elevationMm >= -5000 &&
         parsed.elevationMm <= 30000
           ? Math.round(parsed.elevationMm)
           : undefined;
-      const cfm =
+      let cfm =
         typeof parsed.cfm === 'number' && parsed.cfm > 0 && parsed.cfm <= 500000
           ? Math.round(parsed.cfm)
           : undefined;
@@ -326,6 +332,56 @@ Extract any engineering parameters shown in the callout cluster:
           ? parsed.rawText.trim().slice(0, 160)
           : '';
 
+      // Deterministic rawText fallback extraction in case Gemini returned text without structured ints
+      if (rawText) {
+        if (!widthMm && !diameterMm) {
+          const rectM = rawText.match(/(\d{2,4})\s*[xX×*]\s*(\d{2,4})/);
+          const diaM = rawText.match(/(?:[ØøΦφ∅]|DIA\.?)\s*(\d{2,4})|(\d{2,4})\s*(?:MM)?\s*(?:Ø|DIA|ROUND|FLEX)/i);
+          if (rectM) {
+            const w = Number(rectM[1]);
+            const h = Number(rectM[2]);
+            if (w >= 50 && w <= 5000 && h >= 50 && h <= 5000) {
+              widthMm = w;
+              heightMm = h;
+              if (!validShapes.has(shapeStr)) shapeStr = 'RECTANGULAR';
+            }
+          } else if (diaM) {
+            const d = Number(diaM[1] || diaM[2]);
+            if (d >= 50 && d <= 5000) {
+              diameterMm = d;
+              if (!validShapes.has(shapeStr)) shapeStr = /\bFLEX\b/i.test(rawText) ? 'FLEX' : 'ROUND';
+            }
+          }
+        }
+        if (elevationMm === undefined) {
+          const elM = rawText.match(/(BOP|TOP|CL|EL|ELEV|TOS|BOS)?\s*[:=@]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|cm|m)\b/i);
+          if (elM) {
+            const val = Number(elM[2]);
+            const unit = elM[3].toLowerCase();
+            if (Number.isFinite(val)) {
+              elevationMm = Math.round(unit === 'm' ? val * 1000 : unit === 'cm' ? val * 10 : val);
+              const ref = (elM[1] || '').toUpperCase();
+              if (!validElevRefs.has(elevRefStr) && (ref === 'BOP' || ref === 'TOP' || ref === 'CL')) {
+                elevRefStr = ref;
+              }
+            }
+          }
+        }
+        if (cfm === undefined) {
+          const cfmM = rawText.match(/(\d[\d,]{1,6})\s*CFM\b/i);
+          if (cfmM) {
+            const v = Number(cfmM[1].replace(/,/g, ''));
+            if (v > 0 && v <= 500000) cfm = Math.round(v);
+          }
+        }
+        if (!validSystems.has(sysStr)) {
+          if (/\b(?:SA|SUPPLY)\b/i.test(rawText)) sysStr = 'SUPPLY';
+          else if (/\b(?:RA|RETURN)\b/i.test(rawText)) sysStr = 'RETURN';
+          else if (/\b(?:EA|EXHAUST)\b/i.test(rawText)) sysStr = 'EXHAUST';
+          else if (/\b(?:FA|OA|FRESH)\b/i.test(rawText)) sysStr = 'FRESH';
+        }
+      }
+
       const hasAnyField = Boolean(
         widthMm ||
           diameterMm ||
@@ -335,7 +391,7 @@ Extract any engineering parameters shown in the callout cluster:
       );
 
       res.json({
-        found: Boolean(parsed.found) && hasAnyField,
+        found: (Boolean(parsed.found) || hasAnyField) && hasAnyField,
         ...(validShapes.has(shapeStr) ? { shape: shapeStr } : {}),
         ...(widthMm ? { widthMm } : {}),
         ...(heightMm ? { heightMm } : {}),

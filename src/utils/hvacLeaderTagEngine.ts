@@ -5,6 +5,7 @@ import {
   DuctLeaderTagLink,
   HvacSystemCategory,
   NormalizedPoint,
+  NormalizedRect,
   PdfVectorSegment,
   SpatialIndexLike,
 } from '../types/scalemeter';
@@ -37,7 +38,22 @@ export interface LeaderTagDetectionResult {
   leaderLink?: DuctLeaderTagLink;
   /** Suggested center for raster AI OCR fallback if a vector leader had no CAD text. */
   suggestedCropCenter?: NormalizedPoint;
+  /** Suggested ROI box for AI OCR fallback when reading inside a drawn square/rectangle. */
+  suggestedBoxRect?: NormalizedRect;
   needsAiFallback?: boolean;
+}
+
+export function hasNumericDuctSpec(
+  parsed: ParsedHvacCalloutInfo | null | undefined
+): boolean {
+  if (!parsed) return false;
+  return Boolean(
+    (parsed.widthMm !== undefined && parsed.widthMm > 0) ||
+      (parsed.heightMm !== undefined && parsed.heightMm > 0) ||
+      (parsed.diameterMm !== undefined && parsed.diameterMm > 0) ||
+      parsed.elevationMm !== undefined ||
+      (parsed.cfm !== undefined && parsed.cfm > 0)
+  );
 }
 
 const ELEVATION_WITH_REF_RE =
@@ -717,12 +733,32 @@ export function readDuctTagOrLeaderAtClick(input: {
       ? pointToPolylineClosest(clickPoint, ductPoints, aspect).closest
       : clickPoint;
 
-  // 1) Try text cluster directly at clicked location
-  const directCluster = gatherStackedCalloutCluster(clickPoint, textAnnotations, aspect, {
-    seedRadiusIso: 0.036,
+  // 1) Try text cluster directly at clicked location:
+  //    Attempt a tight cluster first so crowded drawings don't pull adjacent callouts.
+  const tightCluster = gatherStackedCalloutCluster(clickPoint, textAnnotations, aspect, {
+    seedRadiusIso: 0.020,
+    companionDxIso: 0.036,
+    companionDyIso: 0.018,
+    maxClusterRadiusIso: 0.044,
   });
-  const directParsed =
-    directCluster.texts.length > 0 ? parseHvacCalloutTexts(directCluster.texts) : null;
+  const tightParsed =
+    tightCluster.texts.length > 0 ? parseHvacCalloutTexts(tightCluster.texts) : null;
+
+  const tightHasSize = Boolean(tightParsed?.widthMm || tightParsed?.diameterMm);
+  const mediumCluster = tightHasSize
+    ? tightCluster
+    : gatherStackedCalloutCluster(clickPoint, textAnnotations, aspect, {
+        seedRadiusIso: 0.032,
+        companionDxIso: 0.055,
+        companionDyIso: 0.022,
+        maxClusterRadiusIso: 0.075,
+      });
+  const directCluster = tightHasSize ? tightCluster : mediumCluster;
+  const directParsed = tightHasSize
+    ? tightParsed
+    : directCluster.texts.length > 0
+      ? parseHvacCalloutTexts(directCluster.texts)
+      : null;
 
   // 2) Trace any vector leader passing near clickPoint
   const chainAtClick =
@@ -735,7 +771,7 @@ export function readDuctTagOrLeaderAtClick(input: {
         })
       : null;
 
-  if (directParsed?.found) {
+  if (directParsed?.found && (hasNumericDuctSpec(directParsed) || !chainAtClick)) {
     let ductAttach = attachFromDuct;
     let leaderPolyline: NormalizedPoint[] | undefined = [attachFromDuct, directCluster.anchor];
 
@@ -758,7 +794,7 @@ export function readDuctTagOrLeaderAtClick(input: {
         aspectRatio: aspect,
         spatialIndex,
         hiddenLayerIndices,
-        maxPickIso: 0.036,
+        maxPickIso: 0.032,
       });
       if (nearTextChain) {
         const dStart = isotropicDistance(nearTextChain.startPoint, directCluster.anchor, aspect);
@@ -776,6 +812,8 @@ export function readDuctTagOrLeaderAtClick(input: {
     return {
       found: true,
       parsed: directParsed,
+      needsAiFallback: !hasNumericDuctSpec(directParsed),
+      suggestedCropCenter: directCluster.anchor,
       leaderLink: {
         tagAnchor: directCluster.anchor,
         ductAttachPoint: ductAttach,
@@ -791,13 +829,13 @@ export function readDuctTagOrLeaderAtClick(input: {
       chainAtClick.startPoint,
       textAnnotations,
       aspect,
-      { seedRadiusIso: 0.045 }
+      { seedRadiusIso: 0.048, companionDxIso: 0.058, companionDyIso: 0.024, maxClusterRadiusIso: 0.082 }
     );
     const endCluster = gatherStackedCalloutCluster(
       chainAtClick.endPoint,
       textAnnotations,
       aspect,
-      { seedRadiusIso: 0.045 }
+      { seedRadiusIso: 0.048, companionDxIso: 0.058, companionDyIso: 0.024, maxClusterRadiusIso: 0.082 }
     );
 
     const startParsed =
@@ -810,12 +848,15 @@ export function readDuctTagOrLeaderAtClick(input: {
     let otherTip = chainAtClick.startPoint;
     let orderedPolyline = chainAtClick.polyline;
 
-    if (startParsed?.found && !endParsed?.found) {
+    const startHasNum = hasNumericDuctSpec(startParsed);
+    const endHasNum = hasNumericDuctSpec(endParsed);
+
+    if ((startHasNum && !endHasNum) || (startParsed?.found && !endParsed?.found)) {
       chosenCluster = startCluster;
       chosenParsed = startParsed;
       otherTip = chainAtClick.endPoint;
       orderedPolyline = [...chainAtClick.polyline].reverse();
-    } else if (startParsed?.found && endParsed?.found) {
+    } else if (startParsed?.found && endParsed?.found && startHasNum === endHasNum) {
       // Pick the tip farther from active duct as the tag anchor
       const dStartToDuct =
         ductPoints.length > 0
@@ -849,6 +890,8 @@ export function readDuctTagOrLeaderAtClick(input: {
       return {
         found: true,
         parsed: finalParsed,
+        needsAiFallback: !hasNumericDuctSpec(finalParsed),
+        suggestedCropCenter: chosenCluster.anchor,
         leaderLink: {
           tagAnchor: chosenCluster.anchor,
           ductAttachPoint: ductAttach,
@@ -898,6 +941,132 @@ export function readDuctTagOrLeaderAtClick(input: {
       tagAnchor: clickPoint,
       ductAttachPoint: attachFromDuct,
       leaderPolyline: [attachFromDuct, clickPoint],
+    },
+  };
+}
+
+/**
+ * Reads HVAC callout text STRICTLY inside a user-drawn marquee box (`boxRect`), ignoring
+ * neighboring clutter outside the box. Falls back to AI box OCR when inside-box CAD text
+ * lacks readable dimensions / elevation / CFM.
+ */
+export function readDuctTagInBox(input: {
+  boxRect: NormalizedRect;
+  ductPoints: NormalizedPoint[];
+  segments: PdfVectorSegment[];
+  textAnnotations?: CadTextAnnotation[];
+  layers?: CadLayerInfo[];
+  hiddenLayerIndices?: ReadonlySet<number>;
+  spatialIndex?: SpatialIndexLike;
+  aspectRatio: number;
+}): LeaderTagDetectionResult {
+  const {
+    boxRect,
+    ductPoints,
+    segments,
+    textAnnotations = [],
+    layers = [],
+    hiddenLayerIndices,
+    spatialIndex,
+    aspectRatio,
+  } = input;
+
+  const aspect = Math.max(0.1, aspectRatio || 1);
+  const edgePad = 0.0025;
+  const minX = Math.min(boxRect.x, boxRect.x + boxRect.w) - edgePad;
+  const maxX = Math.max(boxRect.x, boxRect.x + boxRect.w) + edgePad;
+  const minY = Math.min(boxRect.y, boxRect.y + boxRect.h) - edgePad;
+  const maxY = Math.max(boxRect.y, boxRect.y + boxRect.h) + edgePad;
+
+  const boxCenter: NormalizedPoint = {
+    x: (minX + maxX) * 0.5,
+    y: (minY + maxY) * 0.5,
+  };
+
+  const attachFromDuct =
+    ductPoints.length > 0
+      ? pointToPolylineClosest(boxCenter, ductPoints, aspect).closest
+      : boxCenter;
+
+  const inside = textAnnotations
+    .filter((ann) => {
+      if (!ann.text || !ann.text.trim()) return false;
+      if (
+        hiddenLayerIndices &&
+        ann.layerIndex !== undefined &&
+        hiddenLayerIndices.has(ann.layerIndex)
+      ) {
+        return false;
+      }
+      return ann.x >= minX && ann.x <= maxX && ann.y >= minY && ann.y <= maxY;
+    })
+    .sort((a, b) => (Math.abs(a.y - b.y) > 0.006 ? a.y - b.y : a.x - b.x));
+
+  const texts = inside.map((a) => a.text.trim());
+  const parsed = texts.length > 0 ? parseHvacCalloutTexts(texts) : { found: false, rawTexts: [] };
+
+  const anchor: NormalizedPoint =
+    inside.length > 0
+      ? {
+          x: inside.reduce((s, a) => s + a.x, 0) / inside.length,
+          y: inside.reduce((s, a) => s + a.y, 0) / inside.length,
+        }
+      : boxCenter;
+
+  let ductAttach = attachFromDuct;
+  let leaderPolyline: NormalizedPoint[] | undefined = [attachFromDuct, anchor];
+
+  if (segments.length > 0) {
+    const chain = traceLeaderChainFromPoint(anchor, segments, {
+      aspectRatio: aspect,
+      spatialIndex,
+      hiddenLayerIndices,
+      maxPickIso: Math.max(0.032, Math.hypot(boxRect.w * aspect, boxRect.h) * 0.6),
+    });
+    if (chain) {
+      const dStart = isotropicDistance(chain.startPoint, anchor, aspect);
+      const dEnd = isotropicDistance(chain.endPoint, anchor, aspect);
+      const farTip = dStart <= dEnd ? chain.endPoint : chain.startPoint;
+      ductAttach =
+        ductPoints.length > 0
+          ? pointToPolylineClosest(farTip, ductPoints, aspect).closest
+          : farTip;
+      leaderPolyline =
+        dStart <= dEnd ? [...chain.polyline].reverse() : chain.polyline;
+      if (!parsed.system && chain.layerIndex !== undefined) {
+        const lName = layers.find((l) => l.index === chain.layerIndex)?.name ?? '';
+        const cls = classifyHvacLayerSystem(lName);
+        if (cls !== 'OTHER') parsed.system = cls;
+      }
+    }
+  }
+
+  if (parsed.found && hasNumericDuctSpec(parsed)) {
+    return {
+      found: true,
+      parsed,
+      leaderLink: {
+        tagAnchor: anchor,
+        ductAttachPoint: ductAttach,
+        leaderPolyline,
+        rawTagText: parsed.rawTexts.slice(0, 3).join(' · '),
+      },
+    };
+  }
+
+  return {
+    found: parsed.found,
+    parsed,
+    suggestedCropCenter: boxCenter,
+    suggestedBoxRect: boxRect,
+    needsAiFallback: true,
+    leaderLink: {
+      tagAnchor: anchor,
+      ductAttachPoint: ductAttach,
+      leaderPolyline,
+      ...(parsed.rawTexts.length > 0
+        ? { rawTagText: parsed.rawTexts.slice(0, 3).join(' · ') }
+        : {}),
     },
   };
 }

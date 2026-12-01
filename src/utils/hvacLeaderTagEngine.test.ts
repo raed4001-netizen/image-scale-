@@ -3,8 +3,10 @@ import { describe, it } from 'node:test';
 import {
   detectLeaderTagForDuctSegment,
   gatherStackedCalloutCluster,
+  hasNumericDuctSpec,
   parseElevationWithRefFromCadText,
   parseHvacCalloutTexts,
+  readDuctTagInBox,
   readDuctTagOrLeaderAtClick,
   traceLeaderChainFromPoint,
 } from './hvacLeaderTagEngine';
@@ -261,4 +263,93 @@ describe('hvacLeaderTagEngine', () => {
     assert.equal(liveInfo?.cfm, 2600);
     assert.ok(liveInfo?.leaderTagLink);
   });
+
+  it('tight crosshair click picks the exact local callout on crowded sheets without pulling adjacent callouts', () => {
+    const textAnnotations: CadTextAnnotation[] = [
+      // Target cluster at (0.30, 0.40)
+      { text: '400x300', x: 0.30, y: 0.40, layerIndex: 2 },
+      { text: 'EL +2850', x: 0.304, y: 0.411, layerIndex: 2 },
+      // Crowded adjacent callout only ~0.045 away — old 0.095 cluster radius used to pull this!
+      { text: '1000x500', x: 0.345, y: 0.40, layerIndex: 2 },
+      { text: '3500 CFM', x: 0.345, y: 0.412, layerIndex: 2 },
+    ];
+
+    const res = readDuctTagOrLeaderAtClick({
+      clickPoint: { x: 0.301, y: 0.402 },
+      ductPoints: [
+        { x: 0.1, y: 0.5 },
+        { x: 0.6, y: 0.5 },
+      ],
+      segments: [],
+      textAnnotations,
+      aspectRatio: 1,
+    });
+
+    assert.equal(res.found, true);
+    assert.equal(res.needsAiFallback, false);
+    assert.equal(res.parsed.widthMm, 400);
+    assert.equal(res.parsed.heightMm, 300);
+    assert.equal(res.parsed.elevationMm, 2850);
+    assert.equal(res.parsed.cfm, undefined);
+  });
+
+  it('triggers needsAiFallback when matched text lacks numeric duct dimensions', () => {
+    assert.equal(hasNumericDuctSpec({ found: true, system: 'SUPPLY', rawTexts: ['SA'] }), false);
+    assert.equal(hasNumericDuctSpec({ found: true, widthMm: 500, rawTexts: ['500x300'] }), true);
+
+    const res = readDuctTagOrLeaderAtClick({
+      clickPoint: { x: 0.5, y: 0.5 },
+      ductPoints: [],
+      segments: [],
+      textAnnotations: [{ text: 'SA DUCT', x: 0.5, y: 0.5, layerIndex: 1 }],
+      aspectRatio: 1,
+    });
+    assert.equal(res.found, true);
+    assert.equal(res.needsAiFallback, true);
+  });
+
+  it('readDuctTagInBox reads strictly inside user box, ignores outside clutter, and sets suggestedBoxRect for AI fallback', () => {
+    const textAnnotations: CadTextAnnotation[] = [
+      // Crowded neighbors right outside the box
+      { text: '1200x600', x: 0.44, y: 0.30, layerIndex: 2 },
+      { text: '4800 CFM', x: 0.44, y: 0.32, layerIndex: 2 },
+      // Target inside the box (0.48..0.56, 0.28..0.35)
+      { text: 'Ø350', x: 0.51, y: 0.30, layerIndex: 2 },
+      { text: 'BOP +3100', x: 0.515, y: 0.32, layerIndex: 2 },
+      { text: 'EA', x: 0.515, y: 0.335, layerIndex: 2 },
+    ];
+
+    const boxRes = readDuctTagInBox({
+      boxRect: { x: 0.48, y: 0.28, w: 0.08, h: 0.07 },
+      ductPoints: [
+        { x: 0.2, y: 0.5 },
+        { x: 0.8, y: 0.5 },
+      ],
+      segments: [],
+      textAnnotations,
+      aspectRatio: 1,
+    });
+
+    assert.equal(boxRes.found, true);
+    assert.equal(boxRes.needsAiFallback, undefined);
+    assert.equal(boxRes.parsed.shape, 'ROUND');
+    assert.equal(boxRes.parsed.diameterMm, 350);
+    assert.equal(boxRes.parsed.elevationMm, 3100);
+    assert.equal(boxRes.parsed.elevationRef, 'BOP');
+    assert.equal(boxRes.parsed.system, 'EXHAUST');
+    assert.equal(boxRes.parsed.widthMm, undefined);
+
+    // Empty / raster box returns needsAiFallback + suggestedBoxRect
+    const rasterRes = readDuctTagInBox({
+      boxRect: { x: 0.65, y: 0.60, w: 0.09, h: 0.06 },
+      ductPoints: [],
+      segments: [],
+      textAnnotations,
+      aspectRatio: 1,
+    });
+    assert.equal(rasterRes.found, false);
+    assert.equal(rasterRes.needsAiFallback, true);
+    assert.deepEqual(rasterRes.suggestedBoxRect, { x: 0.65, y: 0.60, w: 0.09, h: 0.06 });
+  });
 });
+

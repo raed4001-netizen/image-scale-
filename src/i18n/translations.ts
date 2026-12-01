@@ -733,6 +733,7 @@ export interface TranslationDict {
   ductPickLeaderBtn: string;
   ductPickLeaderShortBtn: string;
   ductPickLeaderActiveHint: string;
+  ductPickLeaderBoxBadge: string;
   ductPickLeaderReadingAi: string;
   ductPickLeaderAppliedToast: (summary: string) => string;
   ductPickLeaderNoTagToast: string;
@@ -1557,7 +1558,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesHtmlElbowSchedule: 'Elbows & Fittings Schedule',
     ductPickLeaderBtn: 'Pick Tag / Arrow',
     ductPickLeaderShortBtn: 'Tag / Arrow',
-    ductPickLeaderActiveHint: 'Click any arrow, leader line, or distant W×H / EL / CFM label on the drawing to feed the active duct.',
+    ductPickLeaderActiveHint: 'Tap an arrow/tag with the crosshair OR drag a square around exact W×H / EL / CFM text to feed the duct tool.',
+    ductPickLeaderBoxBadge: 'Read Inside Box',
     ductPickLeaderReadingAi: 'Reading tag...',
     ductPickLeaderAppliedToast: (summary: string) => `Fed from tag: ${summary}`,
     ductPickLeaderNoTagToast: 'No duct size, elevation, or CFM tag found at that location.',
@@ -2384,7 +2386,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesHtmlElbowSchedule: 'جدول الأكواع والملحقات (Elbows & Fittings)',
     ductPickLeaderBtn: 'قراءة سهم / تاج',
     ductPickLeaderShortBtn: 'سهم / تاج',
-    ductPickLeaderActiveHint: 'انقر على أي سهم أو خط إشارة أو نص مقاس/منسوب/CFM بعيد على المخطط لتغذية الدكت النشط تلقائياً.',
+    ductPickLeaderActiveHint: 'اضغط بالشبكة على السهم/التاج أو اسحب مربعاً حول نص المقاس/المنسوب/CFM لقراءة ما داخل المربع فقط.',
+    ductPickLeaderBoxBadge: 'قراءة داخل المربع',
     ductPickLeaderReadingAi: 'جاري قراءة التاج...',
     ductPickLeaderAppliedToast: (summary: string) => `تمت تغذية الدكت من التاج: ${summary}`,
     ductPickLeaderNoTagToast: 'لم يُعثر على مقاس أو منسوب أو CFM في هذا الموضع.',

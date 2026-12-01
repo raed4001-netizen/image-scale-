@@ -2797,6 +2797,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           data-testid="smart-duct-run-hud"
           aria-label={t.toolDuct}
           onPointerDown={(e) => e.stopPropagation()}
+          onPointerMove={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
           className="pointer-events-auto absolute top-1.5 inset-x-1.5 z-25 flex h-11 items-center justify-between gap-1 rounded-xl border border-[#F59E0B]/55 bg-[#131A22]/96 px-1.5 text-xs shadow-xl backdrop-blur-md"
         >
@@ -2944,6 +2945,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid="smart-duct-mobile-sheet"
               aria-label={t.toolDuct}
               onPointerDown={(e) => e.stopPropagation()}
+              onPointerMove={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
               className="fixed inset-x-0 bottom-0 z-50 max-h-[68dvh] overflow-y-auto rounded-t-2xl border-t border-[#F59E0B]/50 bg-[#131A22] px-1.5 pt-2 pb-safe text-xs shadow-2xl"
             >
@@ -3011,6 +3013,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
       data-testid="smart-duct-run-hud"
       aria-label={t.toolDuct}
       onPointerDown={(e) => e.stopPropagation()}
+      onPointerMove={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       className="pointer-events-auto absolute top-14 start-3 z-25 max-h-[calc(100dvh-13.5rem)] w-[376px] overflow-y-auto rounded-xl border border-[#F59E0B]/55 bg-[#131A22]/96 text-xs shadow-2xl backdrop-blur-sm"
     >

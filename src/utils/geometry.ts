@@ -301,9 +301,10 @@ export function buildDoubleWallDuctSvgData(
   pageHeightPx: number,
   segmentWidthsMm?: Array<number | undefined>
 ): DoubleWallDuctSvgData | null {
-  if (points.length < 2 || !calibration) return null;
-  const mmPerHeight = getScaleFactorPerHeight(calibration, 'mm');
-  if (!mmPerHeight || mmPerHeight <= 0) return null;
+  if (points.length < 2) return null;
+  const rawMmPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'mm') : null;
+  const mmPerHeight =
+    rawMmPerHeight && rawMmPerHeight > 0 ? rawMmPerHeight : 14000;
 
   const isRound = shape === 'ROUND' || shape === 'FLEX';
   const fallbackWidthMm = isRound
