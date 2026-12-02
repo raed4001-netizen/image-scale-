@@ -59,7 +59,7 @@ export function hasNumericDuctSpec(
 }
 
 const ELEVATION_WITH_REF_RE =
-  /(?:^|[^A-Za-z0-9])(B\.?\s*O\.?\s*D\.?|B\.?\s*O\.?\s*P\.?|B\.?\s*O\.?\s*E\.?|B\.?\s*O\.?\s*C\.?|B\.?\s*O\.?\s*T\.?|B\.?\s*O\.?\s*S\.?|B\.?\s*O\.?\s*F\.?|O\.?\s*B\.?\s*D\.?|B\.?\/?D\.?|BTM|BOTTOM(?:\s+OF\s+DUCT)?|UND(?:ERSIDE)?|U\/S|SOFFIT|SOF|T\.?\s*O\.?\s*D\.?|T\.?\s*O\.?\s*P\.?|T\.?\s*O\.?\s*S\.?|T\.?\s*O\.?\s*F\.?|T\.?\s*O\.?\s*C\.?|T\.?\s*O\.?\s*B\.?|T\.?\s*O\.?\s*I\.?|T\.?\/?D\.?|TOP(?:\s+OF\s+DUCT)?|I\.?\s*LVL\.?|I\/LVL|ILVL|ILV|I\.?\s*L\.?|I\/L|INV(?:ERT)?(?:\s*\.?\s*(?:LVL|EL))?|F\.?\s*L\.?\s*L\.?|F\/LL|FLL|F\.?\s*F\.?\s*L\.?|F\/FL|FFL|S\.?\s*F\.?\s*L\.?|SFL|S\.?\s*S\.?\s*L\.?|SSL|C\.?\s*L\.?|C\/L|CLVL|C\.?LVL|ELEV(?:ATION)?|ELV|EL|LVL|LV|LEVEL|FL|RL|DATUM)(?:\s+(?:EL|ELEV|LVL))?\.?\s*(?:[:=@]|-\s+)?\s*([+-]?(?:\d{1,2}(?:,\d{3})+|\d{1,5})(?:\.\d+)?)\s*(mm|cm|m)?(?![\d.]|\s*(?:[x×*\/]\s*\d|CFM|L\s*[\/.\\]\s*S|LPS|LS\b|CMH|M[³3]))(?=$|[^A-Za-z0-9])/i;
+  /(?:^|[^A-Za-z0-9])(B\.?\s*O\.?\s*D\.?|B\.?\s*O\.?\s*P\.?|B\.?\s*O\.?\s*E\.?|B\.?\s*O\.?\s*C\.?|B\.?\s*O\.?\s*T\.?|B\.?\s*O\.?\s*S\.?|B\.?\s*O\.?\s*F\.?|O\.?\s*B\.?\s*D\.?|B\.?\/?D\.?|BTM|BOTTOM(?:\s+OF\s+(?:DUCT|PIPE))?|UND(?:ERSIDE)?|U\/S|SOFFIT|SOF|T\.?\s*O\.?\s*D\.?|T\.?\s*O\.?\s*P\.?|T\.?\s*O\.?\s*S\.?|T\.?\s*O\.?\s*F\.?|T\.?\s*O\.?\s*C\.?|T\.?\s*O\.?\s*B\.?|T\.?\s*O\.?\s*I\.?|T\.?\/?D\.?|TOP(?:\s+OF\s+(?:DUCT|PIPE))?|I\.?\s*LVL\.?|I\/LVL|ILVL|ILV|INV(?:ERT)?(?:\s*\.?\s*(?:LEVEL|LVL|EL(?:EV)?))?|I\.?\s*L\.?|I\/L|F\.?\s*L\.?\s*L\.?|F\/LL|FLL|F\.?\s*F\.?\s*L\.?|F\/FL|FFL|S\.?\s*F\.?\s*L\.?|SFL|S\.?\s*S\.?\s*L\.?|SSL|C\.?\s*L\.?|C\/L|CLVL|C\.?LVL|ELEV(?:ATION)?|ELV|EL|LVL|LV|LEVEL|FL|RL|DATUM)(?:\s+(?:LEVEL|EL|ELEV|LVL))?\.?\s*(?:[:=@]|-\s+)?\s*([+-]?\s*(?:\d{1,2}(?:,\d{3})+|\d{1,5})(?:\.\d+)?)\s*(mm|cm|m)?(?![\d.]|\s*(?:[x×*\/]\s*\d|CFM|L\s*[\/.\\]\s*S|LPS|LS\b|CMH|M[³3]))(?=$|[^A-Za-z0-9])/i;
 
 const BOP_ELEVATION_PREFIXES = new Set([
   'BOD',
@@ -74,17 +74,32 @@ const BOP_ELEVATION_PREFIXES = new Set([
   'BTM',
   'BOTTOM',
   'BOTTOMOFDUCT',
+  'BOTTOMOFPIPE',
   'UND',
   'UNDERSIDE',
   'US',
   'SOFFIT',
   'SOF',
+  'INV',
+  'INVERT',
+  'INVLVL',
+  'INVLEVEL',
+  'INVEL',
+  'INVELEV',
+  'INVERTLVL',
+  'INVERTLEVEL',
+  'INVERTEL',
+  'INVL',
+  'ILVL',
+  'ILV',
+  'IL',
 ]);
 
 const TOP_ELEVATION_PREFIXES = new Set([
   'TOD',
   'TOP',
   'TOPOFDUCT',
+  'TOPOFPIPE',
   'TOS',
   'TOF',
   'TOC',
@@ -184,6 +199,19 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     }
   }
 
+  // Pair stacked label-only + value-only lines (e.g. ["BOD LVL", "+3.20m"] or ["FLOW", "1200"] or ["1200", "CFM"])
+  const candidateLines: string[] = [...lines];
+  for (let i = 0; i < lines.length - 1; i++) {
+    const a = lines[i];
+    const b = lines[i + 1];
+    if (a.length <= 28 && b.length <= 28) {
+      const joined = `${a} ${b}`;
+      if (!candidateLines.includes(joined)) {
+        candidateLines.push(joined);
+      }
+    }
+  }
+
   let shape: 'RECTANGULAR' | 'ROUND' | 'FLEX' | undefined;
   let widthMm: number | undefined;
   let heightMm: number | undefined;
@@ -200,7 +228,7 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
   let matchedCfmTag: string | undefined;
   const noteParts: string[] = [];
 
-  for (const line of lines) {
+  for (const line of candidateLines) {
     const sizeMatch = parseDuctSizeTag(line);
     if (sizeMatch && !widthMm && !diameterMm) {
       matchedSizeTag =
@@ -243,11 +271,12 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     }
 
     if (
-      EXTRA_SPEC_RE.test(line) ||
-      Boolean(sizeMatch) ||
-      Boolean(elMatch) ||
-      Boolean(airflowMatch) ||
-      line === name
+      lines.includes(line) &&
+      (EXTRA_SPEC_RE.test(line) ||
+        Boolean(sizeMatch) ||
+        Boolean(elMatch) ||
+        Boolean(airflowMatch) ||
+        line === name)
     ) {
       if (!noteParts.includes(line)) noteParts.push(line);
     }

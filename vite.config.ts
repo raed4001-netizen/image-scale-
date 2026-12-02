@@ -57,6 +57,22 @@ export default defineConfig(() => {
               purpose: 'any',
             },
           ],
+          shortcuts: [
+            {
+              name: 'Open Sample Plan',
+              short_name: 'Sample Plan',
+              description: 'Launch interactive mechanical & architectural sample plan',
+              url: '/?shortcut=sample',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Projects Library',
+              short_name: 'Projects',
+              description: 'Browse saved PDF, DWG, and field blueprints',
+              url: '/',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,woff2}'],

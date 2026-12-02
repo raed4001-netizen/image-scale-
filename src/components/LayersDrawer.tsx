@@ -178,7 +178,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
     <>
       {/* Mobile Backdrop */}
       <div
-        className="fixed inset-0 z-30 bg-black/55 backdrop-blur-[1px] sm:hidden"
+        className="fixed inset-0 z-30 bg-black/65 sm:hidden"
         onClick={onClose}
         aria-hidden="true"
       />

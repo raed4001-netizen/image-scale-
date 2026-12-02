@@ -53,12 +53,14 @@ import {
   computeElevationTriad,
   formatMmForUnit,
   getDuctSectionVerticalHeightMm,
+  hasZoneSizeChanged,
   parseDisplayDimToMm,
 } from '../utils/ductSnapAndReducer';
 import {
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 
 export interface SmartDuctDraftMetaState {
   mainLineName: string;
@@ -85,6 +87,7 @@ export interface ReducerEndMetaState {
   heightMm: string;
   diameterMm: string;
   reducerAlignment?: DuctReducerAlignment;
+  hasExplicitAlignment?: boolean;
   eccentricSide?: DuctEccentricSide;
 }
 
@@ -365,6 +368,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   const [localSelectedVertexIdx, setLocalSelectedVertexIdx] = useState<number | null>(null);
   const [localSelectedSegIdx, setLocalSelectedSegIdx] = useState<number | null>(null);
   const [segmentModeByIndex, setSegmentModeByIndex] = useState<Record<number, 'NORMAL' | 'AI'>>({});
+  const [dismissedReducerQuickKey, setDismissedReducerQuickKey] = useState<string | null>(null);
   const widthInputRef = useRef<HTMLInputElement | null>(null);
   const diameterInputRef = useRef<HTMLInputElement | null>(null);
   const segmentRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -408,6 +412,12 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
     setLocalSelectedSegIdx(idx);
     onSelectSegment?.(idx);
   };
+
+  useAndroidBackHandler(
+    Boolean(isMobileViewport && mobileSheetOpen),
+    () => setMobileSheetOpen(false),
+    35
+  );
 
   useEffect(() => {
     if (openSheetSignal > 0 && isMobileViewport) {
@@ -1000,6 +1010,100 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 />
               </label>
             </div>
+            {(() => {
+              const prevZoneIdx = Math.max(0, draftPoints.length - 2);
+              const prevZoneSpec = segments.find((s) => s.segmentIndex === prevZoneIdx);
+              const zoneSizeChanged =
+                draftPoints.length >= 2 &&
+                autoReducerOnZoneChange &&
+                hasZoneSizeChanged(prevZoneSpec, activeZone, {
+                  shape: draftMeta.shape,
+                  widthMm: Number(draftMeta.widthMm) > 0 ? Math.round(Number(draftMeta.widthMm)) : undefined,
+                  heightMm: Number(draftMeta.heightMm) > 0 ? Math.round(Number(draftMeta.heightMm)) : undefined,
+                  diameterMm:
+                    Number(draftMeta.diameterMm) > 0 ? Math.round(Number(draftMeta.diameterMm)) : undefined,
+                });
+              if (!zoneSizeChanged && !activeZone.isOverriddenFromMain) return null;
+              if (draftPoints.length < 2 || !autoReducerOnZoneChange) return null;
+              const zAlign: DuctReducerAlignment = activeZone.reducerAlignment ?? 'MIDDLE';
+              const zSide: DuctEccentricSide = activeZone.eccentricSide ?? 'CENTER';
+              return (
+                <div
+                  data-testid="duct-active-zone-reducer-opts"
+                  className="space-y-1 border-t border-[#243040]/70 pt-1.5 text-[9.5px]"
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="shrink-0 font-semibold text-[#7DD3FC]">
+                      {t.ductReducerAlignLabel}
+                    </span>
+                    <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5">
+                      {(
+                        [
+                          { id: 'MIDDLE', label: t.ductAlignMiddle },
+                          { id: 'FLAT_TOP', label: t.ductAlignFlatTop },
+                          { id: 'FLAT_BOTTOM', label: t.ductAlignFlatBottom },
+                        ] as const
+                      ).map((al) => (
+                        <button
+                          key={al.id}
+                          type="button"
+                          data-testid={`duct-zone-align-${al.id.toLowerCase()}`}
+                          aria-pressed={zAlign === al.id}
+                          onClick={() =>
+                            onChangeActiveZone({
+                              reducerAlignment: al.id,
+                              hasExplicitReducerAlignment: true,
+                              isOverriddenFromMain: true,
+                            })
+                          }
+                          className={`min-h-[34px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                            zAlign === al.id
+                              ? 'bg-[#38BDF8] text-[#0B0F14]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {al.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="shrink-0 font-semibold text-[#94A3B8]">
+                      {t.ductEccentricSideLabel}
+                    </span>
+                    <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5">
+                      {(
+                        [
+                          { id: 'CENTER', label: t.ductSideCenter },
+                          { id: 'LEFT', label: t.ductSideLeft },
+                          { id: 'RIGHT', label: t.ductSideRight },
+                        ] as const
+                      ).map((sd) => (
+                        <button
+                          key={sd.id}
+                          type="button"
+                          data-testid={`duct-zone-side-${sd.id.toLowerCase()}`}
+                          aria-pressed={zSide === sd.id}
+                          onClick={() =>
+                            onChangeActiveZone({
+                              eccentricSide: sd.id,
+                              isOverriddenFromMain: true,
+                            })
+                          }
+                          className={`min-h-[34px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                            zSide === sd.id
+                              ? 'bg-[#1B2430] text-[#38BDF8]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {sd.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
             {(activeZone.isOverriddenFromMain || Boolean(activeZone.info) || Boolean(activeZone.cfm)) && (
               <div
                 data-testid="duct-active-zone-forward-meta"
@@ -3019,151 +3123,423 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
 
     return (
       <>
-        <section
-          data-testid="smart-duct-run-hud"
-          aria-label={t.toolDuct}
-          onPointerDown={(e) => e.stopPropagation()}
-          onPointerMove={(e) => e.stopPropagation()}
-          onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto absolute top-1.5 inset-x-1.5 z-25 flex h-12 items-center justify-between gap-1 rounded-xl border border-[#F59E0B]/55 bg-[#131A22]/96 px-1.5 text-xs shadow-xl backdrop-blur-md"
-        >
-          <div className="flex shrink-0 items-center gap-0.5">
-            <Wind className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-            <span
-              data-testid="smart-duct-live-length"
-              className="font-mono-tabular text-[10px] font-bold text-[#F59E0B] whitespace-nowrap"
-            >
-              {activeSegmentLengthText
-                ? activeSegmentLengthText
-                : draftPoints.length >= 2
-                  ? lengthText
-                  : `P${draftPoints.length}`}
-            </span>
-          </div>
-
-          <div
-            data-testid="duct-placement-mode-bar"
-            className="no-scrollbar flex min-w-0 flex-1 items-center justify-center gap-[1px] overflow-x-auto rounded-lg border border-[#243040] bg-[#0B0F14] p-[2px] text-[9.5px]"
+        <div className="pointer-events-none absolute top-1.5 inset-x-1.5 z-25 flex flex-col gap-1">
+          <section
+            data-testid="smart-duct-run-hud"
+            aria-label={t.toolDuct}
+            onPointerDown={(e) => e.stopPropagation()}
+            onPointerMove={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            className="pointer-events-auto flex flex-col gap-1 rounded-xl border border-[#F59E0B]/55 bg-[#131A22] p-1 text-xs shadow-xl"
           >
-            {(
-              [
-                { id: 'STRAIGHT', label: t.ductPlaceStraight, activeCls: 'bg-[#F59E0B] text-[#0B0F14]' },
-                {
-                  id: 'ELBOW_ARC',
-                  label: pendingArcApex ? `${t.ductPlaceArcShort} 2/3` : t.ductPlaceArcShort,
-                  activeCls: 'bg-[#34D399] text-[#0B0F14]',
-                },
-                { id: 'REDUCER', label: t.ductPlaceReducerShort, activeCls: 'bg-[#38BDF8] text-[#0B0F14]' },
-                { id: 'OFFSET', label: t.ductPlaceOffset, activeCls: 'bg-[#A78BFA] text-[#0B0F14]' },
-              ] as const
-            ).map((m) => (
+            {/* Row 1: Live Badge + Full-Label Placement Mode Bar + Finish/Close */}
+            <div className="flex items-center justify-between gap-1">
+              <span
+                data-testid="smart-duct-live-length"
+                className="font-mono-tabular shrink-0 rounded-md bg-[#F59E0B]/15 px-2 py-1 text-[10.5px] font-bold text-[#F59E0B] whitespace-nowrap"
+              >
+                {activeSegmentLengthText
+                  ? activeSegmentLengthText
+                  : draftPoints.length >= 2
+                    ? lengthText
+                    : `P${draftPoints.length}`}
+              </span>
+
+              <div
+                data-testid="duct-placement-mode-bar"
+                className="grid min-w-0 flex-1 grid-cols-4 gap-[2px] rounded-lg border border-[#243040] bg-[#0B0F14] p-[2px] text-[10.5px]"
+              >
+                {(
+                  [
+                    {
+                      id: 'STRAIGHT',
+                      label: language === 'ar' ? 'مستقيم' : 'Str',
+                      activeCls: 'bg-[#F59E0B] text-[#0B0F14]',
+                    },
+                    {
+                      id: 'ELBOW_ARC',
+                      label: pendingArcApex
+                        ? `${language === 'ar' ? 'كوع' : 'Arc'} 2/3`
+                        : language === 'ar'
+                          ? 'كوع'
+                          : 'Arc',
+                      activeCls: 'bg-[#34D399] text-[#0B0F14]',
+                    },
+                    {
+                      id: 'REDUCER',
+                      label: language === 'ar' ? 'كون' : 'Red',
+                      activeCls: 'bg-[#38BDF8] text-[#0B0F14]',
+                    },
+                    {
+                      id: 'OFFSET',
+                      label: language === 'ar' ? 'أوفست' : 'Off',
+                      activeCls: 'bg-[#A78BFA] text-[#0B0F14]',
+                    },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-testid={`duct-place-${m.id.toLowerCase()}`}
+                    aria-pressed={placementMode === m.id}
+                    onClick={() => onChangePlacementMode(m.id)}
+                    className={`min-h-[36px] rounded-md px-1 font-semibold transition-colors whitespace-nowrap ${
+                      placementMode === m.id
+                        ? m.activeCls
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {draftPoints.length >= 2 ? (
+                <button
+                  type="button"
+                  data-testid="smart-duct-mobile-finish-btn"
+                  aria-label={isEditingExisting ? t.ductUpdateRunBtn : t.finishDuctRun}
+                  onClick={onFinishRun}
+                  className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0B0F14] hover:bg-[#FBBF24]"
+                >
+                  <Check className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
+                </button>
+              ) : isEditingExisting && onCloseEditor ? (
+                <button
+                  type="button"
+                  aria-label={t.cancel}
+                  onClick={onCloseEditor}
+                  className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
+                >
+                  <X className="h-4 w-4" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+
+            {/* Row 2: Leader Pick + Snap + Active Size Sheet Toggle + Next Reducer Action */}
+            <div className="flex items-center gap-1">
+              {onTogglePickLeader && (
+                <button
+                  type="button"
+                  data-testid="smart-duct-mobile-pick-leader-btn"
+                  aria-label={t.ductPickLeaderBtn}
+                  aria-pressed={isPickingLeader}
+                  title={t.ductPickLeaderBtn}
+                  disabled={isAiReading || isAiReadingLeader}
+                  onClick={onTogglePickLeader}
+                  className={`flex min-h-[32px] shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-[10px] font-semibold transition-colors disabled:opacity-45 ${
+                    isPickingLeader
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/22 text-[#00E5FF]'
+                      : 'border-[#00E5FF]/45 bg-[#00E5FF]/10 text-[#7DD3FC]'
+                  }`}
+                >
+                  {isAiReadingLeader ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>{language === 'ar' ? 'سهم' : 'Tag'}</span>
+                </button>
+              )}
+
+              {onChangeDuctSnapMode && (
+                <button
+                  type="button"
+                  data-testid="smart-duct-mobile-snap-btn"
+                  onClick={() => onChangeDuctSnapMode(nextMobileSnap)}
+                  title={t.ductSnapModeLabel}
+                  className={`min-h-[32px] shrink-0 rounded-lg border px-2 text-[10px] font-bold transition-colors whitespace-nowrap ${mobileSnapCls}`}
+                >
+                  {mobileSnapText}
+                </button>
+              )}
+
               <button
-                key={m.id}
                 type="button"
-                data-testid={`duct-place-${m.id.toLowerCase()}`}
-                aria-pressed={placementMode === m.id}
-                onClick={() => onChangePlacementMode(m.id)}
-                className={`min-h-[36px] shrink-0 rounded-md px-1.5 font-semibold transition-colors whitespace-nowrap ${
-                  placementMode === m.id
-                    ? m.activeCls
-                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                data-testid="smart-duct-mobile-expand-btn"
+                aria-expanded={mobileSheetOpen}
+                onClick={() => setMobileSheetOpen((v) => !v)}
+                className={`font-mono-tabular flex min-h-[32px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border px-2 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                  mobileSheetOpen
+                    ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#F1F5F9]'
                 }`}
               >
-                {m.label}
+                <SlidersHorizontal className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                <span className="truncate">{compactSizeSummary}</span>
               </button>
-            ))}
-          </div>
 
-          <div className="flex shrink-0 items-center gap-0.5">
-            {onTogglePickLeader && (
-              <button
-                type="button"
-                data-testid="smart-duct-mobile-pick-leader-btn"
-                aria-label={t.ductPickLeaderBtn}
-                aria-pressed={isPickingLeader}
-                title={t.ductPickLeaderBtn}
-                disabled={isAiReading || isAiReadingLeader}
-                onClick={onTogglePickLeader}
-                className={`flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border transition-colors disabled:opacity-45 ${
-                  isPickingLeader
-                    ? 'border-[#00E5FF] bg-[#00E5FF]/22 text-[#00E5FF]'
-                    : 'border-[#00E5FF]/45 bg-[#00E5FF]/10 text-[#7DD3FC]'
-                }`}
-              >
-                {isAiReadingLeader ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-              </button>
-            )}
-            {onChangeDuctSnapMode && (
-              <button
-                type="button"
-                data-testid="smart-duct-mobile-snap-btn"
-                onClick={() => onChangeDuctSnapMode(nextMobileSnap)}
-                title={t.ductSnapModeLabel}
-                className={`min-h-[36px] rounded-lg border px-1.5 text-[9.5px] font-bold transition-colors whitespace-nowrap ${mobileSnapCls}`}
-              >
-                {mobileSnapText}
-              </button>
-            )}
+              {!isEditingExisting && draftPoints.length >= 2 && onReducerContinueNewSize && (
+                <button
+                  type="button"
+                  data-testid="smart-duct-mobile-reducer-btn"
+                  aria-label={t.ductReducerNextSizeBtn}
+                  title={t.ductReducerNextSizeBtn}
+                  onClick={() => onReducerContinueNewSize()}
+                  className="flex min-h-[32px] shrink-0 items-center justify-center gap-1 rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/18 px-2 text-[10px] font-bold text-[#7DD3FC] hover:bg-[#38BDF8]/30 whitespace-nowrap"
+                >
+                  <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                  <span>{language === 'ar' ? 'نقّاص' : 'Red.'}</span>
+                </button>
+              )}
+            </div>
+          </section>
 
-            <button
-              type="button"
-              data-testid="smart-duct-mobile-expand-btn"
-              aria-expanded={mobileSheetOpen}
-              onClick={() => setMobileSheetOpen((v) => !v)}
-              className={`font-mono-tabular flex min-h-[36px] max-w-[74px] items-center gap-0.5 rounded-lg border px-1.5 text-[9.5px] font-semibold transition-colors whitespace-nowrap ${
-                mobileSheetOpen
-                  ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                  : 'border-[#243040] bg-[#0B0F14] text-[#F1F5F9]'
-              }`}
-            >
-              <SlidersHorizontal className="h-2.5 w-2.5 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-              <span className="truncate">{compactSizeSummary}</span>
-            </button>
+          {/* Row 3A: Mobile Inline Reducer Placement Strip */}
+          {!mobileSheetOpen && placementMode === 'REDUCER' && onChangeReducerEndMeta && reducerEndMeta && (() => {
+            const rShape = reducerEndMeta.shape ?? draftMeta.shape;
+            const rIsRound = rShape === 'ROUND' || rShape === 'FLEX';
+            const rAlign: DuctReducerAlignment = reducerEndMeta.reducerAlignment ?? 'MIDDLE';
+            const rSide: DuctEccentricSide = reducerEndMeta.eccentricSide ?? 'CENTER';
+            return (
+              <section
+                data-testid="smart-duct-mobile-reducer-strip"
+                aria-label={t.ductPlaceReducer}
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerMove={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-auto space-y-1 rounded-xl border border-[#38BDF8]/65 bg-[#131A22] p-1.5 text-[10px] shadow-xl"
+              >
+                <div className="flex items-center gap-1">
+                  {rIsRound ? (
+                    <label className="flex min-w-0 flex-1 items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-2">
+                      <span className="shrink-0 font-mono-tabular text-[10px] font-bold text-[#7DD3FC]">Ø2</span>
+                      <DimNumberInput
+                        dimUnit={dimUnit}
+                        testId="duct-mobile-reducer-end-dia"
+                        valueMm={reducerEndMeta.diameterMm}
+                        placeholderMm="250"
+                        onChangeMm={(mmStr) => onChangeReducerEndMeta({ diameterMm: mmStr })}
+                        className="font-mono-tabular min-h-[32px] min-w-0 flex-1 bg-transparent py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none"
+                      />
+                    </label>
+                  ) : (
+                    <>
+                      <label className="flex min-w-0 flex-1 items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-2">
+                        <span className="shrink-0 font-mono-tabular text-[10px] font-bold text-[#7DD3FC]">W2</span>
+                        <DimNumberInput
+                          dimUnit={dimUnit}
+                          testId="duct-mobile-reducer-end-width"
+                          valueMm={reducerEndMeta.widthMm}
+                          placeholderMm="400"
+                          onChangeMm={(mmStr) => onChangeReducerEndMeta({ widthMm: mmStr })}
+                          className="font-mono-tabular min-h-[32px] min-w-0 flex-1 bg-transparent py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none"
+                        />
+                      </label>
+                      <span className="font-bold text-[#64748B]">×</span>
+                      <label className="flex min-w-0 flex-1 items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-2">
+                        <span className="shrink-0 font-mono-tabular text-[10px] font-bold text-[#7DD3FC]">H2</span>
+                        <DimNumberInput
+                          dimUnit={dimUnit}
+                          testId="duct-mobile-reducer-end-height"
+                          valueMm={reducerEndMeta.heightMm}
+                          placeholderMm="200"
+                          onChangeMm={(mmStr) => onChangeReducerEndMeta({ heightMm: mmStr })}
+                          className="font-mono-tabular min-h-[32px] min-w-0 flex-1 bg-transparent py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none"
+                        />
+                      </label>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onChangePlacementMode('STRAIGHT')}
+                    aria-label={t.cancel}
+                    className="flex min-h-[34px] min-w-[34px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
+                  >
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  <div className="grid grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                    {(
+                      [
+                        { id: 'MIDDLE', label: t.ductAlignMiddle },
+                        { id: 'FLAT_TOP', label: t.ductAlignFlatTop },
+                        { id: 'FLAT_BOTTOM', label: t.ductAlignFlatBottom },
+                      ] as const
+                    ).map((al) => (
+                      <button
+                        key={al.id}
+                        type="button"
+                        data-testid={`duct-mobile-reducer-align-${al.id.toLowerCase()}`}
+                        aria-pressed={rAlign === al.id}
+                        onClick={() => onChangeReducerEndMeta({ reducerAlignment: al.id })}
+                        className={`min-h-[32px] truncate rounded px-0.5 font-semibold whitespace-nowrap ${
+                          rAlign === al.id
+                            ? 'bg-[#38BDF8] text-[#0B0F14]'
+                            : 'text-[#94A3B8]'
+                        }`}
+                      >
+                        {al.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                    {(
+                      [
+                        { id: 'CENTER', label: t.ductSideCenter },
+                        { id: 'LEFT', label: t.ductSideLeft },
+                        { id: 'RIGHT', label: t.ductSideRight },
+                      ] as const
+                    ).map((sd) => (
+                      <button
+                        key={sd.id}
+                        type="button"
+                        data-testid={`duct-mobile-reducer-side-${sd.id.toLowerCase()}`}
+                        aria-pressed={rSide === sd.id}
+                        onClick={() => onChangeReducerEndMeta({ eccentricSide: sd.id })}
+                        className={`min-h-[32px] truncate rounded px-0.5 font-semibold whitespace-nowrap ${
+                          rSide === sd.id
+                            ? 'bg-[#1B2430] text-[#38BDF8]'
+                            : 'text-[#94A3B8]'
+                        }`}
+                      >
+                        {sd.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
 
-            {!isEditingExisting && draftPoints.length >= 2 && onReducerContinueNewSize && (
-              <button
-                type="button"
-                data-testid="smart-duct-mobile-reducer-btn"
-                aria-label={t.ductReducerNextSizeBtn}
-                title={t.ductReducerNextSizeBtn}
-                onClick={() => onReducerContinueNewSize()}
-                className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#7DD3FC] hover:bg-[#38BDF8]/30"
+          {/* Row 3B: Mobile Active Reducer Quick-Adjust Bar (appears automatically once P2-P3 becomes REDUCER) */}
+          {!mobileSheetOpen && placementMode !== 'REDUCER' && onUpdateSegmentSpec && draftPoints.length >= 3 && (() => {
+            const reducerIndices = Array.from(
+              { length: Math.max(0, draftPoints.length - 1) },
+              (_, idx) => idx
+            ).filter((idx) => {
+              const c = segmentCurves.find((sc) => sc.segmentIndex === idx);
+              const sec = resolvedSections[idx];
+              return c?.kind === 'REDUCER' || sec?.isReducer;
+            });
+            if (reducerIndices.length === 0) return null;
+            const targetIdx =
+              selectedSegmentIdx !== null &&
+              selectedSegmentIdx !== undefined &&
+              reducerIndices.includes(selectedSegmentIdx)
+                ? selectedSegmentIdx
+                : reducerIndices[reducerIndices.length - 1];
+            const spec = segments.find((s) => s.segmentIndex === targetIdx);
+            const curve = segmentCurves.find((c) => c.segmentIndex === targetIdx);
+            const sec = resolvedSections[targetIdx];
+            const endTag =
+              curve?.endDiameterMm ?? spec?.diameterMm
+                ? `Ø${curve?.endDiameterMm ?? spec?.diameterMm}`
+                : curve?.endWidthMm ?? spec?.widthMm
+                  ? `${curve?.endWidthMm ?? spec?.widthMm}×${curve?.endHeightMm ?? spec?.heightMm ?? ''}`
+                  : '';
+            const quickKey = `${targetIdx}:${endTag}`;
+            if (dismissedReducerQuickKey === quickKey) return null;
+            const segAlign: DuctReducerAlignment =
+              spec?.reducerAlignment ?? curve?.reducerAlignment ?? sec?.reducerAlignment ?? 'MIDDLE';
+            const segSide: DuctEccentricSide =
+              spec?.eccentricSide ?? curve?.eccentricSide ?? sec?.eccentricSide ?? 'CENTER';
+            return (
+              <section
+                data-testid="smart-duct-mobile-active-reducer-bar"
+                aria-label={`P${targetIdx + 1}–P${targetIdx + 2}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerMove={(e) => e.stopPropagation()}
+                onClick={(e) => e.stopPropagation()}
+                className="pointer-events-auto space-y-1 rounded-xl border border-[#38BDF8]/65 bg-[#131A22] p-1.5 text-[10px] shadow-xl"
               >
-                <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            )}
-
-            {draftPoints.length >= 2 ? (
-              <button
-                type="button"
-                data-testid="smart-duct-mobile-finish-btn"
-                aria-label={isEditingExisting ? t.ductUpdateRunBtn : t.finishDuctRun}
-                onClick={onFinishRun}
-                className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg bg-[#F59E0B] text-[#0B0F14] hover:bg-[#FBBF24]"
-              >
-                <Check className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
-              </button>
-            ) : isEditingExisting && onCloseEditor ? (
-              <button
-                type="button"
-                aria-label={t.cancel}
-                onClick={onCloseEditor}
-                className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
-              >
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
-        </section>
+                <div className="flex items-center justify-between gap-1.5 px-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedSegmentIdx(targetIdx);
+                      setMobileSheetOpen(true);
+                    }}
+                    className="flex min-w-0 items-center gap-1.5 text-start"
+                  >
+                    <span className="font-mono-tabular shrink-0 rounded bg-[#38BDF8]/18 px-1.5 py-0.5 text-[10px] font-bold text-[#7DD3FC]">
+                      P{targetIdx + 1}–P{targetIdx + 2} · {t.ductSegKindReducer}
+                    </span>
+                    {sec?.sizeText && sec.sizeText !== '—' && (
+                      <span dir="ltr" className="font-mono-tabular truncate text-[10px] font-semibold text-[#F1F5F9]">
+                        {sec.sizeText}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t.cancel}
+                    onClick={() => setDismissedReducerQuickKey(quickKey)}
+                    className="flex min-h-[28px] min-w-[28px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  <div className="grid grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                    {(
+                      [
+                        { id: 'MIDDLE', label: t.ductAlignMiddle },
+                        { id: 'FLAT_TOP', label: t.ductAlignFlatTop },
+                        { id: 'FLAT_BOTTOM', label: t.ductAlignFlatBottom },
+                      ] as const
+                    ).map((al) => (
+                      <button
+                        key={al.id}
+                        type="button"
+                        data-testid={`duct-mobile-quick-align-${al.id.toLowerCase()}`}
+                        aria-pressed={segAlign === al.id}
+                        onClick={() =>
+                          onUpdateSegmentSpec(targetIdx, {
+                            reducerAlignment: al.id,
+                            source: 'MANUAL',
+                          })
+                        }
+                        className={`min-h-[34px] truncate rounded px-0.5 font-semibold whitespace-nowrap ${
+                          segAlign === al.id
+                            ? 'bg-[#38BDF8] text-[#0B0F14]'
+                            : 'text-[#94A3B8]'
+                        }`}
+                      >
+                        {al.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
+                    {(
+                      [
+                        { id: 'CENTER', label: t.ductSideCenter },
+                        { id: 'LEFT', label: t.ductSideLeft },
+                        { id: 'RIGHT', label: t.ductSideRight },
+                      ] as const
+                    ).map((sd) => (
+                      <button
+                        key={sd.id}
+                        type="button"
+                        data-testid={`duct-mobile-quick-side-${sd.id.toLowerCase()}`}
+                        aria-pressed={segSide === sd.id}
+                        onClick={() =>
+                          onUpdateSegmentSpec(targetIdx, {
+                            eccentricSide: sd.id,
+                            source: 'MANUAL',
+                          })
+                        }
+                        className={`min-h-[34px] truncate rounded px-0.5 font-semibold whitespace-nowrap ${
+                          segSide === sd.id
+                            ? 'bg-[#1B2430] text-[#38BDF8]'
+                            : 'text-[#94A3B8]'
+                        }`}
+                      >
+                        {sd.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+        </div>
 
         {mobileSheetOpen && (
           <>
             <div
-              className="fixed inset-0 z-40 bg-black/55 backdrop-blur-[1px]"
+              className="fixed inset-0 z-40 bg-black/65"
               onClick={() => setMobileSheetOpen(false)}
               aria-hidden="true"
             />

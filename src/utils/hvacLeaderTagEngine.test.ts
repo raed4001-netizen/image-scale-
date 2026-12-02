@@ -353,14 +353,19 @@ describe('hvacLeaderTagEngine', () => {
     assert.deepEqual(rasterRes.suggestedBoxRect, { x: 0.65, y: 0.60, w: 0.09, h: 0.06 });
   });
 
-  it('recognizes all HVAC elevation datum symbols (BOD, ILVL, BOE, FLL, TOD, dotted prefixes) and single-line combined callouts', () => {
+  it('recognizes all HVAC elevation datum symbols (BOD, INVERT LVL, ILVL, BOE, FLL, TOD, dotted prefixes) and stacked flow callouts', () => {
     const cases: Array<[string, number, 'BOP' | 'CL' | 'TOP', string]> = [
       ['BOD +3.20m', 3200, 'BOP', 'BOD'],
+      ['BOD LVL +3200', 3200, 'BOP', 'BOD'],
+      ['BOD LEVEL +3.45m', 3450, 'BOP', 'BOD'],
       ['B.O.D. +3400 mm', 3400, 'BOP', 'BOD'],
       ['BOE +3.15m', 3150, 'BOP', 'BOE'],
       ['B.O.E=2850', 2850, 'BOP', 'BOE'],
-      ['ILVL +2950', 2950, 'CL', 'ILVL'],
-      ['I.LVL -0.45m', -450, 'CL', 'ILVL'],
+      ['INV +2950', 2950, 'BOP', 'INV'],
+      ['INVERT LVL +3.10m', 3100, 'BOP', 'INVERTLVL'],
+      ['INV. LVL = 2900 mm', 2900, 'BOP', 'INVLVL'],
+      ['ILVL +2950', 2950, 'BOP', 'ILVL'],
+      ['I.LVL -0.45m', -450, 'BOP', 'ILVL'],
       ['FLL +3100', 3100, 'CL', 'FLL'],
       ['F.F.L. +3.00m', 3000, 'CL', 'FFL'],
       ['TOD +4.10m', 4100, 'TOP', 'TOD'],
@@ -389,6 +394,28 @@ describe('hvacLeaderTagEngine', () => {
     assert.equal(combined.cfm, 1801);
     assert.equal(combined.system, 'SUPPLY');
     assert.equal(combined.name, 'AHU-02');
+
+    // Stacked multi-line label + value callout (e.g. AutoCAD MTEXT lines)
+    const stacked = parseHvacCalloutTexts([
+      '600x350',
+      'INVERT LVL',
+      '+2.95 m',
+      'FLOW',
+      '1450',
+      'CFM',
+    ]);
+    assert.equal(stacked.widthMm, 600);
+    assert.equal(stacked.heightMm, 350);
+    assert.equal(stacked.elevationMm, 2950);
+    assert.equal(stacked.elevationRef, 'BOP');
+    assert.equal(stacked.cfm, 1450);
+
+    // CMH & combined L/s + CFM parsing
+    const cmhCallout = parseHvacCalloutTexts(['Ø315', 'BOD LVL +3.10m', '2400 CMH']);
+    assert.equal(cmhCallout.diameterMm, 315);
+    assert.equal(cmhCallout.elevationMm, 3100);
+    assert.equal(cmhCallout.elevationRef, 'BOP');
+    assert.equal(cmhCallout.cfm, 1413);
   });
 });
 

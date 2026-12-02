@@ -13,6 +13,36 @@ export function patchAndroidManifest(xml: string): string {
     out = out.replace(appTagMatch[0], appTag);
   }
 
+  const mainActMatch = out.match(/<activity\b[\s\S]*?android:name="\.MainActivity"[\s\S]*?>/);
+  if (mainActMatch && !/android:windowSoftInputMode=/.test(mainActMatch[0])) {
+    const updatedAct = mainActMatch[0].replace(
+      /<activity\b/,
+      '<activity\n            android:windowSoftInputMode="adjustResize"'
+    );
+    out = out.replace(mainActMatch[0], updatedAct);
+  }
+
+  if (!out.includes('android:mimeType="application/pdf"')) {
+    const viewFilters = `
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="image/*" />
+            </intent-filter>`;
+    out = out.replace('</activity>', `${viewFilters}\n\n        </activity>`);
+  }
+
   const permissionsToEnsure = [
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
@@ -55,6 +85,91 @@ export function buildAndroidColorsXml(): string {
     <color name="colorPrimaryDark">#0B0F14</color>
     <color name="colorAccent">#00E5FF</color>
 </resources>
+`;
+}
+
+export function buildAndroidStylesXml(): string {
+  return `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+
+    <!-- Base application theme. -->
+    <style name="AppTheme" parent="Theme.AppCompat.Light.DarkActionBar">
+        <item name="colorPrimary">@color/colorPrimary</item>
+        <item name="colorPrimaryDark">@color/colorPrimaryDark</item>
+        <item name="colorAccent">@color/colorAccent</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/colorPrimary</item>
+        <item name="android:statusBarColor">@color/colorPrimaryDark</item>
+        <item name="android:navigationBarColor">@color/colorPrimaryDark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
+        <item name="android:background">@drawable/splash</item>
+        <item name="android:statusBarColor">@color/colorPrimaryDark</item>
+        <item name="android:navigationBarColor">@color/colorPrimaryDark</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>
+`;
+}
+
+export function buildMainActivityJava(): string {
+  return `package com.scalemeter.studio;
+
+import android.graphics.Color;
+import android.os.Bundle;
+import android.view.Window;
+import androidx.activity.OnBackPressedCallback;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        Window window = getWindow();
+        if (window != null) {
+            window.setStatusBarColor(Color.parseColor("#0B0F14"));
+            window.setNavigationBarColor(Color.parseColor("#0B0F14"));
+            WindowInsetsControllerCompat insetsController =
+                WindowCompat.getInsetsController(window, window.getDecorView());
+            if (insetsController != null) {
+                insetsController.setAppearanceLightStatusBars(false);
+                insetsController.setAppearanceLightNavigationBars(false);
+            }
+        }
+
+        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+            @Override
+            public void handleOnBackPressed() {
+                if (getBridge() == null || getBridge().getWebView() == null) {
+                    setEnabled(false);
+                    getOnBackPressedDispatcher().onBackPressed();
+                    setEnabled(true);
+                    return;
+                }
+                final OnBackPressedCallback self = this;
+                getBridge().getWebView().evaluateJavascript(
+                    "(function(){ try { var ev = new CustomEvent('scalemeter:android-back', { cancelable: true }); return !window.dispatchEvent(ev); } catch(e) { return false; } })()",
+                    result -> {
+                        if (!"true".equals(result) && !"\\"true\\"".equals(result)) {
+                            self.setEnabled(false);
+                            getOnBackPressedDispatcher().onBackPressed();
+                            self.setEnabled(true);
+                        }
+                    }
+                );
+            }
+        });
+    }
+}
 `;
 }
 

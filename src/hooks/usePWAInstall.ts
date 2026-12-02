@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isCapacitorNativeApp } from '../utils/capacitorNativeShare';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>;
@@ -13,20 +14,24 @@ declare global {
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const isCapacitorNative = isCapacitorNativeApp();
+
   const [isInstalled, setIsInstalled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
+      isCapacitorNativeApp() ||
       window.matchMedia('(display-mode: standalone)').matches ||
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (window.navigator as any).standalone === true
     );
   });
 
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const isIOS =
-    typeof navigator !== 'undefined' &&
-    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    /iPad|iPhone|iPod/.test(ua) &&
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    !(window as any).MSStream;
+    !(typeof window !== 'undefined' && (window as any).MSStream);
+  const isAndroid = /Android/i.test(ua);
 
   useEffect(() => {
     const onPrompt = (e: BeforeInstallPromptEvent) => {
@@ -55,8 +60,10 @@ export function usePWAInstall() {
   }, [deferredPrompt]);
 
   return {
-    canInstallNative: deferredPrompt !== null && !isInstalled,
-    needsIOSGuide: isIOS && !isInstalled,
+    canInstallNative: deferredPrompt !== null && !isInstalled && !isCapacitorNative,
+    needsIOSGuide: isIOS && !isInstalled && !isCapacitorNative,
+    isAndroid,
+    isCapacitorNative,
     isInstalled,
     install,
   };

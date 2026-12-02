@@ -8,9 +8,19 @@ export interface ShareNavigatorLike {
 export function triggerBlobDownload(blob: Blob, filename: string) {
   const safeName = sanitizeShareFilename(filename);
   if (isCapacitorNativeApp()) {
-    void saveAndShareFileOnCapacitor(blob, safeName, safeName, false).catch((err) => {
-      console.error('Native Capacitor file save failed:', err);
-    });
+    void saveAndShareFileOnCapacitor(blob, safeName, safeName, false)
+      .then((outcome) => {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('scalemeter:capacitor-export', {
+              detail: { filename: safeName, outcome },
+            })
+          );
+        }
+      })
+      .catch((err) => {
+        console.error('Native Capacitor file save failed:', err);
+      });
     return;
   }
   const url = URL.createObjectURL(blob);
@@ -84,7 +94,15 @@ export async function shareOrDownloadFile(
   const { shareData, filename: safeName } = buildSharePayload(blob, filename, title);
 
   if (!options?.navigatorObj && !options?.downloadFn && isCapacitorNativeApp()) {
-    return saveAndShareFileOnCapacitor(blob, safeName, title, true);
+    const outcome = await saveAndShareFileOnCapacitor(blob, safeName, title, true);
+    if (typeof window !== 'undefined' && outcome !== 'cancelled') {
+      window.dispatchEvent(
+        new CustomEvent('scalemeter:capacitor-export', {
+          detail: { filename: safeName, outcome },
+        })
+      );
+    }
+    return outcome;
   }
 
   const nav: ShareNavigatorLike | undefined =

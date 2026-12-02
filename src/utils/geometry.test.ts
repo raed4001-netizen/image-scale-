@@ -674,3 +674,60 @@ test('findHitTarget and findHitDuctSegmentIndex detect P5-P6 spans, wide double-
   assert.equal(miss, null);
 });
 
+test('buildDoubleWallDuctSvgData aligns eccentric reducer flush RIGHT and LEFT walls accurately in screen coordinates', () => {
+  const cal: PageCalibration = {
+    id: 'cal-ecc',
+    projectId: 'p1',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10,
+    unit: 'm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+  // Vertical duct going UP (South -> North): P1(500,800) -> P2(500,600) -> P3(500,450) -> P4(500,200)
+  // Upstream 800mm (half 40px: left x=460, right x=540) -> Reducer to 400mm (half 20px)
+  const pts = [
+    { x: 0.5, y: 0.8 },
+    { x: 0.5, y: 0.6 },
+    { x: 0.5, y: 0.45 },
+    { x: 0.5, y: 0.2 },
+  ];
+
+  const flushLeft = buildDoubleWallDuctSvgData(
+    pts,
+    [{ segmentIndex: 1, kind: 'REDUCER', endWidthMm: 400, eccentricSide: 'LEFT' }],
+    800,
+    undefined,
+    'RECTANGULAR',
+    cal,
+    1000,
+    1000,
+    [800, 800, 400]
+  );
+  assert.ok(flushLeft);
+  // Screen-left wall (rightWallPoints in local Y-down normal) stays flush at x = 460 through P3 and P4
+  assert.equal(Math.round(flushLeft.rightWallPoints[flushLeft.rightWallPoints.length - 1].x), 460);
+  // Screen-right wall steps inward to x = 500
+  assert.equal(Math.round(flushLeft.leftWallPoints[flushLeft.leftWallPoints.length - 1].x), 500);
+
+  const flushRight = buildDoubleWallDuctSvgData(
+    pts,
+    [{ segmentIndex: 1, kind: 'REDUCER', endWidthMm: 400, eccentricSide: 'RIGHT' }],
+    800,
+    undefined,
+    'RECTANGULAR',
+    cal,
+    1000,
+    1000,
+    [800, 800, 400]
+  );
+  assert.ok(flushRight);
+  // Screen-right wall stays flush at x = 540 through P3 and P4
+  assert.equal(Math.round(flushRight.leftWallPoints[flushRight.leftWallPoints.length - 1].x), 540);
+  // Screen-left wall steps inward to x = 500
+  assert.equal(Math.round(flushRight.rightWallPoints[flushRight.rightWallPoints.length - 1].x), 500);
+});
+

@@ -28,6 +28,7 @@ import { detectBlueprintSourceType, isDxfBuffer } from './utils/fileDetection';
 import { createSampleBlueprintProject } from './utils/sampleBlueprint';
 import { ProjectsHub } from './components/ProjectsHub';
 import { MeasurementCanvasWorkspace } from './components/MeasurementCanvasWorkspace';
+import { useAndroidBackHandler } from './hooks/useAndroidBackButton';
 
 export default function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
@@ -39,6 +40,7 @@ export default function App() {
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState<EngineLoadProgress | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
+  const shortcutHandledRef = useRef(false);
 
   const language = preferences.language;
   const defaultUnit = preferences.defaultUnit;
@@ -318,6 +320,33 @@ export default function App() {
     setActiveProject(null);
     await refreshProjects();
   }, [refreshProjects]);
+
+  useAndroidBackHandler(
+    activeProject !== null,
+    () => {
+      void handleBackFromWorkspace();
+    },
+    0
+  );
+
+  useEffect(() => {
+    if (isLoading || shortcutHandledRef.current || activeProjectRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('shortcut') === 'sample') {
+      shortcutHandledRef.current = true;
+      try {
+        params.delete('shortcut');
+        const nextUrl =
+          window.location.pathname +
+          (params.toString() ? `?${params.toString()}` : '') +
+          window.location.hash;
+        window.history.replaceState(window.history.state, '', nextUrl);
+      } catch {
+        // Ignore sandboxed history errors
+      }
+      void handleLoadSample();
+    }
+  }, [handleLoadSample, isLoading]);
 
   if (activeProject) {
     return (

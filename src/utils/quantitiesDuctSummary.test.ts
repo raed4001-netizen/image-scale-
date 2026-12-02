@@ -439,4 +439,49 @@ describe('quantitiesDuctSummary', () => {
     const clrTotals = summarizeQuantitiesTotalsFromRows(onlyClearances);
     assert.equal(clrTotals.totalLength, 0);
   });
+
+  it('auto-promotes P2-P3 to REDUCER with inferred FLAT_TOP alignment when S3 size and level change post-save', () => {
+    const run: MeasurementItem = {
+      id: 'm-red-4pt',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.5 },
+        { x: 0.3, y: 0.5 },
+        { x: 0.4, y: 0.5 },
+        { x: 0.7, y: 0.5 },
+      ],
+      label: 'AHU · 600×400',
+      color: '#F59E0B',
+      createdAt: 120,
+      ductMeta: {
+        mainLineName: 'AHU',
+        system: 'SUPPLY',
+        shape: 'RECTANGULAR',
+        widthMm: 600,
+        heightMm: 400,
+        elevationMm: 3200,
+        elevationRef: 'CL',
+        events: [],
+        segments: [
+          { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 600, heightMm: 400, elevationMm: 3200 },
+          { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 600, heightMm: 400 },
+          { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 600, heightMm: 400, elevationMm: 3200 },
+        ],
+      },
+    };
+
+    const edited = updateDuctMeasurementSegment(
+      run,
+      2,
+      { widthMm: 400, heightMm: 200, elevationMm: 3300, source: 'MANUAL' },
+      { language: 'ar', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    const midCurve = edited.ductMeta.segmentCurves?.find((c) => c.segmentIndex === 1);
+    assert.equal(midCurve?.kind, 'REDUCER');
+    assert.equal(midCurve?.endWidthMm, 400);
+    assert.equal(midCurve?.endHeightMm, 200);
+    assert.equal(midCurve?.reducerAlignment, 'FLAT_TOP');
+  });
 });

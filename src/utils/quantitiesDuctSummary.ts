@@ -19,6 +19,7 @@ import {
   computePolylineMetrics,
   formatNumeric,
   getScaleFactorPerHeight,
+  isotropicDistance,
   solveCircularArcFromThreePoints,
 } from './geometry';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
@@ -28,7 +29,11 @@ import {
   summarizeMixedDuctGaugeLabel,
   summarizeMixedDuctSizeLabel,
 } from './ductMainLineSegments';
-import { formatMmForUnit } from './ductSnapAndReducer';
+import {
+  formatMmForUnit,
+  reconcileDuctRunTransitions,
+  ReconcileTriggerKind,
+} from './ductSnapAndReducer';
 import {
   DuctDimUnit,
   resolveDuctSegmentDisplayNameAndInfo,
@@ -822,6 +827,107 @@ export function updateDuctMeasurementSegment(
       }
       return c;
     });
+  }
+
+  if (patch !== null) {
+    const hasSizePatch =
+      patch.widthMm !== undefined ||
+      patch.heightMm !== undefined ||
+      patch.diameterMm !== undefined ||
+      patch.shape !== undefined;
+    const hasElPatch = patch.elevationMm !== undefined || patch.elevationRef !== undefined;
+    const triggerKind: ReconcileTriggerKind | undefined =
+      patch.offsetDepthMm !== undefined ||
+      patch.offsetDirection !== undefined ||
+      patch.offsetElbowAngleDeg !== undefined
+        ? 'OFFSET_DEPTH'
+        : patch.reducerAlignment !== undefined || patch.eccentricSide !== undefined
+          ? 'SEGMENT_ALIGNMENT'
+          : hasSizePatch && hasElPatch
+            ? 'SEGMENT_SPEC'
+            : hasSizePatch
+              ? 'SEGMENT_SIZE'
+              : hasElPatch
+                ? 'SEGMENT_EL'
+                : undefined;
+
+    if (triggerKind && item.points.length >= 2) {
+      const mmPerH = options.calibration
+        ? getScaleFactorPerHeight(options.calibration, 'mm')
+        : null;
+      const aspect =
+        options.aspectRatio !== undefined && options.aspectRatio > 0
+          ? options.aspectRatio
+          : 1;
+      const segLengthsM =
+        mmPerH && mmPerH > 0
+          ? Array.from({ length: item.points.length - 1 }, (_, idx) =>
+              (isotropicDistance(item.points[idx], item.points[idx + 1], aspect) * mmPerH) /
+              1000
+            )
+          : undefined;
+      const rec = reconcileDuctRunTransitions({
+        segmentCount: Math.max(0, item.points.length - 1),
+        baseMeta: {
+          shape: prev.shape,
+          widthMm: prev.widthMm,
+          heightMm: prev.heightMm,
+          diameterMm: prev.diameterMm,
+          elevationMm: prev.elevationMm,
+          elevationRef: prev.elevationRef,
+          cfm: prev.cfm,
+        },
+        segments: nextSegments,
+        segmentCurves: nextCurves,
+        events: prev.events ?? [],
+        segmentLengthsMeters: segLengthsM,
+        trigger: { kind: triggerKind, segmentIndex: segIdx },
+      });
+      nextSegments = sanitizeDuctSegmentsList(
+        rec.segments,
+        Math.max(0, item.points.length - 1)
+      );
+      nextCurves = rec.segmentCurves;
+      const mergedEventsMap = new Map<number, DuctVertexEvent>();
+      for (const ev of prev.events ?? []) {
+        mergedEventsMap.set(ev.vertexIndex, ev);
+      }
+      for (const ev of rec.events) {
+        const existingEv = mergedEventsMap.get(ev.vertexIndex);
+        if (
+          existingEv &&
+          (existingEv.fittingType === 'ELBOW_90' ||
+            existingEv.fittingType === 'ELBOW_45' ||
+            existingEv.fittingType === 'ELBOW_ARC' ||
+            existingEv.fittingType === 'DAMPER') &&
+          ev.fittingType === 'REDUCER'
+        ) {
+          continue;
+        }
+        if (
+          ev.fittingType !== 'NONE' ||
+          Boolean(ev.note?.trim()) ||
+          ev.downstreamElevationMm !== undefined ||
+          ev.downstreamCfm !== undefined
+        ) {
+          mergedEventsMap.set(ev.vertexIndex, ev);
+        } else {
+          mergedEventsMap.delete(ev.vertexIndex);
+        }
+      }
+      const nextMetaWithEvents: DuctRunMetadata = {
+        ...prev,
+        events: Array.from(mergedEventsMap.values()).sort(
+          (a, b) => a.vertexIndex - b.vertexIndex
+        ),
+        segments: nextSegments.length > 0 ? nextSegments : undefined,
+        segmentCurves: nextCurves.length > 0 ? nextCurves : undefined,
+      };
+      return {
+        ductMeta: nextMetaWithEvents,
+        label: rebuildDuctLabel(item.points, nextMetaWithEvents, options),
+      };
+    }
   }
 
   const nextMeta: DuctRunMetadata = {

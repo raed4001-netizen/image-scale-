@@ -58,7 +58,7 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
     <div
       data-testid="clearance-hud-bar"
       onPointerDown={(e) => e.stopPropagation()}
-      className="pointer-events-auto absolute top-2 left-1/2 z-30 flex max-w-[96vw] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl border border-[#243040] bg-[#131A22]/96 px-2.5 py-1.5 text-xs shadow-2xl sm:top-3 sm:left-auto sm:start-3 sm:max-w-[calc(100%-360px)] sm:translate-x-0 sm:flex-nowrap sm:backdrop-blur-sm"
+      className="pointer-events-auto absolute top-2 inset-x-2 z-30 flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-[#243040] bg-[#131A22]/[0.98] px-2 py-1.5 text-xs shadow-2xl sm:top-3 sm:inset-x-auto sm:start-3 sm:max-w-[calc(100%-360px)] sm:flex-nowrap sm:gap-2 sm:bg-[#131A22]/96 sm:px-2.5 sm:backdrop-blur-sm"
     >
       {/* Mode Segmented Control */}
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
@@ -75,7 +75,7 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
             data-testid={`clearance-mode-${m.id.toLowerCase()}`}
             aria-pressed={mode === m.id}
             onClick={() => onChangeMode(m.id)}
-            className={`min-h-[40px] rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[28px] ${
+            className={`min-h-[42px] rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[28px] sm:px-2.5 ${
               mode === m.id
                 ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -96,7 +96,7 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
               data-testid={`clearance-cross-dir-${dir.toLowerCase()}`}
               aria-pressed={crossDir === dir}
               onClick={() => onChangeCrossDir(dir)}
-              className={`min-h-[38px] min-w-[34px] rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors whitespace-nowrap sm:min-h-[26px] sm:min-w-0 ${
+              className={`min-h-[40px] min-w-[36px] rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors whitespace-nowrap sm:min-h-[26px] sm:min-w-0 ${
                 crossDir === dir
                   ? 'bg-[#1B2430] font-semibold text-[#34D399]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -134,7 +134,11 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
       )}
 
       {/* Live Calibrated Readout (Tabular Monospace, Unboxed Metadata) */}
-      <div className="flex min-w-0 items-center gap-2 border-s border-[#243040] ps-2.5 whitespace-nowrap">
+      <div
+        className={`min-w-0 items-center gap-2 whitespace-nowrap sm:flex sm:border-s sm:border-[#243040] sm:ps-2.5 ${
+          formattedSplit ? 'flex border-s border-[#243040] ps-2' : 'hidden'
+        }`}
+      >
         {formattedSplit ? (
           <>
             <div className="flex items-baseline font-mono tabular-nums" dir="ltr">

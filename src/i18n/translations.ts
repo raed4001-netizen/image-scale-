@@ -771,10 +771,19 @@ export interface TranslationDict {
   quantitiesClearanceGapTag: string;
   pwaInstallBtn: string;
   pwaInstallModalTitle: string;
+  pwaInstallSubtitle: string;
+  pwaInstallNowBtn: string;
+  pwaInstallStep1Android: string;
+  pwaInstallStep2Android: string;
+  pwaInstallOfflineTitle: string;
+  pwaInstallOfflinePoints: string[];
+  pwaApkBuildNote: string;
   pwaIosInstallBody: string;
   pwaAndroidChromeHint: string;
   offlineBannerText: string;
   shareBtn: string;
+  androidSavedToDocumentsNotice: (file: string) => string;
+  androidSharedNotice: (file: string) => string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1647,11 +1656,24 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesFilterClearance: 'Clearances',
     quantitiesClearanceGapTag: 'GAP',
     pwaInstallBtn: 'Install App',
-    pwaInstallModalTitle: 'Install ScaleMeter on Device',
+    pwaInstallModalTitle: 'Install ScaleMeter on Android',
+    pwaInstallSubtitle: 'Instant full-screen field app · Zero browser bars · Works offline',
+    pwaInstallNowBtn: 'Install Now (1-Tap)',
+    pwaInstallStep1Android: '1. Tap the Chrome / Edge menu (⋮) in the top corner.',
+    pwaInstallStep2Android: '2. Choose "Install app" or "Add to Home screen" for a native icon.',
+    pwaInstallOfflineTitle: 'Built for Android Field Work',
+    pwaInstallOfflinePoints: [
+      'Full offline PDF, DWG/DXF & image measurement stored locally',
+      'Hardware Back button steps out of panels before exiting',
+      'Direct Android share & Documents/ScaleMeter offline HTML/CSV export',
+    ],
+    pwaApkBuildNote: 'Native APK builds are packaged via Capacitor Android (npm run cap:sync or GitHub Actions).',
     pwaIosInstallBody: 'Tap the Share button in Safari, then choose "Add to Home Screen" for full-screen offline CAD measurement.',
     pwaAndroidChromeHint: 'Tap the Chrome menu (⋮) and select "Install app" or "Add to Home screen" to use offline in the field.',
     offlineBannerText: 'Offline Mode · Local projects, DWG/PDF tools, and exports remain ready.',
     shareBtn: 'Share',
+    androidSavedToDocumentsNotice: (file) => `Saved to Documents/ScaleMeter/${file}`,
+    androidSharedNotice: (file) => `Shared ${file}`,
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2429,14 +2451,14 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductReducerEndHeightUnitLabel: (u) => `H2 ارتفاع النهاية (${u})`,
     ductReducerEndDiaUnitLabel: (u) => `Ø2 قطر النهاية (${u})`,
     ductOffsetDepthUnitLabel: (u) => `الأوفست (${u})`,
-    ductReducerAlignLabel: 'محاذاة المنسوب',
-    ductAlignMiddle: 'منتصف',
-    ductAlignFlatTop: 'مسطح علوي',
-    ductAlignFlatBottom: 'مسطح سفلي',
-    ductAlignMiddleShort: 'MID',
-    ductAlignFlatTopShort: 'FOT',
-    ductAlignFlatBottomShort: 'FOB',
-    ductEccentricSideLabel: 'الجانب',
+    ductReducerAlignLabel: 'اللفل (رأسي)',
+    ductAlignMiddle: 'موسط',
+    ductAlignFlatTop: 'عدل فوق',
+    ductAlignFlatBottom: 'عدل تحت',
+    ductAlignMiddleShort: 'موسط',
+    ductAlignFlatTopShort: 'عدل فوق',
+    ductAlignFlatBottomShort: 'عدل تحت',
+    ductEccentricSideLabel: 'الجانب (أفقي)',
     ductSideCenter: 'وسط',
     ductSideLeft: 'يسار',
     ductSideRight: 'يمين',
@@ -2526,10 +2548,23 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesFilterClearance: 'الخلوصات',
     quantitiesClearanceGapTag: 'خلوص',
     pwaInstallBtn: 'تثبيت التطبيق',
-    pwaInstallModalTitle: 'تثبيت ScaleMeter على الهاتف',
+    pwaInstallModalTitle: 'تثبيت ScaleMeter على أندرويد',
+    pwaInstallSubtitle: 'تطبيق ميداني بملء الشاشة · بدون أشرطة المتصفح · يعمل بدون إنترنت',
+    pwaInstallNowBtn: 'تثبيت مباشر بضغطة واحدة',
+    pwaInstallStep1Android: '1. اضغط قائمة متصفح كروم أو إيدج (⋮) في أعلى الزاوية.',
+    pwaInstallStep2Android: '2. اختر "تثبيت التطبيق" أو "الإضافة إلى الشاشة الرئيسية" للحصول على أيقونة التطبيق.',
+    pwaInstallOfflineTitle: 'جاهز للعمل الميداني على أندرويد',
+    pwaInstallOfflinePoints: [
+      'قياس ملفات PDF وDWG/DXF والصور محلياً بالكامل بدون إنترنت',
+      'دعم زر الرجوع في أندرويد لإغلاق النوافذ والأدوات بسلاسة',
+      'تصدير ومشاركة فورية لملفات HTML/CSV داخل Documents/ScaleMeter',
+    ],
+    pwaApkBuildNote: 'ملف التثبيت APK الأصلي يُبنى عبر Capacitor Android (الأمر npm run cap:sync أو عبر GitHub Actions).',
     pwaIosInstallBody: 'اضغط زر المشاركة في المتصفح ثم اختر "إضافة إلى الشاشة الرئيسية" للعمل بملء الشاشة وبدون إنترنت.',
     pwaAndroidChromeHint: 'من قائمة متصفح كروم (⋮) اختر "تثبيت التطبيق" أو "الإضافة إلى الشاشة الرئيسية" للعمل بالموقع بدون إنترنت.',
     offlineBannerText: 'وضع عدم الاتصال · مشاريعك المحفوظة وأدوات القياس والتصدير تعمل محلياً بالكامل.',
     shareBtn: 'مشاركة',
+    androidSavedToDocumentsNotice: (file) => `تم الحفظ في Documents/ScaleMeter/${file}`,
+    androidSharedNotice: (file) => `تمت مشاركة ${file}`,
   },
 };

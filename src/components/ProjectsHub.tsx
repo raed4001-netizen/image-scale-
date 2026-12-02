@@ -20,6 +20,7 @@ import { TRANSLATIONS } from '../i18n/translations';
 import { ProjectSummary } from '../utils/storage';
 import { prewarmDwgParser } from '../utils/dwgEngine';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 import { EngineProgressCard } from './EngineProgressCard';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -89,6 +90,9 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
     }, 350);
     return () => clearTimeout(timer);
   }, []);
+
+  useAndroidBackHandler(Boolean(renameTarget), () => setRenameTarget(null), 30);
+  useAndroidBackHandler(Boolean(deleteTarget), () => setDeleteTarget(null), 30);
 
   useEffect(() => {
     if (!renameTarget && !deleteTarget) return;
@@ -226,8 +230,8 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       />
 
       {/* Top Bar: clean 3-zone contract */}
-      <header className="sticky top-0 z-30 border-b border-[#243040] bg-[#0B0F14]/95 backdrop-blur-sm">
-        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-1.5 px-3 py-2.5 sm:gap-6 sm:px-6 sm:py-4">
+      <header className="sticky top-0 z-30 border-b border-[#243040] bg-[#0B0F14]/98 sm:bg-[#0B0F14]/95 sm:backdrop-blur-sm">
+        <div className="mx-auto flex max-w-[1360px] items-center justify-between gap-2 px-3 py-2 sm:gap-6 sm:px-6 sm:py-4">
           {/* Zone 1: Single-line Brand Wordmark */}
           <div className="flex items-center gap-1.5 whitespace-nowrap shrink-0 sm:gap-2.5">
             <Compass className="h-4 w-4 text-[#00E5FF] sm:h-5 sm:w-5" aria-hidden="true" />
@@ -247,7 +251,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 aria-label={t.defaultUnitLabel}
                 value={defaultUnit}
                 onChange={(e) => onChangeDefaultUnit(e.target.value as MeasurementUnit)}
-                className="font-mono-tabular min-h-[42px] rounded-lg border border-[#243040] bg-[#131A22] px-2 py-1.5 text-xs font-medium text-[#F1F5F9] outline-none transition-colors hover:border-[#334155] focus:border-[#00E5FF] sm:min-h-0 sm:px-2.5"
+                className="font-mono-tabular min-h-[44px] rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5 text-xs font-medium text-[#F1F5F9] outline-none transition-colors hover:border-[#334155] focus:border-[#00E5FF] sm:min-h-0"
               >
                 {UNITS.map((u) => (
                   <option key={u} value={u}>
@@ -260,7 +264,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             <button
               type="button"
               onClick={onToggleLanguage}
-              className="flex min-h-[42px] items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-1.5 sm:px-3"
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-3 py-1.5 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap shrink-0 sm:min-h-0"
             >
               <Globe className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.languageToggleLabel}</span>
@@ -274,7 +278,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
               disabled={isImporting}
               onClick={() => unifiedInputRef.current?.click()}
               aria-label={t.importPlan}
-              className="flex min-h-[42px] items-center gap-1.5 rounded-lg bg-[#00E5FF] px-3 py-1.5 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4 sm:py-2"
+              className="flex min-h-[44px] items-center gap-1.5 rounded-lg bg-[#00E5FF] px-3 py-1.5 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] disabled:opacity-50 whitespace-nowrap shrink-0 sm:min-h-0 sm:gap-2 sm:px-4 sm:py-2"
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               <span className="sm:hidden">{language === 'ar' ? 'استيراد' : 'Import'}</span>
@@ -457,49 +461,26 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             ))}
           </div>
         ) : projects.length === 0 ? (
-          /* Guided Empty State */
-          <div className="rounded-xl border border-[#243040] bg-[#131A22] px-6 py-12 text-center">
-            <div className="mx-auto max-w-lg space-y-5">
-              <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl border border-[#243040] bg-[#1B2430] text-[#00E5FF]">
-                <Upload className="h-6 w-6" aria-hidden="true" />
+          /* Guided Empty State (concise without duplicating Hero import buttons) */
+          <div className="rounded-xl border border-[#243040] bg-[#131A22] px-5 py-9 text-center sm:px-6 sm:py-12">
+            <div className="mx-auto max-w-lg space-y-4">
+              <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-[#243040] bg-[#1B2430] text-[#00E5FF]">
+                <Upload className="h-5 w-5" aria-hidden="true" />
               </div>
-              <h2 className="text-lg font-semibold text-[#F1F5F9]">{t.emptyTitle}</h2>
-              <div className="space-y-2 text-sm text-[#94A3B8]">
+              <h2 className="text-base font-semibold text-[#F1F5F9] sm:text-lg">{t.emptyTitle}</h2>
+              <div className="space-y-1.5 text-xs leading-relaxed text-[#94A3B8] sm:text-sm">
                 <p>{t.emptyStep1}</p>
                 <p>{t.emptyStep2}</p>
               </div>
-              <div className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-wrap sm:items-center sm:justify-center sm:gap-3">
+              <div className="pt-1">
                 <button
                   type="button"
-                  onClick={() => pdfInputRef.current?.click()}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg bg-[#00E5FF] px-2 py-2.5 text-[11px] font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
-                >
-                  <FileText className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{t.importPdf}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => dwgInputRef.current?.click()}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#34D399]/50 bg-[#34D399]/10 px-2 py-2.5 text-[11px] font-medium text-[#34D399] transition-colors hover:bg-[#34D399]/20 whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
-                >
-                  <DraftingCompass className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{t.importDwg}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => imageInputRef.current?.click()}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-2 py-2.5 text-[11px] font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/50 whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
-                >
-                  <ImageIcon className="h-4 w-4 shrink-0 text-[#00E5FF]" />
-                  <span className="truncate">{t.importImage}</span>
-                </button>
-                <button
-                  type="button"
+                  disabled={isImporting}
                   onClick={onLoadSample}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#FFB300]/40 bg-[#FFB300]/10 px-2 py-2.5 text-[11px] font-medium text-[#FFB300] transition-colors hover:bg-[#FFB300]/20 whitespace-nowrap sm:min-h-0 sm:gap-2 sm:px-4 sm:text-sm"
+                  className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/12 px-5 py-2.5 text-xs font-semibold text-[#FFB300] transition-colors hover:bg-[#FFB300]/22 disabled:opacity-50 sm:text-sm"
                 >
-                  <Layers className="h-4 w-4 shrink-0" />
-                  <span className="truncate">{t.trySample}</span>
+                  <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>{t.trySample}</span>
                 </button>
               </div>
             </div>
@@ -602,15 +583,18 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       {/* Rename Modal */}
       {renameTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-2 backdrop-blur-[2px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4 sm:backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
           onClick={() => setRenameTarget(null)}
         >
           <div
-            className="w-full max-w-sm rounded-t-2xl border border-[#243040] bg-[#131A22] p-5 pb-safe shadow-2xl sm:rounded-xl"
+            className="w-full max-w-sm rounded-t-2xl border-t border-[#243040] bg-[#131A22] p-5 pb-safe shadow-2xl sm:rounded-xl sm:border"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="mb-3 flex justify-center sm:hidden" aria-hidden="true">
+              <div className="h-1 w-10 rounded-full bg-[#334155]" />
+            </div>
             <h2 className="mb-4 text-base font-semibold text-[#F1F5F9]">
               {t.renameModalTitle}
             </h2>
@@ -654,15 +638,18 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
       {/* Delete Confirm Modal */}
       {deleteTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-2 backdrop-blur-[2px] sm:items-center sm:p-4"
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 sm:items-center sm:p-4 sm:backdrop-blur-[2px]"
           role="dialog"
           aria-modal="true"
           onClick={() => setDeleteTarget(null)}
         >
           <div
-            className="w-full max-w-sm rounded-t-2xl border border-[#243040] bg-[#131A22] p-5 pb-safe shadow-2xl sm:rounded-xl"
+            className="w-full max-w-sm rounded-t-2xl border-t border-[#243040] bg-[#131A22] p-5 pb-safe shadow-2xl sm:rounded-xl sm:border"
             onClick={(e) => e.stopPropagation()}
           >
+            <div className="mb-3 flex justify-center sm:hidden" aria-hidden="true">
+              <div className="h-1 w-10 rounded-full bg-[#334155]" />
+            </div>
             <h2 className="mb-2 text-base font-semibold text-[#F1F5F9]">
               {t.confirmDeleteTitle}
             </h2>

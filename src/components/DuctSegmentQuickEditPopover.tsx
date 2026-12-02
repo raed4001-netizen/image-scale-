@@ -13,6 +13,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { formatMmForUnit } from '../utils/ductSnapAndReducer';
 import { resolveDuctSegmentDisplayNameAndInfo } from '../utils/hvacFittingAutoNameInfo';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 import { DimNumberInput, SmartDuctDraftMetaState } from './SmartDuctRunHud';
 
 interface DuctSegmentQuickEditPopoverProps {
@@ -115,13 +116,15 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
 
   const isMobileSheet = viewportBounds.width > 0 && viewportBounds.width < 640;
 
+  useAndroidBackHandler(isMobileSheet, onClose, 45);
+
   if (segIdx < 0 || segIdx + 1 >= pointCount) return null;
 
   return (
     <>
       {isMobileSheet && (
         <div
-          className="fixed inset-0 z-35 bg-black/55 backdrop-blur-[1px]"
+          className="fixed inset-0 z-35 bg-black/55"
           onClick={onClose}
           aria-hidden="true"
         />
@@ -145,7 +148,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
         }
         className={
           isMobileSheet
-            ? 'fixed inset-x-0 bottom-0 z-40 max-h-[82dvh] w-full overflow-y-auto overscroll-y-contain rounded-t-2xl border-t border-[#00E5FF]/55 bg-[#0B0F14]/98 px-3.5 pt-2 pb-safe text-xs text-[#F1F5F9] shadow-2xl backdrop-blur-md'
+            ? 'fixed inset-x-0 bottom-0 z-40 max-h-[82dvh] w-full overflow-y-auto overscroll-y-contain rounded-t-2xl border-t border-[#00E5FF]/55 bg-[#0B0F14] px-3.5 pt-2 pb-safe text-xs text-[#F1F5F9] shadow-2xl'
             : 'fixed z-40 max-h-[calc(100dvh-24px)] overflow-y-auto rounded-xl border border-[#00E5FF]/55 bg-[#0B0F14]/96 p-2.5 text-[11px] text-[#F1F5F9] shadow-2xl backdrop-blur-md'
         }
       >
@@ -448,6 +451,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                   <button
                     key={al.id}
                     type="button"
+                    data-testid={`duct-quick-align-${al.id.toLowerCase()}`}
                     aria-pressed={segAlign === al.id}
                     onClick={() =>
                       onUpdateSegmentSpec(segIdx, {
@@ -455,7 +459,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                         source: 'MANUAL',
                       })
                     }
-                    className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                    className={`min-h-[38px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                       segAlign === al.id
                         ? 'bg-[#38BDF8] text-[#0B0F14]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -476,6 +480,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                   <button
                     key={sd.id}
                     type="button"
+                    data-testid={`duct-quick-side-${sd.id.toLowerCase()}`}
                     aria-pressed={segSide === sd.id}
                     onClick={() =>
                       onUpdateSegmentSpec(segIdx, {
@@ -483,7 +488,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                         source: 'MANUAL',
                       })
                     }
-                    className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                    className={`min-h-[38px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                       segSide === sd.id
                         ? 'bg-[#1B2430] text-[#38BDF8]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'

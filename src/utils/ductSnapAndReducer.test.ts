@@ -9,6 +9,7 @@ import {
   findNearestUserVertex,
   formatMmForUnit,
   hasZoneSizeChanged,
+  inferReducerAlignmentFromLevels,
   overlayLiveMainDraftMetaOnDuctMeta,
   parseDisplayDimToMm,
   propagateElevationAcrossReducer,
@@ -18,6 +19,7 @@ import {
   resolveDuctCalloutTargetAction,
   resolveDuctSnapPolicy,
   resolveInLineReducerSegmentTransition,
+  shouldPreferPreviousBridgeReducerOverCurrentSegment,
 } from './ductSnapAndReducer';
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
 import { MeasurementItem } from '../types/scalemeter';
@@ -903,4 +905,159 @@ test('applyCalloutToActiveDuctZone applies new size, level, cfm, and info forwar
   assert.equal(seg0.widthMm, 600);
   assert.equal(seg2.widthMm, 400);
 });
+
+test('inferReducerAlignmentFromLevels infers FLAT_TOP, FLAT_BOTTOM, or MIDDLE from upstream vs downstream elevation difference', () => {
+  // Upstream 600x400 at CL 3200 => BOP 3000, CL 3200, TOP 3400
+  const upTriad = computeElevationTriad(3200, 'CL', 400);
+
+  // Reducing 400h -> 200h with CL 3300 keeps TOP=3400 flat => FLAT_TOP
+  assert.equal(
+    inferReducerAlignmentFromLevels({
+      upTriad,
+      upVertH: 400,
+      downElevationMm: 3300,
+      downElevationRef: 'CL',
+      downVertH: 200,
+    }),
+    'FLAT_TOP'
+  );
+
+  // Reducing 400h -> 200h with CL 3100 keeps BOP=3000 flat => FLAT_BOTTOM
+  assert.equal(
+    inferReducerAlignmentFromLevels({
+      upTriad,
+      upVertH: 400,
+      downElevationMm: 3100,
+      downElevationRef: 'CL',
+      downVertH: 200,
+    }),
+    'FLAT_BOTTOM'
+  );
+
+  // Same CL 3200 => MIDDLE
+  assert.equal(
+    inferReducerAlignmentFromLevels({
+      upTriad,
+      upVertH: 400,
+      downElevationMm: 3200,
+      downElevationRef: 'CL',
+      downVertH: 200,
+    }),
+    'MIDDLE'
+  );
+
+  // Using TOP ref anchored at 3400 => FLAT_TOP automatically
+  assert.equal(
+    inferReducerAlignmentFromLevels({
+      upTriad,
+      upVertH: 400,
+      downElevationMm: 3400,
+      downElevationRef: 'TOP',
+      downVertH: 200,
+    }),
+    'FLAT_TOP'
+  );
+
+  // Horizontal-only size change (400h -> 400h) stays MIDDLE
+  assert.equal(
+    inferReducerAlignmentFromLevels({
+      upTriad,
+      upVertH: 400,
+      downElevationMm: 3200,
+      downElevationRef: 'TOP',
+      downVertH: 400,
+    }),
+    'MIDDLE'
+  );
+});
+
+test('shouldPreferPreviousBridgeReducerOverCurrentSegment handles mobile calibrated and uncalibrated P1->P2->P3->P4 spans', () => {
+  // Uncalibrated mobile drawing: P1-P2 (0.30), P2-P3 bridge (0.12), P3-P4 (0.30) => prefer promoting P2-P3
+  assert.equal(
+    shouldPreferPreviousBridgeReducerOverCurrentSegment({
+      pointCount: 3,
+      prevSegLengthMeters: undefined,
+      prevSegLengthIso: 0.12,
+      prevPrevSegLengthIso: 0.30,
+      currentSegLengthIso: 0.30,
+      prevWasReducer: false,
+    }),
+    true
+  );
+
+  // Calibrated coarse mobile span of 2.1m between 5m runs => prefer P2-P3 bridge reducer
+  assert.equal(
+    shouldPreferPreviousBridgeReducerOverCurrentSegment({
+      pointCount: 3,
+      prevSegLengthMeters: 2.1,
+      prevSegLengthIso: 0.15,
+      prevPrevSegLengthIso: 0.35,
+      currentSegLengthIso: 0.35,
+      prevWasReducer: false,
+    }),
+    true
+  );
+
+  // Already a reducer or manually locked straight => do NOT hijack
+  assert.equal(
+    shouldPreferPreviousBridgeReducerOverCurrentSegment({
+      pointCount: 3,
+      prevSegLengthMeters: 1.0,
+      prevSegLengthIso: 0.08,
+      prevPrevSegLengthIso: 0.3,
+      currentSegLengthIso: 0.3,
+      prevWasReducer: false,
+      prevSegManualStraightLock: true,
+    }),
+    false
+  );
+});
+
+test('reconcileDuctRunTransitions auto-infers FLAT_TOP / FLAT_BOTTOM on P2-P3 reducer when P3-P4 elevation matches TOP or BOP', () => {
+  const promotedFlatBottom = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 600,
+      heightMm: 400,
+      elevationMm: 3200,
+      elevationRef: 'CL',
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 600, heightMm: 400, elevationMm: 3200 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 600, heightMm: 400 },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 200, elevationMm: 3100 },
+    ],
+    segmentCurves: [],
+    events: [],
+    trigger: { kind: 'SEGMENT_SPEC', segmentIndex: 2 },
+  });
+
+  const redCurve = promotedFlatBottom.segmentCurves.find((c) => c.segmentIndex === 1);
+  assert.equal(redCurve?.kind, 'REDUCER');
+  assert.equal(redCurve?.reducerAlignment, 'FLAT_BOTTOM');
+
+  // Changing P3-P4 elevation to CL 3300 (same TOP 3400) updates P2-P3 reducer to FLAT_TOP
+  const updatedToFlatTop = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 600,
+      heightMm: 400,
+      elevationMm: 3200,
+      elevationRef: 'CL',
+    },
+    segments: promotedFlatBottom.segments.map((s) =>
+      s.segmentIndex === 2 ? { ...s, elevationMm: 3300 } : s
+    ),
+    segmentCurves: promotedFlatBottom.segmentCurves,
+    events: promotedFlatBottom.events,
+    trigger: { kind: 'SEGMENT_EL', segmentIndex: 2 },
+  });
+  assert.equal(
+    updatedToFlatTop.segmentCurves.find((c) => c.segmentIndex === 1)?.reducerAlignment,
+    'FLAT_TOP'
+  );
+});
+
 

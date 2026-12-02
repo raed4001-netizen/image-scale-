@@ -364,9 +364,9 @@ export function buildDoubleWallDuctSvgData(
     let nextShiftPx = currShiftPx;
     if (curve?.kind === 'REDUCER') {
       if (curve.eccentricSide === 'LEFT') {
-        nextShiftPx = currShiftPx - deltaHalf;
-      } else if (curve.eccentricSide === 'RIGHT') {
         nextShiftPx = currShiftPx + deltaHalf;
+      } else if (curve.eccentricSide === 'RIGHT') {
+        nextShiftPx = currShiftPx - deltaHalf;
       }
     }
 

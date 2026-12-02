@@ -260,6 +260,7 @@ import {
   resolveDuctCalloutTargetAction,
   resolveDuctSnapPolicy,
   resolveInLineReducerSegmentTransition,
+  shouldPreferPreviousBridgeReducerOverCurrentSegment,
 } from '../utils/ductSnapAndReducer';
 import {
   detectLocalSegmentDuctInfo,
@@ -310,6 +311,7 @@ import { SmartDuctDraftMetaState, ReducerEndMetaState, SmartDuctRunHud } from '.
 import { DuctSegmentQuickEditPopover } from './DuctSegmentQuickEditPopover';
 import { FloatingMeasurementEditBar } from './FloatingMeasurementEditBar';
 import { ClearanceHudBar } from './ClearanceHudBar';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 import {
   buildDuctOuterCasingProfiles,
   ClearanceProbeResult,
@@ -1310,6 +1312,115 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }, duration);
     },
     []
+  );
+
+  useEffect(() => {
+    const onCapExport = (e: Event) => {
+      const detail = (e as CustomEvent<{ filename?: string; outcome?: string }>).detail;
+      if (!detail?.filename) return;
+      showToast(
+        detail.outcome === 'shared'
+          ? t.androidSharedNotice(detail.filename)
+          : t.androidSavedToDocumentsNotice(detail.filename)
+      );
+    };
+    window.addEventListener('scalemeter:capacitor-export', onCapExport);
+    return () => window.removeEventListener('scalemeter:capacitor-export', onCapExport);
+  }, [showToast, t]);
+
+  useAndroidBackHandler(
+    Boolean(isExportOpen || isPageNavOpen || pendingCalModal || isAiPanelOpen || inspectedTarget),
+    () => {
+      if (isExportOpen) setIsExportOpen(false);
+      else if (isPageNavOpen) setIsPageNavOpen(false);
+      else if (pendingCalModal) setPendingCalModal(null);
+      else if (isAiPanelOpen) setIsAiPanelOpen(false);
+      else if (inspectedTarget) setInspectedTarget(null);
+    },
+    45
+  );
+
+  useAndroidBackHandler(
+    Boolean(
+      contextMenu ||
+        isDisplayMenuOpen ||
+        isZoomPresetsOpen ||
+        isMobileMoreOpen ||
+        isMobileAssistsOpen ||
+        isStyleMenuOpen ||
+        isCommandsOpen
+    ),
+    () => {
+      setContextMenu(null);
+      setIsDisplayMenuOpen(false);
+      setIsZoomPresetsOpen(false);
+      setIsMobileMoreOpen(false);
+      setIsMobileAssistsOpen(false);
+      setIsStyleMenuOpen(false);
+      setIsCommandsOpen(false);
+    },
+    40
+  );
+
+  useAndroidBackHandler(
+    Boolean(
+      isQuantitiesOpen ||
+        isDuctOrderOpen ||
+        isLayersOpen ||
+        isAiSelectOpen ||
+        editingDuctMeasurementId
+    ),
+    () => {
+      if (isQuantitiesOpen) setIsQuantitiesOpen(false);
+      else if (isDuctOrderOpen) setIsDuctOrderOpen(false);
+      else if (isLayersOpen) setIsLayersOpen(false);
+      else if (isAiSelectOpen) {
+        traceSeqRef.current++;
+        setIsAiSelectOpen(false);
+        setIsAiTapMode(false);
+        setIsAiTraceMode(false);
+      } else if (editingDuctMeasurementId) {
+        resetDuctDraftState();
+      }
+    },
+    30
+  );
+
+  useAndroidBackHandler(
+    Boolean(ductLeaderPickTarget || isDuctBoxScanMode),
+    () => {
+      if (ductLeaderPickTarget) {
+        tagReadMarqueeRef.current = null;
+        setTagReadMarqueeRect(null);
+        setDuctLeaderPickTarget(null);
+      }
+      if (isDuctBoxScanMode) {
+        setIsDuctBoxScanMode(false);
+        setDuctMarqueePurpose('SCAN');
+        ductBoxMarqueeRef.current = null;
+        setDuctBoxMarqueeRect(null);
+      }
+    },
+    20
+  );
+
+  useAndroidBackHandler(
+    Boolean(pendingQuickScale || draftPoints.length > 0),
+    () => {
+      if (pendingQuickScale) setPendingQuickScale(null);
+      if (draftPoints.length > 0) resetDuctDraftState();
+    },
+    15
+  );
+
+  useAndroidBackHandler(
+    Boolean(selectedId || isScaleSelected || lockedClearanceSource),
+    () => {
+      setSelectedId(null);
+      setIsScaleSelected(false);
+      setLockedClearanceSource(null);
+    },
+    10
   );
 
   // Load binary file (or instant hit from in-memory preloadedDocCache) & saved calibrations/measurements from IndexedDB
@@ -4208,11 +4319,35 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               );
             })()
           : undefined;
-      const isPrevShortBridgeSpan =
-        prevLen >= 3 &&
-        prevSegLengthM !== undefined &&
-        prevSegLengthM > 0 &&
-        prevSegLengthM <= 1.8;
+      const prevWasOffset =
+        prevSegIdx >= 0 &&
+        (draftSegmentCurves.some((c) => c.segmentIndex === prevSegIdx && c.kind === 'OFFSET') ||
+          ductVertexOverrides[prevLen - 1]?.fittingType === 'OFFSET');
+      const prevWasElbowArc =
+        prevSegIdx >= 0 &&
+        (draftSegmentCurves.some((c) => c.segmentIndex === prevSegIdx && c.kind === 'ELBOW_ARC') ||
+          ductVertexOverrides[prevLen - 1]?.fittingType === 'ELBOW_ARC');
+      const prevSegLengthIso =
+        prevSegIdx >= 0
+          ? isotropicDistance(draftPoints[prevSegIdx], draftPoints[prevSegIdx + 1], aspect)
+          : 0;
+      const prevPrevSegLengthIso =
+        prevLen >= 3
+          ? isotropicDistance(draftPoints[prevLen - 3], draftPoints[prevLen - 2], aspect)
+          : 0;
+      const currentSegLengthIso =
+        prevLen >= 1 ? isotropicDistance(draftPoints[prevLen - 1], pt, aspect) : 0;
+      const isPrevShortBridgeSpan = shouldPreferPreviousBridgeReducerOverCurrentSegment({
+        pointCount: prevLen,
+        prevSegLengthMeters: prevSegLengthM,
+        prevSegLengthIso,
+        prevPrevSegLengthIso,
+        currentSegLengthIso,
+        prevWasReducer,
+        prevWasOffset,
+        prevWasElbowArc,
+        prevSegManualStraightLock: Boolean(prevSegSpec?.manualStraightLock),
+      });
       const shouldAutoReducer =
         ductPlacementMode === 'STRAIGHT' &&
         prevLen >= 2 &&
@@ -4256,6 +4391,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           heightMm: '',
           diameterMm: '',
           reducerAlignment: 'MIDDLE',
+          hasExplicitAlignment: false,
           eccentricSide: 'CENTER',
         });
         showToast(t.ductReducerRecordedHint);
@@ -6751,6 +6887,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     if (advance.kind === 'BOUNDED_SEGMENT') {
       const [p1, p2] = advance.points;
       const stop = guide.upcomingStop;
+      const firstSegSpec = buildSegmentSpecFromActiveZone(
+        0,
+        activeDuctZone,
+        ductMainFallbackMeta
+      );
+      if (firstSegSpec) {
+        setDuctDraftSegments([firstSegSpec]);
+      }
       setDraftPoints([p1, p2]);
       setFocusedVertex({ scope: 'DRAFT', vertexIndex: 1 });
       if (stop && stop.kind === 'END_CAP') {
@@ -12248,7 +12392,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             type="button"
             onClick={onBack}
             aria-label={t.backToProjects}
-            className="flex min-h-[36px] min-w-[36px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-1.5 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap shrink-0 sm:min-h-0 sm:min-w-0 sm:px-2.5 sm:py-1.5"
+            className="flex min-h-[42px] min-w-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#1B2430] px-1.5 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap shrink-0 sm:min-h-0 sm:min-w-0 sm:px-2.5 sm:py-1.5"
           >
             <BackIcon className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">{t.backToProjects}</span>
@@ -12343,7 +12487,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   isEditExisting: true,
                 })
               }
-              className={`flex min-h-[36px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border px-1.5 text-[10px] font-semibold ${
+              className={`flex min-h-[42px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border px-2 text-[10.5px] font-semibold ${
                 currentCalibration.cadAutoApplied
                   ? 'border-[#34D399]/60 bg-[#34D399]/15 text-[#34D399]'
                   : 'border-[#FFB300]/50 bg-[#FFB300]/10 text-[#FFB300]'
@@ -12358,7 +12502,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             <button
               type="button"
               onClick={handleApplyCadAutoScale}
-              className="flex min-h-[36px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-1.5 text-[10px] font-semibold text-[#34D399]"
+              className="flex min-h-[42px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2 text-[10.5px] font-semibold text-[#34D399]"
             >
               <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{renderedPage.cadAutoScale.label}</span>
@@ -12367,7 +12511,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             <button
               type="button"
               onClick={() => handleApplyPdfRatio(renderedPage.detectedPdfScale!.ratio)}
-              className="flex min-h-[36px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-1.5 text-[10px] font-semibold text-[#34D399]"
+              className="flex min-h-[42px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border border-[#34D399]/60 bg-[#34D399]/15 px-2 text-[10.5px] font-semibold text-[#34D399]"
             >
               <Check className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{renderedPage.detectedPdfScale.label}</span>
@@ -12380,7 +12524,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 setDraftPoints([]);
                 setIsHintDismissed(false);
               }}
-              className="flex min-h-[36px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-1.5 text-[10.5px] font-medium text-[#FFB300]"
+              className="flex min-h-[42px] max-w-full items-center justify-center gap-1 overflow-hidden rounded-lg border border-[#FFB300]/50 bg-[#FFB300]/10 px-2 text-[10.5px] font-medium text-[#FFB300]"
             >
               <Ruler className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span className="truncate">{t.toolScale}</span>
@@ -12633,7 +12777,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               }}
               aria-label={t.ductOrderBtn}
               aria-expanded={isDuctOrderOpen}
-              className={`flex min-h-[36px] items-center gap-1 rounded-lg border px-1.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs ${
+              className={`flex min-h-[42px] items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:py-1.5 sm:text-xs ${
                 isDuctOrderOpen
                   ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
                   : 'border-[#F59E0B]/45 bg-[#1B2430] text-[#F59E0B] hover:border-[#F59E0B] hover:bg-[#F59E0B]/10'
@@ -12662,7 +12806,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               }}
               aria-label={t.layersBtn}
               aria-expanded={isLayersOpen}
-              className={`flex min-h-[36px] items-center gap-1 rounded-lg border px-1.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:py-1.5 ${
+              className={`flex min-h-[42px] items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:py-1.5 ${
                 isLayersOpen
                   ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                   : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9] hover:border-[#00E5FF]/60'
@@ -12694,7 +12838,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             }}
             aria-label={t.quantitiesBtn}
             aria-expanded={isQuantitiesOpen}
-            className={`flex min-h-[36px] items-center gap-1 rounded-lg border px-1.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:py-1.5 ${
+            className={`flex min-h-[42px] items-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:py-1.5 ${
               isQuantitiesOpen
                 ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                 : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9] hover:border-[#00E5FF]/60'
@@ -12778,7 +12922,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             type="button"
             onClick={() => setIsExportOpen(true)}
             aria-label={t.exportBtn}
-            className="flex min-h-[36px] min-w-[36px] items-center justify-center gap-1.5 rounded-lg bg-[#00E5FF] px-2 py-1 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] whitespace-nowrap sm:min-h-0 sm:min-w-0 sm:px-3 sm:py-1.5"
+            className="flex min-h-[42px] min-w-[42px] items-center justify-center gap-1.5 rounded-lg bg-[#00E5FF] px-2 py-1 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] whitespace-nowrap sm:min-h-0 sm:min-w-0 sm:px-3 sm:py-1.5"
           >
             <Download className="h-3.5 w-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">{t.exportBtn}</span>
@@ -12790,7 +12934,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onClick={() => setIsMobileMoreOpen((o) => !o)}
             aria-label={t.moreActions}
             aria-expanded={isMobileMoreOpen}
-            className={`flex min-h-[36px] min-w-[36px] items-center justify-center rounded-lg border transition-colors sm:hidden ${
+            className={`flex min-h-[42px] min-w-[42px] items-center justify-center rounded-lg border transition-colors sm:hidden ${
               isMobileMoreOpen
                 ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                 : 'border-[#243040] bg-[#1B2430] text-[#F1F5F9]'
@@ -12804,7 +12948,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         {isMobileMoreOpen && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute top-full inset-x-2 z-50 mt-1.5 mx-auto max-w-sm space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
+            className="absolute top-full inset-x-2 z-50 mt-1.5 mx-auto max-w-sm space-y-3 rounded-2xl border border-[#243040] bg-[#131A22] p-3.5 shadow-2xl sm:hidden"
           >
             <div className="flex items-center justify-between border-b border-[#243040] pb-2">
               <span className="truncate text-xs font-semibold text-[#F1F5F9]">{project.title}</span>
@@ -14432,7 +14576,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     if (item.type === 'NOTE' && item.points.length >= 1) {
                       const px = item.points[0].x * W;
                       const py = item.points[0].y * H;
-                      const text = item.label.trim() || t.typeNames.NOTE;
+                      const rawText = item.label.trim() || t.typeNames.NOTE;
+                      const maxNoteChars = viewportSize.width < 640 ? 24 : 38;
+                      const text =
+                        rawText.length > maxNoteChars
+                          ? `${rawText.slice(0, maxNoteChars - 1)}…`
+                          : rawText;
                       return (
                         <g key={item.id}>
                           <circle
@@ -15482,8 +15631,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     const W = renderedPage.width;
                     const H = renderedPage.height;
                     const labelIndicesToShow = new Set<number>();
+                    const maxOverlayTags = viewportSize.width < 640 ? 5 : 14;
                     if (smartOverlayFilters.tags) {
-                      for (let i = 0; i < mergedSmartViewport.ductLines.length && labelIndicesToShow.size < 14; i++) {
+                      for (let i = 0; i < mergedSmartViewport.ductLines.length && labelIndicesToShow.size < maxOverlayTags; i++) {
                         const l = mergedSmartViewport.ductLines[i];
                         if (l.sizeLabel || l.cfm || l.source === 'AI_VISION') {
                           labelIndicesToShow.add(i);
@@ -16420,10 +16570,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   </div>
                 )}
 
-                {!isTouchPressAiming && liveDuctLineInfo && (
+                {!isTouchPressAiming &&
+                  liveDuctLineInfo &&
+                  ductPlacementMode !== 'REDUCER' &&
+                  !(
+                    draftPoints.length >= 3 &&
+                    draftSegmentCurves.some((c) => c.kind === 'REDUCER')
+                  ) && (
                   <div
                     data-testid="duct-line-info-mobile-strip"
-                    className="font-mono-tabular pointer-events-none absolute inset-x-2 top-[50px] z-20 flex items-center gap-1.5 overflow-hidden rounded-lg border border-[#38BDF8]/40 bg-[#0B0F14]/92 px-2.5 py-1 text-[10px] text-[#F1F5F9] shadow-lg sm:hidden"
+                    className="font-mono-tabular pointer-events-none absolute inset-x-2 top-[92px] z-20 flex items-center gap-1.5 overflow-hidden rounded-lg border border-[#38BDF8]/40 bg-[#0B0F14]/92 px-2.5 py-1 text-[10px] text-[#F1F5F9] shadow-lg sm:hidden"
                   >
                     <span className="shrink-0 font-bold text-[#F59E0B]">
                       {t.ductSystems[liveDuctLineInfo.system]}
@@ -16758,19 +16914,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           )}
 
-          {/* Shared Top HUD Stack: Row 1 = Contextual Hint + Zoom/Display Controls; Row 2 = Live Isolated Layer & Measurements HUD */}
+          {/* Shared Top HUD Stack: Row 1 = Contextual Hint; Row 2 = Live Isolated Layer & Measurements HUD (Desktop Zoom sits at top-end, Mobile Zoom docks bottom-end) */}
           <div
-            className={`pointer-events-none absolute inset-x-2 z-20 flex flex-col items-start gap-1.5 sm:inset-x-3 sm:top-3 ${
-              activeTool === 'DUCT' || activeTool === 'CLEARANCE' || editingDuctMeasurement !== null
-                ? 'top-[54px] sm:top-3'
-                : 'top-2'
+            className={`pointer-events-none absolute inset-x-2 z-20 flex flex-col items-start gap-1.5 sm:inset-x-3 sm:top-3 sm:pe-[260px] ${
+              activeTool === 'CLEARANCE'
+                ? 'top-[64px] sm:top-3'
+                : activeTool === 'DUCT' || editingDuctMeasurement !== null
+                  ? 'top-[54px] sm:top-3'
+                  : 'top-2'
             }`}
           >
             <div className="flex w-full flex-col-reverse items-stretch gap-1.5 sm:flex-row sm:items-start sm:justify-between sm:gap-2">
               {!isHintDismissed && activeTool !== 'CLEARANCE' && (
                 <div
                   data-testid="top-contextual-hint"
-                  className={`pointer-events-auto flex min-w-0 items-center justify-between gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/90 px-2.5 py-1 text-[11px] text-[#94A3B8] sm:backdrop-blur-sm sm:max-w-lg sm:px-3 sm:py-1.5 sm:text-xs ${
+                  className={`pointer-events-auto flex min-w-0 items-center justify-between gap-1.5 rounded-lg border border-[#243040] bg-[#131A22]/[0.96] px-2.5 py-1 text-[11px] text-[#94A3B8] sm:bg-[#131A22]/90 sm:backdrop-blur-sm sm:max-w-lg sm:px-3 sm:py-1.5 sm:text-xs ${
                     loupeDocked ? 'max-w-[calc(100%-114px)] sm:max-w-lg' : 'max-w-full sm:max-w-lg'
                   } ${
                     (activeTool === 'PAN' && !pendingQuickScale && !isSymbolMatchMode) ||
@@ -16830,263 +16988,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   </button>
                 </div>
               )}
-
-              {/* Top-End Accessible Zoom (- / % Presets / + / Fit View) + Reading/GPU Display Popover */}
-              <div
-                onPointerDown={(e) => e.stopPropagation()}
-                data-testid="top-zoom-display-bar"
-                className={`pointer-events-auto flex min-w-0 max-w-full flex-col gap-1.5 ${
-                  activeTool === 'DUCT' || activeTool === 'CLEARANCE' || editingDuctMeasurement !== null
-                    ? 'me-auto items-start sm:ms-auto sm:me-0 sm:max-w-[calc(100%-396px)] sm:items-end'
-                    : 'ms-auto items-end'
-                }`}
-              >
-              <div className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#131A22]/94 p-0.5 sm:backdrop-blur-sm sm:gap-1 sm:p-1">
-                <button
-                  type="button"
-                  data-testid="display-settings-btn"
-                  onClick={() => {
-                    setIsDisplayMenuOpen((o) => !o);
-                    setIsZoomPresetsOpen(false);
-                  }}
-                  aria-expanded={isDisplayMenuOpen}
-                  aria-label={t.displaySettingsTitle}
-                  title={t.displaySettingsTitle}
-                  className={`flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md transition-colors sm:min-h-[28px] sm:min-w-[28px] ${
-                    isDisplayMenuOpen || cadDarkMode || cadLineWeight > 1.05
-                      ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
-                      : 'text-[#F1F5F9] hover:bg-[#1B2430]'
-                  }`}
-                >
-                  {cadDarkMode ? (
-                    <Sun className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Moon className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  data-testid="zoom-out-btn"
-                  onClick={() => zoomBy(0.82)}
-                  aria-label={t.zoomOutLabel}
-                  title={t.zoomOutLabel}
-                  className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
-                >
-                  <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  data-testid="zoom-percent-btn"
-                  onClick={() => {
-                    setIsZoomPresetsOpen((o) => !o);
-                    setIsDisplayMenuOpen(false);
-                  }}
-                  aria-expanded={isZoomPresetsOpen}
-                  aria-label={`${t.zoomPresetsTitle}: ${zoomPercent}%`}
-                  title={t.zoomPresetsTitle}
-                  className="font-mono-tabular min-h-[34px] rounded-md px-1.5 text-[11px] font-semibold text-[#CBD5E1] transition-colors hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:text-xs"
-                  dir="ltr"
-                >
-                  {zoomPercent}%
-                </button>
-                <button
-                  type="button"
-                  data-testid="zoom-in-btn"
-                  onClick={() => zoomBy(1.22)}
-                  aria-label={t.zoomInLabel}
-                  title={t.zoomInLabel}
-                  className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
-                >
-                  <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
-                </button>
-                {focusBounds ? (
-                  <>
-                    <button
-                      type="button"
-                      data-testid="focus-drawing-btn"
-                      aria-pressed={cadViewMode === 'FOCUS'}
-                      onClick={() => {
-                        fitFocusDrawing();
-                        setIsZoomPresetsOpen(false);
-                        setIsDisplayMenuOpen(false);
-                      }}
-                      aria-label={t.focusDrawing}
-                      title={t.focusDrawing}
-                      className={`flex min-h-[34px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[28px] ${
-                        cadViewMode === 'FOCUS'
-                          ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
-                          : 'text-[#F1F5F9] hover:bg-[#1B2430]'
-                      }`}
-                    >
-                      <Focus className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-                      <span className="hidden sm:inline">{t.focusDrawing}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="full-view-btn"
-                      aria-pressed={cadViewMode === 'FULL'}
-                      onClick={() => {
-                        fitFullView();
-                        setIsZoomPresetsOpen(false);
-                        setIsDisplayMenuOpen(false);
-                      }}
-                      aria-label={t.fullView}
-                      title={t.fullView}
-                      className={`flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[28px] ${
-                        cadViewMode === 'FULL'
-                          ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
-                          : 'text-[#F1F5F9] hover:bg-[#1B2430]'
-                      }`}
-                    >
-                      <Maximize2 className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
-                      <span className="hidden sm:inline">{t.fullView}</span>
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    data-testid="fit-view-btn"
-                    onClick={() => {
-                      fitView();
-                      setIsZoomPresetsOpen(false);
-                      setIsDisplayMenuOpen(false);
-                    }}
-                    aria-label={t.fitView}
-                    className="flex min-h-[38px] items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] whitespace-nowrap sm:min-h-0"
-                  >
-                    <Maximize2 className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
-                    <span className="hidden sm:inline">{t.fitView}</span>
-                  </button>
-                )}
-              </div>
-
-            {isDisplayMenuOpen && (
-              <div
-                role="dialog"
-                aria-label={t.displaySettingsTitle}
-                data-testid="display-settings-popover"
-                className="w-60 max-w-[82vw] space-y-3 rounded-xl border border-[#243040] bg-[#131A22]/98 p-3 shadow-2xl backdrop-blur-sm"
-              >
-                <div className="flex items-center justify-between border-b border-[#243040] pb-1.5">
-                  <span className="text-xs font-semibold text-[#F1F5F9]">
-                    {t.displaySettingsTitle}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={t.cancel}
-                    onClick={() => setIsDisplayMenuOpen(false)}
-                    className="rounded p-0.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[#94A3B8]">
-                    {t.sheetThemeLabel}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="theme-light-btn"
-                      aria-pressed={!cadDarkMode}
-                      onClick={() => onUpdatePreferences({ darkBlueprint: false })}
-                      className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors ${
-                        !cadDarkMode
-                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
-                      }`}
-                    >
-                      <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{t.themeLightPaper}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="theme-dark-btn"
-                      aria-pressed={cadDarkMode}
-                      onClick={() => onUpdatePreferences({ darkBlueprint: true })}
-                      className={`flex min-h-[36px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors ${
-                        cadDarkMode
-                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
-                      }`}
-                    >
-                      <Moon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{t.themeDarkBlueprint}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[#94A3B8]">
-                    {t.cadCrispnessLabel}
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5" dir="ltr">
-                    {(
-                      [
-                        { val: 1.0, label: t.crispStandard },
-                        { val: 1.5, label: t.crispMedium },
-                        { val: 2.0, label: t.crispBold },
-                      ] as const
-                    ).map(({ val, label }) => {
-                      const active = Math.abs(cadLineWeight - val) < 0.1;
-                      return (
-                        <button
-                          key={val}
-                          type="button"
-                          data-testid={`line-weight-${val}`}
-                          aria-pressed={active}
-                          onClick={() => onUpdatePreferences({ cadLineWeight: val })}
-                          className={`font-mono-tabular min-h-[34px] rounded-lg border px-1.5 text-[11px] font-semibold transition-colors ${
-                            active
-                              ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                              : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {isZoomPresetsOpen && (
-              <div
-                role="menu"
-                aria-label={t.zoomPresetsTitle}
-                className="grid grid-cols-3 gap-1 rounded-xl border border-[#243040] bg-[#131A22]/96 p-1.5 shadow-2xl backdrop-blur-sm"
-                dir="ltr"
-              >
-                {[1, 2, 4, 8, 16, 32].map((mul) => {
-                  const pct = mul * 100;
-                  const active = Math.abs(zoomPercent - pct) < 8;
-                  return (
-                    <button
-                      key={mul}
-                      type="button"
-                      onClick={() => setZoomPreset(mul)}
-                      className={`font-mono-tabular min-h-[32px] rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                        active
-                          ? 'bg-[#00E5FF] text-[#0B0F14]'
-                          : 'bg-[#0B0F14] text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF]'
-                      }`}
-                    >
-                      {pct}%
-                    </button>
-                  );
-                })}
-              </div>
-            )}
             </div>
-          </div>
 
           {renderedPage && activeTool === 'DUCT' && !pendingQuickScale && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
               data-testid="smart-duct-detect-strip"
-              className="pointer-events-auto no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-[#243040] bg-[#131A22]/94 px-2 py-1 text-[10px] text-[#CBD5E1] shadow-lg sm:ms-[388px] sm:max-w-[calc(100%-396px)] sm:backdrop-blur-sm whitespace-nowrap"
+              className="pointer-events-auto no-scrollbar hidden max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-[#243040] bg-[#131A22]/94 px-2 py-1 text-[10px] text-[#CBD5E1] shadow-lg sm:flex sm:ms-[388px] sm:max-w-[calc(100%-396px)] sm:backdrop-blur-sm whitespace-nowrap"
             >
               <span className="flex shrink-0 items-center gap-1 font-bold text-[#00E5FF]">
                 <ScanLine className="h-3 w-3 shrink-0" aria-hidden="true" />
@@ -17320,7 +17228,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               {pageMeasurementsTotals && activeTool !== 'DUCT' && (
                 <div
                   data-testid="canvas-measurements-hud"
-                  className="no-scrollbar flex max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-[#243040] bg-[#131A22]/96 px-2.5 py-1 text-[11px] text-[#F1F5F9] shadow-lg sm:backdrop-blur-sm whitespace-nowrap"
+                  className={`no-scrollbar max-w-full items-center gap-1.5 overflow-x-auto rounded-lg border border-[#243040] bg-[#131A22]/96 px-2.5 py-1 text-[11px] text-[#F1F5F9] shadow-lg sm:backdrop-blur-sm whitespace-nowrap ${
+                    activeTool === 'CLEARANCE' ? 'hidden sm:flex' : 'flex'
+                  }`}
                 >
                   <button
                     type="button"
@@ -17369,6 +17279,261 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           )}
           </div>
 
+          {/* Accessible Zoom (- / % Presets / + / Fit View) + Reading/GPU Display Popover: Bottom-End on Mobile, Top-End on Desktop */}
+          <div
+            onPointerDown={(e) => e.stopPropagation()}
+            data-testid="top-zoom-display-bar"
+            className={`pointer-events-auto absolute end-2 z-25 flex max-w-[calc(100%-16px)] flex-col-reverse items-end gap-1.5 sm:top-3 sm:bottom-auto sm:end-3 sm:max-w-[calc(100%-396px)] sm:flex-col ${
+              ductLeaderPickTarget && draftPoints.length > 0
+                ? 'bottom-[126px]'
+                : ductLeaderPickTarget ||
+                    isCrosshairActive ||
+                    pendingQuickScale ||
+                    draftPoints.length > 0
+                  ? 'bottom-[68px]'
+                  : 'bottom-3'
+            }`}
+          >
+            <div className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#131A22]/[0.96] p-0.5 shadow-xl sm:gap-1 sm:bg-[#131A22]/94 sm:p-1 sm:backdrop-blur-sm">
+              <button
+                type="button"
+                data-testid="display-settings-btn"
+                onClick={() => {
+                  setIsDisplayMenuOpen((o) => !o);
+                  setIsZoomPresetsOpen(false);
+                }}
+                aria-expanded={isDisplayMenuOpen}
+                aria-label={t.displaySettingsTitle}
+                title={t.displaySettingsTitle}
+                className={`flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md transition-colors sm:min-h-[28px] sm:min-w-[28px] ${
+                  isDisplayMenuOpen || cadDarkMode || cadLineWeight > 1.05
+                    ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
+                    : 'text-[#F1F5F9] hover:bg-[#1B2430]'
+                }`}
+              >
+                {cadDarkMode ? (
+                  <Sun className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                ) : (
+                  <Moon className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                data-testid="zoom-out-btn"
+                onClick={() => zoomBy(0.82)}
+                aria-label={t.zoomOutLabel}
+                title={t.zoomOutLabel}
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
+              >
+                <ZoomOut className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                data-testid="zoom-percent-btn"
+                onClick={() => {
+                  setIsZoomPresetsOpen((o) => !o);
+                  setIsDisplayMenuOpen(false);
+                }}
+                aria-expanded={isZoomPresetsOpen}
+                aria-label={`${t.zoomPresetsTitle}: ${zoomPercent}%`}
+                title={t.zoomPresetsTitle}
+                className="font-mono-tabular min-h-[38px] rounded-md px-1.5 text-[11px] font-semibold text-[#CBD5E1] transition-colors hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:text-xs"
+                dir="ltr"
+              >
+                {zoomPercent}%
+              </button>
+              <button
+                type="button"
+                data-testid="zoom-in-btn"
+                onClick={() => zoomBy(1.22)}
+                aria-label={t.zoomInLabel}
+                title={t.zoomInLabel}
+                className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-md text-[#F1F5F9] transition-colors hover:bg-[#1B2430] sm:min-h-[28px] sm:min-w-[28px]"
+              >
+                <ZoomIn className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
+              </button>
+              {focusBounds ? (
+                <>
+                  <button
+                    type="button"
+                    data-testid="focus-drawing-btn"
+                    aria-pressed={cadViewMode === 'FOCUS'}
+                    onClick={() => {
+                      fitFocusDrawing();
+                      setIsZoomPresetsOpen(false);
+                      setIsDisplayMenuOpen(false);
+                    }}
+                    aria-label={t.focusDrawing}
+                    title={t.focusDrawing}
+                    className={`flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[28px] sm:min-w-0 ${
+                      cadViewMode === 'FOCUS'
+                        ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
+                        : 'text-[#F1F5F9] hover:bg-[#1B2430]'
+                    }`}
+                  >
+                    <Focus className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t.focusDrawing}</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="full-view-btn"
+                    aria-pressed={cadViewMode === 'FULL'}
+                    onClick={() => {
+                      fitFullView();
+                      setIsZoomPresetsOpen(false);
+                      setIsDisplayMenuOpen(false);
+                    }}
+                    aria-label={t.fullView}
+                    title={t.fullView}
+                    className={`flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors sm:min-h-[28px] sm:min-w-0 ${
+                      cadViewMode === 'FULL'
+                        ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
+                        : 'text-[#F1F5F9] hover:bg-[#1B2430]'
+                    }`}
+                  >
+                    <Maximize2 className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                    <span className="hidden sm:inline">{t.fullView}</span>
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="fit-view-btn"
+                  onClick={() => {
+                    fitView();
+                    setIsZoomPresetsOpen(false);
+                    setIsDisplayMenuOpen(false);
+                  }}
+                  aria-label={t.fitView}
+                  className="flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#F1F5F9] transition-colors hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[28px] sm:min-w-0"
+                >
+                  <Maximize2 className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />
+                  <span className="hidden sm:inline">{t.fitView}</span>
+                </button>
+              )}
+            </div>
+
+            {isDisplayMenuOpen && (
+              <div
+                role="dialog"
+                aria-label={t.displaySettingsTitle}
+                data-testid="display-settings-popover"
+                className="w-60 max-w-[82vw] space-y-3 rounded-xl border border-[#243040] bg-[#131A22] p-3 shadow-2xl sm:bg-[#131A22]/98 sm:backdrop-blur-sm"
+              >
+                <div className="flex items-center justify-between border-b border-[#243040] pb-1.5">
+                  <span className="text-xs font-semibold text-[#F1F5F9]">
+                    {t.displaySettingsTitle}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label={t.cancel}
+                    onClick={() => setIsDisplayMenuOpen(false)}
+                    className="rounded p-0.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[#94A3B8]">
+                    {t.sheetThemeLabel}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="theme-light-btn"
+                      aria-pressed={!cadDarkMode}
+                      onClick={() => onUpdatePreferences({ darkBlueprint: false })}
+                      className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors sm:min-h-[36px] ${
+                        !cadDarkMode
+                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.themeLightPaper}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="theme-dark-btn"
+                      aria-pressed={cadDarkMode}
+                      onClick={() => onUpdatePreferences({ darkBlueprint: true })}
+                      className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors sm:min-h-[36px] ${
+                        cadDarkMode
+                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      <Moon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{t.themeDarkBlueprint}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-medium text-[#94A3B8]">
+                    {t.cadCrispnessLabel}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5" dir="ltr">
+                    {(
+                      [
+                        { val: 1.0, label: t.crispStandard },
+                        { val: 1.5, label: t.crispMedium },
+                        { val: 2.0, label: t.crispBold },
+                      ] as const
+                    ).map(({ val, label }) => {
+                      const active = Math.abs(cadLineWeight - val) < 0.1;
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          data-testid={`line-weight-${val}`}
+                          aria-pressed={active}
+                          onClick={() => onUpdatePreferences({ cadLineWeight: val })}
+                          className={`font-mono-tabular min-h-[38px] rounded-lg border px-1.5 text-[11px] font-semibold transition-colors sm:min-h-[34px] ${
+                            active
+                              ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                              : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {isZoomPresetsOpen && (
+              <div
+                role="menu"
+                aria-label={t.zoomPresetsTitle}
+                className="grid grid-cols-3 gap-1 rounded-xl border border-[#243040] bg-[#131A22] p-1.5 shadow-2xl sm:bg-[#131A22]/96 sm:backdrop-blur-sm"
+                dir="ltr"
+              >
+                {[1, 2, 4, 8, 16, 32].map((mul) => {
+                  const pct = mul * 100;
+                  const active = Math.abs(zoomPercent - pct) < 8;
+                  return (
+                    <button
+                      key={mul}
+                      type="button"
+                      onClick={() => setZoomPreset(mul)}
+                      className={`font-mono-tabular min-h-[36px] rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors sm:min-h-[32px] ${
+                        active
+                          ? 'bg-[#00E5FF] text-[#0B0F14]'
+                          : 'bg-[#0B0F14] text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF]'
+                      }`}
+                    >
+                      {pct}%
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           {/* Bottom-Start Blueprint Minimap, Dynamic Scale Bar & Non-Blocking PDF Vector Indexing Pill */}
           {renderedPage && (
             <div
@@ -17406,7 +17571,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     }
                     role="status"
                     aria-live="polite"
-                    className="pointer-events-auto flex w-60 flex-col gap-1.5 rounded-lg border border-[#00E5FF]/35 bg-[#131A22]/94 px-3 py-2 text-xs text-[#F1F5F9] shadow-xl backdrop-blur-sm"
+                    className="pointer-events-auto flex w-60 flex-col gap-1.5 rounded-lg border border-[#00E5FF]/35 bg-[#131A22]/96 px-3 py-2 text-xs text-[#F1F5F9] shadow-xl sm:backdrop-blur-sm"
                   >
                     <div className="font-mono-tabular flex items-center justify-between gap-2 text-[11px] font-medium text-[#00E5FF]">
                       <span className="truncate">
@@ -17439,7 +17604,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             <div
               onPointerDown={(e) => e.stopPropagation()}
               data-testid="duct-box-scan-banner"
-              className="absolute top-3 left-1/2 z-30 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-[#F59E0B]/60 bg-[#131A22]/96 px-3 py-1.5 text-xs text-[#F59E0B] shadow-2xl backdrop-blur-sm"
+              className="absolute top-3 left-1/2 z-30 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-xl border border-[#F59E0B]/60 bg-[#131A22]/98 px-3 py-1.5 text-xs text-[#F59E0B] shadow-2xl sm:backdrop-blur-sm"
             >
               <Focus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span className="truncate font-semibold">
@@ -17495,6 +17660,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             heightMm: activeDuctZone.heightMm,
                             diameterMm: activeDuctZone.diameterMm,
                             reducerAlignment: activeDuctZone.reducerAlignment ?? 'MIDDLE',
+                            hasExplicitAlignment: Boolean(activeDuctZone.hasExplicitReducerAlignment),
                             eccentricSide: activeDuctZone.eccentricSide ?? 'CENTER',
                           }
                     );
@@ -17503,7 +17669,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 pendingArcApex={pendingArcApex}
                 reducerEndMeta={reducerEndMeta}
                 onChangeReducerEndMeta={(patch) => {
-                  setReducerEndMeta((prev) => ({ ...prev, ...patch }));
+                  setReducerEndMeta((prev) => ({
+                    ...prev,
+                    ...patch,
+                    ...(patch.reducerAlignment !== undefined
+                      ? { hasExplicitAlignment: true }
+                      : {}),
+                  }));
                   if (!editingDuctMeasurement) {
                     setActiveDuctZone((prev) => ({
                       ...prev,
@@ -17512,7 +17684,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       ...(patch.heightMm !== undefined ? { heightMm: patch.heightMm } : {}),
                       ...(patch.diameterMm !== undefined ? { diameterMm: patch.diameterMm } : {}),
                       ...(patch.reducerAlignment !== undefined
-                        ? { reducerAlignment: patch.reducerAlignment }
+                        ? {
+                            reducerAlignment: patch.reducerAlignment,
+                            hasExplicitReducerAlignment: true,
+                          }
                         : {}),
                       ...(patch.eccentricSide !== undefined
                         ? { eccentricSide: patch.eccentricSide }
@@ -17787,6 +17962,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   setActiveDuctZone((prev) => ({
                     ...prev,
                     ...patch,
+                    ...(patch.reducerAlignment !== undefined
+                      ? { hasExplicitReducerAlignment: true }
+                      : {}),
                     isOverriddenFromMain: keepSynced
                       ? false
                       : (patch.isOverriddenFromMain ?? prev.isOverriddenFromMain),
@@ -17809,7 +17987,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       ...(patch.widthMm !== undefined ? { widthMm: patch.widthMm } : {}),
                       ...(patch.heightMm !== undefined ? { heightMm: patch.heightMm } : {}),
                       ...(patch.diameterMm !== undefined ? { diameterMm: patch.diameterMm } : {}),
-                      ...(patch.reducerAlignment !== undefined ? { reducerAlignment: patch.reducerAlignment } : {}),
+                      ...(patch.reducerAlignment !== undefined
+                        ? {
+                            reducerAlignment: patch.reducerAlignment,
+                            hasExplicitAlignment: true,
+                          }
+                        : {}),
                       ...(patch.eccentricSide !== undefined ? { eccentricSide: patch.eccentricSide } : {}),
                     }));
                   }
@@ -17966,7 +18149,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             <div
               data-testid="duct-pick-leader-canvas-banner"
               onPointerDown={(e) => e.stopPropagation()}
-              className={`pointer-events-auto absolute left-1/2 z-40 flex w-[calc(100vw-24px)] max-w-md -translate-x-1/2 items-center gap-2 rounded-xl border border-[#00E5FF]/65 bg-[#0B0F14]/95 px-3 py-1.5 text-[11px] text-[#E0F2FE] shadow-xl backdrop-blur-md sm:w-auto sm:text-xs ${
+              className={`pointer-events-auto absolute left-1/2 z-40 flex w-[calc(100vw-24px)] max-w-md -translate-x-1/2 items-center gap-2 rounded-xl border border-[#00E5FF]/65 bg-[#0B0F14]/[0.97] px-3 py-1.5 text-[11px] text-[#E0F2FE] shadow-xl sm:w-auto sm:bg-[#0B0F14]/95 sm:backdrop-blur-md sm:text-xs ${
                 draftPoints.length > 0
                   ? 'bottom-[74px] sm:bottom-[82px]'
                   : 'bottom-3 sm:bottom-4'
@@ -18071,7 +18254,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           {diffResult && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
-              className="absolute top-3 left-1/2 z-30 flex max-w-[95vw] -translate-x-1/2 items-center gap-2 overflow-x-auto rounded-xl border border-[#243040] bg-[#131A22]/96 px-2.5 py-1.5 text-xs shadow-2xl backdrop-blur-sm"
+              className="absolute top-3 left-1/2 z-30 flex max-w-[95vw] -translate-x-1/2 items-center gap-2 overflow-x-auto rounded-xl border border-[#243040] bg-[#131A22]/98 px-2.5 py-1.5 text-xs shadow-2xl sm:backdrop-blur-sm"
             >
               <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
                 {(
@@ -18302,7 +18485,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   onPointerDown={(e) => e.stopPropagation()}
                   className={`${
                     activeTool !== 'PAN' ? 'hidden sm:block' : ''
-                  } fixed inset-x-0 bottom-0 z-40 max-h-[65dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#FFB300]/50 bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-4 sm:end-4 sm:z-20 sm:max-h-none sm:w-76 sm:rounded-xl sm:border sm:pb-4`}
+                  } fixed inset-x-0 bottom-0 z-40 max-h-[65dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#FFB300]/50 bg-[#131A22] p-4 pb-safe shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-4 sm:end-4 sm:z-20 sm:max-h-none sm:w-76 sm:rounded-xl sm:border sm:bg-[#131A22]/98 sm:backdrop-blur-sm sm:pb-4`}
                 >
                   <div className="mb-2 flex justify-center sm:hidden" aria-hidden="true">
                     <div className="h-1 w-10 rounded-full bg-[#334155]" />
@@ -18404,7 +18587,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 role="dialog"
                 aria-label={t.commandsTitle}
                 onPointerDown={(e) => e.stopPropagation()}
-                className="fixed inset-x-0 bottom-0 z-40 max-h-[70dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#243040] bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-14 sm:end-3 sm:w-80 sm:rounded-xl sm:border sm:pb-4"
+                className="fixed inset-x-0 bottom-0 z-40 max-h-[70dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#243040] bg-[#131A22] p-4 pb-safe shadow-2xl sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-14 sm:end-3 sm:w-80 sm:rounded-xl sm:border sm:bg-[#131A22]/98 sm:backdrop-blur-sm sm:pb-4"
               >
                 <div className="mb-2 flex justify-center sm:hidden" aria-hidden="true">
                   <div className="h-1 w-10 rounded-full bg-[#334155]" />
@@ -19156,7 +19339,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         {isMobileAssistsOpen && (
           <div
             onPointerDown={(e) => e.stopPropagation()}
-            className="absolute bottom-full inset-x-2 z-50 mb-2 mx-auto max-w-sm space-y-3 rounded-2xl border border-[#243040] bg-[#131A22]/98 p-3.5 shadow-2xl backdrop-blur-sm sm:hidden"
+            className="absolute bottom-full inset-x-2 z-50 mb-2 mx-auto max-w-sm space-y-3 rounded-2xl border border-[#243040] bg-[#131A22] p-3.5 shadow-2xl sm:hidden"
           >
             <div className="flex items-center justify-between border-b border-[#243040] pb-2">
               <span className="text-xs font-semibold text-[#F1F5F9]">{t.assistsLabel}</span>

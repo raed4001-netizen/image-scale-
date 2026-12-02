@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url';
 import {
   buildAdaptiveIconXml,
   buildAndroidColorsXml,
+  buildAndroidStylesXml,
+  buildMainActivityJava,
   patchAndroidManifest,
   patchAppBuildGradle,
   patchLauncherBackgroundXml,
@@ -34,14 +36,14 @@ function main() {
   console.log('Syncing web assets into Capacitor Android project...');
   run('npx cap sync android');
 
-  // 1. Patch AndroidManifest.xml (largeHeap + hardwareAccelerated + media permissions)
+  // 1. Patch AndroidManifest.xml (largeHeap + hardwareAccelerated + adjustResize + PDF/Image open filters + media permissions)
   const manifestPath = path.join(ANDROID_DIR, 'app/src/main/AndroidManifest.xml');
   if (fs.existsSync(manifestPath)) {
     const raw = fs.readFileSync(manifestPath, 'utf-8');
     fs.writeFileSync(manifestPath, patchAndroidManifest(raw), 'utf-8');
   }
 
-  // 2. Patch launcher icon background color + adaptive icon XML + theme colors.xml
+  // 2. Patch launcher icon background color + adaptive icon XML + dark theme colors.xml & styles.xml
   const bgXmlPath = path.join(ANDROID_DIR, 'app/src/main/res/values/ic_launcher_background.xml');
   if (fs.existsSync(bgXmlPath)) {
     const rawBg = fs.readFileSync(bgXmlPath, 'utf-8');
@@ -50,6 +52,16 @@ function main() {
 
   const colorsXmlPath = path.join(ANDROID_DIR, 'app/src/main/res/values/colors.xml');
   fs.writeFileSync(colorsXmlPath, buildAndroidColorsXml(), 'utf-8');
+
+  const stylesXmlPath = path.join(ANDROID_DIR, 'app/src/main/res/values/styles.xml');
+  fs.writeFileSync(stylesXmlPath, buildAndroidStylesXml(), 'utf-8');
+
+  const mainActivityPath = path.join(
+    ANDROID_DIR,
+    'app/src/main/java/com/scalemeter/studio/MainActivity.java'
+  );
+  fs.mkdirSync(path.dirname(mainActivityPath), { recursive: true });
+  fs.writeFileSync(mainActivityPath, buildMainActivityJava(), 'utf-8');
 
   const anyDpiDir = path.join(ANDROID_DIR, 'app/src/main/res/mipmap-anydpi-v26');
   fs.mkdirSync(anyDpiDir, { recursive: true });
