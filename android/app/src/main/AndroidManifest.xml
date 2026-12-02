@@ -42,6 +42,105 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
 
+        
+            <!-- SCALEMETER_CAD_INTENT_FILTERS_V2 -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/acad" />
+                <data android:mimeType="application/x-acad" />
+                <data android:mimeType="application/autocad_dwg" />
+                <data android:mimeType="application/x-autocad" />
+                <data android:mimeType="application/dwg" />
+                <data android:mimeType="application/x-dwg" />
+                <data android:mimeType="image/vnd.dwg" />
+                <data android:mimeType="image/x-dwg" />
+                <data android:mimeType="drawing/dwg" />
+                <data android:mimeType="application/dxf" />
+                <data android:mimeType="application/x-dxf" />
+                <data android:mimeType="image/vnd.dxf" />
+                <data android:mimeType="image/x-dxf" />
+                <data android:mimeType="drawing/dxf" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="binary/octet-stream" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\.dwg" />
+                <data android:pathPattern=".*\..*\.dwg" />
+                <data android:pathPattern=".*\..*\..*\.dwg" />
+                <data android:pathPattern=".*\..*\..*\..*\.dwg" />
+                <data android:pathPattern=".*\..*\..*\..*\..*\.dwg" />
+                <data android:pathPattern=".*\.DWG" />
+                <data android:pathPattern=".*\..*\.DWG" />
+                <data android:pathPattern=".*\..*\..*\.DWG" />
+                <data android:pathPattern=".*\.Dwg" />
+                <data android:pathPattern=".*\.dxf" />
+                <data android:pathPattern=".*\..*\.dxf" />
+                <data android:pathPattern=".*\..*\..*\.dxf" />
+                <data android:pathPattern=".*\..*\..*\..*\.dxf" />
+                <data android:pathPattern=".*\.DXF" />
+                <data android:pathPattern=".*\..*\.DXF" />
+                <data android:pathPattern=".*\.Dxf" />
+                <data android:pathPattern=".*\.pdf" />
+                <data android:pathPattern=".*\..*\.pdf" />
+                <data android:pathPattern=".*\..*\..*\.pdf" />
+                <data android:pathPattern=".*\..*\..*\..*\.pdf" />
+                <data android:pathPattern=".*\.PDF" />
+                <data android:pathPattern=".*\..*\.PDF" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\.dwg" />
+                <data android:pathPattern=".*\..*\.dwg" />
+                <data android:pathPattern=".*\..*\..*\.dwg" />
+                <data android:pathPattern=".*\.DWG" />
+                <data android:pathPattern=".*\.dxf" />
+                <data android:pathPattern=".*\..*\.dxf" />
+                <data android:pathPattern=".*\.DXF" />
+                <data android:pathPattern=".*\.pdf" />
+                <data android:pathPattern=".*\..*\.pdf" />
+                <data android:pathPattern=".*\.PDF" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/x-pdf" />
+                <data android:mimeType="application/acrobat" />
+                <data android:mimeType="application/acad" />
+                <data android:mimeType="application/x-acad" />
+                <data android:mimeType="application/autocad_dwg" />
+                <data android:mimeType="application/x-autocad" />
+                <data android:mimeType="application/dwg" />
+                <data android:mimeType="application/x-dwg" />
+                <data android:mimeType="image/vnd.dwg" />
+                <data android:mimeType="image/x-dwg" />
+                <data android:mimeType="drawing/dwg" />
+                <data android:mimeType="application/dxf" />
+                <data android:mimeType="application/x-dxf" />
+                <data android:mimeType="image/vnd.dxf" />
+                <data android:mimeType="image/x-dxf" />
+                <data android:mimeType="drawing/dxf" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="binary/octet-stream" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+
         </activity>
 
         <provider

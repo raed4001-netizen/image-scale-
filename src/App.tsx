@@ -29,6 +29,7 @@ import { createSampleBlueprintProject } from './utils/sampleBlueprint';
 import { ProjectsHub } from './components/ProjectsHub';
 import { MeasurementCanvasWorkspace } from './components/MeasurementCanvasWorkspace';
 import { useAndroidBackHandler } from './hooks/useAndroidBackButton';
+import { subscribeIncomingBlueprintFiles } from './utils/incomingFileBridge';
 
 export default function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
@@ -130,10 +131,8 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [refreshProjects]);
 
-  const handleImportFiles = useCallback(
-    async (files: FileList, forcedType?: ProjectSourceType) => {
-      const file = files[0];
-      if (!file) return;
+  const importBlueprintFile = useCallback(
+    async (file: File, forcedType?: ProjectSourceType) => {
       setIsImporting(true);
       setImportError(null);
       setImportProgress({
@@ -268,6 +267,24 @@ export default function App() {
       }
     },
     [language, openProjectWorkspace, refreshProjects]
+  );
+
+  const importBlueprintFileRef = useRef(importBlueprintFile);
+  importBlueprintFileRef.current = importBlueprintFile;
+
+  useEffect(() => {
+    return subscribeIncomingBlueprintFiles((file) => {
+      return importBlueprintFileRef.current(file);
+    });
+  }, []);
+
+  const handleImportFiles = useCallback(
+    async (files: FileList, forcedType?: ProjectSourceType) => {
+      const file = files[0];
+      if (!file) return;
+      await importBlueprintFile(file, forcedType);
+    },
+    [importBlueprintFile]
   );
 
   const handleLoadSample = useCallback(async () => {

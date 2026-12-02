@@ -40,19 +40,41 @@ const SAMPLE_BUILD_GRADLE = `android {
 }`;
 
 describe('androidBuildPatch', () => {
-  it('adds hardwareAccelerated, largeHeap, adjustResize, PDF/image intent-filters, and media permissions idempotently', () => {
+  it('adds hardwareAccelerated, largeHeap, adjustResize, PDF/DWG/DXF/image VIEW + SEND intent-filters, and media permissions idempotently', () => {
     const once = patchAndroidManifest(SAMPLE_MANIFEST);
     assert.match(once, /android:hardwareAccelerated="true"/);
     assert.match(once, /android:largeHeap="true"/);
     assert.match(once, /android:windowSoftInputMode="adjustResize"/);
     assert.match(once, /android\.intent\.action\.VIEW/);
+    assert.match(once, /android\.intent\.action\.SEND/);
     assert.match(once, /application\/pdf/);
+    assert.match(once, /application\/acad/);
+    assert.match(once, /application\/dxf/);
+    assert.match(once, /application\/octet-stream/);
+    assert.match(once, /android:pathPattern="\.\*\\\.dwg"/);
+    assert.doesNotMatch(once, /android:pathSuffix/);
     assert.match(once, /image\/\*/);
     assert.match(once, /android\.permission\.READ_MEDIA_IMAGES/);
     assert.match(once, /android\.permission\.READ_EXTERNAL_STORAGE/);
 
     const twice = patchAndroidManifest(once);
     assert.equal(twice, once);
+  });
+
+  it('upgrades an older PDF-only manifest cleanly with DWG/DXF and SEND filters', () => {
+    const legacyManifest = SAMPLE_MANIFEST.replace(
+      '</activity>',
+      `            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/pdf" />
+            </intent-filter>
+        </activity>`
+    );
+    const upgraded = patchAndroidManifest(legacyManifest);
+    assert.match(upgraded, /application\/acad/);
+    assert.match(upgraded, /android\.intent\.action\.SEND/);
+    assert.equal(patchAndroidManifest(upgraded), upgraded);
   });
 
   it('updates ic_launcher_background color to ScaleMeter dark slate #0B0F14', () => {
@@ -64,7 +86,7 @@ describe('androidBuildPatch', () => {
     );
   });
 
-  it('builds adaptive icon, dark colors XML, dark styles XML, and MainActivity Java back bridge', () => {
+  it('builds adaptive icon, dark colors XML, dark styles XML, and MainActivity Java intent & back bridge', () => {
     const iconXml = buildAdaptiveIconXml();
     assert.match(iconXml, /@color\/ic_launcher_background/);
     assert.match(iconXml, /@mipmap\/ic_launcher_foreground/);
@@ -81,6 +103,9 @@ describe('androidBuildPatch', () => {
     const activityJava = buildMainActivityJava();
     assert.match(activityJava, /OnBackPressedCallback/);
     assert.match(activityJava, /scalemeter:android-back/);
+    assert.match(activityJava, /onNewIntent/);
+    assert.match(activityJava, /ScaleMeterIntentBridge/);
+    assert.match(activityJava, /scalemeter:open-intent-file/);
     assert.match(activityJava, /#0B0F14/);
   });
 

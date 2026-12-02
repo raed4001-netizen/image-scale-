@@ -18,6 +18,7 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'sw-share-target.js',
         ],
         manifest: {
           id: '/',
@@ -57,6 +58,46 @@ export default defineConfig(() => {
               purpose: 'any',
             },
           ],
+          file_handlers: [
+            {
+              action: '/',
+              accept: {
+                'application/pdf': ['.pdf'],
+                'application/acad': ['.dwg'],
+                'application/dxf': ['.dxf'],
+                'image/png': ['.png'],
+                'image/jpeg': ['.jpg', '.jpeg'],
+                'image/webp': ['.webp'],
+              },
+            },
+          ],
+          share_target: {
+            action: '/?share-target=1',
+            method: 'POST',
+            enctype: 'multipart/form-data',
+            params: {
+              title: 'title',
+              text: 'text',
+              url: 'url',
+              files: [
+                {
+                  name: 'blueprint',
+                  accept: [
+                    '.pdf',
+                    '.dwg',
+                    '.dxf',
+                    'application/pdf',
+                    'application/acad',
+                    'application/x-acad',
+                    'application/dwg',
+                    'application/dxf',
+                    'application/octet-stream',
+                    'image/*',
+                  ],
+                },
+              ],
+            },
+          },
           shortcuts: [
             {
               name: 'Open Sample Plan',
@@ -75,6 +116,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          importScripts: ['/sw-share-target.js'],
           globPatterns: ['**/*.{js,css,html,ico,png,svg,wasm,woff2}'],
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           cleanupOutdatedCaches: true,
@@ -99,7 +141,7 @@ export default defineConfig(() => {
         },
         devOptions: {
           enabled: true,
-          type: 'module',
+          type: 'classic',
           navigateFallback: 'index.html',
         },
       }),
