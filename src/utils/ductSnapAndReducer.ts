@@ -2,11 +2,13 @@ import {
   DuctEccentricSide,
   DuctElbowRadiusRef,
   DuctElevationRef,
+  DuctLeaderTagLink,
   DuctOffsetDirection,
   DuctPlacementMode,
   DuctReducerAlignment,
   DuctRunMetadata,
   DuctSegmentCurve,
+  DuctSegmentEditSource,
   DuctSegmentSpec,
   DuctSnapMode,
   DuctVertexEvent,
@@ -341,6 +343,9 @@ export interface ActiveDuctZoneState {
   reducerAlignment?: DuctReducerAlignment;
   eccentricSide?: DuctEccentricSide;
   cfm: string;
+  info?: string;
+  leaderLink?: DuctLeaderTagLink;
+  source?: DuctSegmentEditSource;
   isOverriddenFromMain: boolean;
 }
 
@@ -533,10 +538,13 @@ export function buildSegmentSpecFromActiveZone(
       : fallbackMeta?.cfm;
 
   const trimmedName = zone.name.trim();
+  const trimmedInfo = zone.info?.trim() || '';
   const hasAnySize = isRound ? Boolean(diameterMm) : Boolean(widthMm || heightMm);
   if (
     !hasAnySize &&
     !trimmedName &&
+    !trimmedInfo &&
+    !zone.leaderLink &&
     elevationMm === undefined &&
     cfm === undefined &&
     !zone.isOverriddenFromMain
@@ -554,7 +562,9 @@ export function buildSegmentSpecFromActiveZone(
     ...(elevationMm !== undefined ? { elevationMm } : {}),
     ...(elevationRef && elevationRef !== 'CL' ? { elevationRef } : {}),
     ...(cfm !== undefined ? { cfm } : {}),
-    source: 'MANUAL',
+    ...(trimmedInfo ? { info: trimmedInfo } : {}),
+    ...(zone.leaderLink ? { leaderLink: zone.leaderLink } : {}),
+    source: zone.source ?? 'MANUAL',
   };
 }
 
@@ -874,30 +884,46 @@ export function resolveInLineReducerSegmentTransition(input: {
         : fallbackMeta.diameterMm
     : undefined;
 
-  const elRef: DuctElevationRef =
+  const upstreamElRef: DuctElevationRef =
     prevSegmentSpec?.elevationRef ??
-    currentZone.elevationRef ??
     fallbackMeta.elevationRef ??
+    currentZone.elevationRef ??
     'CL';
   const prevElRaw =
-    prevSegmentSpec?.elevationMm ??
-    (currentZone.elevationMm.trim() !== '' && Number.isFinite(Number(currentZone.elevationMm))
+    prevSegmentSpec?.elevationMm ?? fallbackMeta.elevationMm;
+  const zoneElRaw =
+    currentZone.elevationMm.trim() !== '' && Number.isFinite(Number(currentZone.elevationMm))
       ? Math.round(Number(currentZone.elevationMm))
-      : fallbackMeta.elevationMm);
+      : undefined;
+  const zoneElRef: DuctElevationRef = currentZone.elevationRef ?? upstreamElRef;
+  const hasExplicitZoneElevationChange =
+    zoneElRaw !== undefined &&
+    (prevElRaw === undefined ||
+      zoneElRaw !== Math.round(prevElRaw) ||
+      zoneElRef !== upstreamElRef);
+
   const prevShape = prevSegmentSpec?.shape ?? currentZone.shape ?? fallbackMeta.shape;
   const prevH = getDuctSectionVerticalHeightMm(
     prevShape,
-    prevSegmentSpec?.heightMm ?? (Number(currentZone.heightMm) || fallbackMeta.heightMm),
-    prevSegmentSpec?.widthMm ?? (Number(currentZone.widthMm) || fallbackMeta.widthMm),
-    prevSegmentSpec?.diameterMm ?? (Number(currentZone.diameterMm) || fallbackMeta.diameterMm)
+    prevSegmentSpec?.heightMm ?? fallbackMeta.heightMm ?? (Number(currentZone.heightMm) || undefined),
+    prevSegmentSpec?.widthMm ?? fallbackMeta.widthMm ?? (Number(currentZone.widthMm) || undefined),
+    prevSegmentSpec?.diameterMm ?? fallbackMeta.diameterMm ?? (Number(currentZone.diameterMm) || undefined)
   );
   const nextH = getDuctSectionVerticalHeightMm(nextShape, resolvedH, resolvedW, resolvedD);
 
-  let resolvedEl = prevElRaw;
-  if (prevElRaw !== undefined && Number.isFinite(prevElRaw) && nextH > 0 && prevH > 0) {
-    const prevTriad = computeElevationTriad(prevElRaw, elRef, prevH);
+  let elRef: DuctElevationRef = hasExplicitZoneElevationChange ? zoneElRef : upstreamElRef;
+  let resolvedEl = hasExplicitZoneElevationChange ? zoneElRaw : prevElRaw;
+  if (
+    !hasExplicitZoneElevationChange &&
+    prevElRaw !== undefined &&
+    Number.isFinite(prevElRaw) &&
+    nextH > 0 &&
+    prevH > 0
+  ) {
+    const prevTriad = computeElevationTriad(prevElRaw, upstreamElRef, prevH);
     const nextTriad = propagateElevationAcrossReducer(prevTriad, nextH, alignment);
-    resolvedEl = getElevationValueForRef(nextTriad, elRef);
+    resolvedEl = getElevationValueForRef(nextTriad, upstreamElRef);
+    elRef = upstreamElRef;
   }
 
   const cfmNum = Number(currentZone.cfm);
@@ -915,6 +941,7 @@ export function resolveInLineReducerSegmentTransition(input: {
       : undefined;
 
   const trimmedName = currentZone.name.trim();
+  const trimmedInfo = currentZone.info?.trim() || '';
 
   return {
     segmentCurve: {
@@ -953,7 +980,9 @@ export function resolveInLineReducerSegmentTransition(input: {
       reducerAlignment: alignment,
       ...(eccentricSide !== 'CENTER' ? { eccentricSide } : {}),
       ...(resolvedCfm !== undefined ? { cfm: resolvedCfm } : {}),
-      source: 'MANUAL',
+      ...(trimmedInfo ? { info: trimmedInfo } : {}),
+      ...(currentZone.leaderLink ? { leaderLink: currentZone.leaderLink } : {}),
+      source: currentZone.source ?? 'MANUAL',
     },
     nextActiveZone: {
       name: '',
@@ -966,6 +995,9 @@ export function resolveInLineReducerSegmentTransition(input: {
       reducerAlignment: alignment,
       eccentricSide,
       cfm: resolvedCfm !== undefined ? String(resolvedCfm) : '',
+      ...(trimmedInfo ? { info: trimmedInfo } : {}),
+      ...(currentZone.leaderLink ? { leaderLink: currentZone.leaderLink } : {}),
+      ...(currentZone.source ? { source: currentZone.source } : {}),
       isOverriddenFromMain: true,
     },
     nextPlacementMode: 'STRAIGHT',
@@ -2007,5 +2039,189 @@ export function resolveDoubleWallSegmentStartWidths(
   }
   return widths;
 }
+
+export interface DuctCalloutApplyPayload {
+  shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  elevationMm?: number;
+  elevationRef?: DuctElevationRef;
+  cfm?: number;
+  name?: string;
+  info?: string;
+}
+
+/**
+ * Applies a newly picked arrow/tag callout onto the Active Duct Zone so the updated specs
+ * apply forward from the current point onward until changed again, without mutating
+ * Main Line defaults or any earlier drawn segments.
+ */
+export function applyCalloutToActiveDuctZone(
+  prevZone: ActiveDuctZoneState,
+  callout: DuctCalloutApplyPayload,
+  options?: {
+    markOverridden?: boolean;
+    source?: DuctSegmentEditSource;
+    leaderLink?: DuctLeaderTagLink;
+  }
+): ActiveDuctZoneState {
+  const inferredShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' =
+    callout.shape ??
+    (callout.diameterMm && callout.diameterMm > 0 && !callout.widthMm && !callout.heightMm
+      ? 'ROUND'
+      : (callout.widthMm && callout.widthMm > 0) || (callout.heightMm && callout.heightMm > 0)
+        ? 'RECTANGULAR'
+        : prevZone.shape);
+
+  const isNextRound = inferredShape === 'ROUND' || inferredShape === 'FLEX';
+
+  const nextWidthMm = isNextRound
+    ? ''
+    : callout.widthMm && callout.widthMm > 0
+      ? String(Math.round(callout.widthMm))
+      : prevZone.shape === 'RECTANGULAR'
+        ? prevZone.widthMm
+        : '';
+  const nextHeightMm = isNextRound
+    ? ''
+    : callout.heightMm && callout.heightMm > 0
+      ? String(Math.round(callout.heightMm))
+      : prevZone.shape === 'RECTANGULAR'
+        ? prevZone.heightMm
+        : '';
+  const nextDiameterMm = !isNextRound
+    ? ''
+    : callout.diameterMm && callout.diameterMm > 0
+      ? String(Math.round(callout.diameterMm))
+      : prevZone.shape === inferredShape
+        ? prevZone.diameterMm
+        : '';
+
+  const nextElevationMm =
+    callout.elevationMm !== undefined && Number.isFinite(callout.elevationMm)
+      ? String(Math.round(callout.elevationMm))
+      : prevZone.elevationMm;
+  const nextElevationRef = callout.elevationRef ?? prevZone.elevationRef ?? 'CL';
+  const nextCfm =
+    callout.cfm !== undefined && Number.isFinite(callout.cfm) && callout.cfm > 0
+      ? String(Math.round(callout.cfm))
+      : prevZone.cfm;
+
+  const nextName = callout.name !== undefined ? callout.name.trim() : '';
+  const nextInfo = callout.info?.trim() || undefined;
+
+  return {
+    ...prevZone,
+    name: nextName,
+    shape: inferredShape,
+    widthMm: nextWidthMm,
+    heightMm: nextHeightMm,
+    diameterMm: nextDiameterMm,
+    elevationMm: nextElevationMm,
+    elevationRef: nextElevationRef,
+    cfm: nextCfm,
+    ...(nextInfo ? { info: nextInfo } : { info: undefined }),
+    ...(options?.leaderLink ? { leaderLink: options.leaderLink } : { leaderLink: undefined }),
+    source: options?.source ?? 'CAD',
+    isOverriddenFromMain: options?.markOverridden ?? true,
+  };
+}
+
+export type DuctCalloutTargetAction =
+  | { kind: 'MEASUREMENT_SEGMENT'; segIdx: number }
+  | { kind: 'DRAFT_SEGMENT'; segIdx: number }
+  | { kind: 'INITIAL_MAIN_LINE' }
+  | { kind: 'FORWARD_ACTIVE_ZONE' }
+  | { kind: 'REQUIRE_SEGMENT_SELECTION' };
+
+function pointToSegmentDistIso(
+  pt: NormalizedPoint,
+  a: NormalizedPoint,
+  b: NormalizedPoint,
+  aspectRatio: number
+): number {
+  const ax = a.x * aspectRatio;
+  const ay = a.y;
+  const bx = b.x * aspectRatio;
+  const by = b.y;
+  const px = pt.x * aspectRatio;
+  const py = pt.y;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq <= 1e-12) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}
+
+/**
+ * Routes where a picked arrow/callout should apply:
+ * - Start of a new run (< 2 points): initializes Main Line + Active Zone.
+ * - Mid-run while drawing (>= 2 points, no segment selected): applies ONLY forward via Active Zone.
+ * - Editing a saved run or selected segment: applies ONLY to the targeted segment.
+ */
+export function resolveDuctCalloutTargetAction(input: {
+  targetMode: 'DRAFT_MAIN' | 'DRAFT_SEGMENT' | 'MEASUREMENT_SEGMENT';
+  targetSegIdx?: number;
+  focusedSegmentIndex: number | null;
+  isEditingExisting: boolean;
+  activePointCount: number;
+  anchorPoint?: NormalizedPoint;
+  activeDuctPoints?: NormalizedPoint[];
+  aspectRatio?: number;
+}): DuctCalloutTargetAction {
+  const {
+    targetMode,
+    targetSegIdx,
+    focusedSegmentIndex,
+    isEditingExisting,
+    activePointCount,
+    anchorPoint,
+    activeDuctPoints,
+    aspectRatio = 1,
+  } = input;
+
+  if (targetMode === 'MEASUREMENT_SEGMENT' && targetSegIdx !== undefined) {
+    return { kind: 'MEASUREMENT_SEGMENT', segIdx: targetSegIdx };
+  }
+
+  if ((targetMode === 'DRAFT_SEGMENT' || focusedSegmentIndex !== null) && activePointCount >= 2) {
+    const segIdx =
+      targetSegIdx ?? focusedSegmentIndex ?? Math.max(0, activePointCount - 2);
+    return { kind: 'DRAFT_SEGMENT', segIdx };
+  }
+
+  if (isEditingExisting) {
+    if (activePointCount === 2) {
+      return { kind: 'DRAFT_SEGMENT', segIdx: 0 };
+    }
+    if (anchorPoint && activeDuctPoints && activeDuctPoints.length >= 2) {
+      let bestSegIdx = 0;
+      let bestDist = Infinity;
+      for (let i = 0; i < activeDuctPoints.length - 1; i++) {
+        const d = pointToSegmentDistIso(
+          anchorPoint,
+          activeDuctPoints[i],
+          activeDuctPoints[i + 1],
+          aspectRatio
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          bestSegIdx = i;
+        }
+      }
+      return { kind: 'DRAFT_SEGMENT', segIdx: bestSegIdx };
+    }
+    return { kind: 'REQUIRE_SEGMENT_SELECTION' };
+  }
+
+  if (activePointCount >= 2) {
+    return { kind: 'FORWARD_ACTIVE_ZONE' };
+  }
+
+  return { kind: 'INITIAL_MAIN_LINE' };
+}
+
 
 

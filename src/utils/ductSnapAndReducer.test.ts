@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applyCalloutToActiveDuctZone,
   buildReducerContinueTransition,
   buildSegmentSpecFromActiveZone,
   computeElevationTriad,
@@ -14,6 +15,7 @@ import {
   propagateMainDuctSizeToSegments,
   reconcileDuctRunTransitions,
   resolveDoubleWallSegmentStartWidths,
+  resolveDuctCalloutTargetAction,
   resolveDuctSnapPolicy,
   resolveInLineReducerSegmentTransition,
 } from './ductSnapAndReducer';
@@ -721,3 +723,184 @@ test('overlayLiveMainDraftMetaOnDuctMeta clears emptied optional fields while pr
   assert.equal(cleared.segments?.[0].cfm, undefined);
   assert.equal(cleared.segments?.[0].elevationMm, undefined);
 });
+
+test('resolveDuctCalloutTargetAction routes start, mid-run forward zone, and saved-run editing cleanly', () => {
+  // Start of run (< 2 points) -> INITIAL_MAIN_LINE
+  assert.deepEqual(
+    resolveDuctCalloutTargetAction({
+      targetMode: 'DRAFT_MAIN',
+      focusedSegmentIndex: null,
+      isEditingExisting: false,
+      activePointCount: 0,
+    }),
+    { kind: 'INITIAL_MAIN_LINE' }
+  );
+  assert.deepEqual(
+    resolveDuctCalloutTargetAction({
+      targetMode: 'DRAFT_MAIN',
+      focusedSegmentIndex: null,
+      isEditingExisting: false,
+      activePointCount: 1,
+    }),
+    { kind: 'INITIAL_MAIN_LINE' }
+  );
+
+  // Mid-run (>= 2 points, no segment selected) -> FORWARD_ACTIVE_ZONE (never mutates earlier segments)
+  assert.deepEqual(
+    resolveDuctCalloutTargetAction({
+      targetMode: 'DRAFT_MAIN',
+      focusedSegmentIndex: null,
+      isEditingExisting: false,
+      activePointCount: 3,
+    }),
+    { kind: 'FORWARD_ACTIVE_ZONE' }
+  );
+
+  // Explicit focused segment -> DRAFT_SEGMENT
+  assert.deepEqual(
+    resolveDuctCalloutTargetAction({
+      targetMode: 'DRAFT_MAIN',
+      focusedSegmentIndex: 1,
+      isEditingExisting: false,
+      activePointCount: 4,
+    }),
+    { kind: 'DRAFT_SEGMENT', segIdx: 1 }
+  );
+
+  // Editing saved run with multiple segments and no anchor -> REQUIRE_SEGMENT_SELECTION
+  assert.deepEqual(
+    resolveDuctCalloutTargetAction({
+      targetMode: 'DRAFT_MAIN',
+      focusedSegmentIndex: null,
+      isEditingExisting: true,
+      activePointCount: 4,
+    }),
+    { kind: 'REQUIRE_SEGMENT_SELECTION' }
+  );
+
+  // Editing saved run with anchor near seg 1 -> targets ONLY seg 1
+  assert.deepEqual(
+    resolveDuctCalloutTargetAction({
+      targetMode: 'DRAFT_MAIN',
+      focusedSegmentIndex: null,
+      isEditingExisting: true,
+      activePointCount: 4,
+      anchorPoint: { x: 0.45, y: 0.5 },
+      activeDuctPoints: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.4, y: 0.2 },
+        { x: 0.45, y: 0.6 },
+        { x: 0.8, y: 0.6 },
+      ],
+      aspectRatio: 1,
+    }),
+    { kind: 'DRAFT_SEGMENT', segIdx: 1 }
+  );
+});
+
+test('applyCalloutToActiveDuctZone applies new size, level, cfm, and info forward only until changed again', () => {
+  const mainMeta = {
+    shape: 'RECTANGULAR' as const,
+    widthMm: 600,
+    heightMm: 400,
+    elevationMm: 3000,
+    elevationRef: 'CL' as const,
+    cfm: 1200,
+  };
+
+  // Initial zone for P1->P2
+  const zone0 = createActiveDuctZoneFromMeta(mainMeta);
+  const seg0 = buildSegmentSpecFromActiveZone(0, zone0, mainMeta);
+  assert.ok(seg0);
+  assert.equal(seg0.widthMm, 600);
+  assert.equal(seg0.heightMm, 400);
+  assert.equal(seg0.elevationMm, 3000);
+  assert.equal(seg0.cfm, 1200);
+
+  // Mid-run arrow pick #2 at P2: 400x300, EL +3400, 800 CFM, info
+  const link2 = {
+    tagAnchor: { x: 0.5, y: 0.25 },
+    ductAttachPoint: { x: 0.45, y: 0.3 },
+    rawTagText: '400x300 +3400 800CFM',
+  };
+  const zoneAfterPick2 = applyCalloutToActiveDuctZone(
+    zone0,
+    {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 300,
+      elevationMm: 3400,
+      cfm: 800,
+      info: '400x300 · EL +3400 · 800 CFM',
+    },
+    { markOverridden: true, source: 'CAD', leaderLink: link2 }
+  );
+  assert.equal(zoneAfterPick2.isOverriddenFromMain, true);
+  assert.equal(zoneAfterPick2.widthMm, '400');
+  assert.equal(zoneAfterPick2.heightMm, '300');
+  assert.equal(zoneAfterPick2.elevationMm, '3400');
+  assert.equal(zoneAfterPick2.cfm, '800');
+  assert.equal(zoneAfterPick2.info, '400x300 · EL +3400 · 800 CFM');
+  assert.equal(hasZoneSizeChanged(seg0, zoneAfterPick2, mainMeta), true);
+
+  // seg0 remains completely locked at 600x400 / +3000 / 1200 CFM
+  assert.equal(seg0.widthMm, 600);
+  assert.equal(seg0.elevationMm, 3000);
+  assert.equal(seg0.cfm, 1200);
+
+  // Placing P3 triggers in-line REDUCER P2->P3 and carries forward specs to P3->P4
+  const transition1 = resolveInLineReducerSegmentTransition({
+    segmentIndex: 1,
+    endVertexIndex: 2,
+    currentZone: zoneAfterPick2,
+    prevSegmentSpec: seg0,
+    fallbackMeta: mainMeta,
+  });
+  assert.equal(transition1.segmentCurve.kind, 'REDUCER');
+  assert.equal(transition1.segmentSpec.widthMm, 400);
+  assert.equal(transition1.segmentSpec.heightMm, 300);
+  assert.equal(transition1.segmentSpec.elevationMm, 3400);
+  assert.equal(transition1.segmentSpec.cfm, 800);
+  assert.equal(transition1.segmentSpec.info, '400x300 · EL +3400 · 800 CFM');
+  assert.equal(transition1.segmentSpec.source, 'CAD');
+
+  // P3->P4 continues with pick #2 specs until changed again
+  const seg2 = buildSegmentSpecFromActiveZone(2, transition1.nextActiveZone, mainMeta);
+  assert.ok(seg2);
+  assert.equal(seg2.widthMm, 400);
+  assert.equal(seg2.heightMm, 300);
+  assert.equal(seg2.elevationMm, 3400);
+  assert.equal(seg2.cfm, 800);
+  assert.equal(seg2.info, '400x300 · EL +3400 · 800 CFM');
+
+  // Mid-run arrow pick #3 switches to ROUND Ø250 at EL +2900 -> clears old rect dims & info
+  const zoneAfterPick3 = applyCalloutToActiveDuctZone(
+    transition1.nextActiveZone,
+    {
+      shape: 'ROUND',
+      diameterMm: 250,
+      elevationMm: 2900,
+      info: 'Ø250 · EL +2900',
+    },
+    { markOverridden: true, source: 'AI' }
+  );
+  assert.equal(zoneAfterPick3.shape, 'ROUND');
+  assert.equal(zoneAfterPick3.diameterMm, '250');
+  assert.equal(zoneAfterPick3.widthMm, '');
+  assert.equal(zoneAfterPick3.heightMm, '');
+  assert.equal(zoneAfterPick3.elevationMm, '2900');
+  assert.equal(zoneAfterPick3.info, 'Ø250 · EL +2900');
+  assert.equal(zoneAfterPick3.source, 'AI');
+
+  const seg3 = buildSegmentSpecFromActiveZone(3, zoneAfterPick3, mainMeta);
+  assert.ok(seg3);
+  assert.equal(seg3.shape, 'ROUND');
+  assert.equal(seg3.diameterMm, 250);
+  assert.equal(seg3.widthMm, undefined);
+  assert.equal(seg3.elevationMm, 2900);
+  assert.equal(seg3.source, 'AI');
+  // Earlier segments still completely intact
+  assert.equal(seg0.widthMm, 600);
+  assert.equal(seg2.widthMm, 400);
+});
+

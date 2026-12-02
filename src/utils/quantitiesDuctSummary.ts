@@ -447,39 +447,48 @@ export function computeQuantitiesRowsAndTotals(
         item.ductMeta?.segmentCurves
       );
       primary = poly.text;
-      if (item.points.length > 2) {
-        secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
-      }
-
-      if (item.ductMeta) {
-        ductDetails = computeQuantitiesDuctDetails(item, cal, w, h, language, ductDimUnit);
-        ductRunCount++;
-        if (ductDetails) {
-          if (cal && ductDetails.netLengthMeters > 0) {
-            const valInUnit = ductDetails.netLengthMeters * METERS_TO_UNIT[displayUnit];
-            lengthInUnit = valInUnit;
-            const tUnitShort =
-              language === 'ar'
-                ? { mm: 'مم', cm: 'سم', m: 'م', in: 'بوصة', ft: 'قدم' }[displayUnit]
-                : displayUnit;
-            primary = `${formatNumeric(valInUnit)} ${tUnitShort}`;
-          } else if (poly.calibrated) {
-            lengthInUnit = poly.totalValue;
-          }
-          totalDuctGiAreaSqM += ductDetails.totalGiAreaSqM;
-          totalDuctFittingsCount += ductDetails.fittingCounts.totalFittings;
-          totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
-          totalDuctElbowsCount +=
-            ductDetails.fittingCounts.elbows90 +
-            ductDetails.fittingCounts.elbows45 +
-            ductDetails.fittingCounts.elbowsArc +
-            ductDetails.fittingCounts.riserElbows;
+      if (item.clearanceMeta) {
+        const cm = item.clearanceMeta;
+        const tLang = TRANSLATIONS[language];
+        secondary = `${tLang.clearanceSurfaceNames[cm.sourceKind]} ↔ ${tLang.clearanceSurfaceNames[cm.targetKind]}`;
+        if (poly.calibrated) {
+          lengthInUnit = poly.totalValue;
         }
-      } else if (poly.calibrated) {
-        lengthInUnit = poly.totalValue;
-      }
+      } else {
+        if (item.points.length > 2) {
+          secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
+        }
 
-      totalLength += lengthInUnit;
+        if (item.ductMeta) {
+          ductDetails = computeQuantitiesDuctDetails(item, cal, w, h, language, ductDimUnit);
+          ductRunCount++;
+          if (ductDetails) {
+            if (cal && ductDetails.netLengthMeters > 0) {
+              const valInUnit = ductDetails.netLengthMeters * METERS_TO_UNIT[displayUnit];
+              lengthInUnit = valInUnit;
+              const tUnitShort =
+                language === 'ar'
+                  ? { mm: 'مم', cm: 'سم', m: 'م', in: 'بوصة', ft: 'قدم' }[displayUnit]
+                  : displayUnit;
+              primary = `${formatNumeric(valInUnit)} ${tUnitShort}`;
+            } else if (poly.calibrated) {
+              lengthInUnit = poly.totalValue;
+            }
+            totalDuctGiAreaSqM += ductDetails.totalGiAreaSqM;
+            totalDuctFittingsCount += ductDetails.fittingCounts.totalFittings;
+            totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
+            totalDuctElbowsCount +=
+              ductDetails.fittingCounts.elbows90 +
+              ductDetails.fittingCounts.elbows45 +
+              ductDetails.fittingCounts.elbowsArc +
+              ductDetails.fittingCounts.riserElbows;
+          }
+        } else if (poly.calibrated) {
+          lengthInUnit = poly.totalValue;
+        }
+
+        totalLength += lengthInUnit;
+      }
     } else if (item.type === 'AREA' && item.points.length >= 3) {
       const m = computePolygonMetrics(item.points, w, h, cal, displayUnit, language);
       primary = m.areaText;
@@ -516,7 +525,7 @@ export function computeQuantitiesRowsAndTotals(
   };
 }
 
-export type QuantitiesTypeFilter = 'ALL' | 'DUCT' | 'OTHER';
+export type QuantitiesTypeFilter = 'ALL' | 'DUCT' | 'CLEARANCE' | 'OTHER';
 
 function buildRowSearchHaystack(row: QuantitiesComputedRow): string {
   const { item, primary, secondary, ductDetails } = row;
@@ -526,6 +535,21 @@ function buildRowSearchHaystack(row: QuantitiesComputedRow): string {
     primary,
     secondary,
   ];
+  if (item.clearanceMeta) {
+    const cm = item.clearanceMeta;
+    parts.push(
+      cm.sourceKind,
+      cm.targetKind,
+      cm.sourceLabel ?? '',
+      cm.targetLabel ?? '',
+      TRANSLATIONS.en.typeNames.CLEARANCE,
+      TRANSLATIONS.ar.typeNames.CLEARANCE,
+      TRANSLATIONS.en.clearanceSurfaceNames[cm.sourceKind],
+      TRANSLATIONS.en.clearanceSurfaceNames[cm.targetKind],
+      TRANSLATIONS.ar.clearanceSurfaceNames[cm.sourceKind],
+      TRANSLATIONS.ar.clearanceSurfaceNames[cm.targetKind]
+    );
+  }
   const dm = item.ductMeta;
   if (dm) {
     parts.push(
@@ -605,7 +629,13 @@ export function filterQuantitiesRows(
 
   return rows.filter((row) => {
     if (typeFilter === 'DUCT' && !row.item.ductMeta) return false;
-    if (typeFilter === 'OTHER' && Boolean(row.item.ductMeta)) return false;
+    if (typeFilter === 'CLEARANCE' && !row.item.clearanceMeta) return false;
+    if (
+      typeFilter === 'OTHER' &&
+      (Boolean(row.item.ductMeta) || Boolean(row.item.clearanceMeta))
+    ) {
+      return false;
+    }
     if (tokens.length === 0) return true;
     const hay = buildRowSearchHaystack(row);
     return tokens.every((tok) => hay.includes(tok));
@@ -624,7 +654,9 @@ export function summarizeQuantitiesTotalsFromRows(
   let ductRunCount = 0;
 
   for (const row of rows) {
-    totalLength += row.lengthInUnit;
+    if (!row.item.clearanceMeta) {
+      totalLength += row.lengthInUnit;
+    }
     totalArea += row.areaInUnitSq;
     if (row.ductDetails) {
       ductRunCount++;

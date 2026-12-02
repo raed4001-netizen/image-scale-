@@ -89,12 +89,16 @@ export function buildMeasurementsCsv(
         item.ductMeta?.segmentCurves
       );
       primary = dist.text;
-      if (item.points.length > 2) {
-        secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
-      }
-      if (dist.calibrated) {
-        totalLength += dist.totalValue;
-        calibratedDistCount++;
+      if (item.clearanceMeta) {
+        secondary = `${t.clearanceSurfaceNames[item.clearanceMeta.sourceKind]} ↔ ${t.clearanceSurfaceNames[item.clearanceMeta.targetKind]}`;
+      } else {
+        if (item.points.length > 2) {
+          secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
+        }
+        if (dist.calibrated) {
+          totalLength += dist.totalValue;
+          calibratedDistCount++;
+        }
       }
     } else if (item.type === 'AREA' && item.points.length >= 3) {
       const m = computePolygonMetrics(
@@ -149,7 +153,11 @@ export function buildMeasurementsCsv(
     rows.push([
       String(idx + 1),
       String(item.pageIndex + 1),
-      t.typeNames[item.type],
+      item.ductMeta
+        ? t.toolDuct
+        : item.clearanceMeta
+          ? t.typeNames.CLEARANCE
+          : t.typeNames[item.type],
       item.label || '—',
       item.cadLayerName || '—',
       primary,

@@ -55,6 +55,7 @@ export interface TranslationDict {
   toolArea: string;
   toolNote: string;
   toolDuct: string;
+  toolClearance: string;
   hintPan: string;
   hintScale: string;
   hintScaleAdjust: string;
@@ -422,6 +423,7 @@ export interface TranslationDict {
     AREA: string;
     CURVE: string;
     NOTE: string;
+    CLEARANCE: string;
   };
   sampleNotes: {
     livingRoom: string;
@@ -736,12 +738,32 @@ export interface TranslationDict {
   ductPickLeaderBoxBadge: string;
   ductPickLeaderReadingAi: string;
   ductPickLeaderAppliedToast: (summary: string) => string;
+  ductPickLeaderAppliedForwardToast: (fromPointNum: number, summary: string) => string;
+  ductPickLeaderSelectSegmentFirstToast: string;
+  ductActiveZoneForwardHint: string;
   ductPickLeaderNoTagToast: string;
   ductLeaderTagBadge: string;
   ductLineApplyBtn: string;
   ductFlowUnitLabel: string;
   ductFlowLpsShort: string;
   ductFlowCfmShort: string;
+  ductQuickEditCloseLabel: string;
+  ductQuickEditDoneBtn: string;
+  hintClearance: string;
+  hintMobileClearance: string;
+  clearanceModeAuto: string;
+  clearanceModeCross: string;
+  clearanceModePick: string;
+  clearancePickPrompt: string;
+  clearancePickTargetHint: string;
+  clearanceUnlockBtn: string;
+  clearanceNoTargetHint: string;
+  clearanceSavedNotice: (gapText: string) => string;
+  clearanceLockedNotice: (label: string) => string;
+  clearanceAxisDirLabels: Record<'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W', string>;
+  clearanceSurfaceNames: Record<'DUCT_OUTER' | 'CAD_WALL' | 'CAD_OBJECT' | 'RASTER_EDGE' | 'MANUAL', string>;
+  quantitiesFilterClearance: string;
+  quantitiesClearanceGapTag: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -800,6 +822,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     toolArea: 'Area',
     toolNote: 'Note',
     toolDuct: 'Duct Run',
+    toolClearance: 'Clearance',
     hintPan: 'Drag to pan · Tap any line to select, or drag gold/colored endpoints to adjust',
     hintScale: 'Pan & zoom freely to aim the center crosshair, then press + to set Start & End',
     hintScaleAdjust: 'Drag gold endpoints freely to align, then enter length directly in the box',
@@ -1231,6 +1254,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       AREA: 'Area Polygon',
       CURVE: 'Curve / Arc',
       NOTE: 'Note',
+      CLEARANCE: 'Clearance',
     },
     sampleNotes: {
       livingRoom: 'Main Gallery Zone · Clear ceiling 3.20 m',
@@ -1566,12 +1590,46 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductPickLeaderBoxBadge: 'Read Inside Box',
     ductPickLeaderReadingAi: 'Reading tag...',
     ductPickLeaderAppliedToast: (summary: string) => `Fed from tag: ${summary}`,
+    ductPickLeaderAppliedForwardToast: (fromPointNum: number, summary: string) =>
+      `Applied from P${fromPointNum} onward: ${summary}`,
+    ductPickLeaderSelectSegmentFirstToast:
+      'Select a segment first to apply an arrow tag while editing a saved run.',
+    ductActiveZoneForwardHint: 'Forward tag active until changed',
     ductPickLeaderNoTagToast: 'No duct size, elevation, or flow (CFM / L/s) tag found at that location.',
     ductLeaderTagBadge: 'Leader Tag',
     ductLineApplyBtn: 'Fill Duct Tool',
     ductFlowUnitLabel: 'Flow',
     ductFlowLpsShort: 'L/s',
     ductFlowCfmShort: 'CFM',
+    ductQuickEditCloseLabel: 'Close segment editor',
+    ductQuickEditDoneBtn: 'Done',
+    hintClearance: 'Sweep between duct outer face and walls to measure true gap · Click to save line',
+    hintMobileClearance: 'Tap or hold-drag to snap laser clearance',
+    clearanceModeAuto: 'Auto Laser',
+    clearanceModeCross: '4-Way Cross',
+    clearanceModePick: 'Pick Edge',
+    clearancePickPrompt: 'Tap a duct or wall edge to lock as reference',
+    clearancePickTargetHint: 'Aim at target wall or object, then click to save gap',
+    clearanceUnlockBtn: 'Unlock',
+    clearanceNoTargetHint: 'Move between duct outer face and wall',
+    clearanceSavedNotice: (gapText) => `Clearance saved · ${gapText}`,
+    clearanceLockedNotice: (label) => `Reference locked: ${label}`,
+    clearanceAxisDirLabels: {
+      AUTO_SHORTEST: 'Min',
+      N: 'N',
+      S: 'S',
+      E: 'E',
+      W: 'W',
+    },
+    clearanceSurfaceNames: {
+      DUCT_OUTER: 'Duct Outer',
+      CAD_WALL: 'Wall',
+      CAD_OBJECT: 'Object',
+      RASTER_EDGE: 'Plan Edge',
+      MANUAL: 'Point',
+    },
+    quantitiesFilterClearance: 'Clearances',
+    quantitiesClearanceGapTag: 'GAP',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -1628,6 +1686,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     toolArea: 'مساحة',
     toolNote: 'ملاحظة',
     toolDuct: 'مسار دكت',
+    toolClearance: 'خلوص',
     hintPan: 'اسحب للتحريك · انقر على أي خط لتحديده أو اسحب النقاط لتعديلها بدقة',
     hintScale: 'حرّك المخطط بحرية ليقع التصويب على البداية ثم اضغط +، وحرّك للنهاية ثم اضغط +',
     hintScaleAdjust: 'حرّك النقطتين الذهبيتين بحرية ثم اكتب الطول مباشرة في المربع الفوري',
@@ -2062,6 +2121,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       AREA: 'مساحة مضلع',
       CURVE: 'منحنى / قوس',
       NOTE: 'ملاحظة',
+      CLEARANCE: 'خلوص',
     },
     sampleNotes: {
       livingRoom: 'صالة العرض الرئيسية · ارتفاع الصافي 3.20 م',
@@ -2398,11 +2458,45 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductPickLeaderBoxBadge: 'قراءة داخل المربع',
     ductPickLeaderReadingAi: 'جاري قراءة التاج...',
     ductPickLeaderAppliedToast: (summary: string) => `تمت تغذية الدكت من التاج: ${summary}`,
+    ductPickLeaderAppliedForwardToast: (fromPointNum: number, summary: string) =>
+      `تم التطبيق من P${fromPointNum} فصاعداً: ${summary}`,
+    ductPickLeaderSelectSegmentFirstToast:
+      'اختر مقطعاً أولاً لتطبيق قراءة السهم أثناء تعديل مسار محفوظ.',
+    ductActiveZoneForwardHint: 'التاج النشط للأمام حتى تغييره',
     ductPickLeaderNoTagToast: 'لم يُعثر على مقاس أو منسوب أو تدفق (CFM / L/s) في هذا الموضع.',
     ductLeaderTagBadge: 'تاج بسهم إشارة',
     ductLineApplyBtn: 'تعبئة الأداة',
     ductFlowUnitLabel: 'التدفق',
     ductFlowLpsShort: 'L/s',
     ductFlowCfmShort: 'CFM',
+    ductQuickEditCloseLabel: 'إغلاق محرر المقطع',
+    ductQuickEditDoneBtn: 'تم',
+    hintClearance: 'مرّر المؤشر بين وجه الدكت والجدار لقياس الخلوص الصافي تلقائياً · انقر لحفظ البعد',
+    hintMobileClearance: 'انقر أو اسحب بالعدسة لقياس الخلوص بالليزر',
+    clearanceModeAuto: 'ليزر تلقائي',
+    clearanceModeCross: '4 اتجاهات',
+    clearanceModePick: 'تحديد وجه',
+    clearancePickPrompt: 'انقر على دكت أو جدار لتثبيته كمرجع قياس',
+    clearancePickTargetHint: 'وجّه المؤشر نحو الجدار أو العنصر المقابل ثم انقر للحفظ',
+    clearanceUnlockBtn: 'فك القفل',
+    clearanceNoTargetHint: 'حرّك المؤشر بين جدار ودكت',
+    clearanceSavedNotice: (gapText) => `تم حفظ الخلوص · ${gapText}`,
+    clearanceLockedNotice: (label) => `تم تثبيت المرجع: ${label}`,
+    clearanceAxisDirLabels: {
+      AUTO_SHORTEST: 'الأصغر',
+      N: 'أعلى',
+      S: 'أسفل',
+      E: 'يمين',
+      W: 'يسار',
+    },
+    clearanceSurfaceNames: {
+      DUCT_OUTER: 'وجه الدكت',
+      CAD_WALL: 'جدار',
+      CAD_OBJECT: 'عنصر CAD',
+      RASTER_EDGE: 'حافة المخطط',
+      MANUAL: 'نقطة',
+    },
+    quantitiesFilterClearance: 'الخلوصات',
+    quantitiesClearanceGapTag: 'خلوص',
   },
 };

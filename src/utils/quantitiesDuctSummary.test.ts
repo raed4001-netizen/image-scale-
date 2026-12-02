@@ -374,4 +374,69 @@ describe('quantitiesDuctSummary', () => {
       false
     );
   });
+
+  it('tracks clearanceMeta gap rows separately, filters CLEARANCE, and excludes them from linear takeoff totals', () => {
+    const ahu = makeAhuRun();
+    const clearanceItem: MeasurementItem = {
+      id: 'm-clr-1',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.25, y: 0.5 },
+        { x: 0.3, y: 0.5 },
+      ],
+      label: 'GAP · Duct Outer ↔ Wall',
+      color: '#22D3EE',
+      createdAt: 200,
+      clearanceMeta: {
+        mode: 'AUTO_PAIR',
+        sourceKind: 'DUCT_OUTER',
+        targetKind: 'CAD_WALL',
+        sourceLabel: 'AHU-01',
+        targetLabel: 'A-WALL',
+        fromDuctRunId: 'm-ahu',
+        orientation: 'H',
+        trueGapMm: 500,
+      },
+    };
+
+    const ahuOnly = computeQuantitiesRowsAndTotals(
+      [ahu],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note'
+    );
+    const withClearance = computeQuantitiesRowsAndTotals(
+      [ahu, clearanceItem],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note'
+    );
+
+    // Total linear material takeoff stays identical when a clearance check line is added
+    assert.ok(Math.abs(withClearance.totalLength - ahuOnly.totalLength) < 1e-6);
+
+    const clrRow = withClearance.rows.find((r) => r.item.id === 'm-clr-1');
+    assert.ok(clrRow);
+    assert.equal(clrRow.secondary, 'Duct Outer ↔ Wall');
+
+    const onlyClearances = filterQuantitiesRows(withClearance.rows, '', 'CLEARANCE');
+    assert.equal(onlyClearances.length, 1);
+    assert.equal(onlyClearances[0].item.id, 'm-clr-1');
+
+    const onlyOther = filterQuantitiesRows(withClearance.rows, '', 'OTHER');
+    assert.equal(onlyOther.length, 0);
+
+    // Searchable by surface label & summarized without adding to totalLength
+    assert.equal(filterQuantitiesRows(withClearance.rows, 'duct outer a-wall', 'ALL').length, 1);
+    const clrTotals = summarizeQuantitiesTotalsFromRows(onlyClearances);
+    assert.equal(clrTotals.totalLength, 0);
+  });
 });

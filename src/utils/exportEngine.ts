@@ -265,6 +265,9 @@ export async function renderAnnotatedPageCanvas(
       ctx.save();
       ctx.strokeStyle = itemColor;
       ctx.lineWidth = strokeW;
+      if (item.clearanceMeta) {
+        ctx.setLineDash([6 * sf, 3 * sf]);
+      }
       ctx.beginPath();
       const segCurves = item.ductMeta?.segmentCurves;
       ctx.moveTo(item.points[0].x * W, item.points[0].y * H);
@@ -282,6 +285,9 @@ export async function renderAnnotatedPageCanvas(
         }
       }
       ctx.stroke();
+      if (item.clearanceMeta) {
+        ctx.setLineDash([]);
+      }
 
       // End ticks at start and end legs
       const firstA = item.points[0];

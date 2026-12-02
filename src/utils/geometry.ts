@@ -283,6 +283,8 @@ export interface DoubleWallDuctSvgData {
   rightWallPath: string;
   casingPolygonPath: string;
   effectiveWidthPx: number;
+  leftWallPoints: Array<{ x: number; y: number }>;
+  rightWallPoints: Array<{ x: number; y: number }>;
 }
 
 /**
@@ -492,6 +494,8 @@ export function buildDoubleWallDuctSvgData(
     rightWallPath,
     casingPolygonPath,
     effectiveWidthPx: clampHalfPx(startWidthMm) * 2,
+    leftWallPoints: leftPts,
+    rightWallPoints: rightPts,
   };
 }
 
@@ -1104,6 +1108,125 @@ export interface HitTarget {
   kind: 'CALIBRATION_HANDLE' | 'CALIBRATION_BODY' | 'MEASUREMENT_HANDLE' | 'MEASUREMENT_BODY';
   itemId: string;
   pointIndex?: number;
+  segmentIndex?: number;
+}
+
+function getDuctSegmentTolerancePx(
+  segIdx: number,
+  ductMeta: {
+    shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+    widthMm?: number;
+    diameterMm?: number;
+    segments?: {
+      segmentIndex: number;
+      shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+      widthMm?: number;
+      diameterMm?: number;
+    }[];
+  } | undefined,
+  calibration: PageCalibration | undefined,
+  pageHeightScreenPx: number,
+  baseTolerancePx: number
+): number {
+  if (!ductMeta || !calibration) return baseTolerancePx;
+  const mmPerH = getScaleFactorPerHeight(calibration, 'mm');
+  if (!mmPerH || mmPerH <= 0) return baseTolerancePx;
+  const segSpec = ductMeta.segments?.find((s) => s.segmentIndex === segIdx);
+  const effShape = segSpec?.shape ?? ductMeta.shape;
+  const isRound = effShape === 'ROUND' || effShape === 'FLEX';
+  const dimMm = isRound
+    ? (segSpec?.diameterMm ?? ductMeta.diameterMm ?? segSpec?.widthMm ?? ductMeta.widthMm)
+    : (segSpec?.widthMm ?? ductMeta.widthMm ?? segSpec?.diameterMm ?? ductMeta.diameterMm);
+  if (!dimMm || !Number.isFinite(dimMm) || dimMm <= 0) return baseTolerancePx;
+  const halfWidthPx = (dimMm / mmPerH) * pageHeightScreenPx * 0.5 + 4;
+  return Math.max(baseTolerancePx, halfWidthPx);
+}
+
+export function findHitDuctSegmentIndex(
+  normPt: NormalizedPoint,
+  points: NormalizedPoint[],
+  ductMeta: {
+    shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+    widthMm?: number;
+    diameterMm?: number;
+    segments?: {
+      segmentIndex: number;
+      shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+      widthMm?: number;
+      diameterMm?: number;
+    }[];
+    segmentCurves?: DuctSegmentCurve[];
+  } | undefined,
+  calibration: PageCalibration | undefined,
+  pageWidthScreenPx: number,
+  pageHeightScreenPx: number,
+  tolerancePx = 14
+): number | null {
+  if (points.length < 2) return null;
+  const sx = normPt.x * pageWidthScreenPx;
+  const sy = normPt.y * pageHeightScreenPx;
+  const aspect = pageWidthScreenPx / Math.max(1, pageHeightScreenPx);
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  if (ductMeta?.segmentCurves) {
+    for (const c of ductMeta.segmentCurves) curveBySeg.set(c.segmentIndex, c);
+  }
+
+  let bestSegIdx: number | null = null;
+  let bestScore = Infinity;
+
+  for (let i = 0; i < points.length - 1; i++) {
+    const segTol = getDuctSegmentTolerancePx(i, ductMeta, calibration, pageHeightScreenPx, tolerancePx);
+    const curve = curveBySeg.get(i);
+    let minSegDist = Infinity;
+
+    if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
+      const arc = solveCircularArcFromThreePoints(points[i], curve.apex, points[i + 1], aspect);
+      const samples = arc.samplePoints(10);
+      for (let s = 0; s < samples.length - 1; s++) {
+        const d = pointToSegmentDistancePx(
+          sx,
+          sy,
+          samples[s].x * pageWidthScreenPx,
+          samples[s].y * pageHeightScreenPx,
+          samples[s + 1].x * pageWidthScreenPx,
+          samples[s + 1].y * pageHeightScreenPx
+        );
+        if (d < minSegDist) minSegDist = d;
+      }
+    } else {
+      minSegDist = pointToSegmentDistancePx(
+        sx,
+        sy,
+        points[i].x * pageWidthScreenPx,
+        points[i].y * pageHeightScreenPx,
+        points[i + 1].x * pageWidthScreenPx,
+        points[i + 1].y * pageHeightScreenPx
+      );
+    }
+
+    if (minSegDist <= segTol && minSegDist < bestScore) {
+      bestScore = minSegDist;
+      bestSegIdx = i;
+    }
+  }
+
+  return bestSegIdx;
+}
+
+export function getDuctSegmentAnchorNorm(
+  points: NormalizedPoint[],
+  segIdx: number,
+  segmentCurves?: DuctSegmentCurve[],
+  aspectRatio = 1
+): NormalizedPoint | null {
+  if (segIdx < 0 || segIdx + 1 >= points.length) return null;
+  const a = points[segIdx];
+  const b = points[segIdx + 1];
+  const curve = segmentCurves?.find((c) => c.segmentIndex === segIdx);
+  if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
+    return solveCircularArcFromThreePoints(a, curve.apex, b, aspectRatio).midPoint;
+  }
+  return { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
 }
 
 export function findHitTarget(
@@ -1148,50 +1271,20 @@ export function findHitTarget(
   }
 
   // 3. Check measurement bodies
-  const aspect = pageWidthScreenPx / Math.max(1, pageHeightScreenPx);
   for (let mIdx = measurements.length - 1; mIdx >= 0; mIdx--) {
     const item = measurements[mIdx];
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
-      const curveBySeg = new Map<number, DuctSegmentCurve>();
-      if (item.ductMeta?.segmentCurves) {
-        for (const c of item.ductMeta.segmentCurves) curveBySeg.set(c.segmentIndex, c);
-      }
-      for (let i = 0; i < item.points.length - 1; i++) {
-        const curve = curveBySeg.get(i);
-        if (curve?.kind === 'ELBOW_ARC' && curve.apex) {
-          const arc = solveCircularArcFromThreePoints(
-            item.points[i],
-            curve.apex,
-            item.points[i + 1],
-            aspect
-          );
-          const samples = arc.samplePoints(10);
-          for (let s = 0; s < samples.length - 1; s++) {
-            const d = pointToSegmentDistancePx(
-              sx,
-              sy,
-              samples[s].x * pageWidthScreenPx,
-              samples[s].y * pageHeightScreenPx,
-              samples[s + 1].x * pageWidthScreenPx,
-              samples[s + 1].y * pageHeightScreenPx
-            );
-            if (d <= tolerancePx) {
-              return { kind: 'MEASUREMENT_BODY', itemId: item.id };
-            }
-          }
-          continue;
-        }
-        const d = pointToSegmentDistancePx(
-          sx,
-          sy,
-          item.points[i].x * pageWidthScreenPx,
-          item.points[i].y * pageHeightScreenPx,
-          item.points[i + 1].x * pageWidthScreenPx,
-          item.points[i + 1].y * pageHeightScreenPx
-        );
-        if (d <= tolerancePx) {
-          return { kind: 'MEASUREMENT_BODY', itemId: item.id };
-        }
+      const hitSegIdx = findHitDuctSegmentIndex(
+        normPt,
+        item.points,
+        item.ductMeta,
+        calibration,
+        pageWidthScreenPx,
+        pageHeightScreenPx,
+        tolerancePx
+      );
+      if (hitSegIdx !== null) {
+        return { kind: 'MEASUREMENT_BODY', itemId: item.id, segmentIndex: hitSegIdx };
       }
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
       const d1 = pointToSegmentDistancePx(
@@ -1473,6 +1566,7 @@ export function computeMeasurementsTotals(
   for (let i = 0; i < measurements.length; i++) {
     const m = measurements[i];
     if (m.type === 'DISTANCE' && m.points.length >= 2) {
+      if (m.clearanceMeta) continue;
       distanceCount++;
       const res = computePolylineMetrics(
         m.points,

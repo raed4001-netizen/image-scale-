@@ -129,8 +129,16 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
     .map((row: QuantitiesComputedRow, idx: number) => {
       const { item, primary, secondary, ductDetails } = row;
       const runBd = breakdown.byRunId[item.id];
-      const rowCategory = item.ductMeta ? 'DUCT' : item.type;
-      const typeLabel = item.ductMeta ? t.toolDuct : t.typeNames[item.type];
+      const rowCategory = item.ductMeta
+        ? 'DUCT'
+        : item.clearanceMeta
+          ? 'CLEARANCE'
+          : item.type;
+      const typeLabel = item.ductMeta
+        ? t.toolDuct
+        : item.clearanceMeta
+          ? t.typeNames.CLEARANCE
+          : t.typeNames[item.type];
       const desc = ductDetails ? ductDetails.mainLineDisplayName : item.label || '—';
       const subText = item.ductMeta?.notes || (secondary !== '—' ? secondary : '');
       const giOrPerim = ductDetails?.ductAreaText
@@ -515,6 +523,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
       <div class="btn-group">
         <button type="button" class="btn active" data-filter="ALL" onclick="setCatFilter('ALL', this)">${escapeHtml(t.quantitiesFilterAll)}</button>
         <button type="button" class="btn" data-filter="DUCT" onclick="setCatFilter('DUCT', this)">${escapeHtml(t.quantitiesFilterDucts)}</button>
+        <button type="button" class="btn" data-filter="CLEARANCE" onclick="setCatFilter('CLEARANCE', this)">${escapeHtml(t.quantitiesFilterClearance)}</button>
         <button type="button" class="btn" data-filter="DISTANCE" onclick="setCatFilter('DISTANCE', this)">${escapeHtml(t.typeNames.DISTANCE)}</button>
         <button type="button" class="btn" data-filter="AREA" onclick="setCatFilter('AREA', this)">${escapeHtml(t.typeNames.AREA)}</button>
         <button type="button" class="btn" data-filter="ANGLE" onclick="setCatFilter('ANGLE', this)">${escapeHtml(t.typeNames.ANGLE)}</button>

@@ -162,6 +162,7 @@ interface SmartDuctRunHudProps {
   onTogglePickLeader?: () => void;
   onApplyLineInfo?: (info: DuctLineInfoSnapshot) => void;
   detectedFlowUnitSignal?: { unit: 'CFM' | 'LS'; lps?: number; seq: number } | null;
+  focusSegmentScrollSignal?: number;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -222,7 +223,7 @@ interface DimNumberInputProps {
   className?: string;
 }
 
-const DimNumberInput: React.FC<DimNumberInputProps> = ({
+export const DimNumberInput: React.FC<DimNumberInputProps> = ({
   valueMm,
   dimUnit,
   onChangeMm,
@@ -351,6 +352,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   onTogglePickLeader,
   onApplyLineInfo,
   detectedFlowUnitSignal = null,
+  focusSegmentScrollSignal = 0,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
@@ -365,6 +367,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   const [segmentModeByIndex, setSegmentModeByIndex] = useState<Record<number, 'NORMAL' | 'AI'>>({});
   const widthInputRef = useRef<HTMLInputElement | null>(null);
   const diameterInputRef = useRef<HTMLInputElement | null>(null);
+  const segmentRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   useEffect(() => {
     if (!detectedFlowUnitSignal || detectedFlowUnitSignal.seq <= 0) return;
@@ -411,6 +414,21 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
       setMobileSheetOpen(true);
     }
   }, [openSheetSignal, isMobileViewport]);
+
+  useEffect(() => {
+    if (!focusSegmentScrollSignal || focusSegmentScrollSignal <= 0) return;
+    if (selectedSegmentIdx === null || selectedSegmentIdx === undefined) return;
+    if (!isMobileViewport) {
+      setCollapsed(false);
+    }
+    const timer = window.setTimeout(() => {
+      segmentRowRefs.current[selectedSegmentIdx]?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }, 30);
+    return () => window.clearTimeout(timer);
+  }, [focusSegmentScrollSignal, selectedSegmentIdx, isMobileViewport]);
 
   useEffect(() => {
     if (focusSizeInputSignal <= 0) return;
@@ -982,6 +1000,46 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 />
               </label>
             </div>
+            {(activeZone.isOverriddenFromMain || Boolean(activeZone.info) || Boolean(activeZone.cfm)) && (
+              <div
+                data-testid="duct-active-zone-forward-meta"
+                className="flex flex-wrap items-center justify-between gap-2 border-t border-[#243040]/70 pt-1 text-[10px] text-[#CBD5E1]"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                  <span className="font-semibold text-[#00E5FF]">
+                    {t.ductActiveZoneForwardHint}
+                  </span>
+                  {activeZone.cfm && Number(activeZone.cfm) > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-[#475569]">·</span>
+                      <span dir="ltr" className="font-mono-tabular font-semibold text-[#A78BFA]">
+                        {cfmToLps(Number(activeZone.cfm))} L/s ({activeZone.cfm} CFM)
+                      </span>
+                    </>
+                  )}
+                  {activeZone.info && (
+                    <>
+                      <span aria-hidden="true" className="text-[#475569]">·</span>
+                      <span dir="ltr" className="font-mono-tabular truncate text-[#94A3B8]">
+                        {activeZone.info}
+                      </span>
+                    </>
+                  )}
+                </div>
+                {(activeZone.info || activeZone.leaderLink) && (
+                  <button
+                    type="button"
+                    data-testid="duct-active-zone-clear-info-btn"
+                    onClick={() =>
+                      onChangeActiveZone({ info: undefined, leaderLink: undefined })
+                    }
+                    className="shrink-0 text-[10px] font-semibold text-[#94A3B8] hover:text-[#F1F5F9]"
+                  >
+                    {t.cancel}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         );
       })()}
@@ -1765,6 +1823,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               return (
                 <div
                   key={segIdx}
+                  ref={(el) => {
+                    segmentRowRefs.current[segIdx] = el;
+                  }}
                   className={`rounded-md border transition-colors ${
                     isExpanded
                       ? 'border-[#00E5FF]/60 bg-[#131A22]'

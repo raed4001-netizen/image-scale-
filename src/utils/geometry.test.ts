@@ -9,8 +9,10 @@ import {
   computePolygonMetrics,
   computePolylineMetrics,
   computeViewportNormBounds,
+  findHitDuctSegmentIndex,
   findHitTarget,
   formatDistanceLabel,
+  getDuctSegmentAnchorNorm,
   getPixelsPerDisplayUnit,
   getScaleFactorPerHeight,
   selectVisibleBulkMeasurementIds,
@@ -150,9 +152,9 @@ test('computePolylineMetrics and findHitTarget support multi-segment DISTANCE po
     createdAt: 1,
   };
 
-  // Hitting the 2nd leg body selects MEASUREMENT_BODY
+  // Hitting the 2nd leg body selects MEASUREMENT_BODY with segmentIndex 1
   const hitBody = findHitTarget({ x: 0.402, y: 0.35 }, 1000, 1000, calibration, [item], 12);
-  assert.deepEqual(hitBody, { kind: 'MEASUREMENT_BODY', itemId: 'poly-1' });
+  assert.deepEqual(hitBody, { kind: 'MEASUREMENT_BODY', itemId: 'poly-1', segmentIndex: 1 });
 
   // Hitting the middle vertex selects MEASUREMENT_HANDLE index 1
   const hitHandle = findHitTarget({ x: 0.4, y: 0.1 }, 1000, 1000, calibration, [item], 12);
@@ -578,3 +580,97 @@ test('buildDoubleWallDuctSvgData supports mixed RECT->ROUND reducers and straigh
   assert.ok(data.leftWallPath.includes('520.00'));
   assert.ok(data.leftWallPath.includes('510.00'));
 });
+
+test('findHitTarget and findHitDuctSegmentIndex detect P5-P6 spans, wide double-wall duct casings, and ELBOW_ARC segments', () => {
+  const cal: PageCalibration = {
+    id: 'cal-duct-hit',
+    projectId: 'p1',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10,
+    unit: 'm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+
+  // 6 points (P1..P6): 5 segments (0..4). Segment 4 is P5(0.5,0.5) -> P6(0.8,0.5)
+  const pts = [
+    { x: 0.1, y: 0.2 }, // P1
+    { x: 0.3, y: 0.2 }, // P2
+    { x: 0.3, y: 0.4 }, // P3
+    { x: 0.5, y: 0.4 }, // P4
+    { x: 0.5, y: 0.5 }, // P5
+    { x: 0.8, y: 0.5 }, // P6
+  ];
+
+  const ductItem: MeasurementItem = {
+    id: 'duct-p6',
+    projectId: 'p1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: pts,
+    label: 'Supply Main',
+    color: '#00E5FF',
+    createdAt: 1,
+    ductMeta: {
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 1200, // 1200mm on 10,000mm page = 120px wide => +/- 60px half-width
+      heightMm: 600,
+      events: [],
+      segments: [
+        {
+          segmentIndex: 4,
+          shape: 'RECTANGULAR',
+          widthMm: 1200,
+          heightMm: 600,
+        },
+      ],
+      segmentCurves: [
+        {
+          segmentIndex: 1,
+          kind: 'ELBOW_ARC',
+          apex: { x: 0.36, y: 0.3 },
+        },
+      ],
+    },
+  };
+
+  // Clicking 45px below P5-P6 centerline (outside 14px base tolerance, inside 60px half-width casing)
+  const hitP5P6 = findHitTarget({ x: 0.65, y: 0.545 }, 1000, 1000, cal, [ductItem], 14);
+  assert.deepEqual(hitP5P6, {
+    kind: 'MEASUREMENT_BODY',
+    itemId: 'duct-p6',
+    segmentIndex: 4,
+  });
+
+  // Clicking on the curved ELBOW_ARC span at segment 1 apex returns segmentIndex 1
+  const arcHitIdx = findHitDuctSegmentIndex(
+    { x: 0.36, y: 0.3 },
+    pts,
+    ductItem.ductMeta,
+    cal,
+    1000,
+    1000,
+    14
+  );
+  assert.equal(arcHitIdx, 1);
+
+  const arcAnchor = getDuctSegmentAnchorNorm(pts, 1, ductItem.ductMeta?.segmentCurves, 1);
+  assert.ok(arcAnchor && arcAnchor.x > 0.32);
+
+  // Clicking far away misses
+  const miss = findHitDuctSegmentIndex(
+    { x: 0.9, y: 0.9 },
+    pts,
+    ductItem.ductMeta,
+    cal,
+    1000,
+    1000,
+    14
+  );
+  assert.equal(miss, null);
+});
+

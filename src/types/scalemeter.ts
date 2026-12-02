@@ -6,7 +6,7 @@ export type ProjectSourceType = 'PDF' | 'IMAGE' | 'DWG';
 
 export type MeasurementType = 'DISTANCE' | 'ANGLE' | 'AREA' | 'CURVE' | 'NOTE';
 
-export type ToolMode = 'PAN' | 'SCALE' | 'DISTANCE' | 'ANGLE' | 'AREA' | 'NOTE' | 'DUCT';
+export type ToolMode = 'PAN' | 'SCALE' | 'DISTANCE' | 'CLEARANCE' | 'ANGLE' | 'AREA' | 'NOTE' | 'DUCT';
 
 export interface NormalizedPoint {
   x: number; // [0.0 .. 1.0] relative to page width
@@ -210,6 +210,29 @@ export interface CurveMeasurementMeta {
   center?: NormalizedPoint;
 }
 
+export type ClearanceLaserMode = 'AUTO_PAIR' | 'FOUR_WAY_CROSS' | 'PICK_SOURCE';
+
+export type ClearanceSurfaceKind =
+  | 'DUCT_OUTER'
+  | 'CAD_WALL'
+  | 'CAD_OBJECT'
+  | 'RASTER_EDGE'
+  | 'MANUAL';
+
+export type ClearanceAxisOrientation = 'H' | 'V' | 'PERP';
+
+export interface ClearanceMeasurementMeta {
+  mode: ClearanceLaserMode;
+  sourceKind: ClearanceSurfaceKind;
+  targetKind: ClearanceSurfaceKind;
+  sourceLabel?: string;
+  targetLabel?: string;
+  orientation: ClearanceAxisOrientation;
+  trueGapMm?: number;
+  fromDuctRunId?: string;
+  toDuctRunId?: string;
+}
+
 export interface MeasurementItem {
   id: string;
   projectId: string;
@@ -222,6 +245,7 @@ export interface MeasurementItem {
   cadLayerName?: string;
   cadLayerIndex?: number;
   curveMeta?: CurveMeasurementMeta;
+  clearanceMeta?: ClearanceMeasurementMeta;
   createdAt: number;
   ductMeta?: DuctRunMetadata;
 }
@@ -246,6 +270,7 @@ export interface UserPreferences {
   geometrySnapEnabled?: boolean;
   ductSnapMode?: DuctSnapMode;
   ductDimensionUnit?: 'mm' | 'cm';
+  clearanceLaserMode?: ClearanceLaserMode;
 }
 
 export interface PdfDimensionTextHint {

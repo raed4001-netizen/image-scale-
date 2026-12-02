@@ -155,6 +155,10 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
   const allScopeRows = computedSummary.rows;
   const hasAnyDuctRuns = computedSummary.ductRunCount > 0;
+  const hasAnyClearances = useMemo(
+    () => allScopeRows.some((r) => Boolean(r.item.clearanceMeta)),
+    [allScopeRows]
+  );
 
   const filteredRows = useMemo(
     () => filterQuantitiesRows(allScopeRows, searchQuery, typeFilter),
@@ -416,12 +420,15 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              {hasAnyDuctRuns ? (
+              {hasAnyDuctRuns || hasAnyClearances ? (
                 <div className="flex items-center rounded-md border border-[#243040] bg-[#131A22] p-0.5 text-[10.5px]">
                   {(
                     [
                       { id: 'ALL', label: t.quantitiesFilterAll },
-                      { id: 'DUCT', label: t.quantitiesFilterDucts },
+                      ...(hasAnyDuctRuns ? [{ id: 'DUCT' as const, label: t.quantitiesFilterDucts }] : []),
+                      ...(hasAnyClearances
+                        ? [{ id: 'CLEARANCE' as const, label: t.quantitiesFilterClearance }]
+                        : []),
                       { id: 'OTHER', label: t.quantitiesFilterOther },
                     ] as const
                   ).map((f) => (
@@ -527,7 +534,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                               className="text-xs font-semibold whitespace-nowrap"
                               style={{ color: item.color }}
                             >
-                              {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
+                              {item.ductMeta
+                                ? t.toolDuct
+                                : item.clearanceMeta
+                                  ? t.typeNames.CLEARANCE
+                                  : t.typeNames[item.type]}
                             </span>
                             {scope === 'ALL' && project.pageCount > 1 && (
                               <span className="font-mono-tabular text-[10px] text-[#64748B]">
@@ -699,7 +710,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                         >
                           <td className="px-3 py-2.5 align-top whitespace-nowrap">
                             <span className="font-semibold" style={{ color: item.color }}>
-                              {item.ductMeta ? t.toolDuct : t.typeNames[item.type]}
+                              {item.ductMeta
+                                ? t.toolDuct
+                                : item.clearanceMeta
+                                  ? t.typeNames.CLEARANCE
+                                  : t.typeNames[item.type]}
                             </span>
                             {scope === 'ALL' && project.pageCount > 1 && (
                               <div className="font-mono-tabular text-[10px] text-[#64748B]">

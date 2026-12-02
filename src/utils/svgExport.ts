@@ -526,8 +526,11 @@ function buildMeasurementsSvgOverlay(
         );
       } else {
         const ptsAttr = item.points.map((p) => `${fmt(p.x * W)},${fmt(p.y * H)}`).join(' ');
+        const dashAttr = item.clearanceMeta
+          ? ` stroke-dasharray="${fmt(5.5 * sf)} ${fmt(3 * sf)}"`
+          : '';
         parts.push(
-          `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"/>`
+          `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"${dashAttr}/>`
         );
       }
       const polyMetrics = computePolylineMetrics(
