@@ -680,6 +680,11 @@ export interface TranslationDict {
   ductHeightUnitLabel: (u: 'mm' | 'cm') => string;
   ductDiameterUnitLabel: (u: 'mm' | 'cm') => string;
   ductElevationUnitLabel: (u: 'mm' | 'cm') => string;
+  ductReducerStartGroupLabel: string;
+  ductReducerEndGroupLabel: string;
+  ductReducerStartWidthUnitLabel: (u: 'mm' | 'cm') => string;
+  ductReducerStartHeightUnitLabel: (u: 'mm' | 'cm') => string;
+  ductReducerStartDiaUnitLabel: (u: 'mm' | 'cm') => string;
   ductReducerEndWidthUnitLabel: (u: 'mm' | 'cm') => string;
   ductReducerEndHeightUnitLabel: (u: 'mm' | 'cm') => string;
   ductReducerEndDiaUnitLabel: (u: 'mm' | 'cm') => string;
@@ -1536,9 +1541,14 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductHeightUnitLabel: (u) => `Height (${u})`,
     ductDiameterUnitLabel: (u) => `Dia Ø (${u})`,
     ductElevationUnitLabel: (u) => `Elev (${u})`,
-    ductReducerEndWidthUnitLabel: (u) => `End W (${u})`,
-    ductReducerEndHeightUnitLabel: (u) => `End H (${u})`,
-    ductReducerEndDiaUnitLabel: (u) => `End Ø (${u})`,
+    ductReducerStartGroupLabel: 'Start Size (W1 × H1)',
+    ductReducerEndGroupLabel: 'End Size (W2 × H2)',
+    ductReducerStartWidthUnitLabel: (u) => `W1 (${u})`,
+    ductReducerStartHeightUnitLabel: (u) => `H1 (${u})`,
+    ductReducerStartDiaUnitLabel: (u) => `Ø1 (${u})`,
+    ductReducerEndWidthUnitLabel: (u) => `W2 (${u})`,
+    ductReducerEndHeightUnitLabel: (u) => `H2 (${u})`,
+    ductReducerEndDiaUnitLabel: (u) => `Ø2 (${u})`,
     ductOffsetDepthUnitLabel: (u) => `Offset (${u})`,
     ductReducerAlignLabel: 'Level Align',
     ductAlignMiddle: 'Middle',
@@ -2410,9 +2420,14 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductHeightUnitLabel: (u) => `الارتفاع (${u})`,
     ductDiameterUnitLabel: (u) => `القطر Ø (${u})`,
     ductElevationUnitLabel: (u) => `المنسوب (${u})`,
-    ductReducerEndWidthUnitLabel: (u) => `عرض النهاية (${u})`,
-    ductReducerEndHeightUnitLabel: (u) => `ارتفاع النهاية (${u})`,
-    ductReducerEndDiaUnitLabel: (u) => `قطر النهاية Ø (${u})`,
+    ductReducerStartGroupLabel: 'مقاس البداية (W1 × H1)',
+    ductReducerEndGroupLabel: 'مقاس النهاية (W2 × H2)',
+    ductReducerStartWidthUnitLabel: (u) => `W1 عرض البداية (${u})`,
+    ductReducerStartHeightUnitLabel: (u) => `H1 ارتفاع البداية (${u})`,
+    ductReducerStartDiaUnitLabel: (u) => `Ø1 قطر البداية (${u})`,
+    ductReducerEndWidthUnitLabel: (u) => `W2 عرض النهاية (${u})`,
+    ductReducerEndHeightUnitLabel: (u) => `H2 ارتفاع النهاية (${u})`,
+    ductReducerEndDiaUnitLabel: (u) => `Ø2 قطر النهاية (${u})`,
     ductOffsetDepthUnitLabel: (u) => `الأوفست (${u})`,
     ductReducerAlignLabel: 'محاذاة المنسوب',
     ductAlignMiddle: 'منتصف',
