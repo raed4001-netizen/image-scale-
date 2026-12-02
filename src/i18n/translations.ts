@@ -738,6 +738,10 @@ export interface TranslationDict {
   ductPickLeaderAppliedToast: (summary: string) => string;
   ductPickLeaderNoTagToast: string;
   ductLeaderTagBadge: string;
+  ductLineApplyBtn: string;
+  ductFlowUnitLabel: string;
+  ductFlowLpsShort: string;
+  ductFlowCfmShort: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1562,8 +1566,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductPickLeaderBoxBadge: 'Read Inside Box',
     ductPickLeaderReadingAi: 'Reading tag...',
     ductPickLeaderAppliedToast: (summary: string) => `Fed from tag: ${summary}`,
-    ductPickLeaderNoTagToast: 'No duct size, elevation, or CFM tag found at that location.',
+    ductPickLeaderNoTagToast: 'No duct size, elevation, or flow (CFM / L/s) tag found at that location.',
     ductLeaderTagBadge: 'Leader Tag',
+    ductLineApplyBtn: 'Fill Duct Tool',
+    ductFlowUnitLabel: 'Flow',
+    ductFlowLpsShort: 'L/s',
+    ductFlowCfmShort: 'CFM',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2390,7 +2398,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductPickLeaderBoxBadge: 'قراءة داخل المربع',
     ductPickLeaderReadingAi: 'جاري قراءة التاج...',
     ductPickLeaderAppliedToast: (summary: string) => `تمت تغذية الدكت من التاج: ${summary}`,
-    ductPickLeaderNoTagToast: 'لم يُعثر على مقاس أو منسوب أو CFM في هذا الموضع.',
+    ductPickLeaderNoTagToast: 'لم يُعثر على مقاس أو منسوب أو تدفق (CFM / L/s) في هذا الموضع.',
     ductLeaderTagBadge: 'تاج بسهم إشارة',
+    ductLineApplyBtn: 'تعبئة الأداة',
+    ductFlowUnitLabel: 'التدفق',
+    ductFlowLpsShort: 'L/s',
+    ductFlowCfmShort: 'CFM',
   },
 };

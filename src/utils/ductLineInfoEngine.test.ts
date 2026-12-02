@@ -20,9 +20,13 @@ const TEST_CAL: PageCalibration = {
   updatedAt: 1,
 };
 
-test('parseElevationMmFromCadText parses mm and meter elevation tags', () => {
+test('parseElevationMmFromCadText parses mm and meter elevation tags across BOD/ILVL/BOE/FLL prefixes', () => {
   assert.equal(parseElevationMmFromCadText('EL +3200'), 3200);
   assert.equal(parseElevationMmFromCadText('BOP +3.20m'), 3200);
+  assert.equal(parseElevationMmFromCadText('BOD +3.45m'), 3450);
+  assert.equal(parseElevationMmFromCadText('ILVL +2950'), 2950);
+  assert.equal(parseElevationMmFromCadText('BOE +3100 mm'), 3100);
+  assert.equal(parseElevationMmFromCadText('FLL +3.00m'), 3000);
   assert.equal(parseElevationMmFromCadText('FFL 2850 mm'), 2850);
   assert.equal(parseElevationMmFromCadText('CL -0.5m'), -500);
   assert.equal(parseElevationMmFromCadText('600x400'), undefined);
@@ -148,3 +152,110 @@ test('resolveDuctLineInfo falls back to wall width when no size tag matches and 
   assert.equal(manualInfo.sizeLabel, '1000×500 mm');
   assert.equal(manualInfo.gaugeLabel, '22 Ga');
 });
+
+test('resolveDuctLineInfo filters distant annotations quickly while accurately picking local tags on active multi-segment runs', () => {
+  const distantNoise = Array.from({ length: 400 }, (_, i) => ({
+    text: `2000x1000 EL+5000 9900 CFM`,
+    x: i % 2 === 0 ? 0.05 : 0.95,
+    y: 0.05 + (i % 20) * 0.04,
+    layerIndex: 2,
+  }));
+  const localTag = {
+    text: '500x300 1200 CFM EL +3100',
+    x: 0.51,
+    y: 0.48,
+    layerIndex: 2,
+  };
+
+  const info = resolveDuctLineInfo({
+    cursorNorm: { x: 0.65, y: 0.5 },
+    draftPoints: [
+      { x: 0.2, y: 0.5 },
+      { x: 0.4, y: 0.5 },
+      { x: 0.5, y: 0.5 },
+    ],
+    textAnnotations: [...distantNoise, localTag],
+    layers: [{ index: 2, name: 'M-SA-DUCT', color: '#06B6D4', defaultVisible: true, entityCount: 5 }],
+    displayUnit: 'm',
+    aspectRatio: 1.4,
+    language: 'en',
+  });
+
+  assert.ok(info);
+  assert.equal(info.sizeLabel, '500×300 mm');
+  assert.equal(info.cfm, 1200);
+  assert.equal(info.elevationMm, 3100);
+});
+
+test('resolveDuctLineInfo keeps locked ROUND diameter instead of leaking rectangular CAD tag dimensions', () => {
+  const info = resolveDuctLineInfo({
+    cursorNorm: { x: 0.55, y: 0.5 },
+    draftPoints: [{ x: 0.35, y: 0.5 }],
+    textAnnotations: [{ text: 'SAD 850x550 EL +3825', x: 0.45, y: 0.49, layerIndex: 1 }],
+    layers: [{ index: 1, name: 'M-SA-DUCT', color: '#00E5FF', defaultVisible: true, entityCount: 10 }],
+    calibration: TEST_CAL,
+    displayUnit: 'm',
+    aspectRatio: 1,
+    language: 'en',
+    shapeManuallyLocked: true,
+    manualMeta: {
+      shape: 'ROUND',
+      diameterMm: 250,
+    },
+  });
+
+  assert.ok(info);
+  assert.equal(info.shape, 'ROUND');
+  assert.equal(info.diameterMm, 250);
+  assert.equal(info.widthMm, undefined);
+  assert.equal(info.sizeLabel, 'Ø250 mm');
+  assert.equal(info.elevationMm, 3825);
+});
+
+test('resolveDuctLineInfo exposes BOD/BOE elevationRef + L/s airflow on hovered ducts even when draft meta has prior values', () => {
+  const guide: DuctSmartCursorGuide = {
+    snappedPoint: { x: 0.4, y: 0.4 },
+    snapMode: 'CENTERLINE',
+    corridorCenterline: [
+      { x: 0.2, y: 0.4 },
+      { x: 0.6, y: 0.4 },
+    ],
+    widthNormIso: 0.08,
+    layerIndex: 1,
+    startBoundary: null,
+    upcomingStop: null,
+  };
+
+  const info = resolveDuctLineInfo({
+    cursorNorm: { x: 0.4, y: 0.4 },
+    draftPoints: [],
+    corridorGuide: guide,
+    layers: [{ index: 1, name: 'M-SA-DUCT', color: '#00E5FF', defaultVisible: true, entityCount: 10 }],
+    textAnnotations: [
+      { text: '800x400 BOD +3.20m 850 L/s', x: 0.4, y: 0.39, layerIndex: 1 },
+    ],
+    calibration: TEST_CAL,
+    displayUnit: 'm',
+    aspectRatio: 1,
+    language: 'en',
+    manualMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 500,
+      heightMm: 300,
+      elevationMm: 2500,
+      elevationRef: 'CL',
+      cfm: 600,
+    },
+  });
+
+  assert.ok(info);
+  assert.equal(info.widthMm, 800);
+  assert.equal(info.heightMm, 400);
+  assert.equal(info.elevationMm, 3200);
+  assert.equal(info.elevationRef, 'BOP');
+  assert.equal(info.matchedElevationPrefix, 'BOD');
+  assert.equal(info.lps, 850);
+  assert.equal(info.cfm, 1801);
+});
+
+

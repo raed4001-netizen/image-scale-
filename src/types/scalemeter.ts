@@ -1114,9 +1114,13 @@ export interface DuctLineInfoSnapshot {
   sizeSource: 'CAD_TAG' | 'WALL_WIDTH' | 'MANUAL' | 'NONE';
   matchedSizeTag?: string;
   elevationMm?: number;
+  elevationRef?: DuctElevationRef;
+  matchedElevationPrefix?: string;
   matchedElevationTag?: string;
   cfm?: number;
+  lps?: number;
   matchedCfmTag?: string;
+  mainLineName?: string;
   velocityMs?: number;
   velocityFpm?: number;
   gaugeLabel: string;

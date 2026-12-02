@@ -678,4 +678,46 @@ test('propagateMainDuctSizeToSegments updates uniform main segments & switches s
   assert.equal(live.segments?.[0].heightMm, 500);
 });
 
+test('overlayLiveMainDraftMetaOnDuctMeta clears emptied optional fields while preserving omitted ones', () => {
+  const saved = {
+    system: 'SUPPLY' as const,
+    shape: 'RECTANGULAR' as const,
+    widthMm: 800,
+    heightMm: 400,
+    elevationMm: 3200,
+    cfm: 2400,
+    mainLineName: 'AHU-1 SA',
+    notes: 'Old callout text',
+    events: [],
+    segments: [{ segmentIndex: 0, shape: 'RECTANGULAR' as const, widthMm: 800, heightMm: 400, elevationMm: 3200, cfm: 2400 }],
+  };
 
+  // Omitted cfm & notes remain intact
+  const partialUpdate = overlayLiveMainDraftMetaOnDuctMeta(saved, {
+    shape: 'ROUND',
+    diameterMm: 500,
+  });
+  assert.equal(partialUpdate.shape, 'ROUND');
+  assert.equal(partialUpdate.diameterMm, 500);
+  assert.equal(partialUpdate.widthMm, undefined);
+  assert.equal(partialUpdate.cfm, 2400);
+  assert.equal(partialUpdate.notes, 'Old callout text');
+  assert.equal(partialUpdate.mainLineName, 'AHU-1 SA');
+
+  // Explicitly emptied fields clear cleanly
+  const cleared = overlayLiveMainDraftMetaOnDuctMeta(saved, {
+    shape: 'RECTANGULAR',
+    widthMm: 800,
+    heightMm: 400,
+    elevationMm: undefined,
+    cfm: undefined,
+    mainLineName: '',
+    notes: '',
+  });
+  assert.equal(cleared.elevationMm, undefined);
+  assert.equal(cleared.cfm, undefined);
+  assert.equal(cleared.mainLineName, undefined);
+  assert.equal(cleared.notes, undefined);
+  assert.equal(cleared.segments?.[0].cfm, undefined);
+  assert.equal(cleared.segments?.[0].elevationMm, undefined);
+});

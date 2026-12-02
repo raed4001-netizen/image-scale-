@@ -1,4 +1,5 @@
 import {
+  DuctCenterlineSnapResult,
   DuctCorridorBoundary,
   DuctSmartCursorGuide,
   NormalizedPoint,
@@ -23,6 +24,8 @@ export interface ResolveDuctSmartGuideInput {
   stopSnapRadiusIso?: number;
   /** Whether horizontal/transverse crossing lines should clip & stop duct corridors (default true) */
   stopAtCrossLines?: boolean;
+  /** Optional already-computed centerline hit at the same cursor position to avoid redundant segment scans */
+  precomputedCenterline?: DuctCenterlineSnapResult | null;
 }
 
 /**
@@ -47,17 +50,21 @@ export function resolveDuctSmartGuide(
     maxSearchIso = 0.038,
     stopSnapRadiusIso = 0.018,
     stopAtCrossLines = true,
+    precomputedCenterline,
   } = input;
 
   const aspect = Math.max(0.05, aspectRatio || 1);
-  const cl = resolveSnapToGeometryCenterline(allSegments, cursorNorm, {
-    aspectRatio: aspect,
-    hiddenLayerIndices,
-    spatialIndex,
-    sourceCanvas,
-    maxSearchIso,
-    disableBoundaryTrim: !stopAtCrossLines,
-  });
+  const cl =
+    precomputedCenterline !== undefined
+      ? precomputedCenterline
+      : resolveSnapToGeometryCenterline(allSegments, cursorNorm, {
+          aspectRatio: aspect,
+          hiddenLayerIndices,
+          spatialIndex,
+          sourceCanvas,
+          maxSearchIso,
+          disableBoundaryTrim: !stopAtCrossLines,
+        });
 
   if (!cl) return null;
 

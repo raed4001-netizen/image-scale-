@@ -4,6 +4,7 @@ import {
   CadTextAnnotation,
   DuctCenterlineSnapResult,
   DuctCorridorBoundary,
+  DuctElevationRef,
   DuctLeaderTagLink,
   DuctLineInfoSnapshot,
   DuctRunMetadata,
@@ -30,8 +31,13 @@ import {
 } from './geometry';
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
-import { computeDuctAirflowMetrics, parseCfmFromCadText } from './hvacSectionSizingEngine';
-import { detectLeaderTagForDuctSegment } from './hvacLeaderTagEngine';
+import { cfmToLps, computeDuctAirflowMetrics, parseAirflowFromCadText } from './hvacSectionSizingEngine';
+import {
+  detectLeaderTagForDuctSegment,
+  parseElevationDetailedFromCadText,
+  parseHvacCalloutTexts,
+  readDuctTagOrLeaderAtClick,
+} from './hvacLeaderTagEngine';
 import type { CadArcElbowHit, SmartDuctDraftAnalysis } from './smartDuctPathEngine';
 import { computeDuctRunLengthAndGiArea, getDuctFittingEventShortLabel } from './smartDuctPathEngine';
 import {
@@ -63,30 +69,10 @@ function pointToSegmentDistIso(
 
 /**
  * Parses CAD duct elevation notations such as:
- * - "EL +3200", "EL.3200", "EL=2800 mm", "FFL+3100"
- * - "BOP +3.20m", "CL +2.85 m", "INV -0.45m"
+ * - "EL +3200", "BOD +3.20m", "ILVL +2900", "BOE +3150", "FLL +3100", "FFL 2850 mm"
  */
 export function parseElevationMmFromCadText(rawText: string): number | undefined {
-  if (!rawText) return undefined;
-  const text = rawText.trim();
-  if (text.length > 48) return undefined;
-  const m = text.match(
-    /(?:^|[^A-Za-z0-9])(?:EL|ELEV|BOP|TOP|TOS|BOC|CL|FFL)\.?\s*[:=]?\s*([+-]?\s*\d{1,5}(?:\.\d+)?)\s*(mm|cm|m)?(?=$|[^A-Za-z0-9])/i
-  );
-  if (!m) return undefined;
-  const numeric = Number(m[1].replace(/\s+/g, ''));
-  if (!Number.isFinite(numeric)) return undefined;
-  const unit = (m[2] ?? '').toLowerCase();
-  let mm: number;
-  if (unit === 'm' || (unit === '' && m[1].includes('.') && Math.abs(numeric) < 40)) {
-    mm = Math.round(numeric * 1000);
-  } else if (unit === 'cm') {
-    mm = Math.round(numeric * 10);
-  } else {
-    mm = Math.round(numeric);
-  }
-  if (mm < -5000 || mm > 30000) return undefined;
-  return mm;
+  return parseElevationDetailedFromCadText(rawText)?.elevationMm;
 }
 
 /**
@@ -213,11 +199,13 @@ export function resolveDuctLineInfo(
   const unitShort = t.units[displayUnit].short;
 
   const hasHoveredEntity = Boolean(corridorGuide || centerlineHit || giantDuctHit || arcElbowHit);
-  if (!hasHoveredEntity && draftPoints.length === 0) {
+  const canProbeCursorTags =
+    Boolean(cursorNorm) && (textAnnotations.length > 0 || segments.length > 0);
+  if (!hasHoveredEntity && draftPoints.length === 0 && !canProbeCursorTags) {
     return null;
   }
 
-  const probePoint: NormalizedPoint =
+  const probePoint: NormalizedPoint | undefined =
     corridorGuide?.snappedPoint ??
     arcElbowHit?.snapPoint ??
     centerlineHit?.snappedPoint ??
@@ -271,25 +259,42 @@ export function resolveDuctLineInfo(
     rawText: string;
     dist: number;
   } | null = null;
-  let bestCfmTag: { cfm: number; rawText: string; dist: number } | null = null;
-  let bestElTag: { elMm: number; rawText: string; dist: number } | null = null;
+  let bestCfmTag: { cfm: number; lps: number; rawText: string; dist: number } | null = null;
+  let bestElTag: {
+    elMm: number;
+    elevationRef: DuctElevationRef;
+    matchedPrefix: string;
+    rawText: string;
+    dist: number;
+  } | null = null;
   let inferredSystemFromText: HvacSystemCategory | null = null;
   let bestTextSysDist = 0.065;
+  let detectedMainLineName: string | undefined;
 
   if (textAnnotations.length > 0) {
     const searchSeg = corridorSegment ?? [probePoint, probePoint];
-    const maxTagSearchIso = 0.068;
+    const maxTagSearchIso = hasHoveredEntity || draftPoints.length > 0 ? 0.068 : 0.036;
+    const maxTagSearchX = maxTagSearchIso / aspect;
+    const minAnnX = Math.min(searchSeg[0].x, searchSeg[1].x) - maxTagSearchX;
+    const maxAnnX = Math.max(searchSeg[0].x, searchSeg[1].x) + maxTagSearchX;
+    const minAnnY = Math.min(searchSeg[0].y, searchSeg[1].y) - maxTagSearchIso;
+    const maxAnnY = Math.max(searchSeg[0].y, searchSeg[1].y) + maxTagSearchIso;
+
+    const nearbyCursorTexts: string[] = [];
+
     for (let i = 0; i < textAnnotations.length; i++) {
       const a = textAnnotations[i];
-      if (layerIndex !== undefined && a.layerIndex !== undefined && a.layerIndex !== layerIndex) {
-        // Still allow annotations slightly further only if very close spatially (< 0.028)
-        const quickD = isotropicDistance(probePoint, { x: a.x, y: a.y }, aspect);
-        if (quickD > 0.028) continue;
+      if (a.x < minAnnX || a.x > maxAnnX || a.y < minAnnY || a.y > maxAnnY) continue;
+      if (hiddenLayerIndices && a.layerIndex !== undefined && hiddenLayerIndices.has(a.layerIndex)) {
+        continue;
       }
       const d =
         corridorSegment
           ? pointToSegmentDistIso({ x: a.x, y: a.y }, searchSeg[0], searchSeg[1], aspect)
           : isotropicDistance(probePoint, { x: a.x, y: a.y }, aspect);
+      if (layerIndex !== undefined && a.layerIndex !== undefined && a.layerIndex !== layerIndex) {
+        if (d > 0.036) continue;
+      }
       if (d > maxTagSearchIso) continue;
 
       const parsedSize = parseDuctSizeTag(a.text);
@@ -297,22 +302,42 @@ export function resolveDuctLineInfo(
         bestSizeTag = { parsed: parsedSize, rawText: a.text.trim(), dist: d };
       }
 
-      const parsedCfm = parseCfmFromCadText(a.text);
-      if (parsedCfm !== undefined && (!bestCfmTag || d < bestCfmTag.dist)) {
-        bestCfmTag = { cfm: parsedCfm, rawText: a.text.trim(), dist: d };
+      const parsedAirflow = parseAirflowFromCadText(a.text);
+      if (parsedAirflow && (!bestCfmTag || d < bestCfmTag.dist)) {
+        bestCfmTag = {
+          cfm: parsedAirflow.cfm,
+          lps: parsedAirflow.lps,
+          rawText: parsedAirflow.rawMatch || a.text.trim(),
+          dist: d,
+        };
       }
 
-      const parsedEl = parseElevationMmFromCadText(a.text);
-      if (parsedEl !== undefined && (!bestElTag || d < bestElTag.dist)) {
-        bestElTag = { elMm: parsedEl, rawText: a.text.trim(), dist: d };
+      const parsedEl = parseElevationDetailedFromCadText(a.text);
+      if (parsedEl && (!bestElTag || d < bestElTag.dist)) {
+        bestElTag = {
+          elMm: parsedEl.elevationMm,
+          elevationRef: parsedEl.elevationRef,
+          matchedPrefix: parsedEl.matchedPrefix,
+          rawText: parsedEl.rawMatch || a.text.trim(),
+          dist: d,
+        };
       }
 
+      if (d <= 0.036 && a.text.trim()) {
+        nearbyCursorTexts.push(a.text.trim());
+      }
       if (d < bestTextSysDist) {
         const textSys = inferSystemFromCadText(a.text);
         if (textSys) {
           inferredSystemFromText = textSys;
           bestTextSysDist = d;
         }
+      }
+    }
+    if (nearbyCursorTexts.length > 0) {
+      const quickBlock = parseHvacCalloutTexts(nearbyCursorTexts);
+      if (quickBlock.name) {
+        detectedMainLineName = quickBlock.name;
       }
     }
   }
@@ -331,8 +356,20 @@ export function resolveDuctLineInfo(
   ) {
     const segPairs: Array<[NormalizedPoint, NormalizedPoint]> = [];
     if (corridorSegment) segPairs.push(corridorSegment);
-    for (let i = draftPoints.length - 2; i >= 0; i--) {
-      segPairs.push([draftPoints[i], draftPoints[i + 1]]);
+    if (draftPoints.length >= 2) {
+      const latestSeg: [NormalizedPoint, NormalizedPoint] = [
+        draftPoints[draftPoints.length - 2],
+        draftPoints[draftPoints.length - 1],
+      ];
+      if (
+        !corridorSegment ||
+        corridorSegment[0].x !== latestSeg[0].x ||
+        corridorSegment[0].y !== latestSeg[0].y ||
+        corridorSegment[1].x !== latestSeg[1].x ||
+        corridorSegment[1].y !== latestSeg[1].y
+      ) {
+        segPairs.push(latestSeg);
+      }
     }
 
     for (const [sp1, sp2] of segPairs) {
@@ -380,6 +417,8 @@ export function resolveDuctLineInfo(
         if (!bestElTag && lp.elevationMm !== undefined) {
           bestElTag = {
             elMm: lp.elevationMm,
+            elevationRef: lp.elevationRef ?? 'CL',
+            matchedPrefix: lp.matchedElevationPrefix ?? lp.elevationRef ?? 'EL',
             rawText: lp.matchedElevationTag ?? `EL ${lp.elevationMm}`,
             dist: 0,
           };
@@ -387,6 +426,7 @@ export function resolveDuctLineInfo(
         if (!bestCfmTag && lp.cfm !== undefined) {
           bestCfmTag = {
             cfm: lp.cfm,
+            lps: lp.lps ?? cfmToLps(lp.cfm),
             rawText: lp.matchedCfmTag ?? `${lp.cfm} CFM`,
             dist: 0,
           };
@@ -397,9 +437,101 @@ export function resolveDuctLineInfo(
         if (leaderRes.leaderLink && !leaderTagLink) {
           leaderTagLink = leaderRes.leaderLink;
         }
+        if (!detectedMainLineName && lp.name) {
+          detectedMainLineName = lp.name;
+        }
         if (bestSizeTag && bestElTag && bestCfmTag) break;
       }
     }
+  }
+
+  // If hovering directly over a CAD callout or leader arrow away from double-wall lines, resolve via Pick Tag/Leader engine
+  if (
+    !hasHoveredEntity &&
+    draftPoints.length === 0 &&
+    cursorNorm &&
+    (!bestSizeTag || !bestElTag || !bestCfmTag)
+  ) {
+    const hoverPickRes = readDuctTagOrLeaderAtClick({
+      clickPoint: cursorNorm,
+      ductPoints: [],
+      segments,
+      textAnnotations,
+      layers,
+      hiddenLayerIndices,
+      spatialIndex,
+      aspectRatio: aspect,
+    });
+    if (hoverPickRes.found) {
+      const hp = hoverPickRes.parsed;
+      if (!bestSizeTag && (hp.widthMm || hp.diameterMm)) {
+        const parsedFromHover =
+          hp.shape === 'ROUND' || hp.shape === 'FLEX'
+            ? hp.diameterMm
+              ? {
+                  sizeKey: `Ø${hp.diameterMm}`,
+                  shape: 'ROUND' as const,
+                  widthMm: hp.diameterMm,
+                  perimeterMeters: (Math.PI * hp.diameterMm) / 1000,
+                }
+              : null
+            : hp.widthMm && hp.heightMm
+              ? {
+                  sizeKey: `${hp.widthMm}x${hp.heightMm}`,
+                  shape: 'RECTANGULAR' as const,
+                  widthMm: hp.widthMm,
+                  heightMm: hp.heightMm,
+                  perimeterMeters: (2 * (hp.widthMm + hp.heightMm)) / 1000,
+                }
+              : null;
+        if (parsedFromHover) {
+          bestSizeTag = {
+            parsed: parsedFromHover,
+            rawText: hp.matchedSizeTag ?? hp.rawTexts[0] ?? '',
+            dist: 0,
+          };
+        }
+      }
+      if (!bestElTag && hp.elevationMm !== undefined) {
+        bestElTag = {
+          elMm: hp.elevationMm,
+          elevationRef: hp.elevationRef ?? 'CL',
+          matchedPrefix: hp.matchedElevationPrefix ?? hp.elevationRef ?? 'EL',
+          rawText: hp.matchedElevationTag ?? `EL ${hp.elevationMm}`,
+          dist: 0,
+        };
+      }
+      if (!bestCfmTag && hp.cfm !== undefined) {
+        bestCfmTag = {
+          cfm: hp.cfm,
+          lps: hp.lps ?? cfmToLps(hp.cfm),
+          rawText: hp.matchedCfmTag ?? `${hp.cfm} CFM`,
+          dist: 0,
+        };
+      }
+      if (!inferredSystemFromText && hp.system) {
+        inferredSystemFromText = hp.system;
+      }
+      if (!detectedMainLineName && hp.name) {
+        detectedMainLineName = hp.name;
+      }
+      if (hoverPickRes.leaderLink && !leaderTagLink) {
+        leaderTagLink = hoverPickRes.leaderLink;
+      }
+    }
+  }
+
+  // If no hovered duct corridor AND no hovered CAD duct tag was detected at all, return null
+  if (
+    !hasHoveredEntity &&
+    draftPoints.length === 0 &&
+    !bestSizeTag &&
+    !bestElTag &&
+    !bestCfmTag &&
+    !inferredSystemFromText &&
+    !detectedMainLineName
+  ) {
+    return null;
   }
 
   // System classification: explicit manual -> layer name -> nearby text -> analysis -> SUPPLY
@@ -476,16 +608,42 @@ export function resolveDuctLineInfo(
           : bestSizeTag.parsed.shape;
       shapeSource = detectedShapeCls.shape === 'FLEX' ? detectedShapeCls.source : 'TAG';
     }
-    if (bestSizeTag.parsed.shape === 'ROUND') {
+    const isRoundOrFlexShape = shape === 'ROUND' || shape === 'FLEX';
+    const tagIsRound = bestSizeTag.parsed.shape === 'ROUND';
+    if (shapeManuallyLocked && isRoundOrFlexShape !== tagIsRound) {
+      if (isRoundOrFlexShape) {
+        diameterMm =
+          manualMeta?.diameterMm && manualMeta.diameterMm > 0
+            ? manualMeta.diameterMm
+            : (wallWidthMm ?? bestSizeTag.parsed.widthMm);
+        widthMm = undefined;
+        heightMm = undefined;
+        sizeSource =
+          manualMeta?.diameterMm && manualMeta.diameterMm > 0 ? 'MANUAL' : 'CAD_TAG';
+      } else {
+        widthMm =
+          manualMeta?.widthMm && manualMeta.widthMm > 0
+            ? manualMeta.widthMm
+            : bestSizeTag.parsed.widthMm;
+        heightMm =
+          manualMeta?.heightMm && manualMeta.heightMm > 0
+            ? manualMeta.heightMm
+            : (bestSizeTag.parsed.heightMm ?? widthMm);
+        diameterMm = undefined;
+        sizeSource =
+          manualMeta?.widthMm && manualMeta.widthMm > 0 ? 'MANUAL' : 'CAD_TAG';
+      }
+    } else if (bestSizeTag.parsed.shape === 'ROUND') {
       diameterMm = bestSizeTag.parsed.widthMm;
       widthMm = undefined;
       heightMm = undefined;
+      sizeSource = 'CAD_TAG';
     } else {
       widthMm = bestSizeTag.parsed.widthMm;
       heightMm = bestSizeTag.parsed.heightMm;
       diameterMm = undefined;
+      sizeSource = 'CAD_TAG';
     }
-    sizeSource = 'CAD_TAG';
   } else if (widthMm || diameterMm) {
     sizeSource = manualMeta?.sizeTagSource === 'AUTO_TEXT' ? 'CAD_TAG' : 'WALL_WIDTH';
     if (!shapeManuallyLocked && hasHoveredEntity) {
@@ -517,17 +675,39 @@ export function resolveDuctLineInfo(
     shapeSource = detectedShapeCls.source;
   }
 
+  const roundDisplayDia =
+    shape === 'ROUND' || shape === 'FLEX'
+      ? diameterMm && diameterMm > 0
+        ? diameterMm
+        : widthMm && widthMm > 0
+          ? widthMm
+          : undefined
+      : undefined;
   const sizeLabel =
-    (shape === 'ROUND' || shape === 'FLEX') && diameterMm && diameterMm > 0
-      ? `Ø${diameterMm} mm`
+    roundDisplayDia !== undefined
+      ? `Ø${roundDisplayDia} mm`
       : widthMm && widthMm > 0 && heightMm && heightMm > 0
         ? `${widthMm}×${heightMm} mm`
         : widthMm && widthMm > 0
           ? `${widthMm} mm`
           : '—';
 
-  const elevationMm = manualMeta?.elevationMm ?? bestElTag?.elMm;
-  const cfm = manualMeta?.cfm ?? bestCfmTag?.cfm;
+  const preferHoveredTags = hasHoveredEntity && draftPoints.length === 0;
+  const elevationMm = preferHoveredTags
+    ? (bestElTag?.elMm ?? manualMeta?.elevationMm)
+    : (manualMeta?.elevationMm ?? bestElTag?.elMm);
+  const elevationRef = preferHoveredTags
+    ? (bestElTag?.elevationRef ?? manualMeta?.elevationRef)
+    : (manualMeta?.elevationRef ?? bestElTag?.elevationRef);
+  const cfm = preferHoveredTags
+    ? (bestCfmTag?.cfm ?? manualMeta?.cfm)
+    : (manualMeta?.cfm ?? bestCfmTag?.cfm);
+  const lps =
+    cfm !== undefined
+      ? bestCfmTag && bestCfmTag.cfm === cfm
+        ? bestCfmTag.lps
+        : cfmToLps(cfm)
+      : undefined;
 
   const airflow = computeDuctAirflowMetrics(shape, widthMm, heightMm, diameterMm, cfm);
 
@@ -710,9 +890,13 @@ export function resolveDuctLineInfo(
     sizeSource,
     matchedSizeTag: bestSizeTag?.rawText ?? analysis?.suggestedSize.sourceTag,
     elevationMm,
+    ...(elevationRef ? { elevationRef } : {}),
+    ...(bestElTag?.matchedPrefix ? { matchedElevationPrefix: bestElTag.matchedPrefix } : {}),
     matchedElevationTag: bestElTag?.rawText,
     cfm,
+    ...(lps !== undefined ? { lps } : {}),
     matchedCfmTag: bestCfmTag?.rawText,
+    ...(detectedMainLineName ? { mainLineName: detectedMainLineName } : {}),
     velocityMs: airflow.velocityMs,
     velocityFpm: airflow.velocityFpm,
     gaugeLabel,

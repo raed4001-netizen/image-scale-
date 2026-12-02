@@ -1,7 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  cfmToLps,
   computeDuctAirflowMetrics,
+  lpsToCfm,
+  parseAirflowFromCadText,
   parseCfmFromCadText,
   resolveRunSectionsWithElevations,
 } from './hvacSectionSizingEngine';
@@ -21,12 +24,28 @@ describe('hvacSectionSizingEngine', () => {
     updatedAt: 1,
   };
 
-  it('parses CFM, L/s, and CMH annotations accurately', () => {
+  it('parses CFM, L/s, LPS, LS, CMH, and m3/s annotations accurately with round-trip conversions', () => {
     assert.equal(parseCfmFromCadText('CD-1 450 CFM'), 450);
     assert.equal(parseCfmFromCadText('SA-2 1,200 cfm'), 1200);
     assert.equal(parseCfmFromCadText('500 L/s'), 1059);
     assert.equal(parseCfmFromCadText('1000 CMH'), 589);
     assert.equal(parseCfmFromCadText('600x400'), undefined);
+
+    const lpsTag = parseAirflowFromCadText('FLOW: 850 lps');
+    assert.deepEqual(lpsTag, { cfm: 1801, lps: 850, unit: 'LS', rawMatch: '850 lps' });
+
+    const lsPlain = parseAirflowFromCadText('1,200 LS');
+    assert.equal(lsPlain?.lps, 1200);
+    assert.equal(lsPlain?.cfm, 2543);
+    assert.equal(lsPlain?.unit, 'LS');
+
+    const m3s = parseAirflowFromCadText('0.85 m³/s');
+    assert.equal(m3s?.lps, 850);
+    assert.equal(m3s?.cfm, 1801);
+    assert.equal(m3s?.unit, 'M3S');
+
+    assert.equal(cfmToLps(1059), 500);
+    assert.equal(lpsToCfm(500), 1059);
   });
 
   it('carries mid-run Reducer size forward and adds ΔEL vertical riser length + elbows + GI area', () => {

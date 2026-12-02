@@ -336,6 +336,7 @@ export function buildDoubleWallDuctSvgData(
   const nodes: SampleNode[] = [];
   let currW = startWidthMm;
   let currShiftPx = 0;
+  let lastNodeHalfW: number | null = null;
   const clampHalfPx = (wMm: number) => Math.max(2, Math.min(360, wMm * 0.5 * pxPerMm));
 
   for (let i = 0; i < points.length - 1; i++) {
@@ -346,9 +347,13 @@ export function buildDoubleWallDuctSvgData(
     const segStartW = explicitSegW && explicitSegW > 0 ? explicitSegW : currW;
     const nextW =
       curve?.kind === 'REDUCER'
-        ? isRound
-          ? curve.endDiameterMm || curve.endWidthMm || segStartW
-          : curve.endWidthMm || curve.endDiameterMm || segStartW
+        ? curve.endDiameterMm && !curve.endWidthMm
+          ? curve.endDiameterMm
+          : curve.endWidthMm && !curve.endDiameterMm
+            ? curve.endWidthMm
+            : isRound
+              ? curve.endDiameterMm || curve.endWidthMm || segStartW
+              : curve.endWidthMm || curve.endDiameterMm || segStartW
         : segStartW;
 
     const hw1 = clampHalfPx(segStartW);
@@ -384,7 +389,7 @@ export function buildDoubleWallDuctSvgData(
         });
       }
     } else {
-      if (i === 0) {
+      if (i === 0 || (lastNodeHalfW !== null && Math.abs(hw1 - lastNodeHalfW) > 0.25)) {
         nodes.push({
           x: p1.x * pageWidthPx,
           y: p1.y * pageHeightPx,
@@ -401,6 +406,7 @@ export function buildDoubleWallDuctSvgData(
     }
     currW = nextW;
     currShiftPx = nextShiftPx;
+    lastNodeHalfW = hw2;
   }
 
   if (nodes.length < 2) return null;

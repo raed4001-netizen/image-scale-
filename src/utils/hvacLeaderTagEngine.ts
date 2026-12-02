@@ -12,7 +12,7 @@ import {
 import { isotropicDistance } from './geometry';
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
-import { parseCfmFromCadText } from './hvacSectionSizingEngine';
+import { parseAirflowFromCadText } from './hvacSectionSizingEngine';
 
 export interface ParsedHvacCalloutInfo {
   found: boolean;
@@ -22,7 +22,9 @@ export interface ParsedHvacCalloutInfo {
   diameterMm?: number;
   elevationMm?: number;
   elevationRef?: DuctElevationRef;
+  matchedElevationPrefix?: string;
   cfm?: number;
+  lps?: number;
   system?: HvacSystemCategory;
   name?: string;
   info?: string;
@@ -57,24 +59,64 @@ export function hasNumericDuctSpec(
 }
 
 const ELEVATION_WITH_REF_RE =
-  /(?:^|[^A-Za-z0-9])(EL|ELEV|BOP|BOC|BOD|TOP|TOS|TOD|CL|FFL|INV)\.?\s*[:=]?\s*([+-]?\s*\d{1,5}(?:\.\d+)?)\s*(mm|cm|m)?(?=$|[^A-Za-z0-9])/i;
+  /(?:^|[^A-Za-z0-9])(B\.?\s*O\.?\s*D\.?|B\.?\s*O\.?\s*P\.?|B\.?\s*O\.?\s*E\.?|B\.?\s*O\.?\s*C\.?|B\.?\s*O\.?\s*T\.?|B\.?\s*O\.?\s*S\.?|B\.?\s*O\.?\s*F\.?|O\.?\s*B\.?\s*D\.?|B\.?\/?D\.?|BTM|BOTTOM(?:\s+OF\s+DUCT)?|UND(?:ERSIDE)?|U\/S|SOFFIT|SOF|T\.?\s*O\.?\s*D\.?|T\.?\s*O\.?\s*P\.?|T\.?\s*O\.?\s*S\.?|T\.?\s*O\.?\s*F\.?|T\.?\s*O\.?\s*C\.?|T\.?\s*O\.?\s*B\.?|T\.?\s*O\.?\s*I\.?|T\.?\/?D\.?|TOP(?:\s+OF\s+DUCT)?|I\.?\s*LVL\.?|I\/LVL|ILVL|ILV|I\.?\s*L\.?|I\/L|INV(?:ERT)?(?:\s*\.?\s*(?:LVL|EL))?|F\.?\s*L\.?\s*L\.?|F\/LL|FLL|F\.?\s*F\.?\s*L\.?|F\/FL|FFL|S\.?\s*F\.?\s*L\.?|SFL|S\.?\s*S\.?\s*L\.?|SSL|C\.?\s*L\.?|C\/L|CLVL|C\.?LVL|ELEV(?:ATION)?|ELV|EL|LVL|LV|LEVEL|FL|RL|DATUM)(?:\s+(?:EL|ELEV|LVL))?\.?\s*(?:[:=@]|-\s+)?\s*([+-]?(?:\d{1,2}(?:,\d{3})+|\d{1,5})(?:\.\d+)?)\s*(mm|cm|m)?(?![\d.]|\s*(?:[x×*\/]\s*\d|CFM|L\s*[\/.\\]\s*S|LPS|LS\b|CMH|M[³3]))(?=$|[^A-Za-z0-9])/i;
 
-export function parseElevationWithRefFromCadText(
+const BOP_ELEVATION_PREFIXES = new Set([
+  'BOD',
+  'BOP',
+  'BOE',
+  'BOC',
+  'BOT',
+  'BOS',
+  'BOF',
+  'OBD',
+  'BD',
+  'BTM',
+  'BOTTOM',
+  'BOTTOMOFDUCT',
+  'UND',
+  'UNDERSIDE',
+  'US',
+  'SOFFIT',
+  'SOF',
+]);
+
+const TOP_ELEVATION_PREFIXES = new Set([
+  'TOD',
+  'TOP',
+  'TOPOFDUCT',
+  'TOS',
+  'TOF',
+  'TOC',
+  'TOB',
+  'TOI',
+  'TD',
+]);
+
+export interface ParsedCadElevationDetail {
+  elevationMm: number;
+  elevationRef: DuctElevationRef;
+  matchedPrefix: string;
+  rawMatch: string;
+}
+
+export function parseElevationDetailedFromCadText(
   rawText: string
-): { elevationMm: number; elevationRef: DuctElevationRef } | undefined {
+): ParsedCadElevationDetail | undefined {
   if (!rawText) return undefined;
   const text = rawText.trim();
-  if (text.length > 64) return undefined;
+  if (text.length > 240) return undefined;
   const m = text.match(ELEVATION_WITH_REF_RE);
   if (!m) return undefined;
 
-  const prefix = m[1].toUpperCase();
-  const numeric = Number(m[2].replace(/\s+/g, ''));
+  const rawPrefix = m[1].toUpperCase().replace(/[\s./]+/g, '');
+  const cleanNumStr = m[2].replace(/[\s,]+/g, '');
+  const numeric = Number(cleanNumStr);
   if (!Number.isFinite(numeric)) return undefined;
 
   const unit = (m[3] ?? '').toLowerCase();
   let mm: number;
-  if (unit === 'm' || (unit === '' && m[2].includes('.') && Math.abs(numeric) < 40)) {
+  if (unit === 'm' || (unit === '' && cleanNumStr.includes('.') && Math.abs(numeric) < 40)) {
     mm = Math.round(numeric * 1000);
   } else if (unit === 'cm') {
     mm = Math.round(numeric * 10);
@@ -84,13 +126,26 @@ export function parseElevationWithRefFromCadText(
   if (mm < -5000 || mm > 30000) return undefined;
 
   let elevationRef: DuctElevationRef = 'CL';
-  if (prefix === 'BOP' || prefix === 'BOC' || prefix === 'BOD') {
+  if (BOP_ELEVATION_PREFIXES.has(rawPrefix)) {
     elevationRef = 'BOP';
-  } else if (prefix === 'TOP' || prefix === 'TOS' || prefix === 'TOD') {
+  } else if (TOP_ELEVATION_PREFIXES.has(rawPrefix)) {
     elevationRef = 'TOP';
   }
 
-  return { elevationMm: mm, elevationRef };
+  return {
+    elevationMm: mm,
+    elevationRef,
+    matchedPrefix: rawPrefix,
+    rawMatch: m[0].replace(/^[^A-Za-z0-9]+/, '').trim(),
+  };
+}
+
+export function parseElevationWithRefFromCadText(
+  rawText: string
+): { elevationMm: number; elevationRef: DuctElevationRef } | undefined {
+  const detail = parseElevationDetailedFromCadText(rawText);
+  if (!detail) return undefined;
+  return { elevationMm: detail.elevationMm, elevationRef: detail.elevationRef };
 }
 
 function inferSystemFromTagText(text: string): HvacSystemCategory | undefined {
@@ -113,7 +168,7 @@ const EXTRA_SPEC_RE =
 /**
  * Parses one or more CAD callout text lines (from an MTEXT block or stacked single-line annotations)
  * into structured HVAC duct parameters (`shape`, `widthMm`, `heightMm`, `diameterMm`, `elevationMm`,
- * `elevationRef`, `cfm`, `system`, `name`, `info`).
+ * `elevationRef`, `matchedElevationPrefix`, `cfm`, `lps`, `system`, `name`, `info`).
  */
 export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
   const lines: string[] = [];
@@ -135,7 +190,9 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
   let diameterMm: number | undefined;
   let elevationMm: number | undefined;
   let elevationRef: DuctElevationRef | undefined;
+  let matchedElevationPrefix: string | undefined;
   let cfm: number | undefined;
+  let lps: number | undefined;
   let system: HvacSystemCategory | undefined;
   let name: string | undefined;
   let matchedSizeTag: string | undefined;
@@ -144,10 +201,10 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
   const noteParts: string[] = [];
 
   for (const line of lines) {
-    // Strip outer callout tokens only where appropriate, keep original in matched tags
     const sizeMatch = parseDuctSizeTag(line);
     if (sizeMatch && !widthMm && !diameterMm) {
-      matchedSizeTag = line;
+      matchedSizeTag =
+        line.length <= 28 ? line : sizeMatch.sizeKey.replace(/\s*mm$/i, '');
       if (sizeMatch.shape === 'ROUND') {
         shape = /\bFLEX\b/i.test(line) ? 'FLEX' : 'ROUND';
         diameterMm = sizeMatch.widthMm;
@@ -158,17 +215,19 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
       }
     }
 
-    const elMatch = parseElevationWithRefFromCadText(line);
+    const elMatch = parseElevationDetailedFromCadText(line);
     if (elMatch && elevationMm === undefined) {
       elevationMm = elMatch.elevationMm;
       elevationRef = elMatch.elevationRef;
-      matchedElevationTag = line;
+      matchedElevationPrefix = elMatch.matchedPrefix;
+      matchedElevationTag = elMatch.rawMatch || line;
     }
 
-    const cfmMatch = parseCfmFromCadText(line);
-    if (cfmMatch !== undefined && cfm === undefined) {
-      cfm = cfmMatch;
-      matchedCfmTag = line;
+    const airflowMatch = parseAirflowFromCadText(line);
+    if (airflowMatch && cfm === undefined) {
+      cfm = airflowMatch.cfm;
+      lps = airflowMatch.lps;
+      matchedCfmTag = airflowMatch.rawMatch || line;
     }
 
     const sysMatch = inferSystemFromTagText(line);
@@ -177,11 +236,19 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
       if (sysMatch === 'FLEX' && !shape) shape = 'FLEX';
     }
 
-    if (!name && EQUIP_OR_ZONE_RE.test(line)) {
-      name = line.slice(0, 36);
+    const eqMatch = EQUIP_OR_ZONE_RE.exec(line);
+    if (!name && eqMatch) {
+      const hasInlineSpecs = Boolean(sizeMatch || elMatch || airflowMatch);
+      name = hasInlineSpecs ? eqMatch[0].trim().slice(0, 36) : line.slice(0, 36);
     }
 
-    if (EXTRA_SPEC_RE.test(line) || line === matchedSizeTag || line === matchedElevationTag || line === matchedCfmTag || line === name) {
+    if (
+      EXTRA_SPEC_RE.test(line) ||
+      Boolean(sizeMatch) ||
+      Boolean(elMatch) ||
+      Boolean(airflowMatch) ||
+      line === name
+    ) {
       if (!noteParts.includes(line)) noteParts.push(line);
     }
   }
@@ -204,7 +271,9 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     ...(diameterMm ? { diameterMm } : {}),
     ...(elevationMm !== undefined ? { elevationMm } : {}),
     ...(elevationRef ? { elevationRef } : {}),
+    ...(matchedElevationPrefix ? { matchedElevationPrefix } : {}),
     ...(cfm !== undefined ? { cfm } : {}),
+    ...(lps !== undefined ? { lps } : {}),
     ...(system ? { system } : {}),
     ...(name ? { name } : {}),
     ...(lines.length > 0 ? { info: (noteParts.length > 0 ? noteParts : lines).slice(0, 4).join(' · ') } : {}),
@@ -282,6 +351,7 @@ export function gatherStackedCalloutCluster(
     companionDyIso?: number;
     maxClusterRadiusIso?: number;
     maxItems?: number;
+    hiddenLayerIndices?: ReadonlySet<number>;
   }
 ): {
   anchor: NormalizedPoint;
@@ -297,6 +367,7 @@ export function gatherStackedCalloutCluster(
   const companionDy = opts?.companionDyIso ?? 0.026;
   const maxClusterR = opts?.maxClusterRadiusIso ?? 0.095;
   const maxItems = opts?.maxItems ?? 8;
+  const hiddenLayers = opts?.hiddenLayerIndices;
 
   const scoredSeeds = textAnnotations
     .map((ann, idx) => ({
@@ -304,7 +375,12 @@ export function gatherStackedCalloutCluster(
       idx,
       dist: isotropicDistance(anchor, { x: ann.x, y: ann.y }, aspect),
     }))
-    .filter((entry) => entry.dist <= seedRadius && entry.ann.text.trim().length > 0)
+    .filter((entry) => {
+      if (hiddenLayers && entry.ann.layerIndex !== undefined && hiddenLayers.has(entry.ann.layerIndex)) {
+        return false;
+      }
+      return entry.dist <= seedRadius && entry.ann.text.trim().length > 0;
+    })
     .sort((a, b) => a.dist - b.dist);
 
   if (scoredSeeds.length === 0) {
@@ -321,15 +397,19 @@ export function gatherStackedCalloutCluster(
       if (chosenIndices.has(i)) continue;
       const cand = textAnnotations[i];
       if (!cand.text.trim()) continue;
-      if (
-        cur.layerIndex !== undefined &&
-        cand.layerIndex !== undefined &&
-        cur.layerIndex !== cand.layerIndex
-      ) {
+      if (hiddenLayers && cand.layerIndex !== undefined && hiddenLayers.has(cand.layerIndex)) {
         continue;
       }
       const dx = Math.abs(cand.x - cur.x) * aspect;
       const dy = Math.abs(cand.y - cur.y);
+      const sameLayer =
+        cur.layerIndex === undefined ||
+        cand.layerIndex === undefined ||
+        cur.layerIndex === cand.layerIndex;
+      const tightlyStackedCrossLayer = dx <= companionDx * 0.72 && dy <= companionDy * 0.9;
+      if (!sameLayer && !tightlyStackedCrossLayer) {
+        continue;
+      }
       const distFromAnchor = isotropicDistance(anchor, { x: cand.x, y: cand.y }, aspect);
       if (dx <= companionDx && dy <= companionDy && distFromAnchor <= maxClusterR) {
         chosenIndices.add(i);

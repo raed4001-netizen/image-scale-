@@ -44,10 +44,12 @@ export interface ParsedDuctSize {
   perimeterMeters: number;
 }
 
-const RECT_DUCT_SIZE_RE =
-  /(?:^|[^\d.])(\d{2,4}(?:\.\d+)?)\s*(?:"|in)?\s*[x×*\/]\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?(?=$|[^\d])/i;
+const RECT_DUCT_SIZE_X_RE =
+  /(?:^|[^\d.])(\d{2,4}(?:\.\d+)?)\s*(?:"|in)?\s*[x×*]\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?(?=$|[^\d])/i;
+const RECT_DUCT_SIZE_SLASH_RE =
+  /(?:^|[^\d.])(\d{2,4}(?:\.\d+)?)\s*(?:"|in)?\s*\/\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?(?=$|[^\d])/i;
 const ROUND_DUCT_SIZE_RE =
-  /(?:[ØøΦ⌀]\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?|(?:^|[^A-Za-z0-9])DIA(?:METER)?\.?\s*[:=]?\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?|(?:^|[^A-Za-z0-9])D\s*[:=]\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?|(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?\s*[ØøΦ⌀])/i;
+  /(?:(?:%%c|[ØøΦ⌀])\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?|(?:^|[^A-Za-z0-9])DIA(?:METER)?\.?\s*[:=]?\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?|(?:^|[^A-Za-z0-9])D\s*[:=]\s*(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?|(\d{2,4}(?:\.\d+)?)\s*("|in|mm|cm)?\s*(?:%%c|[ØøΦ⌀]))/i;
 
 function toMillimeters(raw: number, unitHint?: string): number {
   const u = (unitHint ?? '').toLowerCase();
@@ -62,10 +64,11 @@ function toMillimeters(raw: number, unitHint?: string): number {
  */
 export function parseDuctSizeTag(rawText: string): ParsedDuctSize | null {
   const text = rawText.trim();
-  if (!text || text.length > 42) return null;
+  if (!text || text.length > 240) return null;
   if (/^\s*1\s*:\s*\d+/i.test(text)) return null;
+  const sanitized = text.replace(/\b1\s*:\s*\d+\b/gi, ' ');
 
-  const rect = RECT_DUCT_SIZE_RE.exec(text);
+  const rect = RECT_DUCT_SIZE_X_RE.exec(sanitized) ?? RECT_DUCT_SIZE_SLASH_RE.exec(sanitized);
   if (rect) {
     const rawW = Number.parseFloat(rect[1]);
     const rawH = Number.parseFloat(rect[2]);
@@ -88,7 +91,7 @@ export function parseDuctSizeTag(rawText: string): ParsedDuctSize | null {
     }
   }
 
-  const rnd = ROUND_DUCT_SIZE_RE.exec(text);
+  const rnd = ROUND_DUCT_SIZE_RE.exec(sanitized);
   if (rnd) {
     const numStr = rnd[1] ?? rnd[3] ?? rnd[5] ?? rnd[7];
     const unitHint = rnd[2] ?? rnd[4] ?? rnd[6] ?? rnd[8];
@@ -133,7 +136,7 @@ export function extractNormalizedAnnotationsFromDwgTexts(
   for (let i = 0; i < texts.length; i++) {
     const rt = texts[i];
     const trimmed = rt.text?.trim();
-    if (!trimmed || trimmed.length > 64) continue;
+    if (!trimmed || trimmed.length > 220) continue;
     const nx = Math.max(0, Math.min(1, (rt.x - paddedBounds.minX) / w));
     const ny = Math.max(0, Math.min(1, (paddedBounds.maxY - rt.y) / h));
     out.push({

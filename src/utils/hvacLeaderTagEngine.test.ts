@@ -4,6 +4,7 @@ import {
   detectLeaderTagForDuctSegment,
   gatherStackedCalloutCluster,
   hasNumericDuctSpec,
+  parseElevationDetailedFromCadText,
   parseElevationWithRefFromCadText,
   parseHvacCalloutTexts,
   readDuctTagInBox,
@@ -350,6 +351,44 @@ describe('hvacLeaderTagEngine', () => {
     assert.equal(rasterRes.found, false);
     assert.equal(rasterRes.needsAiFallback, true);
     assert.deepEqual(rasterRes.suggestedBoxRect, { x: 0.65, y: 0.60, w: 0.09, h: 0.06 });
+  });
+
+  it('recognizes all HVAC elevation datum symbols (BOD, ILVL, BOE, FLL, TOD, dotted prefixes) and single-line combined callouts', () => {
+    const cases: Array<[string, number, 'BOP' | 'CL' | 'TOP', string]> = [
+      ['BOD +3.20m', 3200, 'BOP', 'BOD'],
+      ['B.O.D. +3400 mm', 3400, 'BOP', 'BOD'],
+      ['BOE +3.15m', 3150, 'BOP', 'BOE'],
+      ['B.O.E=2850', 2850, 'BOP', 'BOE'],
+      ['ILVL +2950', 2950, 'CL', 'ILVL'],
+      ['I.LVL -0.45m', -450, 'CL', 'ILVL'],
+      ['FLL +3100', 3100, 'CL', 'FLL'],
+      ['F.F.L. +3.00m', 3000, 'CL', 'FFL'],
+      ['TOD +4.10m', 4100, 'TOP', 'TOD'],
+      ['T.O.S. 3950 mm', 3950, 'TOP', 'TOS'],
+      ['SOFFIT +2.90m', 2900, 'BOP', 'SOFFIT'],
+    ];
+    for (const [text, expectedMm, expectedRef, expectedPrefix] of cases) {
+      const detail = parseElevationDetailedFromCadText(text);
+      assert.ok(detail, `Expected elevation detail for "${text}"`);
+      assert.equal(detail.elevationMm, expectedMm, `mm mismatch for "${text}"`);
+      assert.equal(detail.elevationRef, expectedRef, `ref mismatch for "${text}"`);
+      assert.equal(detail.matchedPrefix, expectedPrefix, `prefix mismatch for "${text}"`);
+    }
+
+    const combined = parseHvacCalloutTexts([
+      'AHU-02 SAD 850x550 BOD +3.20m 850 L/s',
+    ]);
+    assert.equal(combined.found, true);
+    assert.equal(combined.shape, 'RECTANGULAR');
+    assert.equal(combined.widthMm, 850);
+    assert.equal(combined.heightMm, 550);
+    assert.equal(combined.elevationMm, 3200);
+    assert.equal(combined.elevationRef, 'BOP');
+    assert.equal(combined.matchedElevationPrefix, 'BOD');
+    assert.equal(combined.lps, 850);
+    assert.equal(combined.cfm, 1801);
+    assert.equal(combined.system, 'SUPPLY');
+    assert.equal(combined.name, 'AHU-02');
   });
 });
 

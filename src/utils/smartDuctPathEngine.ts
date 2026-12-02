@@ -258,9 +258,18 @@ export function findNearestCadArcElbow(
     const rIso = (c.rx * aspect + c.ry) * 0.5;
     if (rIso < 0.0012 || rIso > 0.16) continue;
 
-    const { midPoint, startPoint, endPoint, samples, sweepRad } = sampleCadArcPoints(c, 8);
-    const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
+    const boundIso = rIso + bestDist;
+    if (Math.abs(c.cy - pt.y) > boundIso) continue;
+    const dxCenterIso = Math.abs(c.cx - pt.x) * aspect;
+    if (dxCenterIso > boundIso) continue;
+    const centerDist = Math.hypot(dxCenterIso, c.cy - pt.y);
+    if (centerDist > boundIso) continue;
+
+    const sweepRadPre = getCadArcSweepCCW(c.startAngle, c.endAngle);
+    const sweepDeg = Math.round((sweepRadPre * 180) / Math.PI);
     if (sweepDeg < 18 || sweepDeg > 140) continue;
+
+    const { midPoint, startPoint, endPoint, samples } = sampleCadArcPoints(c, 8);
 
     let closestPt = midPoint;
     let minD = isotropicDistance(pt, midPoint, aspect);
@@ -271,7 +280,6 @@ export function findNearestCadArcElbow(
         closestPt = samples[s];
       }
     }
-    const centerDist = isotropicDistance(pt, { x: c.cx, y: c.cy }, aspect);
     const effectiveDist = Math.min(minD, centerDist < rIso * 1.35 ? minD * 0.72 : minD);
 
     if (effectiveDist < bestDist) {

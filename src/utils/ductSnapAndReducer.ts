@@ -772,18 +772,23 @@ export function overlayLiveMainDraftMetaOnDuctMeta(
     { forceFirstSegment: true }
   );
   const nextRound = liveMain.shape === 'ROUND' || liveMain.shape === 'FLEX';
+  const nextName =
+    'mainLineName' in liveMain ? liveMain.mainLineName || undefined : savedMeta.mainLineName;
+  const nextNotes = 'notes' in liveMain ? liveMain.notes || undefined : savedMeta.notes;
+  const nextCfm = 'cfm' in liveMain ? liveMain.cfm : savedMeta.cfm;
+  const nextElev = 'elevationMm' in liveMain ? liveMain.elevationMm : savedMeta.elevationMm;
   return {
     ...savedMeta,
-    ...(liveMain.mainLineName !== undefined ? { mainLineName: liveMain.mainLineName } : {}),
+    mainLineName: nextName,
     ...(liveMain.system !== undefined ? { system: liveMain.system } : {}),
     shape: liveMain.shape,
     widthMm: nextRound ? undefined : liveMain.widthMm,
     heightMm: nextRound ? undefined : liveMain.heightMm,
     diameterMm: nextRound ? liveMain.diameterMm : undefined,
-    elevationMm: liveMain.elevationMm,
+    elevationMm: nextElev,
     ...(liveMain.elevationRef ? { elevationRef: liveMain.elevationRef } : {}),
-    ...(liveMain.cfm !== undefined ? { cfm: liveMain.cfm } : {}),
-    ...(liveMain.notes !== undefined ? { notes: liveMain.notes } : {}),
+    cfm: nextCfm,
+    notes: nextNotes,
     ...(savedMeta.segments ? { segments: nextSegments } : {}),
   };
 }

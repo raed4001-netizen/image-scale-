@@ -540,6 +540,41 @@ test('buildDoubleWallDuctSvgData scales double-wall casing proportionally even w
   assert.ok(roundUncal.effectiveWidthPx > smallUncal.effectiveWidthPx * 1.8);
 });
 
-
-
-
+test('buildDoubleWallDuctSvgData supports mixed RECT->ROUND reducers and straight segment width steps', () => {
+  const cal: PageCalibration = {
+    id: 'cal-dw',
+    projectId: 'p1',
+    pageIndex: 0,
+    p1: { x: 0, y: 0 },
+    p2: { x: 0, y: 1 },
+    realLength: 10,
+    unit: 'm',
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    updatedAt: 1,
+  };
+  // Segment 0: 800mm rect -> Segment 1: reducer to 400mm round -> Segment 2: step jump to 200mm
+  const data = buildDoubleWallDuctSvgData(
+    [
+      { x: 0.1, y: 0.5 },
+      { x: 0.4, y: 0.5 },
+      { x: 0.6, y: 0.5 },
+      { x: 0.9, y: 0.5 },
+    ],
+    [{ segmentIndex: 1, kind: 'REDUCER', endDiameterMm: 400 }],
+    800,
+    undefined,
+    'RECTANGULAR',
+    cal,
+    1000,
+    1000,
+    [800, 800, 200]
+  );
+  assert.ok(data);
+  // Start width = 800mm on 10,000mm tall 1000px page = 80px (+/- 40px around y=500 -> 540 and 460)
+  assert.equal(Math.round(data.effectiveWidthPx), 80);
+  assert.ok(data.leftWallPath.includes('540.00'));
+  // Reducer ends at 400mm (+/- 20px -> y=520) and segment 2 steps crisply to 200mm (+/- 10px -> y=510)
+  assert.ok(data.leftWallPath.includes('520.00'));
+  assert.ok(data.leftWallPath.includes('510.00'));
+});

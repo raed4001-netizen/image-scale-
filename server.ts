@@ -235,13 +235,14 @@ Extract any engineering parameters shown in the target callout:
 - "shape": "RECTANGULAR" (W x H), "ROUND" (ØD or D dia), "FLEX", or "" if unknown.
 - "widthMm" & "heightMm": integer millimeters for rectangular duct (0 if unknown). Convert inches/cm if needed or read mm directly.
 - "diameterMm": integer millimeters for round/flex duct (0 if unknown).
-- "elevationMm": signed integer millimeters relative to floor/datum (e.g. "BOP +3.20m" -> 3200, "EL +2850" -> 2850, "CL -450" -> -450; 0 only if explicitly zero).
+- "elevationMm": signed integer millimeters relative to floor/datum (e.g. "BOD +3.20m" -> 3200, "ILVL +2950" -> 2950, "BOE +3100" -> 3100, "FLL +3.00m" -> 3000, "EL +2850" -> 2850, "CL -450" -> -450; 0 only if explicitly zero).
 - "hasElevation": boolean true only if an elevation value was actually read in the text.
-- "elevationRef": "BOP", "TOP", "CL", or "" if unspecified.
-- "cfm": integer airflow in CFM (0 if not shown).
+- "elevationRef": "BOP" (for BOD, B.O.D, BOP, B.O.P, BOE, B.O.E, BOC, BOT, UND, SOFFIT), "TOP" (for TOP, TOD, TOS, TOF, TOC), "CL" (for ILVL, I.LVL, IL, INV, FLL, FFL, SFL, CL, EL, ELEV, LVL, FL), or "" if unspecified.
+- "cfm": integer airflow in CFM (0 if not shown in CFM; convert L/s or LPS by * 2.11888 if shown in L/s).
+- "lps": integer airflow in L/s (liters per second) if shown as L/s, LPS, LS, or L/sec (0 if not shown).
 - "system": "SUPPLY", "RETURN", "EXHAUST", "FRESH", "FLEX", "MAIN_DUCT", or "" if unclear.
 - "name": equipment/zone/trunk label like "AHU-1 SA" or "VAV-03" in original code or concise ${targetLang} ("" if none).
-- "rawText": exact combined text string read inside the target area (e.g. "600x400 / BOP +3.20m / 1400 CFM").${safeHint}`;
+- "rawText": exact combined text string read inside the target area (e.g. "600x400 / BOD +3.20m / 850 L/s").${safeHint}`;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -271,6 +272,7 @@ Extract any engineering parameters shown in the target callout:
               elevationMm: { type: Type.INTEGER },
               elevationRef: { type: Type.STRING },
               cfm: { type: Type.INTEGER },
+              lps: { type: Type.INTEGER },
               system: { type: Type.STRING },
               name: { type: Type.STRING },
               rawText: { type: Type.STRING },
@@ -319,17 +321,23 @@ Extract any engineering parameters shown in the target callout:
         parsed.elevationMm <= 30000
           ? Math.round(parsed.elevationMm)
           : undefined;
+      let lps =
+        typeof parsed.lps === 'number' && parsed.lps > 0 && parsed.lps <= 250000
+          ? Math.round(parsed.lps)
+          : undefined;
       let cfm =
         typeof parsed.cfm === 'number' && parsed.cfm > 0 && parsed.cfm <= 500000
           ? Math.round(parsed.cfm)
-          : undefined;
+          : lps !== undefined
+            ? Math.round(lps * 2.11888)
+            : undefined;
       const name =
         typeof parsed.name === 'string' && parsed.name.trim()
           ? parsed.name.trim().slice(0, 48)
           : undefined;
       const rawText =
         typeof parsed.rawText === 'string' && parsed.rawText.trim()
-          ? parsed.rawText.trim().slice(0, 160)
+          ? parsed.rawText.trim().slice(0, 200)
           : '';
 
       // Deterministic rawText fallback extraction in case Gemini returned text without structured ints
@@ -354,31 +362,53 @@ Extract any engineering parameters shown in the target callout:
           }
         }
         if (elevationMm === undefined) {
-          const elM = rawText.match(/(BOP|TOP|CL|EL|ELEV|TOS|BOS)?\s*[:=@]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|cm|m)\b/i);
+          const elM = rawText.match(
+            /(?:^|[^A-Za-z0-9])(B\.?\s*O\.?\s*D\.?|B\.?\s*O\.?\s*P\.?|B\.?\s*O\.?\s*E\.?|B\.?\s*O\.?\s*C\.?|B\.?\s*O\.?\s*T\.?|SOFFIT|T\.?\s*O\.?\s*D\.?|T\.?\s*O\.?\s*P\.?|T\.?\s*O\.?\s*S\.?|TOF|TOC|I\.?\s*LVL\.?|ILVL|I\.?\s*L\.?|INV(?:ERT)?|F\.?\s*L\.?\s*L\.?|FLL|F\.?\s*F\.?\s*L\.?|FFL|SFL|SSL|C\.?\s*L\.?|ELEV|EL|LVL|FL)\s*[:=@]?\s*([+-]?\d+(?:\.\d+)?)\s*(mm|cm|m)?(?![\d.]|\s*(?:[x×*\/]\s*\d|CFM|L\s*[\/.\\]\s*S|LPS|LS\b|CMH|M[³3]))/i
+          );
           if (elM) {
             const val = Number(elM[2]);
-            const unit = elM[3].toLowerCase();
+            const unit = (elM[3] ?? '').toLowerCase();
             if (Number.isFinite(val)) {
-              elevationMm = Math.round(unit === 'm' ? val * 1000 : unit === 'cm' ? val * 10 : val);
-              const ref = (elM[1] || '').toUpperCase();
-              if (!validElevRefs.has(elevRefStr) && (ref === 'BOP' || ref === 'TOP' || ref === 'CL')) {
-                elevRefStr = ref;
+              elevationMm = Math.round(
+                unit === 'm' || (unit === '' && elM[2].includes('.') && Math.abs(val) < 40)
+                  ? val * 1000
+                  : unit === 'cm'
+                    ? val * 10
+                    : val
+              );
+              const prefix = elM[1].toUpperCase().replace(/[\s./]+/g, '');
+              if (!validElevRefs.has(elevRefStr)) {
+                if (['BOD', 'BOP', 'BOE', 'BOC', 'BOT', 'BOS', 'SOFFIT'].includes(prefix)) {
+                  elevRefStr = 'BOP';
+                } else if (['TOD', 'TOP', 'TOS', 'TOF', 'TOC'].includes(prefix)) {
+                  elevRefStr = 'TOP';
+                } else {
+                  elevRefStr = 'CL';
+                }
               }
             }
           }
         }
-        if (cfm === undefined) {
-          const cfmM = rawText.match(/(\d[\d,]{1,6})\s*CFM\b/i);
-          if (cfmM) {
-            const v = Number(cfmM[1].replace(/,/g, ''));
-            if (v > 0 && v <= 500000) cfm = Math.round(v);
+        if (cfm === undefined || lps === undefined) {
+          const cleanedText = rawText.replace(/(\d),(?=\d{3}\b)/g, '$1');
+          const cfmM = cleanedText.match(/\b(\d{2,6}(?:\.\d+)?)\s*CFM\b/i);
+          const lsM = cleanedText.match(/\b(\d{1,5}(?:\.\d+)?)\s*(?:L\s*[\/.\\]\s*S(?:EC)?|LPS|LS)\b/i);
+          if (lsM) {
+            const v = Math.round(Number(lsM[1]));
+            if (v > 0 && v <= 250000) {
+              lps = v;
+              if (cfm === undefined) cfm = Math.round(v * 2.11888);
+            }
+          } else if (cfmM && cfm === undefined) {
+            const v = Math.round(Number(cfmM[1]));
+            if (v > 0 && v <= 500000) cfm = v;
           }
         }
         if (!validSystems.has(sysStr)) {
-          if (/\b(?:SA|SUPPLY)\b/i.test(rawText)) sysStr = 'SUPPLY';
-          else if (/\b(?:RA|RETURN)\b/i.test(rawText)) sysStr = 'RETURN';
-          else if (/\b(?:EA|EXHAUST)\b/i.test(rawText)) sysStr = 'EXHAUST';
-          else if (/\b(?:FA|OA|FRESH)\b/i.test(rawText)) sysStr = 'FRESH';
+          if (/\b(?:SA|SAD|SUPPLY)\b/i.test(rawText)) sysStr = 'SUPPLY';
+          else if (/\b(?:RA|RAD|RETURN)\b/i.test(rawText)) sysStr = 'RETURN';
+          else if (/\b(?:EA|EAD|EXHAUST)\b/i.test(rawText)) sysStr = 'EXHAUST';
+          else if (/\b(?:FA|FAD|OA|OSA|FRESH)\b/i.test(rawText)) sysStr = 'FRESH';
         }
       }
 
@@ -387,6 +417,7 @@ Extract any engineering parameters shown in the target callout:
           diameterMm ||
           elevationMm !== undefined ||
           cfm !== undefined ||
+          lps !== undefined ||
           name
       );
 
@@ -399,6 +430,7 @@ Extract any engineering parameters shown in the target callout:
         ...(elevationMm !== undefined ? { elevationMm } : {}),
         ...(validElevRefs.has(elevRefStr) ? { elevationRef: elevRefStr } : {}),
         ...(cfm !== undefined ? { cfm } : {}),
+        ...(lps !== undefined ? { lps } : {}),
         ...(validSystems.has(sysStr) ? { system: sysStr } : {}),
         ...(name ? { name } : {}),
         rawText,

@@ -26,26 +26,93 @@ import {
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
 
 const CFM_TO_M3S = 0.00047194745;
+export const CFM_TO_LPS = 0.47194745;
+export const LPS_TO_CFM = 2.11888;
+
+export function cfmToLps(cfm: number): number {
+  if (!Number.isFinite(cfm) || cfm <= 0) return 0;
+  return Math.round(cfm * CFM_TO_LPS);
+}
+
+export function lpsToCfm(lps: number): number {
+  if (!Number.isFinite(lps) || lps <= 0) return 0;
+  return Math.round(lps * LPS_TO_CFM);
+}
+
+export interface ParsedAirflowValue {
+  cfm: number;
+  lps: number;
+  unit: 'CFM' | 'LS' | 'CMH' | 'M3S';
+  rawMatch: string;
+}
+
+export function parseAirflowFromCadText(text: string): ParsedAirflowValue | undefined {
+  if (!text) return undefined;
+  const cleaned = text.replace(/(\d),(?=\d{3}(?:\b|[^\d]))/g, '$1');
+
+  // 1) CFM: e.g. "1,200 CFM", "1200CFM", "CFM: 1200"
+  const cfmAfter = cleaned.match(/\b(\d{1,6}(?:\.\d+)?)\s*CFM\b/i);
+  const cfmBefore = !cfmAfter ? cleaned.match(/\bCFM\s*[:=@]?\s*(\d{1,6}(?:\.\d+)?)\b/i) : null;
+  const cfmM = cfmAfter ?? cfmBefore;
+  if (cfmM) {
+    const val = Number(cfmM[1]);
+    if (Number.isFinite(val)) {
+      const cfm = Math.round(val);
+      if (cfm >= 15 && cfm <= 250000) {
+        return { cfm, lps: cfmToLps(cfm), unit: 'CFM', rawMatch: cfmM[0].trim() };
+      }
+    }
+  }
+
+  // 2) Liters per second: e.g. "850 L/s", "850 lps", "850 LS", "Q=850 L/SEC", "L/s: 850"
+  const lsAfter = cleaned.match(
+    /(?:^|[^\d.])(\d{1,5}(?:\.\d+)?)\s*(?:L\s*[\/.\\]\s*S(?:EC)?|LIT(?:ERS?)?\s*\/\s*S(?:EC)?|LPS|LS)\b/i
+  );
+  const lsBefore = !lsAfter
+    ? cleaned.match(/\b(?:L\s*[\/.\\]\s*S(?:EC)?|LPS|LS)\s*[:=@]?\s*(\d{1,5}(?:\.\d+)?)\b/i)
+    : null;
+  const lsM = lsAfter ?? lsBefore;
+  if (lsM) {
+    const val = Number(lsM[1]);
+    if (Number.isFinite(val)) {
+      const lps = Math.round(val);
+      const cfm = lpsToCfm(val);
+      if (cfm >= 15 && cfm <= 250000) {
+        return { cfm, lps, unit: 'LS', rawMatch: lsM[0].trim() };
+      }
+    }
+  }
+
+  // 3) Cubic meters per second: e.g. "0.85 m³/s", "0.85 M3/S", "0.85 CMS"
+  const m3sM = cleaned.match(/\b(\d{1,4}(?:\.\d+)?)\s*(?:M[³3]\s*\/\s*S(?:EC)?|CMS)\b/i);
+  if (m3sM) {
+    const val = Number(m3sM[1]);
+    if (Number.isFinite(val)) {
+      const lps = Math.round(val * 1000);
+      const cfm = lpsToCfm(lps);
+      if (cfm >= 15 && cfm <= 250000) {
+        return { cfm, lps, unit: 'M3S', rawMatch: m3sM[0].trim() };
+      }
+    }
+  }
+
+  // 4) Cubic meters per hour: e.g. "1800 CMH", "1800 m³/h"
+  const cmhM = cleaned.match(/\b(\d{2,6}(?:\.\d+)?)\s*(?:CMH|M[³3]\s*\/\s*HR?)\b/i);
+  if (cmhM) {
+    const val = Number(cmhM[1]);
+    if (Number.isFinite(val)) {
+      const cfm = Math.round(val * 0.588578);
+      if (cfm >= 15 && cfm <= 250000) {
+        return { cfm, lps: cfmToLps(cfm), unit: 'CMH', rawMatch: cmhM[0].trim() };
+      }
+    }
+  }
+
+  return undefined;
+}
 
 export function parseCfmFromCadText(text: string): number | undefined {
-  if (!text) return undefined;
-  const cleaned = text.replace(/,(?=\d{3}\b)/g, '').replace(/,/g, ' ');
-  const cfmMatch = cleaned.match(/\b(\d{2,6}(?:\.\d+)?)\s*CFM\b/i);
-  if (cfmMatch) {
-    const v = Math.round(Number(cfmMatch[1]));
-    return v >= 20 && v <= 200000 ? v : undefined;
-  }
-  const lsMatch = cleaned.match(/\b(\d{2,5}(?:\.\d+)?)\s*L\s*\/\s*S\b/i);
-  if (lsMatch) {
-    const cfm = Math.round(Number(lsMatch[1]) * 2.11888);
-    return cfm >= 20 && cfm <= 200000 ? cfm : undefined;
-  }
-  const cmhMatch = cleaned.match(/\b(\d{2,6}(?:\.\d+)?)\s*(?:CMH|M3\/H)\b/i);
-  if (cmhMatch) {
-    const cfm = Math.round(Number(cmhMatch[1]) * 0.588578);
-    return cfm >= 20 && cfm <= 200000 ? cfm : undefined;
-  }
-  return undefined;
+  return parseAirflowFromCadText(text)?.cfm;
 }
 
 export function computeEquivalentRoundMm(
