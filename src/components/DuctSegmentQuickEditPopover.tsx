@@ -113,24 +113,47 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
     return { left, top, width: popW };
   }, [anchorClientPos.x, anchorClientPos.y, viewportBounds.width, viewportBounds.height, segKind]);
 
+  const isMobileSheet = viewportBounds.width > 0 && viewportBounds.width < 640;
+
   if (segIdx < 0 || segIdx + 1 >= pointCount) return null;
 
   return (
-    <div
-      role="dialog"
-      aria-label={`P${segIdx + 1}–P${segIdx + 2} ${segDisplay.displayName}`}
-      dir={isRtl ? 'rtl' : 'ltr'}
-      data-testid={`duct-segment-quick-popover-${segIdx}`}
-      onPointerDown={(e) => e.stopPropagation()}
-      onClick={(e) => e.stopPropagation()}
-      onWheel={(e) => e.stopPropagation()}
-      style={{
-        left: `${Math.round(popPosition.left)}px`,
-        top: `${Math.round(popPosition.top)}px`,
-        width: `${Math.round(popPosition.width)}px`,
-      }}
-      className="fixed z-40 max-h-[calc(100dvh-24px)] overflow-y-auto rounded-xl border border-[#00E5FF]/55 bg-[#0B0F14]/96 p-2.5 text-[11px] text-[#F1F5F9] shadow-2xl backdrop-blur-md"
-    >
+    <>
+      {isMobileSheet && (
+        <div
+          className="fixed inset-0 z-35 bg-black/55 backdrop-blur-[1px]"
+          onClick={onClose}
+          aria-hidden="true"
+        />
+      )}
+      <div
+        role="dialog"
+        aria-label={`P${segIdx + 1}–P${segIdx + 2} ${segDisplay.displayName}`}
+        dir={isRtl ? 'rtl' : 'ltr'}
+        data-testid={`duct-segment-quick-popover-${segIdx}`}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        onWheel={(e) => e.stopPropagation()}
+        style={
+          isMobileSheet
+            ? undefined
+            : {
+                left: `${Math.round(popPosition.left)}px`,
+                top: `${Math.round(popPosition.top)}px`,
+                width: `${Math.round(popPosition.width)}px`,
+              }
+        }
+        className={
+          isMobileSheet
+            ? 'fixed inset-x-0 bottom-0 z-40 max-h-[82dvh] w-full overflow-y-auto overscroll-y-contain rounded-t-2xl border-t border-[#00E5FF]/55 bg-[#0B0F14]/98 px-3.5 pt-2 pb-safe text-xs text-[#F1F5F9] shadow-2xl backdrop-blur-md'
+            : 'fixed z-40 max-h-[calc(100dvh-24px)] overflow-y-auto rounded-xl border border-[#00E5FF]/55 bg-[#0B0F14]/96 p-2.5 text-[11px] text-[#F1F5F9] shadow-2xl backdrop-blur-md'
+        }
+      >
+        {isMobileSheet && (
+          <div className="mb-2 flex justify-center" aria-hidden="true">
+            <div className="h-1 w-10 rounded-full bg-[#334155]" />
+          </div>
+        )}
       {/* Header */}
       <div className="mb-2 flex items-start justify-between gap-2 border-b border-[#243040] pb-1.5">
         <div className="min-w-0 flex-1">
@@ -173,19 +196,19 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
           data-testid="duct-quick-edit-close"
           aria-label={t.ductQuickEditCloseLabel}
           onClick={onClose}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#F1F5F9]"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#F1F5F9] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0 sm:rounded"
         >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
+          <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
         </button>
       </div>
 
-      <div className="space-y-1.5">
+      <div className="space-y-2 sm:space-y-1.5">
         {/* Kind Switcher */}
         <div className="flex items-center gap-1.5">
-          <span className="shrink-0 text-[9.5px] font-semibold text-[#94A3B8]">
+          <span className="shrink-0 text-[10px] font-semibold text-[#94A3B8] sm:text-[9.5px]">
             {t.ductSegKindLabel}
           </span>
-          <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[9.5px]">
+          <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[11px] sm:text-[9.5px]">
             {(
               [
                 { id: 'STRAIGHT', label: t.ductSegKindStraight, activeCls: 'bg-[#F59E0B] text-[#0B0F14]' },
@@ -199,7 +222,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                 data-testid={`duct-quick-kind-${kd.id.toLowerCase()}`}
                 aria-pressed={segKind === kd.id}
                 onClick={() => onChangeSegmentKind(segIdx, kd.id)}
-                className={`min-h-[26px] rounded px-1 py-0.5 font-semibold whitespace-nowrap transition-colors sm:min-h-0 ${
+                className={`min-h-[40px] rounded px-1 py-0.5 font-semibold whitespace-nowrap transition-colors sm:min-h-0 ${
                   segKind === kd.id ? kd.activeCls : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                 }`}
               >
@@ -210,9 +233,9 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
         </div>
 
         {/* Segment Name + Shape */}
-        <div className="grid grid-cols-2 gap-1.5">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 sm:gap-1.5">
           <label className="block">
-            <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+            <span className="mb-0.5 block text-[10px] text-[#94A3B8] sm:text-[9.5px]">
               {t.ductSegNameLabel}
             </span>
             <input
@@ -226,14 +249,14 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                   source: 'MANUAL',
                 })
               }
-              className="min-h-[30px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+              className="min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
             />
           </label>
           <div className="block">
-            <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+            <span className="mb-0.5 block text-[10px] text-[#94A3B8] sm:text-[9.5px]">
               {t.ductLineSizeLabel}
             </span>
-            <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10px]">
+            <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] p-0.5 text-[11px] sm:text-[10px]">
               {(
                 [
                   { id: 'RECTANGULAR', label: t.ductShapeRect },
@@ -252,7 +275,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                       source: 'MANUAL',
                     })
                   }
-                  className={`min-h-[26px] flex-1 rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                  className={`min-h-[40px] flex-1 rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                     effShape === sh.id
                       ? 'bg-[#1B2430] text-[#00E5FF]'
                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -266,10 +289,10 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
         </div>
 
         {/* Dimensions + Elevation + CFM */}
-        <div className="grid grid-cols-4 gap-1.5">
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
           {segIsRound ? (
             <label className="col-span-2 block">
-              <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+              <span className="mb-0.5 block text-[10px] text-[#94A3B8] sm:text-[9.5px]">
                 {t.ductDiameterUnitLabel(dimUnit)}
               </span>
               <DimNumberInput
@@ -284,13 +307,13 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                     source: 'MANUAL',
                   })
                 }
-                className="font-mono-tabular min-h-[30px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
               />
             </label>
           ) : (
             <>
               <label className="block">
-                <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                <span className="mb-0.5 block text-[10px] text-[#94A3B8] sm:text-[9.5px]">
                   {t.ductWidthUnitLabel(dimUnit)}
                 </span>
                 <DimNumberInput
@@ -305,11 +328,11 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                       source: 'MANUAL',
                     })
                   }
-                  className="font-mono-tabular min-h-[30px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                  className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                 />
               </label>
               <label className="block">
-                <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
+                <span className="mb-0.5 block text-[10px] text-[#94A3B8] sm:text-[9.5px]">
                   {t.ductHeightUnitLabel(dimUnit)}
                 </span>
                 <DimNumberInput
@@ -324,14 +347,14 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                       source: 'MANUAL',
                     })
                   }
-                  className="font-mono-tabular min-h-[30px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                  className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                 />
               </label>
             </>
           )}
 
           <label className="block">
-            <span className="mb-0.5 block text-[9.5px] text-[#38BDF8]">
+            <span className="mb-0.5 block text-[10px] text-[#38BDF8] sm:text-[9.5px]">
               {t.ductElevationUnitLabel(dimUnit)}
             </span>
             <DimNumberInput
@@ -347,16 +370,17 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                   source: 'MANUAL',
                 })
               }
-              className="font-mono-tabular min-h-[30px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#38BDF8] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+              className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#38BDF8] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
             />
           </label>
 
           <label className="block">
-            <span className="mb-0.5 block text-[9.5px] text-[#A78BFA]">
+            <span className="mb-0.5 block text-[10px] text-[#A78BFA] sm:text-[9.5px]">
               {t.ductCfmLabel}
             </span>
             <input
               type="number"
+              inputMode="decimal"
               min={0}
               step={50}
               data-testid="duct-quick-cfm-input"
@@ -368,13 +392,13 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                   source: 'MANUAL',
                 })
               }
-              className="font-mono-tabular min-h-[30px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#A78BFA] sm:min-h-0"
+              className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#A78BFA] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
             />
           </label>
         </div>
 
         {/* Elevation Ref + Triad */}
-        <div className="flex flex-wrap items-center justify-between gap-1 rounded border border-[#243040] bg-[#131A22]/85 px-1.5 py-1 text-[9.5px]">
+        <div className="flex flex-wrap items-center justify-between gap-1 rounded border border-[#243040] bg-[#131A22]/85 px-1.5 py-1 text-[10px] sm:text-[9.5px]">
           <div className="flex items-center gap-1">
             <span className="text-[#94A3B8]">{t.ductElRefLabel}</span>
             {(['CL', 'BOP', 'TOP'] as const).map((rf) => (
@@ -388,7 +412,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                     source: 'MANUAL',
                   })
                 }
-                className={`rounded px-1.5 py-0.5 font-bold transition-colors ${
+                className={`min-h-[34px] rounded px-2 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1.5 ${
                   effElRef === rf
                     ? 'bg-[#38BDF8] text-[#0B0F14]'
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -431,7 +455,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                         source: 'MANUAL',
                       })
                     }
-                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                    className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                       segAlign === al.id
                         ? 'bg-[#38BDF8] text-[#0B0F14]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -459,7 +483,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                         source: 'MANUAL',
                       })
                     }
-                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                    className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                       segSide === sd.id
                         ? 'bg-[#1B2430] text-[#38BDF8]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -482,7 +506,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
           const offAngle =
             spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? section?.offsetElbowAngleDeg ?? 45;
           return (
-            <div className="space-y-1 rounded border border-[#A78BFA]/45 bg-[#A78BFA]/10 p-1.5 text-[9.5px]">
+            <div className="space-y-1 rounded border border-[#A78BFA]/45 bg-[#A78BFA]/10 p-1.5 text-[10px] sm:text-[9.5px]">
               <div className="flex items-center gap-1">
                 <div className="grid flex-1 grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
                   {(
@@ -502,7 +526,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                           source: 'MANUAL',
                         })
                       }
-                      className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                      className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                         offDir === od.id
                           ? 'bg-[#A78BFA] text-[#0B0F14]'
                           : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -524,7 +548,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                           source: 'MANUAL',
                         })
                       }
-                      className={`font-mono-tabular rounded px-1.5 py-0.5 font-bold transition-colors ${
+                      className={`font-mono-tabular min-h-[36px] rounded px-2 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1.5 ${
                         offAngle === deg
                           ? 'bg-[#A78BFA] text-[#0B0F14]'
                           : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -548,7 +572,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                     source: 'MANUAL',
                   })
                 }
-                className="font-mono-tabular min-h-[28px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-0"
+                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
               />
             </div>
           );
@@ -566,22 +590,22 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
               source: 'MANUAL',
             })
           }
-          className="min-h-[30px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F59E0B] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+          className="min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F59E0B] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
         />
 
         {/* Quick Actions Footer */}
-        <div className="flex items-center gap-1 pt-0.5">
+        <div className="flex items-center gap-1.5 pt-1 sm:gap-1 sm:pt-0.5">
           <button
             type="button"
             data-testid="duct-quick-pick-leader-btn"
             onClick={() => onPickLeaderTagForSegment(segIdx)}
-            className={`flex min-h-[28px] flex-1 items-center justify-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors sm:min-h-0 ${
+            className={`flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors sm:min-h-0 sm:rounded sm:px-1.5 sm:py-0.5 sm:text-[10px] ${
               isPickingLeader
                 ? 'border-[#00E5FF] bg-[#00E5FF] text-[#0B0F14]'
                 : 'border-[#00E5FF]/50 bg-[#00E5FF]/12 text-[#00E5FF] hover:bg-[#00E5FF]/22'
             }`}
           >
-            <Crosshair className="h-3 w-3" aria-hidden="true" />
+            <Crosshair className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
             <span>{t.ductPickLeaderShortBtn}</span>
           </button>
 
@@ -590,9 +614,9 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
               type="button"
               data-testid="duct-quick-cad-fill-btn"
               onClick={() => onCadFillSegment(segIdx)}
-              className="flex min-h-[28px] items-center justify-center gap-1 rounded border border-[#34D399]/55 bg-[#34D399]/12 px-2 py-0.5 text-[10px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 sm:min-h-0"
+              className="flex min-h-[40px] items-center justify-center gap-1 rounded-lg border border-[#34D399]/55 bg-[#34D399]/12 px-2.5 py-1 text-xs font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 sm:min-h-0 sm:rounded sm:px-2 sm:py-0.5 sm:text-[10px]"
             >
-              <Wand2 className="h-3 w-3" aria-hidden="true" />
+              <Wand2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
               <span>{t.ductSegCadFillBtn}</span>
             </button>
           )}
@@ -604,9 +628,9 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
               title={t.ductSegResetBtn}
               aria-label={t.ductSegResetBtn}
               onClick={() => onUpdateSegmentSpec(segIdx, null)}
-              className="flex min-h-[28px] items-center justify-center rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-0"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[#243040] bg-[#131A22] px-2 py-1 text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-0 sm:min-w-0 sm:rounded sm:px-1.5 sm:py-0.5"
             >
-              <RotateCcw className="h-3 w-3" aria-hidden="true" />
+              <RotateCcw className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
             </button>
           )}
 
@@ -614,12 +638,13 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
             type="button"
             data-testid="duct-quick-done-btn"
             onClick={onClose}
-            className="min-h-[28px] rounded border border-[#243040] bg-[#1B2430] px-2.5 py-0.5 text-[10px] font-semibold text-[#F1F5F9] hover:border-[#00E5FF] sm:min-h-0"
+            className="min-h-[40px] rounded-lg border border-[#243040] bg-[#1B2430] px-3 py-1 text-xs font-semibold text-[#F1F5F9] hover:border-[#00E5FF] sm:min-h-0 sm:rounded sm:px-2.5 sm:py-0.5 sm:text-[10px]"
           >
             {t.ductQuickEditDoneBtn}
           </button>
         </div>
       </div>
     </div>
+    </>
   );
 };

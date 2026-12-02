@@ -75,7 +75,7 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
             data-testid={`clearance-mode-${m.id.toLowerCase()}`}
             aria-pressed={mode === m.id}
             onClick={() => onChangeMode(m.id)}
-            className={`min-h-[32px] rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[28px] ${
+            className={`min-h-[40px] rounded-md px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[28px] ${
               mode === m.id
                 ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -96,7 +96,7 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
               data-testid={`clearance-cross-dir-${dir.toLowerCase()}`}
               aria-pressed={crossDir === dir}
               onClick={() => onChangeCrossDir(dir)}
-              className={`min-h-[30px] rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors whitespace-nowrap sm:min-h-[26px] ${
+              className={`min-h-[38px] min-w-[34px] rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors whitespace-nowrap sm:min-h-[26px] sm:min-w-0 ${
                 crossDir === dir
                   ? 'bg-[#1B2430] font-semibold text-[#34D399]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -121,7 +121,7 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
                 type="button"
                 data-testid="clearance-unlock-btn"
                 onClick={onUnlockSource}
-                className="flex min-h-[28px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[10.5px] font-medium text-[#94A3B8] transition-colors hover:border-[#00E5FF]/60 hover:text-[#F1F5F9]"
+                className="flex min-h-[38px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-0.5 text-[11px] font-medium text-[#94A3B8] transition-colors hover:border-[#00E5FF]/60 hover:text-[#F1F5F9] sm:min-h-[28px] sm:px-2 sm:text-[10.5px]"
               >
                 <Unlock className="h-3 w-3" aria-hidden="true" />
                 <span>{t.clearanceUnlockBtn}</span>

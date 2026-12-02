@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="45%" r="60%">
+      <stop offset="0%" stop-color="#132234" />
+      <stop offset="100%" stop-color="#0B0F14" />
+    </radialGradient>
+    <linearGradient id="cyanAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#33ECFF" />
+      <stop offset="100%" stop-color="#00B8D4" />
+    </linearGradient>
+    <linearGradient id="amberAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FBBF24" />
+      <stop offset="100%" stop-color="#F59E0B" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#bgGlow)" />
+  <rect x="20" y="20" width="472" height="472" rx="92" fill="none" stroke="#243040" stroke-width="6" />
+  <!-- Blueprint grid crosshairs -->
+  <g stroke="#1E293B" stroke-width="2">
+    <line x1="256" y1="56" x2="256" y2="456" />
+    <line x1="56" y1="256" x2="456" y2="256" />
+    <circle cx="256" cy="256" r="154" fill="none" stroke-dasharray="10 10" />
+  </g>
+  <!-- Precision CAD calipers / compass + HVAC duct run -->
+  <path d="M132 344 L132 220 C132 162 178 118 236 118 L368 118" fill="none" stroke="url(#amberAccent)" stroke-width="26" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M132 344 L132 220 C132 162 178 118 236 118 L368 118" fill="none" stroke="#0B0F14" stroke-width="6" stroke-linecap="round" stroke-dasharray="14 14" />
+  <!-- Precision scale bar with end ticks -->
+  <line x1="156" y1="364" x2="380" y2="364" stroke="url(#cyanAccent)" stroke-width="18" stroke-linecap="round" />
+  <line x1="156" y1="336" x2="156" y2="392" stroke="url(#cyanAccent)" stroke-width="14" stroke-linecap="round" />
+  <line x1="380" y1="336" x2="380" y2="392" stroke="url(#cyanAccent)" stroke-width="14" stroke-linecap="round" />
+  <line x1="268" y1="348" x2="268" y2="380" stroke="#34D399" stroke-width="10" stroke-linecap="round" />
+  <!-- Corner vertex nodes -->
+  <circle cx="132" cy="344" r="16" fill="#0B0F14" stroke="#F59E0B" stroke-width="8" />
+  <circle cx="368" cy="118" r="16" fill="#0B0F14" stroke="#00E5FF" stroke-width="8" />
+  <circle cx="256" cy="256" r="14" fill="#00E5FF" />
+  <circle cx="256" cy="256" r="30" fill="none" stroke="#00E5FF" stroke-width="6" opacity="0.65" />
+</svg>

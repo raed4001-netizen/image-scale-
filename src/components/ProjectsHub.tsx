@@ -13,12 +13,15 @@ import {
   Search,
   Trash2,
   Upload,
+  WifiOff,
 } from 'lucide-react';
 import { AppLanguage, EngineLoadProgress, MeasurementUnit, Project, ProjectSourceType } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { ProjectSummary } from '../utils/storage';
 import { prewarmDwgParser } from '../utils/dwgEngine';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { EngineProgressCard } from './EngineProgressCard';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface ProjectsHubProps {
   language: AppLanguage;
@@ -58,6 +61,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
   onDeleteProject,
 }) => {
   const t = TRANSLATIONS[language];
+  const isOnline = useOnlineStatus();
   const unifiedInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const dwgInputRef = useRef<HTMLInputElement | null>(null);
@@ -333,6 +337,10 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                 <Layers className="h-4 w-4 shrink-0" aria-hidden="true" />
                 <span className="truncate">{t.trySample}</span>
               </button>
+
+              <div className="col-span-2 flex sm:col-span-1">
+                <PWAInstallButton language={language} />
+              </div>
             </div>
           </div>
 
@@ -340,6 +348,18 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             {t.mobilePickerTip}
           </p>
         </section>
+
+        {/* Offline Readiness Banner */}
+        {!isOnline && (
+          <div
+            role="status"
+            data-testid="offline-status-banner"
+            className="mb-5 flex items-center gap-2.5 rounded-xl border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-4 py-2.5 text-xs text-[#FDE68A]"
+          >
+            <WifiOff className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+            <span>{t.offlineBannerText}</span>
+          </div>
+        )}
 
         {/* Importing Progress Card */}
         {isImporting && (
@@ -368,7 +388,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
             <button
               type="button"
               onClick={onDismissImportError}
-              className="text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] whitespace-nowrap"
+              className="min-h-[40px] rounded-md px-2 text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9] whitespace-nowrap sm:min-h-0"
             >
               {t.cancel}
             </button>
@@ -387,7 +407,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.searchPlaceholder}
-              className="w-full rounded-lg border border-[#243040] bg-[#131A22] py-2.5 ps-10 pe-4 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none transition-colors focus:border-[#00E5FF]"
+              className="min-h-[44px] w-full rounded-lg border border-[#243040] bg-[#131A22] py-2.5 ps-10 pe-4 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none transition-colors focus:border-[#00E5FF]"
             />
           </div>
 
@@ -407,7 +427,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                   key={tab}
                   type="button"
                   onClick={() => setFilterType(tab)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`min-h-[40px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-0 ${
                     active
                       ? 'bg-[#1B2430] text-[#00E5FF]'
                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -554,7 +574,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                             setRenameTarget(project);
                             setRenameValue(project.title);
                           }}
-                          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
                           title={t.renameAction}
                           aria-label={t.renameAction}
                         >
@@ -563,7 +583,7 @@ export const ProjectsHub: React.FC<ProjectsHubProps> = ({
                         <button
                           type="button"
                           onClick={() => setDeleteTarget(project)}
-                          className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#FB7185] sm:min-h-0 sm:min-w-0"
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#FB7185] sm:min-h-0 sm:min-w-0"
                           title={t.deleteAction}
                           aria-label={t.deleteAction}
                         >

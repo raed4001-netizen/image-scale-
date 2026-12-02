@@ -764,6 +764,12 @@ export interface TranslationDict {
   clearanceSurfaceNames: Record<'DUCT_OUTER' | 'CAD_WALL' | 'CAD_OBJECT' | 'RASTER_EDGE' | 'MANUAL', string>;
   quantitiesFilterClearance: string;
   quantitiesClearanceGapTag: string;
+  pwaInstallBtn: string;
+  pwaInstallModalTitle: string;
+  pwaIosInstallBody: string;
+  pwaAndroidChromeHint: string;
+  offlineBannerText: string;
+  shareBtn: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1630,6 +1636,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     },
     quantitiesFilterClearance: 'Clearances',
     quantitiesClearanceGapTag: 'GAP',
+    pwaInstallBtn: 'Install App',
+    pwaInstallModalTitle: 'Install ScaleMeter on Device',
+    pwaIosInstallBody: 'Tap the Share button in Safari, then choose "Add to Home Screen" for full-screen offline CAD measurement.',
+    pwaAndroidChromeHint: 'Tap the Chrome menu (⋮) and select "Install app" or "Add to Home screen" to use offline in the field.',
+    offlineBannerText: 'Offline Mode · Local projects, DWG/PDF tools, and exports remain ready.',
+    shareBtn: 'Share',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2498,5 +2510,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     },
     quantitiesFilterClearance: 'الخلوصات',
     quantitiesClearanceGapTag: 'خلوص',
+    pwaInstallBtn: 'تثبيت التطبيق',
+    pwaInstallModalTitle: 'تثبيت ScaleMeter على الهاتف',
+    pwaIosInstallBody: 'اضغط زر المشاركة في المتصفح ثم اختر "إضافة إلى الشاشة الرئيسية" للعمل بملء الشاشة وبدون إنترنت.',
+    pwaAndroidChromeHint: 'من قائمة متصفح كروم (⋮) اختر "تثبيت التطبيق" أو "الإضافة إلى الشاشة الرئيسية" للعمل بالموقع بدون إنترنت.',
+    offlineBannerText: 'وضع عدم الاتصال · مشاريعك المحفوظة وأدوات القياس والتصدير تعمل محلياً بالكامل.',
+    shareBtn: 'مشاركة',
   },
 };

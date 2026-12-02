@@ -131,7 +131,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
       aria-label={t.inspectorTitle}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
-      className="no-scrollbar pointer-events-auto absolute bottom-2 inset-x-2 z-35 max-w-[calc(100%-16px)] overflow-x-auto rounded-xl border border-[#243040] bg-[#131A22]/96 p-2 text-xs shadow-2xl backdrop-blur-md sm:inset-x-auto sm:bottom-4 sm:left-1/2 sm:w-auto sm:max-w-[calc(100%-24px)] sm:-translate-x-1/2 sm:px-3 sm:py-2"
+      className="no-scrollbar pointer-events-auto absolute bottom-[max(0.5rem,env(safe-area-inset-bottom))] inset-x-2 z-35 max-w-[calc(100%-16px)] overflow-x-auto rounded-xl border border-[#243040] bg-[#131A22]/96 p-2 text-xs shadow-2xl backdrop-blur-md sm:inset-x-auto sm:bottom-4 sm:left-1/2 sm:w-auto sm:max-w-[calc(100%-24px)] sm:-translate-x-1/2 sm:px-3 sm:py-2"
     >
       {/* Optional Style Popover anchored directly above the bar */}
       {styleOpen && (
@@ -204,14 +204,14 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
           value={item.label}
           placeholder={item.type === 'NOTE' ? t.notePlaceholder : t.labelPlaceholder}
           onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-          className="min-h-[36px] min-w-0 flex-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+          className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
         />
 
         <button
           type="button"
           aria-label={t.cancel}
           onClick={onClose}
-          className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
+          className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
         >
           <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" aria-hidden="true" />
         </button>
@@ -229,7 +229,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   onSelectVertex((activePtIdx - 1 + item.points.length) % item.points.length)
                 }
                 aria-label="Previous vertex"
-                className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px]"
+                className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px] sm:min-w-[28px]"
               >
                 <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -239,7 +239,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                 onClick={() =>
                   onSelectVertex((activePtIdx + 1) % item.points.length)
                 }
-                className="font-mono-tabular min-h-[32px] px-1.5 text-[11px] font-bold text-[#00E5FF] whitespace-nowrap sm:min-h-[26px]"
+                className="font-mono-tabular min-h-[38px] px-1.5 text-[11px] font-bold text-[#00E5FF] whitespace-nowrap sm:min-h-[26px]"
               >
                 P{activePtIdx + 1}/{item.points.length}
               </button>
@@ -250,7 +250,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   onSelectVertex((activePtIdx + 1) % item.points.length)
                 }
                 aria-label="Next vertex"
-                className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px]"
+                className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px] sm:min-w-[28px]"
               >
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -260,7 +260,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
               type="button"
               data-testid="floating-edit-add-mid"
               onClick={() => onInsertMidpointAfterVertex(activePtIdx)}
-              className="flex min-h-[34px] items-center gap-0.5 rounded-lg border border-[#34D399]/50 bg-[#34D399]/12 px-2 text-[11px] font-semibold text-[#34D399] hover:bg-[#34D399]/22 whitespace-nowrap sm:min-h-[28px]"
+              className="flex min-h-[40px] items-center gap-0.5 rounded-lg border border-[#34D399]/50 bg-[#34D399]/12 px-2.5 text-[11px] font-semibold text-[#34D399] hover:bg-[#34D399]/22 whitespace-nowrap sm:min-h-[28px] sm:px-2"
             >
               <Plus className="h-3 w-3" aria-hidden="true" />
               <span>{t.editBarAddMidBtn.replace(/^\+\s*/, '')}</span>
@@ -271,7 +271,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
               data-testid="floating-edit-del-pt"
               disabled={item.points.length <= minVertices}
               onClick={() => onDeleteVertex(activePtIdx)}
-              className="flex min-h-[34px] items-center gap-0.5 rounded-lg border border-[#FB7185]/45 bg-[#FB7185]/10 px-2 text-[11px] font-semibold text-[#FB7185] hover:bg-[#FB7185]/20 disabled:opacity-35 whitespace-nowrap sm:min-h-[28px]"
+              className="flex min-h-[40px] items-center gap-0.5 rounded-lg border border-[#FB7185]/45 bg-[#FB7185]/10 px-2.5 text-[11px] font-semibold text-[#FB7185] hover:bg-[#FB7185]/20 disabled:opacity-35 whitespace-nowrap sm:min-h-[28px] sm:px-2"
             >
               <Minus className="h-3 w-3" aria-hidden="true" />
               <span>{t.editBarDelPtBtn.replace(/^-\s*/, '')}</span>
@@ -288,7 +288,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   data-testid="nudge-left-btn"
                   aria-label={`${t.nudgeVertexTitle} Left`}
                   onClick={() => onNudgeVertex(activePtIdx, -nudgeStepPx, 0)}
-                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                  className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -297,7 +297,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   data-testid="nudge-up-btn"
                   aria-label={`${t.nudgeVertexTitle} Up`}
                   onClick={() => onNudgeVertex(activePtIdx, 0, -nudgeStepPx)}
-                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                  className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -306,7 +306,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   data-testid="nudge-down-btn"
                   aria-label={`${t.nudgeVertexTitle} Down`}
                   onClick={() => onNudgeVertex(activePtIdx, 0, nudgeStepPx)}
-                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                  className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -315,7 +315,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   data-testid="nudge-right-btn"
                   aria-label={`${t.nudgeVertexTitle} Right`}
                   onClick={() => onNudgeVertex(activePtIdx, nudgeStepPx, 0)}
-                  className="flex min-h-[32px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px]"
+                  className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -323,7 +323,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   type="button"
                   data-testid="nudge-step-toggle"
                   onClick={() => setNudgeStepPx((s) => (s === 1 ? 5 : 1))}
-                  className="font-mono-tabular min-h-[32px] rounded px-1.5 text-[10px] font-bold text-[#F59E0B] hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[26px]"
+                  className="font-mono-tabular min-h-[38px] rounded px-2 text-[10px] font-bold text-[#F59E0B] hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[26px] sm:px-1.5"
                 >
                   {nudgeStepPx === 1 ? t.nudgeStepFine : t.nudgeStepCoarse}
                 </button>
@@ -338,7 +338,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
               type="button"
               data-testid="inspector-edit-duct-btn"
               onClick={() => onOpenEditDuctSpecs(item)}
-              className="font-mono-tabular flex min-h-[34px] items-center gap-1 rounded-lg border border-[#F59E0B]/55 bg-[#F59E0B]/15 px-2 text-[11px] font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/25 whitespace-nowrap sm:min-h-[28px]"
+              className="font-mono-tabular flex min-h-[40px] items-center gap-1 rounded-lg border border-[#F59E0B]/55 bg-[#F59E0B]/15 px-2.5 text-[11px] font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/25 whitespace-nowrap sm:min-h-[28px] sm:px-2"
             >
               <Wind className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{ductSizeBadge ?? t.editBarDuctShortBtn}</span>
@@ -350,7 +350,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
             data-testid="floating-edit-style-btn"
             aria-expanded={styleOpen}
             onClick={() => setStyleOpen((v) => !v)}
-            className={`flex min-h-[34px] items-center gap-1 rounded-lg border px-2 text-[11px] font-semibold whitespace-nowrap sm:min-h-[28px] ${
+            className={`flex min-h-[40px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold whitespace-nowrap sm:min-h-[28px] sm:px-2 ${
               styleOpen
                 ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                 : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:text-[#F1F5F9]'
@@ -365,7 +365,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
             data-testid="floating-edit-delete-item"
             aria-label={t.deleteMeasurement}
             onClick={() => onDeleteItem(item.id)}
-            className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded-lg bg-[#FB7185]/15 px-2 text-[#FB7185] hover:bg-[#FB7185]/25 sm:min-h-[28px]"
+            className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg bg-[#FB7185]/15 px-2 text-[#FB7185] hover:bg-[#FB7185]/25 sm:min-h-[28px] sm:min-w-[28px]"
           >
             <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

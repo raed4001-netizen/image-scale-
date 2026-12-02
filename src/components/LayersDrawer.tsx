@@ -186,7 +186,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
       <aside
         data-testid="layers-drawer"
         aria-label={t.layersTitle}
-        className="fixed inset-x-0 bottom-0 z-40 flex max-h-[74dvh] w-full shrink-0 flex-col rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:w-[348px] sm:max-w-[368px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
+        className="fixed inset-x-0 bottom-0 z-40 flex max-h-[82dvh] w-full shrink-0 flex-col overscroll-y-contain rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:w-[348px] sm:max-w-[368px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
       >
         {/* Mobile Grab Affordance */}
         <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
@@ -228,14 +228,14 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={t.layersSearchPlaceholder}
                 aria-label={t.layersSearchPlaceholder}
-                className="min-h-[40px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] ps-8 pe-8 py-1.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px]"
+                className="min-h-[42px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] ps-8 pe-8 py-1.5 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px] sm:text-xs"
               />
               {query && (
                 <button
                   type="button"
                   onClick={() => setQuery('')}
                   aria-label={t.cancel}
-                  className="absolute end-1.5 flex h-6 w-6 items-center justify-center rounded text-[#64748B] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                  className="absolute end-1.5 flex h-8 w-8 items-center justify-center rounded text-[#64748B] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:h-6 sm:w-6"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -248,7 +248,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
               aria-pressed={isLayerPickerActive}
               onClick={onToggleLayerPicker}
               title={t.pickLayerFromCanvas}
-              className={`flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[34px] ${
+              className={`flex min-h-[42px] min-w-[42px] shrink-0 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[34px] sm:min-w-0 ${
                 isLayerPickerActive
                   ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
                   : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/60 hover:text-[#00E5FF]'
@@ -288,7 +288,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
                   aria-selected={active}
                   data-testid={`layers-tab-${tab.id.toLowerCase()}`}
                   onClick={() => setFilterTab(tab.id)}
-                  className={`min-h-[34px] rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                  className={`min-h-[40px] rounded-md px-1.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-[26px] ${
                     active
                       ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -306,7 +306,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
               data-testid="layers-show-all-btn"
               onClick={onShowAll}
               disabled={visibleCount === layers.length && isolatedLayerIndex === null}
-              className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF]/60 hover:text-[#00E5FF] disabled:opacity-40 whitespace-nowrap sm:min-h-[30px]"
+              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF]/60 hover:text-[#00E5FF] disabled:opacity-40 whitespace-nowrap sm:min-h-[30px]"
             >
               <Eye className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.layersShowAll}</span>
@@ -316,7 +316,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
               data-testid="layers-hide-all-btn"
               onClick={onHideAll}
               disabled={visibleCount === 0}
-              className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#FB7185]/60 hover:text-[#FB7185] disabled:opacity-40 whitespace-nowrap sm:min-h-[30px]"
+              className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#FB7185]/60 hover:text-[#FB7185] disabled:opacity-40 whitespace-nowrap sm:min-h-[30px]"
             >
               <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.layersHideAll}</span>
@@ -503,7 +503,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
             <button
               type="button"
               onClick={() => shxInputRef.current?.click()}
-              className="flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF]/60 hover:text-[#00E5FF] whitespace-nowrap sm:min-h-[28px]"
+              className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF]/60 hover:text-[#00E5FF] whitespace-nowrap sm:min-h-[28px]"
             >
               <Upload className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{t.shxUploadBtn}</span>

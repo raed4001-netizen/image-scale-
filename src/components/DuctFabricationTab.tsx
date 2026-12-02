@@ -9,6 +9,7 @@ import {
   GitBranch,
   Hammer,
   Pencil,
+  Share2,
   Wind,
 } from 'lucide-react';
 import {
@@ -25,7 +26,7 @@ import {
   buildHvacFabricationCutList,
   formatFabricationCutListText,
 } from '../utils/hvacCutListEngine';
-import { triggerBlobDownload } from '../utils/exportEngine';
+import { canUseWebShare, shareOrDownloadFile, triggerBlobDownload } from '../utils/exportEngine';
 import { DuctDimUnit } from '../utils/hvacFittingAutoNameInfo';
 import {
   DuctMainLineExpandedEditor,
@@ -132,6 +133,19 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
     triggerBlobDownload(blob, `${safeName || 'hvac'}_shop_cutlist.csv`);
   };
 
+  const handleShareCutCsv = async () => {
+    const csv = buildFabricationCutListCsv(cutList);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const safeName = (projectTitle || 'hvac-cutlist')
+      .replace(/[^\w\u0600-\u06FF-]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    await shareOrDownloadFile(
+      blob,
+      `${safeName || 'hvac'}_shop_cutlist.csv`,
+      `${projectTitle || 'ScaleMeter'} — ${t.ductTabCutList}`
+    );
+  };
+
   const renderTreeNode = (node: DuctBranchTreeNode, depth = 0) => {
     const item = measById.get(node.runId);
     const isHighVel = node.velocityStatus === 'HIGH_VEL';
@@ -215,7 +229,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
                   [node.runId]: !prev[node.runId],
                 }))
               }
-              className={`flex shrink-0 items-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition-colors ${
+              className={`flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center gap-1 rounded-md border px-2 text-[10px] font-semibold transition-colors sm:min-h-0 sm:min-w-0 ${
                 isEditExpanded
                   ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                   : 'border-[#243040] bg-[#0B0F14]/90 text-[#94A3B8] hover:border-[#00E5FF]/60 hover:text-[#00E5FF]'
@@ -274,7 +288,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
                   dir="ltr"
                   data-testid={`duct-cutlist-joint-${lenMm}`}
                   onClick={() => setStandardJointMm(lenMm)}
-                  className={`font-mono-tabular flex-1 rounded py-1 font-semibold transition-colors ${
+                  className={`font-mono-tabular min-h-[38px] flex-1 rounded py-1 font-semibold transition-colors sm:min-h-0 ${
                     standardJointMm === lenMm
                       ? 'bg-[#F59E0B] text-[#0B0F14]'
                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -295,7 +309,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
               type="button"
               data-testid="duct-connector-tdc"
               onClick={() => setConnectorStyle('TDC')}
-              className={`flex-1 rounded py-1 font-semibold transition-colors ${
+              className={`min-h-[38px] flex-1 rounded py-1 font-semibold transition-colors sm:min-h-0 ${
                 connectorStyle === 'TDC'
                   ? 'bg-[#34D399] text-[#0B0F14]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -307,7 +321,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
               type="button"
               data-testid="duct-connector-slip"
               onClick={() => setConnectorStyle('SLIP_DRIVE')}
-              className={`flex-1 rounded py-1 font-semibold transition-colors ${
+              className={`min-h-[38px] flex-1 rounded py-1 font-semibold transition-colors sm:min-h-0 ${
                 connectorStyle === 'SLIP_DRIVE'
                   ? 'bg-[#38BDF8] text-[#0B0F14]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -445,12 +459,12 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
       )}
 
       {/* Copy & Export Shop Cut-List Actions */}
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         <button
           type="button"
           data-testid="duct-copy-cutlist-btn"
           onClick={handleCopyCutList}
-          className="flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#34D399]/40 bg-[#34D399]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25"
+          className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#34D399]/40 bg-[#34D399]/15 px-2.5 py-1.5 text-xs font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 sm:min-h-[36px] sm:text-[11px]"
         >
           {copied ? (
             <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -464,11 +478,23 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
           type="button"
           data-testid="duct-export-cutlist-csv-btn"
           onClick={handleExportCutCsv}
-          className="flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-2.5 py-1.5 text-[11px] font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25"
+          className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#38BDF8]/15 px-2.5 py-1.5 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25 sm:min-h-[36px] sm:text-[11px]"
         >
           <Download className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t.ductExportCutListCsvBtn}</span>
         </button>
+
+        {canUseWebShare() && (
+          <button
+            type="button"
+            data-testid="duct-share-cutlist-btn"
+            onClick={handleShareCutCsv}
+            className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/45 bg-[#00E5FF]/15 px-3 py-1.5 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/25 sm:min-h-[36px] sm:text-[11px]"
+          >
+            <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.shareBtn}</span>
+          </button>
+        )}
       </div>
     </div>
   );

@@ -181,7 +181,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
               type="button"
               data-testid={`${testIdPrefix}-open-plan-${item.id}`}
               onClick={() => onOpenEditDuctSpecs(item)}
-              className="flex min-h-[32px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-[10.5px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-0"
+              className="flex min-h-[40px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-[11px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-0 sm:px-2 sm:text-[10.5px]"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
               <span>{t.quantitiesOpenOnCanvasBtn}</span>
@@ -193,9 +193,9 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
               data-testid={`${testIdPrefix}-delete-run-${item.id}`}
               onClick={() => onDeleteRun(item.id)}
               aria-label={`${t.deleteMeasurement} ${ductDetails.mainLineDisplayName}`}
-              className="flex min-h-[32px] items-center gap-1 rounded border border-[#FB7185]/35 bg-[#FB7185]/10 px-2 py-1 text-[10.5px] font-medium text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 sm:min-h-0"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center gap-1 rounded border border-[#FB7185]/35 bg-[#FB7185]/10 px-2 py-1 text-[10.5px] font-medium text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 sm:min-h-0 sm:min-w-0"
             >
-              <Trash2 className="h-3 w-3" aria-hidden="true" />
+              <Trash2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
             </button>
           )}
         </div>
@@ -237,7 +237,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 );
                 onUpdateDuctMeasurement(item.id, next);
               }}
-              className="min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-[30px]"
+              className="min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-[30px] sm:text-xs"
             />
           </label>
 
@@ -257,7 +257,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 );
                 onUpdateDuctMeasurement(item.id, next);
               }}
-              className="min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+              className="min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
             >
               {SYSTEM_OPTIONS.map((sys) => (
                 <option key={sys} value={sys}>
@@ -286,7 +286,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 const next = updateDuctMeasurementMainLine(item, { shape: sh.id }, opts);
                 onUpdateDuctMeasurement(item.id, next);
               }}
-              className={`min-h-[34px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors sm:min-h-[26px] ${
+              className={`min-h-[40px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors sm:min-h-[26px] ${
                 dm.shape === sh.id
                   ? 'bg-[#1B2430] text-[#00E5FF]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -305,6 +305,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
               </span>
               <input
                 type="number"
+                inputMode="decimal"
                 min={0}
                 step={25}
                 dir="ltr"
@@ -321,7 +322,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                   );
                   onUpdateDuctMeasurement(item.id, next);
                 }}
-                className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+                className="font-mono-tabular min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
               />
             </label>
           ) : (
@@ -332,6 +333,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 </span>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   step={50}
                   dir="ltr"
@@ -348,7 +350,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                     );
                     onUpdateDuctMeasurement(item.id, next);
                   }}
-                  className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+                  className="font-mono-tabular min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
                 />
               </label>
               <label className="block min-w-0">
@@ -357,6 +359,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 </span>
                 <input
                   type="number"
+                  inputMode="decimal"
                   min={0}
                   step={50}
                   dir="ltr"
@@ -373,7 +376,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                     );
                     onUpdateDuctMeasurement(item.id, next);
                   }}
-                  className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+                  className="font-mono-tabular min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
                 />
               </label>
             </>
@@ -385,6 +388,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
             </span>
             <input
               type="number"
+              inputMode="decimal"
               step={100}
               dir="ltr"
               data-testid={`${testIdPrefix}-mainline-elev-${item.id}`}
@@ -404,7 +408,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 );
                 onUpdateDuctMeasurement(item.id, next);
               }}
-              className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+              className="font-mono-tabular min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
             />
           </label>
 
@@ -414,6 +418,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
             </span>
             <input
               type="number"
+              inputMode="decimal"
               min={0}
               step={50}
               dir="ltr"
@@ -430,7 +435,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 );
                 onUpdateDuctMeasurement(item.id, next);
               }}
-              className="font-mono-tabular min-h-[38px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[30px]"
+              className="font-mono-tabular min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[30px] sm:text-xs"
             />
           </label>
         </div>
@@ -446,7 +451,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
             const next = updateDuctMeasurementMainLine(item, { notes: e.target.value }, opts);
             onUpdateDuctMeasurement(item.id, next);
           }}
-          className="min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+          className="min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:text-[11px]"
         />
       </div>
 
@@ -581,7 +586,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 );
                                 onUpdateDuctMeasurement(item.id, next);
                               }}
-                              className={`min-h-[30px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[24px] ${
+                              className={`min-h-[38px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[24px] ${
                                 effShape === sh.id
                                   ? 'bg-[#1B2430] text-[#00E5FF]'
                                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -599,7 +604,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               data-testid={`${testIdPrefix}-seg-cad-${item.id}-${segIdx}`}
                               onClick={() => onAutoFillDuctSegmentFromCad(item, segIdx)}
                               title={t.ductSegCadFillBtn}
-                              className="flex min-h-[30px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10px] font-medium text-[#38BDF8] hover:border-[#38BDF8]/60 sm:min-h-[24px]"
+                              className="flex min-h-[38px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2.5 py-0.5 text-[11px] font-medium text-[#38BDF8] hover:border-[#38BDF8]/60 sm:min-h-[24px] sm:px-2 sm:text-[10px]"
                             >
                               <Cpu className="h-3 w-3" aria-hidden="true" />
                               <span>{t.quantitiesSegCadBtn}</span>
@@ -612,7 +617,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               data-testid={`${testIdPrefix}-seg-leader-${item.id}-${segIdx}`}
                               onClick={() => onStartPickLeaderForSegment(item, segIdx)}
                               title={t.ductPickLeaderBtn}
-                              className="flex min-h-[30px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/10 px-2 py-0.5 text-[10px] font-semibold text-[#7DD3FC] hover:bg-[#00E5FF]/20 sm:min-h-[24px]"
+                              className="flex min-h-[38px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#7DD3FC] hover:bg-[#00E5FF]/20 sm:min-h-[24px] sm:px-2 sm:text-[10px]"
                             >
                               <CornerUpRight className="h-3 w-3" aria-hidden="true" />
                               <span>{t.ductPickLeaderShortBtn}</span>
@@ -632,7 +637,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               });
                               setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
                             }}
-                            className="flex min-h-[30px] items-center gap-1 rounded border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-2 py-0.5 text-[10px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/20 sm:min-h-[24px]"
+                            className="flex min-h-[38px] items-center gap-1 rounded border border-[#00E5FF]/35 bg-[#00E5FF]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/20 sm:min-h-[24px] sm:px-2 sm:text-[10px]"
                           >
                             <Split className="h-3 w-3" aria-hidden="true" />
                             <span>{t.quantitiesSplitSegBtn}</span>
@@ -645,7 +650,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 const next = updateDuctMeasurementSegment(item, segIdx, null, opts);
                                 onUpdateDuctMeasurement(item.id, { ...next, pushUndo: true });
                               }}
-                              className="flex min-h-[30px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10px] text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-[24px]"
+                              className="flex min-h-[38px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2.5 py-0.5 text-[11px] text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-[24px] sm:px-2 sm:text-[10px]"
                             >
                               <RotateCcw className="h-3 w-3" aria-hidden="true" />
                               <span>{t.ductSegResetBtn}</span>
@@ -688,7 +693,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               );
                               onUpdateDuctMeasurement(item.id, next);
                             }}
-                            className="min-h-[36px] w-full min-w-0 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                            className="min-h-[40px] w-full min-w-0 rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
 
@@ -711,7 +716,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               );
                               onUpdateDuctMeasurement(item.id, next);
                             }}
-                            className="min-h-[36px] w-full min-w-0 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                            className="min-h-[40px] w-full min-w-0 rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
                       </div>
@@ -724,6 +729,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             </span>
                             <input
                               type="number"
+                              inputMode="decimal"
                               min={0}
                               step={25}
                               dir="ltr"
@@ -740,7 +746,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 );
                                 onUpdateDuctMeasurement(item.id, next);
                               }}
-                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                              className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                             />
                           </label>
                         ) : (
@@ -751,6 +757,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               </span>
                               <input
                                 type="number"
+                                inputMode="decimal"
                                 min={0}
                                 step={50}
                                 dir="ltr"
@@ -767,7 +774,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                   );
                                   onUpdateDuctMeasurement(item.id, next);
                                 }}
-                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                               />
                             </label>
                             <label className="block min-w-0">
@@ -776,6 +783,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               </span>
                               <input
                                 type="number"
+                                inputMode="decimal"
                                 min={0}
                                 step={50}
                                 dir="ltr"
@@ -792,7 +800,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                   );
                                   onUpdateDuctMeasurement(item.id, next);
                                 }}
-                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                               />
                             </label>
                           </>
@@ -804,6 +812,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                           </span>
                           <input
                             type="number"
+                            inputMode="decimal"
                             step={100}
                             dir="ltr"
                             data-testid={`${testIdPrefix}-seg-elev-${item.id}-${segIdx}`}
@@ -822,7 +831,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               );
                               onUpdateDuctMeasurement(item.id, next);
                             }}
-                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
 
@@ -832,6 +841,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                           </span>
                           <input
                             type="number"
+                            inputMode="decimal"
                             min={0}
                             step={50}
                             dir="ltr"
@@ -850,7 +860,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               );
                               onUpdateDuctMeasurement(item.id, next);
                             }}
-                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px]"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
                       </div>
@@ -884,7 +894,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 });
                 setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
               }}
-              className="flex min-h-[32px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 whitespace-nowrap sm:min-h-0"
+              className="flex min-h-[38px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 whitespace-nowrap sm:min-h-0 sm:px-2 sm:text-[10.5px]"
             >
               <Plus className="h-3 w-3" aria-hidden="true" />
               <span>{t.quantitiesAddPointBtn.replace(/^\+\s*/, '')}</span>
@@ -956,7 +966,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                   });
                   setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
                 }}
-                className={`min-h-[30px] rounded border bg-[#131A22] px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${qa.cls}`}
+                className={`min-h-[38px] rounded border bg-[#131A22] px-2.5 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] sm:px-2 sm:text-[10px] ${qa.cls}`}
               >
                 {qa.label}
               </button>
@@ -1030,7 +1040,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                         setExpandedPointKey(ptKey);
                       }
                     }}
-                    className={`min-h-[36px] min-w-0 flex-1 rounded border px-1.5 py-0.5 text-[11px] outline-none sm:min-h-[28px] ${
+                    className={`min-h-[40px] min-w-0 flex-1 rounded border px-2 py-1 text-sm outline-none sm:min-h-[28px] sm:px-1.5 sm:py-0.5 sm:text-[11px] ${
                       ev.fittingType === 'OFFSET'
                         ? 'border-[#A78BFA]/55 bg-[#0B0F14] font-semibold text-[#C4B5FD]'
                         : isFitting
@@ -1051,7 +1061,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                     aria-expanded={isPtOpen}
                     aria-label={`P${ev.vertexIndex + 1} ${t.quantitiesMainLineExpandBtn}`}
                     onClick={() => setExpandedPointKey(isPtOpen ? null : ptKey)}
-                    className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-[28px] sm:min-w-[28px]"
+                    className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-[28px] sm:min-w-[28px]"
                   >
                     {isPtOpen ? (
                       <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1082,9 +1092,9 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                           if (expandedPointKey === ptKey) setExpandedPointKey(null);
                         }
                       }}
-                      className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#64748B] hover:border-[#FB7185]/60 hover:text-[#FB7185] sm:min-h-[28px] sm:min-w-[28px]"
+                      className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#64748B] hover:border-[#FB7185]/60 hover:text-[#FB7185] sm:min-h-[28px] sm:min-w-[28px]"
                     >
-                      <Trash2 className="h-3 w-3" aria-hidden="true" />
+                      <Trash2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -1114,6 +1124,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                           </span>
                           <input
                             type="number"
+                            inputMode="decimal"
                             step={5}
                             dir="ltr"
                             data-testid={`${testIdPrefix}-pt-angle-${item.id}-${ev.vertexIndex}`}
@@ -1135,7 +1146,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               );
                               onUpdateDuctMeasurement(item.id, next);
                             }}
-                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
                       )}
@@ -1166,7 +1177,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                     );
                                     onUpdateDuctMeasurement(item.id, next);
                                   }}
-                                  className={`min-h-[30px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[22px] ${
+                                  className={`min-h-[38px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[22px] ${
                                     offDir === d.id
                                       ? 'bg-[#A78BFA]/25 text-[#C4B5FD]'
                                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1182,6 +1193,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               </span>
                               <input
                                 type="number"
+                                inputMode="decimal"
                                 step={50}
                                 dir="ltr"
                                 data-testid={`${testIdPrefix}-pt-offset-${item.id}-${ev.vertexIndex}`}
@@ -1201,7 +1213,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                   );
                                   onUpdateDuctMeasurement(item.id, next);
                                 }}
-                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#A78BFA]/45 bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px]"
+                                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#A78BFA]/45 bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                               />
                             </label>
                             {offsetGeo && (
@@ -1226,6 +1238,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             </span>
                             <input
                               type="number"
+                              inputMode="decimal"
                               step={50}
                               dir="ltr"
                               data-testid={`${testIdPrefix}-pt-radius-${item.id}-${ev.vertexIndex}`}
@@ -1246,7 +1259,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 );
                                 onUpdateDuctMeasurement(item.id, next);
                               }}
-                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-[28px]"
+                              className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                             />
                           </label>
                           <label className="block">
@@ -1255,6 +1268,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             </span>
                             <input
                               type="number"
+                              inputMode="decimal"
                               step={50}
                               dir="ltr"
                               data-testid={`${testIdPrefix}-pt-heel-${item.id}-${ev.vertexIndex}`}
@@ -1275,7 +1289,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 );
                                 onUpdateDuctMeasurement(item.id, next);
                               }}
-                              className="font-mono-tabular min-h-[36px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-2 py-0.5 text-[11px] text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-[28px]"
+                              className="font-mono-tabular min-h-[40px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-2.5 py-1 text-sm text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                             />
                           </label>
                           {arcLenMm && (
@@ -1298,6 +1312,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               </span>
                               <input
                                 type="number"
+                                inputMode="decimal"
                                 min={0}
                                 step={25}
                                 dir="ltr"
@@ -1317,7 +1332,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                   );
                                   onUpdateDuctMeasurement(item.id, next);
                                 }}
-                                className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                               />
                             </label>
                           ) : (
@@ -1328,6 +1343,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 </span>
                                 <input
                                   type="number"
+                                  inputMode="decimal"
                                   min={0}
                                   step={50}
                                   dir="ltr"
@@ -1350,7 +1366,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                     );
                                     onUpdateDuctMeasurement(item.id, next);
                                   }}
-                                  className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                                  className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                                 />
                               </label>
                               <label className="block">
@@ -1359,6 +1375,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                 </span>
                                 <input
                                   type="number"
+                                  inputMode="decimal"
                                   min={0}
                                   step={50}
                                   dir="ltr"
@@ -1381,7 +1398,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                     );
                                     onUpdateDuctMeasurement(item.id, next);
                                   }}
-                                  className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                                  className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                                 />
                               </label>
                             </>
@@ -1408,7 +1425,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                     );
                                     onUpdateDuctMeasurement(item.id, next);
                                   }}
-                                  className={`min-h-[28px] flex-1 rounded px-1 py-0.5 font-semibold sm:min-h-[22px] ${
+                                  className={`min-h-[38px] flex-1 rounded px-1 py-0.5 font-semibold sm:min-h-[22px] ${
                                     (ev.reducerAlignment ?? 'MIDDLE') === a.id
                                       ? 'bg-[#38BDF8]/20 text-[#7DD3FC]'
                                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1439,7 +1456,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                                     );
                                     onUpdateDuctMeasurement(item.id, next);
                                   }}
-                                  className={`min-h-[28px] flex-1 rounded px-1 py-0.5 font-semibold sm:min-h-[22px] ${
+                                  className={`min-h-[38px] flex-1 rounded px-1 py-0.5 font-semibold sm:min-h-[22px] ${
                                     (ev.eccentricSide ?? 'CENTER') === sd.id
                                       ? 'bg-[#38BDF8]/20 text-[#7DD3FC]'
                                       : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1478,7 +1495,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               );
                               onUpdateDuctMeasurement(item.id, next);
                             }}
-                            className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
                       )}
@@ -1489,6 +1506,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                         </span>
                         <input
                           type="number"
+                          inputMode="decimal"
                           step={100}
                           dir="ltr"
                           value={ev.downstreamElevationMm ?? ''}
@@ -1506,7 +1524,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             );
                             onUpdateDuctMeasurement(item.id, next);
                           }}
-                          className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px]"
+                          className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                         />
                       </label>
 
@@ -1516,6 +1534,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                         </span>
                         <input
                           type="number"
+                          inputMode="decimal"
                           min={0}
                           step={50}
                           dir="ltr"
@@ -1533,7 +1552,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             );
                             onUpdateDuctMeasurement(item.id, next);
                           }}
-                          className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px]"
+                          className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                         />
                       </label>
                     </div>
@@ -1556,7 +1575,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                         );
                         onUpdateDuctMeasurement(item.id, next);
                       }}
-                      className="min-h-[36px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px]"
+                      className="min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                     />
                   </div>
                 )}

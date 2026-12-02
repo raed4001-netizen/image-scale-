@@ -181,13 +181,14 @@ export const PageNavigatorModal: React.FC<PageNavigatorModalProps> = ({
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
               placeholder={t.searchFloorsPlaceholder}
-              className="min-h-[40px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] ps-8 pe-3 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px]"
+              className="min-h-[42px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] ps-8 pe-3 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px] sm:text-xs"
             />
           </div>
 
           <form onSubmit={handleJumpSubmit} className="flex items-center gap-1.5 shrink-0">
             <input
               type="number"
+              inputMode="numeric"
               min={1}
               max={pageCount}
               value={jumpInput}
@@ -195,11 +196,11 @@ export const PageNavigatorModal: React.FC<PageNavigatorModalProps> = ({
               placeholder={`${t.jumpToPagePlaceholder} (1-${pageCount})`}
               aria-label={t.jumpToPagePlaceholder}
               dir="ltr"
-              className="font-mono-tabular min-h-[40px] w-32 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px]"
+              className="font-mono-tabular min-h-[42px] w-32 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px] sm:text-xs"
             />
             <button
               type="submit"
-              className="min-h-[40px] rounded-lg bg-[#00E5FF] px-3 text-xs font-semibold text-[#0B0F14] hover:bg-[#33ECFF] sm:min-h-[34px]"
+              className="min-h-[42px] rounded-lg bg-[#00E5FF] px-3 text-xs font-semibold text-[#0B0F14] hover:bg-[#33ECFF] sm:min-h-[34px]"
             >
               {t.goToPage}
             </button>

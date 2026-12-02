@@ -406,7 +406,13 @@ export function gatherStackedCalloutCluster(
         cur.layerIndex === undefined ||
         cand.layerIndex === undefined ||
         cur.layerIndex === cand.layerIndex;
-      const tightlyStackedCrossLayer = dx <= companionDx * 0.72 && dy <= companionDy * 0.9;
+      const candHasHvacSpec = Boolean(
+        parseDuctSizeTag(cand.text) ||
+          parseElevationDetailedFromCadText(cand.text) ||
+          parseAirflowFromCadText(cand.text)
+      );
+      const tightlyStackedCrossLayer =
+        candHasHvacSpec && dx <= companionDx * 0.72 && dy <= companionDy * 0.9;
       if (!sameLayer && !tightlyStackedCrossLayer) {
         continue;
       }

@@ -9,6 +9,7 @@ import {
   Minimize2,
   Palette,
   Search,
+  Share2,
   TableProperties,
   Trash2,
   X,
@@ -23,7 +24,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { formatNumeric } from '../utils/geometry';
 import { buildMeasurementsCsv } from '../utils/csvExport';
-import { triggerBlobDownload } from '../utils/exportEngine';
+import { canUseWebShare, shareOrDownloadFile, triggerBlobDownload } from '../utils/exportEngine';
 import { buildQuantitiesOfflineHtml } from '../utils/offlineHtmlExport';
 import { buildQuantitiesBreakdown } from '../utils/quantitiesBreakdown';
 import {
@@ -258,6 +259,24 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     triggerBlobDownload(blob, filename);
   };
 
+  const handleShareCsv = async () => {
+    const dimsMap: Record<number, { width: number; height: number }> = {
+      [currentPageIndex]: { width: pageWidthPx, height: pageHeightPx },
+    };
+    const { csvContent, filename } = buildMeasurementsCsv(
+      project,
+      measurements,
+      calibrations,
+      dimsMap,
+      displayUnit,
+      language,
+      scope === 'PAGE' ? currentPageIndex : undefined,
+      ductDimUnit
+    );
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
+    await shareOrDownloadFile(blob, filename, `${project.title} — ${t.quantitiesTitle}`);
+  };
+
   const jumpToDuctChildEditor = (runId: string, target: { segIdx?: number; vertexIndex?: number }) => {
     setExpandedDuctIds((prev) => ({ ...prev, [runId]: true }));
     setEditorFocusTarget({
@@ -305,17 +324,17 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
       <aside
         aria-label={t.quantitiesTitle}
-        className={`fixed inset-x-0 bottom-0 z-40 flex max-h-[82dvh] w-full shrink-0 flex-col overflow-hidden rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl transition-[width,max-width] duration-200 sm:static sm:z-20 sm:h-full sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none ${
+        className={`fixed inset-x-0 bottom-0 z-40 flex h-[92dvh] max-h-[92dvh] w-full shrink-0 flex-col overflow-hidden overscroll-y-contain rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl transition-[width,max-width] duration-200 sm:static sm:z-20 sm:h-full sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none ${
           isWideView ? 'sm:w-[820px] sm:max-w-[820px]' : 'sm:w-[500px] sm:max-w-[500px]'
         }`}
       >
         {/* Mobile Grab Affordance */}
-        <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
+        <div className="flex justify-center pt-1.5 sm:hidden" aria-hidden="true">
           <div className="h-1 w-10 rounded-full bg-[#334155]" />
         </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-3.5 py-2.5 sm:py-3">
+        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-3.5 py-2 sm:py-3">
           <div className="flex min-w-0 items-center gap-1.5">
             <TableProperties className="h-4 w-4 shrink-0 text-[#00E5FF]" aria-hidden="true" />
             <h2 className="whitespace-nowrap text-[13px] font-semibold text-[#F1F5F9]">
@@ -392,7 +411,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
         {/* Search & Filter Toolbar */}
         {allScopeRows.length > 0 && (
-          <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/70 px-3 py-2">
+          <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/70 px-3 py-1.5 sm:py-2">
             <div className="relative">
               <Search
                 className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]"
@@ -405,14 +424,14 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t.quantitiesSearchPlaceholder}
-                className="min-h-[38px] w-full rounded-lg border border-[#243040] bg-[#131A22] pe-7 ps-8 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px]"
+                className="min-h-[38px] w-full rounded-lg border border-[#243040] bg-[#131A22] pe-7 ps-8 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
               />
               {searchQuery && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
                   aria-label={t.cancel}
-                  className="absolute end-1.5 top-1/2 -translate-y-1/2 rounded p-1 text-[#64748B] hover:text-[#F1F5F9]"
+                  className="absolute end-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded p-1 text-[#64748B] hover:text-[#F1F5F9] sm:h-auto sm:w-auto"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -421,7 +440,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
             <div className="flex items-center justify-between gap-2">
               {hasAnyDuctRuns || hasAnyClearances ? (
-                <div className="flex items-center rounded-md border border-[#243040] bg-[#131A22] p-0.5 text-[10.5px]">
+                <div className="flex items-center rounded-md border border-[#243040] bg-[#131A22] p-0.5 text-[11px] sm:text-[10.5px]">
                   {(
                     [
                       { id: 'ALL', label: t.quantitiesFilterAll },
@@ -438,7 +457,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                       data-testid={`quantities-filter-${f.id.toLowerCase()}`}
                       aria-pressed={typeFilter === f.id}
                       onClick={() => setTypeFilter(f.id)}
-                      className={`min-h-[30px] rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                      className={`min-h-[38px] rounded px-2.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] sm:px-2 ${
                         typeFilter === f.id
                           ? 'bg-[#1B2430] text-[#00E5FF]'
                           : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -457,7 +476,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   type="button"
                   data-testid="quantities-expand-all-btn"
                   onClick={handleToggleExpandAllDucts}
-                  className="min-h-[30px] shrink-0 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10.5px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-[24px]"
+                  className="min-h-[38px] shrink-0 rounded border border-[#243040] bg-[#131A22] px-2.5 py-0.5 text-[11px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-[24px] sm:px-2 sm:text-[10.5px]"
                 >
                   {areAllDuctsExpanded
                     ? t.quantitiesCollapseAllBtn
@@ -596,7 +615,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                                 );
                                 onUpdateDuctMeasurement(item.id, next);
                               }}
-                              className={`min-h-[40px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-xs font-semibold text-[#F1F5F9] outline-none focus:border-[#F59E0B] focus:bg-[#0B0F14] ${
+                              className={`min-h-[42px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-sm font-semibold text-[#F1F5F9] outline-none focus:border-[#F59E0B] focus:bg-[#0B0F14] ${
                                 item.ductMeta.mainLineName ? 'placeholder-[#64748B]' : 'placeholder-[#CBD5E1]'
                               }`}
                             />
@@ -608,7 +627,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                               value={item.label}
                               placeholder={t.labelPlaceholder}
                               onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-                              className="min-h-[40px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] focus:bg-[#0B0F14]"
+                              className="min-h-[42px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] focus:bg-[#0B0F14]"
                             />
                           )}
 
@@ -632,7 +651,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                                   data-testid={`quantity-expand-mobile-${item.id}`}
                                   aria-expanded={isExpanded}
                                   onClick={() => toggleDuctExpanded(item.id)}
-                                  className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap"
+                                  className="flex min-h-[42px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-3 py-1 text-xs font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap"
                                 >
                                   <span>
                                     {t.quantitiesExpandSummary(
@@ -986,10 +1005,10 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         </div>
 
         {/* Totals & CSV Footer */}
-        <div className="space-y-3 border-t border-[#243040] bg-[#0B0F14] p-4 pb-safe">
-          <div className="grid grid-cols-2 gap-3 text-xs">
+        <div className="space-y-2 border-t border-[#243040] bg-[#0B0F14] px-3 py-2.5 pb-safe sm:space-y-3 sm:p-4">
+          <div className="grid grid-cols-2 gap-2.5 text-xs sm:gap-3">
             <div>
-              <span className="block text-[11px] text-[#94A3B8]">
+              <span className="block text-[10.5px] text-[#94A3B8] sm:text-[11px]">
                 {t.quantitiesTotalLength}
               </span>
               <span dir="ltr" className="font-mono-tabular text-sm font-semibold text-[#00E5FF]">
@@ -1000,7 +1019,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               </span>
             </div>
             <div>
-              <span className="block text-[11px] text-[#94A3B8]">
+              <span className="block text-[10.5px] text-[#94A3B8] sm:text-[11px]">
                 {t.quantitiesTotalArea}
               </span>
               <span dir="ltr" className="font-mono-tabular text-sm font-semibold text-[#34D399]">
@@ -1013,9 +1032,9 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           </div>
 
           {ductRunCount > 0 && (
-            <div className="grid grid-cols-2 gap-3 border-t border-[#243040] pt-2.5 text-xs">
+            <div className="grid grid-cols-2 gap-2.5 border-t border-[#243040] pt-2 text-xs sm:gap-3 sm:pt-2.5">
               <div>
-                <span className="block text-[11px] text-[#94A3B8]">
+                <span className="block text-[10.5px] text-[#94A3B8] sm:text-[11px]">
                   {t.quantitiesTotalGiArea}
                 </span>
                 <span
@@ -1030,7 +1049,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                 </span>
               </div>
               <div>
-                <span className="block text-[11px] text-[#94A3B8]">
+                <span className="block text-[10.5px] text-[#94A3B8] sm:text-[11px]">
                   {t.quantitiesTotalFittings}
                 </span>
                 <span
@@ -1047,13 +1066,13 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               data-testid="quantities-export-csv-btn"
               disabled={rows.length === 0}
               onClick={handleExportCsv}
-              className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-3 py-2 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] disabled:opacity-40 whitespace-nowrap sm:min-h-0"
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1.5 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:px-3 sm:py-2"
             >
               <Download className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.quantitiesExportCsv}</span>
@@ -1064,17 +1083,30 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               data-testid="quantities-export-html-btn"
               disabled={rows.length === 0}
               onClick={handleExportHtml}
-              className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-3 py-2 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 disabled:opacity-40 whitespace-nowrap sm:min-h-0"
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2.5 py-1.5 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:px-3 sm:py-2"
             >
               <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.quantitiesExportHtml}</span>
             </button>
 
+            {canUseWebShare() && (
+              <button
+                type="button"
+                data-testid="quantities-share-csv-btn"
+                disabled={rows.length === 0}
+                onClick={handleShareCsv}
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#34D399]/45 bg-[#34D399]/12 px-2.5 py-1.5 text-xs font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 disabled:opacity-40 whitespace-nowrap shrink-0 sm:min-h-0 sm:px-3 sm:py-2"
+              >
+                <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.shareBtn}</span>
+              </button>
+            )}
+
             {onClearScopeMeasurements && rows.length > 0 && (
               <button
                 type="button"
                 onClick={() => onClearScopeMeasurements(scope)}
-                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-3 py-2 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 whitespace-nowrap shrink-0 sm:min-h-0"
+                className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-2.5 py-1.5 text-xs font-semibold text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 whitespace-nowrap shrink-0 sm:min-h-0 sm:px-3 sm:py-2"
               >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t.clearPageMeasurements}</span>

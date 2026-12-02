@@ -126,7 +126,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
                 const next = setDuctMeasurementSegmentKind(item, segIdx, k.id, mutationOpts);
                 onUpdate({ ...next, pushUndo: true });
               }}
-              className={`min-h-[30px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+              className={`min-h-[40px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
                 currentKind === k.id ? k.activeCls : 'text-[#94A3B8] hover:text-[#F1F5F9]'
               }`}
             >
@@ -177,7 +177,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
                       );
                       onUpdate(next);
                     }}
-                    className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[22px] ${
+                    className={`min-h-[38px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[22px] ${
                       align === a.id
                         ? 'bg-[#38BDF8]/20 text-[#7DD3FC]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -214,7 +214,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
                       );
                       onUpdate(next);
                     }}
-                    className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[22px] ${
+                    className={`min-h-[38px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[22px] ${
                       side === sd.id
                         ? 'bg-[#38BDF8]/20 text-[#7DD3FC]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -256,7 +256,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
                   );
                   onUpdate(next);
                 }}
-                className={`min-h-[30px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[24px] ${
+                className={`min-h-[40px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-[24px] ${
                   offDir === d.id
                     ? 'bg-[#A78BFA]/25 text-[#C4B5FD]'
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -274,6 +274,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
               </span>
               <input
                 type="number"
+                inputMode="decimal"
                 min={0}
                 step={dimUnit === 'cm' ? 5 : 50}
                 dir="ltr"
@@ -298,7 +299,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
                   );
                   onUpdate(next);
                 }}
-                className="font-mono-tabular min-h-[34px] w-full rounded border border-[#A78BFA]/45 bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[26px]"
+                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#A78BFA]/45 bg-[#0B0F14] px-2 py-0.5 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-[26px] sm:text-[11px]"
               />
             </label>
 
@@ -321,7 +322,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
                       );
                       onUpdate(next);
                     }}
-                    className={`min-h-[32px] flex-1 rounded px-1.5 py-0.5 font-mono-tabular font-semibold transition-colors sm:min-h-[24px] ${
+                    className={`min-h-[40px] flex-1 rounded px-1.5 py-0.5 font-mono-tabular font-semibold transition-colors sm:min-h-[24px] ${
                       Math.round(offAngleDeg) === deg
                         ? 'bg-[#A78BFA]/25 text-[#C4B5FD]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'

@@ -18302,7 +18302,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   onPointerDown={(e) => e.stopPropagation()}
                   className={`${
                     activeTool !== 'PAN' ? 'hidden sm:block' : ''
-                  } fixed inset-x-0 bottom-0 z-40 max-h-[65dvh] overflow-y-auto rounded-t-2xl border-t border-[#FFB300]/50 bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-4 sm:end-4 sm:z-20 sm:max-h-none sm:w-76 sm:rounded-xl sm:border sm:pb-4`}
+                  } fixed inset-x-0 bottom-0 z-40 max-h-[65dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#FFB300]/50 bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-4 sm:end-4 sm:z-20 sm:max-h-none sm:w-76 sm:rounded-xl sm:border sm:pb-4`}
                 >
                   <div className="mb-2 flex justify-center sm:hidden" aria-hidden="true">
                     <div className="h-1 w-10 rounded-full bg-[#334155]" />
@@ -18318,7 +18318,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       type="button"
                       aria-label={t.cancel}
                       onClick={() => setIsScaleSelected(false)}
-                      className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+                      className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
                     >
                       <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                     </button>
@@ -18404,7 +18404,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 role="dialog"
                 aria-label={t.commandsTitle}
                 onPointerDown={(e) => e.stopPropagation()}
-                className="fixed inset-x-0 bottom-0 z-40 max-h-[70dvh] overflow-y-auto rounded-t-2xl border-t border-[#243040] bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-14 sm:end-3 sm:w-80 sm:rounded-xl sm:border sm:pb-4"
+                className="fixed inset-x-0 bottom-0 z-40 max-h-[70dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#243040] bg-[#131A22]/98 p-4 pb-safe shadow-2xl backdrop-blur-sm sm:absolute sm:inset-x-auto sm:bottom-auto sm:top-14 sm:end-3 sm:w-80 sm:rounded-xl sm:border sm:pb-4"
               >
                 <div className="mb-2 flex justify-center sm:hidden" aria-hidden="true">
                   <div className="h-1 w-10 rounded-full bg-[#334155]" />
@@ -18418,7 +18418,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     type="button"
                     aria-label={t.cancel}
                     onClick={() => setIsCommandsOpen(false)}
-                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+                    className="flex min-h-[42px] min-w-[42px] items-center justify-center rounded p-1 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
                   >
                     <X className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
                   </button>

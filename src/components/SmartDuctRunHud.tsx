@@ -734,19 +734,19 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           value={draftMeta.mainLineName}
           placeholder={t.ductMainLineNamePlaceholder}
           onChange={(e) => onChangeDraftMeta({ mainLineName: e.target.value })}
-          className="min-h-[34px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[11px] font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0"
+          className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
         />
       </label>
 
       {!isEditingExisting && (
         <div className="flex w-full items-center gap-1">
-          <div className="flex flex-1 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+          <div className="flex flex-1 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px] sm:text-[10px]">
             <button
               type="button"
               data-testid="duct-mode-p2p-btn"
               aria-pressed={drawMode === 'P2P'}
               onClick={() => onChangeDrawMode('P2P')}
-              className={`min-h-[32px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              className={`min-h-[38px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
                 drawMode === 'P2P'
                   ? 'bg-[#F59E0B] text-[#0B0F14]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -759,7 +759,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid="duct-mode-auto-btn"
               aria-pressed={drawMode === 'AUTO'}
               onClick={() => onChangeDrawMode('AUTO')}
-              className={`min-h-[32px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              className={`min-h-[38px] flex-1 rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
                 drawMode === 'AUTO'
                   ? 'bg-[#00E5FF] text-[#0B0F14]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -775,7 +775,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               aria-pressed={stopAtCrossLines}
               onClick={onToggleStopAtCrossLines}
               title={t.ductStopCrossLinesLabel}
-              className={`min-h-[32px] shrink-0 rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+              className={`min-h-[38px] shrink-0 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:text-[10px] ${
                 stopAtCrossLines
                   ? 'border-[#38BDF8]/60 bg-[#38BDF8]/15 text-[#38BDF8]'
                   : 'border-[#243040] bg-[#0B0F14] text-[#64748B] hover:text-[#F1F5F9]'
@@ -795,7 +795,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </span>
           <div
             data-testid="duct-snap-mode-bar"
-            className="grid flex-1 grid-cols-3 gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]"
+            className="grid flex-1 grid-cols-3 gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px] sm:text-[10px]"
           >
             {(
               [
@@ -810,7 +810,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 data-testid={`duct-snap-mode-${sm.id.toLowerCase()}`}
                 aria-pressed={ductSnapMode === sm.id}
                 onClick={() => onChangeDuctSnapMode(sm.id)}
-                className={`min-h-[32px] rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap truncate sm:min-h-0 ${
+                className={`min-h-[38px] rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap truncate sm:min-h-0 ${
                   ductSnapMode === sm.id
                     ? sm.activeCls
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -827,7 +827,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
       {(drawMode === 'P2P' || isEditingExisting) && (
         <div
           data-testid="duct-placement-mode-bar"
-          className="grid grid-cols-4 gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]"
+          className="grid grid-cols-4 gap-1 rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px] sm:text-[10px]"
         >
           {(
             [
@@ -843,7 +843,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid={`duct-place-${m.id.toLowerCase()}`}
               aria-pressed={placementMode === m.id}
               onClick={() => onChangePlacementMode(m.id)}
-              className={`min-h-[34px] rounded px-1 py-0.5 font-semibold transition-colors truncate sm:min-h-0 ${
+              className={`min-h-[38px] rounded px-1 py-0.5 font-semibold transition-colors truncate sm:min-h-0 ${
                 placementMode === m.id
                   ? m.activeCls
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -885,7 +885,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     data-testid="duct-auto-reducer-toggle"
                     aria-pressed={autoReducerOnZoneChange}
                     onClick={onToggleAutoReducerOnZoneChange}
-                    className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[36px] rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:text-[9.5px] ${
                       autoReducerOnZoneChange
                         ? 'border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#7DD3FC]'
                         : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -898,7 +898,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
-              <div className="flex items-center rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10px]">
+              <div className="flex items-center rounded border border-[#243040] bg-[#131A22] p-0.5 text-[10.5px] sm:text-[10px]">
                 {(
                   [
                     { id: 'RECTANGULAR', label: t.ductShapeRect },
@@ -912,7 +912,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     data-testid={`duct-active-zone-shape-${sh.id.toLowerCase()}`}
                     aria-pressed={activeZone.shape === sh.id}
                     onClick={() => onChangeActiveZone({ shape: sh.id, isOverriddenFromMain: true })}
-                    className={`min-h-[28px] rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                    className={`min-h-[38px] rounded px-2 py-0.5 font-semibold transition-colors sm:min-h-0 sm:px-1.5 ${
                       activeZone.shape === sh.id
                         ? 'bg-[#F59E0B] text-[#0B0F14]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -928,7 +928,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 value={activeZone.name}
                 placeholder={t.ductZoneNamePlaceholder}
                 onChange={(e) => onChangeActiveZone({ name: e.target.value })}
-                className="min-h-[30px] min-w-0 flex-1 rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[10.5px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                className="min-h-[40px] min-w-0 flex-1 rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[10.5px]"
               />
             </div>
 
@@ -946,7 +946,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     onChangeMm={(mmStr) =>
                       onChangeActiveZone({ diameterMm: mmStr, isOverriddenFromMain: true })
                     }
-                    className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                    className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                   />
                 </label>
               ) : (
@@ -963,7 +963,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       onChangeMm={(mmStr) =>
                         onChangeActiveZone({ widthMm: mmStr, isOverriddenFromMain: true })
                       }
-                      className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                      className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                     />
                   </label>
                   <label className="block">
@@ -978,7 +978,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       onChangeMm={(mmStr) =>
                         onChangeActiveZone({ heightMm: mmStr, isOverriddenFromMain: true })
                       }
-                      className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                      className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                     />
                   </label>
                 </>
@@ -996,7 +996,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   onChangeMm={(mmStr) =>
                     onChangeActiveZone({ elevationMm: mmStr, isOverriddenFromMain: true })
                   }
-                  className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#38BDF8] placeholder-[#475569] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                  className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#38BDF8] placeholder-[#475569] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                 />
               </label>
             </div>
@@ -1066,13 +1066,14 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             </span>
             <input
               type="number"
+              inputMode="decimal"
               min={0}
               step={50}
               data-testid="duct-elbow-target-radius-input"
               value={draftMeta.defaultElbowRadiusMm}
               placeholder={t.ductTargetRadiusPlaceholder}
               onChange={(e) => onChangeDraftMeta({ defaultElbowRadiusMm: e.target.value })}
-              className="font-mono-tabular min-h-[30px] flex-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#34D399] sm:min-h-0"
+              className="font-mono-tabular min-h-[40px] flex-1 rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#34D399] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
             />
           </div>
         </div>
@@ -1106,7 +1107,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     data-testid={`duct-reducer-shape-${sh.id.toLowerCase()}`}
                     aria-pressed={reducerShape === sh.id}
                     onClick={() => onChangeReducerEndMeta({ shape: sh.id })}
-                    className={`rounded px-1.5 py-0.5 font-semibold transition-colors ${
+                    className={`min-h-[36px] rounded px-2 py-0.5 font-semibold transition-colors sm:min-h-0 sm:px-1.5 ${
                       reducerShape === sh.id
                         ? 'bg-[#38BDF8] text-[#0B0F14]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1130,7 +1131,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     valueMm={reducerEndMeta.diameterMm}
                     placeholderMm="250"
                     onChangeMm={(mmStr) => onChangeReducerEndMeta({ diameterMm: mmStr })}
-                    className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                    className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-2 sm:py-0.5 sm:text-[11px]"
                   />
                 </label>
               ) : (
@@ -1145,7 +1146,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       valueMm={reducerEndMeta.widthMm}
                       placeholderMm="400"
                       onChangeMm={(mmStr) => onChangeReducerEndMeta({ widthMm: mmStr })}
-                      className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                      className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-2 sm:py-0.5 sm:text-[11px]"
                     />
                   </label>
                   <label className="block">
@@ -1158,7 +1159,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       valueMm={reducerEndMeta.heightMm}
                       placeholderMm="300"
                       onChangeMm={(mmStr) => onChangeReducerEndMeta({ heightMm: mmStr })}
-                      className="font-mono-tabular min-h-[36px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                      className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-2 sm:py-0.5 sm:text-[11px]"
                     />
                   </label>
                 </>
@@ -1185,7 +1186,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       data-testid={`duct-reducer-align-${al.id.toLowerCase()}`}
                       aria-pressed={activeAlign === al.id}
                       onClick={() => onChangeReducerEndMeta({ reducerAlignment: al.id })}
-                      className={`min-h-[26px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                      className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
                         activeAlign === al.id
                           ? 'bg-[#38BDF8] text-[#0B0F14]'
                           : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1214,7 +1215,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       data-testid={`duct-reducer-side-${sd.id.toLowerCase()}`}
                       aria-pressed={activeSide === sd.id}
                       onClick={() => onChangeReducerEndMeta({ eccentricSide: sd.id })}
-                      className={`min-h-[26px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                      className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
                         activeSide === sd.id
                           ? 'bg-[#1B2430] text-[#38BDF8]'
                           : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1235,7 +1236,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 onClick={() => {
                   onReducerContinueNewSize();
                 }}
-                className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-md bg-[#38BDF8] px-2.5 py-1 text-[11px] font-bold text-[#0B0F14] transition-colors hover:bg-[#7DD3FC] whitespace-nowrap sm:min-h-0"
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-md bg-[#38BDF8] px-2.5 py-1 text-[11px] font-bold text-[#0B0F14] transition-colors hover:bg-[#7DD3FC] whitespace-nowrap sm:min-h-0"
               >
                 <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{t.ductReducerNextSizeBtn}</span>
@@ -1287,7 +1288,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           onChange={(e) =>
             onChangeDraftMeta({ system: e.target.value as HvacSystemCategory })
           }
-          className="min-h-[38px] flex-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[11px] font-semibold text-[#F1F5F9] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:flex-none"
+          className="min-h-[40px] flex-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm font-semibold text-[#F1F5F9] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:flex-none sm:text-[11px]"
         >
           {SYSTEM_CHOICES.map((sys) => (
             <option key={sys} value={sys}>
@@ -1296,7 +1297,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           ))}
         </select>
 
-        <div className="flex items-center rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+        <div className="flex items-center rounded-md border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px] sm:text-[10px]">
           {(
             [
               { id: 'RECTANGULAR', label: t.ductShapeRect },
@@ -1309,7 +1310,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               type="button"
               data-testid={`smart-duct-shape-${sh.id.toLowerCase()}`}
               onClick={() => onChangeDraftMeta({ shape: sh.id })}
-              className={`min-h-[34px] rounded px-2 py-0.5 font-medium transition-colors sm:min-h-0 sm:px-1.5 ${
+              className={`min-h-[38px] rounded px-2 py-0.5 font-medium transition-colors sm:min-h-0 sm:px-1.5 ${
                 draftMeta.shape === sh.id
                   ? 'bg-[#1B2430] text-[#00E5FF]'
                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1324,7 +1325,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid="smart-duct-shape-lock-btn"
               onClick={onToggleShapeLock}
               title={shapeManuallyLocked ? t.smartLockedProfileLabel : t.smartAutoProfileLabel}
-              className={`ms-0.5 min-h-[34px] rounded px-1.5 py-0.5 text-[9px] font-bold transition-colors sm:min-h-0 ${
+              className={`ms-0.5 min-h-[38px] rounded px-1.5 py-0.5 text-[9.5px] font-bold transition-colors sm:min-h-0 sm:text-[9px] ${
                 shapeManuallyLocked
                   ? 'bg-[#F59E0B]/20 text-[#F59E0B]'
                   : 'bg-[#34D399]/15 text-[#34D399]'
@@ -1348,7 +1349,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   setMobileSheetOpen(false);
                 }
               }}
-              className={`flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-45 whitespace-nowrap sm:min-h-0 sm:flex-none ${
+              className={`flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors disabled:opacity-45 whitespace-nowrap sm:min-h-0 sm:flex-none ${
                 isPickingLeader
                   ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF] shadow-[0_0_10px_rgba(0,229,255,0.22)]'
                   : 'border-[#00E5FF]/45 bg-[#00E5FF]/10 text-[#7DD3FC] hover:bg-[#00E5FF]/20'
@@ -1370,7 +1371,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid="duct-auto-align-btn"
               disabled={isAiReading || draftPoints.length < 2}
               onClick={onAutoAlignRun}
-              className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-md border border-[#34D399]/55 bg-[#34D399]/12 px-2 py-1 text-[11px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:flex-none"
+              className="flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-md border border-[#34D399]/55 bg-[#34D399]/12 px-2 py-1 text-[11px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:flex-none"
             >
               <Wand2 className="h-3 w-3" aria-hidden="true" />
               <span>{t.ductAutoAlignBtn}</span>
@@ -1381,7 +1382,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             data-testid="duct-ai-read-run-btn"
             disabled={isAiReading || draftPoints.length < 2}
             onClick={onAiReadRun}
-            className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded-md border border-[#A78BFA]/55 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:flex-none sm:px-2"
+            className="flex min-h-[40px] flex-1 items-center justify-center gap-1 rounded-md border border-[#A78BFA]/55 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:flex-none sm:px-2"
           >
             {isAiReading ? (
               <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -1419,7 +1420,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               onChangeMm={(mmStr) =>
                 onChangeDraftMeta({ diameterMm: mmStr, sizeTagSource: 'MANUAL' })
               }
-              className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+              className="font-mono-tabular min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-xs"
             />
           </label>
         ) : (
@@ -1437,7 +1438,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 onChangeMm={(mmStr) =>
                   onChangeDraftMeta({ widthMm: mmStr, sizeTagSource: 'MANUAL' })
                 }
-                className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                className="font-mono-tabular min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-xs"
               />
             </label>
 
@@ -1453,7 +1454,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 onChangeMm={(mmStr) =>
                   onChangeDraftMeta({ heightMm: mmStr, sizeTagSource: 'MANUAL' })
                 }
-                className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+                className="font-mono-tabular min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-xs"
               />
             </label>
           </>
@@ -1470,7 +1471,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             valueMm={draftMeta.elevationMm}
             placeholderMm="3200"
             onChangeMm={(mmStr) => onChangeDraftMeta({ elevationMm: mmStr })}
-            className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0"
+            className="font-mono-tabular min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-xs"
           />
         </label>
 
@@ -1487,7 +1488,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   const cfmNum = Number(draftMeta.cfm);
                   setLpsInputStr(cfmNum > 0 ? String(cfmToLps(cfmNum)) : '');
                 }}
-                className={`rounded px-1 py-0 text-[9px] font-bold transition-colors ${
+                className={`min-h-[26px] rounded px-1.5 py-0 text-[9.5px] font-bold transition-colors sm:min-h-0 sm:px-1 sm:text-[9px] ${
                   flowUnit === 'LS'
                     ? 'bg-[#A78BFA] text-[#0B0F14]'
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1500,7 +1501,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 data-testid="duct-flow-unit-cfm"
                 aria-pressed={flowUnit === 'CFM'}
                 onClick={() => setFlowUnit('CFM')}
-                className={`rounded px-1 py-0 text-[9px] font-bold transition-colors ${
+                className={`min-h-[26px] rounded px-1.5 py-0 text-[9.5px] font-bold transition-colors sm:min-h-0 sm:px-1 sm:text-[9px] ${
                   flowUnit === 'CFM'
                     ? 'bg-[#A78BFA] text-[#0B0F14]'
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1512,6 +1513,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           </div>
           <input
             type="number"
+            inputMode="decimal"
             min={0}
             step={flowUnit === 'LS' ? 25 : 50}
             data-testid="smart-duct-cfm-input"
@@ -1544,7 +1546,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 onChangeDraftMeta({ cfm: raw });
               }
             }}
-            className="font-mono-tabular min-h-[38px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-xs text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#A78BFA] sm:min-h-0"
+            className="font-mono-tabular min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#475569] outline-none focus:border-[#A78BFA] sm:min-h-0 sm:px-2 sm:text-xs"
           />
         </div>
       </div>
@@ -1581,7 +1583,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     data-testid={`smart-duct-el-ref-${rf.id.toLowerCase()}`}
                     aria-pressed={elRef === rf.id}
                     onClick={() => onChangeDraftMeta({ elevationRef: rf.id })}
-                    className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold transition-colors ${
+                    className={`min-h-[34px] rounded px-2 py-0.5 text-[10px] font-bold transition-colors sm:min-h-0 sm:px-1.5 sm:text-[9.5px] ${
                       elRef === rf.id
                         ? 'bg-[#38BDF8] text-[#0B0F14]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1663,7 +1665,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             data-testid="duct-radius-mode-centerline"
             aria-pressed={draftMeta.elbowRadiusMode !== 'HEEL'}
             onClick={() => onChangeDraftMeta({ elbowRadiusMode: 'CENTERLINE' })}
-            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+            className={`min-h-[36px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
               draftMeta.elbowRadiusMode !== 'HEEL'
                 ? 'bg-[#1B2430] text-[#34D399]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1676,7 +1678,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             data-testid="duct-radius-mode-heel"
             aria-pressed={draftMeta.elbowRadiusMode === 'HEEL'}
             onClick={() => onChangeDraftMeta({ elbowRadiusMode: 'HEEL' })}
-            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+            className={`min-h-[36px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
               draftMeta.elbowRadiusMode === 'HEEL'
                 ? 'bg-[#34D399] text-[#0B0F14]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1702,7 +1704,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid="duct-ai-read-all-segments-btn"
               disabled={isAiReading || draftPoints.length < 2}
               onClick={onAiReadRun}
-              className="flex items-center gap-1 rounded border border-[#A78BFA]/50 bg-[#A78BFA]/12 px-1.5 py-0.5 text-[10px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/22 disabled:opacity-40 whitespace-nowrap"
+              className="flex min-h-[36px] items-center gap-1 rounded border border-[#A78BFA]/50 bg-[#A78BFA]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/22 disabled:opacity-40 whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:text-[10px]"
             >
               {isAiReading && aiReadingSegmentIndex === null ? (
                 <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden="true" />
@@ -1754,7 +1756,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     type="button"
                     data-testid={`duct-quick-seg-chip-${segIdx}`}
                     onClick={() => setSelectedSegmentIdx(isSelected ? null : segIdx)}
-                    className={`font-mono-tabular min-h-[28px] rounded border px-1.5 py-0.5 text-[10px] font-bold transition-colors sm:min-h-0 ${
+                    className={`font-mono-tabular min-h-[36px] rounded border px-2 py-0.5 text-[10.5px] font-bold transition-colors sm:min-h-0 sm:px-1.5 sm:text-[10px] ${
                       isSelected
                         ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
                         : isRed
@@ -1837,7 +1839,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     data-testid={`duct-segment-row-${segIdx}`}
                     aria-expanded={isExpanded}
                     onClick={() => setSelectedSegmentIdx(isExpanded ? null : segIdx)}
-                    className="flex min-h-[34px] w-full items-center justify-between gap-2 px-2 py-1 text-start sm:min-h-0"
+                    className="flex min-h-[42px] w-full items-center justify-between gap-2 px-2 py-1.5 text-start sm:min-h-0 sm:py-1"
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
@@ -1929,7 +1931,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                 data-testid={`duct-seg-kind-${kd.id.toLowerCase()}-${segIdx}`}
                                 aria-pressed={segKind === kd.id}
                                 onClick={() => onChangeSegmentKind(segIdx, kd.id)}
-                                className={`min-h-[26px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
+                                className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-0 ${
                                   segKind === kd.id
                                     ? kd.activeCls
                                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1952,7 +1954,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                             onClick={() =>
                               setSegmentModeByIndex((prev) => ({ ...prev, [segIdx]: 'NORMAL' }))
                             }
-                            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                            className={`min-h-[36px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                               segMode === 'NORMAL'
                                 ? 'bg-[#38BDF8] text-[#0B0F14]'
                                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1967,7 +1969,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                             onClick={() =>
                               setSegmentModeByIndex((prev) => ({ ...prev, [segIdx]: 'AI' }))
                             }
-                            className={`min-h-[28px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                            className={`min-h-[36px] flex-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                               segMode === 'AI'
                                 ? 'bg-[#A78BFA] text-[#0B0F14]'
                                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1982,7 +1984,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                             type="button"
                             data-testid="duct-seg-reset-btn"
                             onClick={() => onUpdateSegmentSpec(segIdx, null)}
-                            className="min-h-[28px] shrink-0 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10px] font-medium text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-0"
+                            className="min-h-[36px] shrink-0 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[10.5px] font-medium text-[#94A3B8] hover:border-[#FB7185] hover:text-[#FB7185] sm:min-h-0 sm:px-1.5 sm:text-[10px]"
                           >
                             {t.ductSegResetBtn}
                           </button>
@@ -1998,7 +2000,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                               data-testid="duct-seg-ai-read-btn"
                               disabled={isAiReading}
                               onClick={() => onAiReadSegment(segIdx)}
-                              className="flex min-h-[30px] flex-1 items-center justify-center gap-1 rounded bg-[#A78BFA] px-2 py-0.5 text-[10px] font-bold text-[#0B0F14] transition-colors hover:bg-[#C4B5FD] disabled:opacity-50 sm:min-h-0"
+                              className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded bg-[#A78BFA] px-2 py-0.5 text-[10.5px] font-bold text-[#0B0F14] transition-colors hover:bg-[#C4B5FD] disabled:opacity-50 sm:min-h-0 sm:text-[10px]"
                             >
                               {isSegAiBusy ? (
                                 <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
@@ -2014,7 +2016,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                               data-testid="duct-seg-cad-read-btn"
                               disabled={isAiReading}
                               onClick={() => onCadFillSegment(segIdx)}
-                              className="flex min-h-[30px] flex-1 items-center justify-center gap-1 rounded border border-[#34D399]/60 bg-[#34D399]/15 px-2 py-0.5 text-[10px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 disabled:opacity-50 sm:min-h-0"
+                              className="flex min-h-[38px] flex-1 items-center justify-center gap-1 rounded border border-[#34D399]/60 bg-[#34D399]/15 px-2 py-0.5 text-[10.5px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/25 disabled:opacity-50 sm:min-h-0 sm:text-[10px]"
                             >
                               <Wand2 className="h-3 w-3" aria-hidden="true" />
                               <span>{t.ductSegCadFillBtn}</span>
@@ -2040,7 +2042,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                 source: 'MANUAL',
                               })
                             }
-                            className="min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                            className="min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
 
@@ -2067,7 +2069,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                     source: 'MANUAL',
                                   })
                                 }
-                                className={`min-h-[28px] flex-1 rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                                className={`min-h-[38px] flex-1 rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                                   effShape === sh.id
                                     ? 'bg-[#1B2430] text-[#00E5FF]'
                                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -2099,7 +2101,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                   source: 'MANUAL',
                                 })
                               }
-                              className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                              className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                             />
                           </label>
                         ) : (
@@ -2120,7 +2122,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                     source: 'MANUAL',
                                   })
                                 }
-                                className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                               />
                             </label>
                             <label className="block">
@@ -2139,7 +2141,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                     source: 'MANUAL',
                                   })
                                 }
-                                className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                                className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                               />
                             </label>
                           </>
@@ -2162,7 +2164,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                 source: 'MANUAL',
                               })
                             }
-                            className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#38BDF8] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#38BDF8] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
 
@@ -2172,6 +2174,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                           </span>
                           <input
                             type="number"
+                            inputMode="decimal"
                             min={0}
                             step={50}
                             data-testid="duct-seg-cfm-input"
@@ -2183,7 +2186,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                 source: 'MANUAL',
                               })
                             }
-                            className="font-mono-tabular min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#A78BFA] sm:min-h-0"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#A78BFA] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
                       </div>
@@ -2204,7 +2207,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                   source: 'MANUAL',
                                 })
                               }
-                              className={`rounded px-1.5 py-0.5 font-bold transition-colors ${
+                              className={`min-h-[34px] rounded px-2 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1.5 ${
                                 effElRef === rf
                                   ? 'bg-[#38BDF8] text-[#0B0F14]'
                                   : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -2255,7 +2258,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                         source: 'MANUAL',
                                       })
                                     }
-                                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                                    className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                                       segAlign === al.id
                                         ? 'bg-[#38BDF8] text-[#0B0F14]'
                                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -2289,7 +2292,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                         source: 'MANUAL',
                                       })
                                     }
-                                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                                    className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                                       segSide === sd.id
                                         ? 'bg-[#1B2430] text-[#38BDF8]'
                                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -2339,7 +2342,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                         source: 'MANUAL',
                                       })
                                     }
-                                    className={`rounded px-1 py-0.5 font-semibold transition-colors ${
+                                    className={`min-h-[36px] rounded px-1 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                                       offDir === od.id
                                         ? 'bg-[#A78BFA] text-[#0B0F14]'
                                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -2362,7 +2365,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                         source: 'MANUAL',
                                       })
                                     }
-                                    className={`font-mono-tabular rounded px-1.5 py-0.5 font-bold transition-colors ${
+                                    className={`font-mono-tabular min-h-[36px] rounded px-2 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1.5 ${
                                       offAngle === deg
                                         ? 'bg-[#A78BFA] text-[#0B0F14]'
                                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -2392,7 +2395,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                       source: 'MANUAL',
                                     })
                                   }
-                                  className="font-mono-tabular min-h-[30px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-0"
+                                  className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                                 />
                               </label>
                               <div dir="ltr" className="font-mono-tabular space-y-0.5 text-end text-[#C4B5FD]">
@@ -2423,7 +2426,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                             source: 'MANUAL',
                           })
                         }
-                        className="min-h-[32px] w-full rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[11px] text-[#F59E0B] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                        className="min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F59E0B] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                       />
                     </div>
                   )}
@@ -2484,7 +2487,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   onClick={() =>
                     setSelectedVertexIdx(isSelected ? null : ev.vertexIndex)
                   }
-                  className={`font-mono-tabular flex min-h-[30px] items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors sm:min-h-0 ${
+                  className={`font-mono-tabular flex min-h-[38px] items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] font-semibold transition-colors sm:min-h-0 sm:px-1.5 sm:text-[10px] ${
                     isSelected
                       ? 'bg-[#1B2430] ring-1 ring-white/40'
                       : 'bg-[#131A22] hover:bg-[#1B2430]'
@@ -2516,7 +2519,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       detectedFromCad: false,
                     })
                   }
-                  className="min-h-[34px] min-w-[96px] flex-1 rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                  className="min-h-[40px] min-w-[96px] flex-1 rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                 >
                   {VERTEX_TYPE_OPTIONS.map((opt) => (
                     <option key={opt} value={opt}>
@@ -2532,7 +2535,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       onBranchFromVertex(activeVertexEvent.vertexIndex);
                       setMobileSheetOpen(false);
                     }}
-                    className="flex min-h-[34px] items-center gap-1 rounded border border-[#00E5FF]/50 bg-[#00E5FF]/15 px-2 py-0.5 text-[10px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/25 whitespace-nowrap sm:min-h-0 sm:px-1.5"
+                    className="flex min-h-[38px] items-center gap-1 rounded border border-[#00E5FF]/50 bg-[#00E5FF]/15 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/25 whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:text-[10px]"
                   >
                     <GitBranch className="h-3 w-3" aria-hidden="true" />
                     <span>{t.ductBranchHereBtn}</span>
@@ -2547,7 +2550,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       onDeleteVertex(activeVertexEvent.vertexIndex);
                       setSelectedVertexIdx(null);
                     }}
-                    className="flex min-h-[34px] items-center gap-1 rounded border border-[#FB7185]/40 bg-[#FB7185]/10 px-2 py-0.5 text-[10px] font-semibold text-[#FB7185] hover:bg-[#FB7185]/20 whitespace-nowrap sm:min-h-0 sm:px-1.5"
+                    className="flex min-h-[38px] items-center gap-1 rounded border border-[#FB7185]/40 bg-[#FB7185]/10 px-2.5 py-0.5 text-[10.5px] font-semibold text-[#FB7185] hover:bg-[#FB7185]/20 whitespace-nowrap sm:min-h-0 sm:px-1.5 sm:text-[10px]"
                   >
                     <Trash2 className="h-3 w-3" aria-hidden="true" />
                     <span>{t.vertexDeletePointBtn}</span>
@@ -2569,7 +2572,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       type="button"
                       data-testid="duct-nudge-left"
                       onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, -nudgeStepPx, 0)}
-                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                      className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -2577,7 +2580,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       type="button"
                       data-testid="duct-nudge-up"
                       onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, 0, -nudgeStepPx)}
-                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                      className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -2585,7 +2588,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       type="button"
                       data-testid="duct-nudge-down"
                       onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, 0, nudgeStepPx)}
-                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                      className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -2593,7 +2596,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       type="button"
                       data-testid="duct-nudge-right"
                       onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, nudgeStepPx, 0)}
-                      className="flex min-h-[30px] min-w-[28px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px]"
+                      className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </button>
@@ -2601,7 +2604,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       type="button"
                       data-testid="duct-nudge-step-toggle"
                       onClick={() => setNudgeStepPx((s) => (s === 1 ? 5 : 1))}
-                      className="font-mono-tabular min-h-[30px] rounded px-1.5 text-[10px] font-bold text-[#F59E0B] hover:bg-[#1B2430] sm:min-h-[24px]"
+                      className="font-mono-tabular min-h-[38px] rounded px-2 text-[10.5px] font-bold text-[#F59E0B] hover:bg-[#1B2430] sm:min-h-[24px] sm:px-1.5 sm:text-[10px]"
                     >
                       {nudgeStepPx === 1 ? t.nudgeStepFine : t.nudgeStepCoarse}
                     </button>
@@ -2616,6 +2619,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   activeVertexEvent.fittingType === 'OFFSET') && (
                   <input
                     type="number"
+                    inputMode="decimal"
                     step={5}
                     data-testid="duct-vertex-angle-input"
                     value={activeVertexEvent.angleDeg ?? ''}
@@ -2626,7 +2630,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         detectedFromCad: false,
                       })
                     }
-                    className="font-mono-tabular min-h-[34px] rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                    className="font-mono-tabular min-h-[40px] rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                   />
                 )}
 
@@ -2665,6 +2669,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         </span>
                         <input
                           type="number"
+                          inputMode="decimal"
                           step={50}
                           data-testid="duct-vertex-radius-input"
                           value={activeVertexEvent.arcRadiusMm ?? ''}
@@ -2676,7 +2681,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                               detectedFromCad: false,
                             })
                           }
-                          className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-0"
+                          className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                         />
                       </label>
                       <label className="col-span-2 block">
@@ -2685,6 +2690,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         </span>
                         <input
                           type="number"
+                          inputMode="decimal"
                           step={50}
                           data-testid="duct-vertex-heel-radius-input"
                           value={displayedHeel ?? ''}
@@ -2696,7 +2702,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                               detectedFromCad: false,
                             })
                           }
-                          className="font-mono-tabular min-h-[34px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-0"
+                          className="font-mono-tabular min-h-[40px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-2 py-1 text-sm text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                         />
                       </label>
                       {(displayedArcLenMm || displayedHeelArcLenMm) && (
@@ -2723,6 +2729,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 {activeVertexEvent.fittingType === 'OFFSET' && (
                   <input
                     type="number"
+                    inputMode="decimal"
                     step={50}
                     data-testid="duct-vertex-offset-input"
                     value={activeVertexEvent.offsetDepthMm ?? ''}
@@ -2733,7 +2740,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         detectedFromCad: false,
                       })
                     }
-                    className="font-mono-tabular min-h-[34px] rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-0"
+                    className="font-mono-tabular min-h-[40px] rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#A78BFA] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                   />
                 )}
 
@@ -2749,7 +2756,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                         detectedFromCad: false,
                       })
                     }
-                    className="font-mono-tabular col-span-2 min-h-[34px] rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                    className="font-mono-tabular col-span-2 min-h-[40px] rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                   />
                 )}
 
@@ -2761,6 +2768,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     {isRoundOrFlex ? (
                       <input
                         type="number"
+                        inputMode="decimal"
                         min={0}
                         step={25}
                         data-testid="duct-vertex-reducer-dia-input"
@@ -2774,7 +2782,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                             detectedFromCad: false,
                           });
                         }}
-                        className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                        className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                       />
                     ) : (
                       <div className="grid grid-cols-2 gap-1.5">
@@ -2784,6 +2792,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                           </span>
                           <input
                             type="number"
+                            inputMode="decimal"
                             min={0}
                             step={50}
                             data-testid="duct-vertex-reducer-width-input"
@@ -2800,7 +2809,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                 detectedFromCad: false,
                               });
                             }}
-                            className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
                         <label className="block">
@@ -2809,6 +2818,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                           </span>
                           <input
                             type="number"
+                            inputMode="decimal"
                             min={0}
                             step={50}
                             data-testid="duct-vertex-reducer-height-input"
@@ -2826,7 +2836,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                                 detectedFromCad: false,
                               });
                             }}
-                            className="font-mono-tabular min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                            className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                           />
                         </label>
                       </div>
@@ -2840,6 +2850,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     <span className="text-[9px] text-[#38BDF8]">{t.ductVertexNextElLabel}</span>
                     <input
                       type="number"
+                      inputMode="decimal"
                       step={100}
                       data-testid="duct-vertex-next-el-input"
                       value={activeVertexEvent.downstreamElevationMm ?? ''}
@@ -2850,7 +2861,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                           detectedFromCad: false,
                         })
                       }
-                      className="font-mono-tabular min-h-[32px] w-24 rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#38BDF8] outline-none focus:border-[#38BDF8] sm:min-h-0"
+                      className="font-mono-tabular min-h-[40px] w-28 rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#38BDF8] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:w-24 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                     />
                   </label>
                   {(() => {
@@ -2907,7 +2918,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     detectedFromCad: false,
                   })
                 }
-                className="min-h-[34px] w-full rounded border border-[#243040] bg-[#131A22] px-1.5 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0"
+                className="min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
               />
             </div>
           )}
@@ -2921,7 +2932,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         value={draftMeta.notes}
         placeholder={t.ductNotesPlaceholder}
         onChange={(e) => onChangeDraftMeta({ notes: e.target.value })}
-        className="min-h-[36px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0"
+        className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
       />
 
       {aiReadError && (
@@ -3014,7 +3025,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
           onPointerDown={(e) => e.stopPropagation()}
           onPointerMove={(e) => e.stopPropagation()}
           onClick={(e) => e.stopPropagation()}
-          className="pointer-events-auto absolute top-1.5 inset-x-1.5 z-25 flex h-11 items-center justify-between gap-1 rounded-xl border border-[#F59E0B]/55 bg-[#131A22]/96 px-1 text-xs shadow-xl backdrop-blur-md"
+          className="pointer-events-auto absolute top-1.5 inset-x-1.5 z-25 flex h-12 items-center justify-between gap-1 rounded-xl border border-[#F59E0B]/55 bg-[#131A22]/96 px-1.5 text-xs shadow-xl backdrop-blur-md"
         >
           <div className="flex shrink-0 items-center gap-0.5">
             <Wind className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
@@ -3052,7 +3063,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 data-testid={`duct-place-${m.id.toLowerCase()}`}
                 aria-pressed={placementMode === m.id}
                 onClick={() => onChangePlacementMode(m.id)}
-                className={`min-h-[30px] shrink-0 rounded-md px-1 font-semibold transition-colors whitespace-nowrap ${
+                className={`min-h-[36px] shrink-0 rounded-md px-1.5 font-semibold transition-colors whitespace-nowrap ${
                   placementMode === m.id
                     ? m.activeCls
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -3073,16 +3084,16 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 title={t.ductPickLeaderBtn}
                 disabled={isAiReading || isAiReadingLeader}
                 onClick={onTogglePickLeader}
-                className={`flex min-h-[32px] min-w-[30px] items-center justify-center rounded-lg border transition-colors disabled:opacity-45 ${
+                className={`flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border transition-colors disabled:opacity-45 ${
                   isPickingLeader
                     ? 'border-[#00E5FF] bg-[#00E5FF]/22 text-[#00E5FF]'
                     : 'border-[#00E5FF]/45 bg-[#00E5FF]/10 text-[#7DD3FC]'
                 }`}
               >
                 {isAiReadingLeader ? (
-                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                 ) : (
-                  <CornerUpRight className="h-3 w-3" aria-hidden="true" />
+                  <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 )}
               </button>
             )}
@@ -3092,7 +3103,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 data-testid="smart-duct-mobile-snap-btn"
                 onClick={() => onChangeDuctSnapMode(nextMobileSnap)}
                 title={t.ductSnapModeLabel}
-                className={`min-h-[32px] rounded-lg border px-1 text-[9.5px] font-bold transition-colors whitespace-nowrap ${mobileSnapCls}`}
+                className={`min-h-[36px] rounded-lg border px-1.5 text-[9.5px] font-bold transition-colors whitespace-nowrap ${mobileSnapCls}`}
               >
                 {mobileSnapText}
               </button>
@@ -3103,7 +3114,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               data-testid="smart-duct-mobile-expand-btn"
               aria-expanded={mobileSheetOpen}
               onClick={() => setMobileSheetOpen((v) => !v)}
-              className={`font-mono-tabular flex min-h-[32px] max-w-[74px] items-center gap-0.5 rounded-lg border px-1.5 text-[9.5px] font-semibold transition-colors whitespace-nowrap ${
+              className={`font-mono-tabular flex min-h-[36px] max-w-[74px] items-center gap-0.5 rounded-lg border px-1.5 text-[9.5px] font-semibold transition-colors whitespace-nowrap ${
                 mobileSheetOpen
                   ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                   : 'border-[#243040] bg-[#0B0F14] text-[#F1F5F9]'
@@ -3120,9 +3131,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 aria-label={t.ductReducerNextSizeBtn}
                 title={t.ductReducerNextSizeBtn}
                 onClick={() => onReducerContinueNewSize()}
-                className="flex min-h-[32px] min-w-[30px] items-center justify-center rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#7DD3FC] hover:bg-[#38BDF8]/30"
+                className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#7DD3FC] hover:bg-[#38BDF8]/30"
               >
-                <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             )}
 
@@ -3132,7 +3143,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 data-testid="smart-duct-mobile-finish-btn"
                 aria-label={isEditingExisting ? t.ductUpdateRunBtn : t.finishDuctRun}
                 onClick={onFinishRun}
-                className="flex min-h-[32px] min-w-[30px] items-center justify-center rounded-lg bg-[#F59E0B] text-[#0B0F14] hover:bg-[#FBBF24]"
+                className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg bg-[#F59E0B] text-[#0B0F14] hover:bg-[#FBBF24]"
               >
                 <Check className="h-3.5 w-3.5 stroke-[2.5]" aria-hidden="true" />
               </button>
@@ -3141,7 +3152,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 type="button"
                 aria-label={t.cancel}
                 onClick={onCloseEditor}
-                className="flex min-h-[32px] min-w-[30px] items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
+                className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -3162,7 +3173,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               onPointerDown={(e) => e.stopPropagation()}
               onPointerMove={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
-              className="fixed inset-x-0 bottom-0 z-50 max-h-[68dvh] overflow-y-auto rounded-t-2xl border-t border-[#F59E0B]/50 bg-[#131A22] px-1.5 pt-2 pb-safe text-xs shadow-2xl"
+              className="fixed inset-x-0 bottom-0 z-50 max-h-[78dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#F59E0B]/50 bg-[#131A22] px-1.5 pt-2 pb-safe text-xs shadow-2xl"
             >
               <div className="mb-1.5 flex justify-center" aria-hidden="true">
                 <div className="h-1 w-10 rounded-full bg-[#334155]" />
@@ -3193,7 +3204,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                           data-testid={`duct-mobile-dim-unit-${u}`}
                           aria-pressed={dimUnit === u}
                           onClick={() => onChangeDimUnit(u)}
-                          className={`rounded px-1.5 py-0.5 font-mono-tabular font-bold uppercase ${
+                          className={`min-h-[36px] rounded px-2 py-0.5 font-mono-tabular font-bold uppercase ${
                             dimUnit === u
                               ? 'bg-[#38BDF8] text-[#0B0F14]'
                               : 'text-[#94A3B8]'
@@ -3208,7 +3219,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     type="button"
                     aria-label={t.cancel}
                     onClick={() => setMobileSheetOpen(false)}
-                    className="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                    className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
                   >
                     <X className="h-4 w-4" aria-hidden="true" />
                   </button>
