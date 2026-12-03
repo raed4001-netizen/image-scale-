@@ -1,5 +1,6 @@
 import {
   AppLanguage,
+  DuctGaugeGuidelineConfig,
   MeasurementItem,
   MeasurementUnit,
   PageCalibration,
@@ -23,6 +24,12 @@ import {
   buildQuantitiesDuctCsvSection,
   computeDuctRunLengthAndGiArea,
 } from './smartDuctPathEngine';
+import { computeGiWeightKg } from './smacnaGaugeGuideline';
+
+export interface MeasurementsCsvOptions {
+  selectedIds?: ReadonlySet<string>;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+}
 
 function csvEscape(val: string | number): string {
   const s = String(val ?? '');
@@ -40,13 +47,17 @@ export function buildMeasurementsCsv(
   displayUnit: MeasurementUnit,
   language: AppLanguage,
   scopePageIndex?: number,
-  ductDimUnit: DuctDimUnit = displayUnit === 'cm' ? 'cm' : 'mm'
+  ductDimUnit: DuctDimUnit = displayUnit === 'cm' ? 'cm' : 'mm',
+  options?: MeasurementsCsvOptions
 ): { csvContent: string; filename: string } {
   const t = TRANSLATIONS[language];
-  const filtered =
+  const scopeFiltered =
     scopePageIndex !== undefined
       ? measurements.filter((m) => m.pageIndex === scopePageIndex)
       : measurements;
+  const filtered = options?.selectedIds
+    ? scopeFiltered.filter((m) => options.selectedIds!.has(m.id))
+    : scopeFiltered;
 
   const headers = [
     '#',
@@ -56,7 +67,9 @@ export function buildMeasurementsCsv(
     t.layerTagLabel,
     t.quantitiesColPrimary,
     t.quantitiesColSecondary,
-    language === 'ar' ? 'الحالة' : 'Calibration',
+    language === 'ar' ? 'الجيج / الوزن (كجم)' : 'Gauge / GI Weight (kg)',
+    language === 'ar' ? 'حالة الدكت' : 'Status',
+    language === 'ar' ? 'المعايرة' : 'Calibration',
   ];
 
   const rows: string[][] = [headers];
@@ -150,6 +163,42 @@ export function buildMeasurementsCsv(
       primary = item.label || t.typeNames.NOTE;
     }
 
+    let gaugeWeightSummary = '—';
+    let ductStatusSummary = '—';
+    if (item.ductMeta && item.points.length >= 2) {
+      const resolvedForRow = resolveRunSectionsWithElevations(
+        item.points,
+        item.ductMeta,
+        cal,
+        aspect,
+        undefined,
+        options?.gaugeGuideline
+      );
+      const runWeightKg = resolvedForRow.sections.reduce(
+        (acc, sec) =>
+          acc +
+          (sec.shape === 'FLEX' || item.ductMeta?.system === 'FLEX'
+            ? 0
+            : computeGiWeightKg(sec.surfaceAreaSqM, sec.gaugeLabel)),
+        0
+      );
+      const uniqueGauges = Array.from(
+        new Set(resolvedForRow.sections.map((s) => s.gaugeLabel).filter((g) => g && g !== '—'))
+      );
+      gaugeWeightSummary =
+        runWeightKg > 0
+          ? `${uniqueGauges.join('/') || '—'} · ${runWeightKg.toFixed(1)} kg`
+          : uniqueGauges.join('/') || '—';
+      ductStatusSummary =
+        item.ductMeta.exportStatus === 'EXPORTED'
+          ? language === 'ar'
+            ? 'منتهي'
+            : 'Done'
+          : language === 'ar'
+            ? 'غير منتهي'
+            : 'Not Done';
+    }
+
     rows.push([
       String(idx + 1),
       String(item.pageIndex + 1),
@@ -162,6 +211,8 @@ export function buildMeasurementsCsv(
       item.cadLayerName || '—',
       primary,
       secondary,
+      gaugeWeightSummary,
+      ductStatusSummary,
       calState,
     ]);
   });
@@ -179,6 +230,8 @@ export function buildMeasurementsCsv(
     `${formatNumeric(totalLength)} ${lenUnit}`,
     '',
     '',
+    '',
+    '',
   ]);
   rows.push([
     '',
@@ -187,6 +240,8 @@ export function buildMeasurementsCsv(
     String(calibratedAreaCount),
     '',
     `${formatNumeric(totalArea)} ${areaUnit}`,
+    '',
+    '',
     '',
     '',
   ]);
@@ -237,7 +292,14 @@ export function buildMeasurementsCsv(
         height: cal?.pageHeightPx ?? 1000,
       };
       const aspect = dims.width / Math.max(1, dims.height);
-      const resolved = resolveRunSectionsWithElevations(item.points, item.ductMeta, cal, aspect);
+      const resolved = resolveRunSectionsWithElevations(
+        item.points,
+        item.ductMeta,
+        cal,
+        aspect,
+        undefined,
+        options?.gaugeGuideline
+      );
       return resolved.sections.map((sec, secPos) => {
         const spec = item.ductMeta?.segments?.find((s) => s.segmentIndex === sec.segmentIndex);
         const curve = item.ductMeta?.segmentCurves?.find((c) => c.segmentIndex === sec.segmentIndex);

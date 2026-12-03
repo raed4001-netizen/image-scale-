@@ -134,4 +134,41 @@ describe('offlineHtmlExport', () => {
     assert.ok(res.htmlContent.includes('80×40'));
     assert.ok(res.htmlContent.includes('50×35'));
   });
+
+  it('filters exported lines by selectedIds and renders active SMACNA gauge guideline weight table', () => {
+    const secondRun: MeasurementItem = {
+      ...DUCT_ITEM,
+      id: 'm-2',
+      label: 'EXCLUDED-RETURN-99',
+      ductMeta: {
+        ...DUCT_ITEM.ductMeta!,
+        mainLineName: 'EXCLUDED-RETURN-99',
+        exportStatus: 'EXPORTED',
+      },
+    };
+    const res = buildQuantitiesOfflineHtml({
+      project: PROJECT,
+      measurements: [DUCT_ITEM, secondRun],
+      calibrations: { 0: CALIBRATION },
+      pageDimensions: { 0: { width: 1000, height: 1000 } },
+      displayUnit: 'm',
+      language: 'en',
+      ductDimUnit: 'mm',
+      selectedIds: new Set(['m-1']),
+      gaugeGuideline: {
+        rules: [
+          { id: 'r1', maxDimMm: 500, gaugeLabel: '24 Ga' },
+          { id: 'r2', maxDimMm: 1250, gaugeLabel: '20 Ga' },
+        ],
+        upperGaugeLabel: '16 Ga',
+      },
+    });
+
+    assert.ok(res.htmlContent.includes('AHU-01 Trunk'));
+    assert.ok(!res.htmlContent.includes('EXCLUDED-RETURN-99'));
+    assert.ok(res.htmlContent.includes('SMACNA Duct Gauge Guideline'));
+    assert.ok(res.htmlContent.includes('8.09'));
+    assert.ok(res.htmlContent.includes('12.97'));
+  });
 });
+

@@ -31,6 +31,7 @@ export interface DuctOptionGroupSummary {
   totalNetMeters: number;
   totalBuyMeters: number;
   totalBuyAreaSqM: number;
+  totalWeightKg: number;
   totalSticks: number;
   totalFittings: number;
   systems: HvacSystemCategory[];
@@ -205,6 +206,7 @@ export function buildDuctOptionGroups(
     let totalNetMeters = 0;
     let totalBuyMeters = 0;
     let totalBuyAreaSqM = 0;
+    let totalWeightKg = 0;
     let totalSticks = 0;
     let totalFittings = 0;
 
@@ -215,6 +217,7 @@ export function buildDuctOptionGroups(
       totalNetMeters += r.netLengthMeters;
       totalBuyMeters += r.buyLengthMeters;
       totalBuyAreaSqM += r.buyAreaSqM;
+      totalWeightKg += r.buyWeightKg ?? 0;
       totalSticks += r.stickCount;
       totalFittings += r.fittingsCount;
     }
@@ -232,6 +235,7 @@ export function buildDuctOptionGroups(
       totalNetMeters,
       totalBuyMeters,
       totalBuyAreaSqM,
+      totalWeightKg,
       totalSticks,
       totalFittings,
       systems: Array.from(bucket.systemsSet),

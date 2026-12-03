@@ -16,6 +16,7 @@ import {
   AppLanguage,
   DuctBranchTreeNode,
   DuctConnectorStyle,
+  DuctGaugeGuidelineConfig,
   MeasurementItem,
   PageCalibration,
 } from '../types/scalemeter';
@@ -41,6 +42,7 @@ interface DuctFabricationTabProps {
   pageHeightPx: number;
   calibration: PageCalibration | undefined;
   dimUnit?: DuctDimUnit;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
   onSelectMeasurement?: (item: MeasurementItem) => void;
   onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segmentIndex: number) => void;
@@ -56,6 +58,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
   pageHeightPx,
   calibration,
   dimUnit = 'mm',
+  gaugeGuideline = null,
   onSelectMeasurement,
   onUpdateDuctMeasurement,
   onAutoFillDuctSegmentFromCad,
@@ -90,6 +93,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
         standardJointMm,
         connectorStyle,
         dimUnit,
+        gaugeGuideline,
       }),
     [
       drawnDuctMeasurements,
@@ -100,6 +104,7 @@ export const DuctFabricationTab: React.FC<DuctFabricationTabProps> = ({
       standardJointMm,
       connectorStyle,
       dimUnit,
+      gaugeGuideline,
     ]
   );
 

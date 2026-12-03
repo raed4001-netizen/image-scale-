@@ -1,6 +1,7 @@
 import {
   DuctEccentricSide,
   DuctElevationRef,
+  DuctGaugeGuidelineConfig,
   DuctOffsetDirection,
   DuctReducerAlignment,
   DuctSectionSizingSegment,
@@ -292,7 +293,8 @@ export function resolveRunSectionsWithElevations(
   },
   calibration: PageCalibration | undefined,
   aspectRatio: number,
-  overrideStartCfm?: number
+  overrideStartCfm?: number,
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null
 ): DuctSectionSizingSummary {
   const empty: DuctSectionSizingSummary = {
     sections: [],
@@ -725,7 +727,7 @@ export function resolveRunSectionsWithElevations(
       horizontalLengthMeters: segHorizM,
       totalLengthMeters: segTotalM,
       surfaceAreaSqM: segAreaSqM,
-      gaugeLabel: effShape === 'FLEX' ? 'FLEX' : maxSideMm > 0 ? getSmacnaGaugeLabel(maxSideMm) : '—',
+      gaugeLabel: effShape === 'FLEX' ? 'FLEX' : maxSideMm > 0 ? getSmacnaGaugeLabel(maxSideMm, gaugeGuideline) : '—',
       cfm: effCfm,
       velocityMs: airflow.velocityMs,
       velocityFpm: airflow.velocityFpm,

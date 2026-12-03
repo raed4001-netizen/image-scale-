@@ -1,5 +1,6 @@
 import {
   AppLanguage,
+  DuctGaugeGuidelineConfig,
   DuctRunMetadata,
   DuctSectionSizingSegment,
   DuctSegmentCurve,
@@ -24,6 +25,7 @@ import {
 } from './geometry';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
+import { computeGiWeightKg } from './smacnaGaugeGuideline';
 import {
   sanitizeDuctSegmentsList,
   summarizeMixedDuctGaugeLabel,
@@ -99,6 +101,7 @@ export interface QuantitiesDuctRunDetails {
   sizeText: string;
   gaugeLabel: string;
   totalGiAreaSqM: number;
+  totalWeightKg: number;
   ductAreaText: string | null;
   netLengthMeters: number;
   riserLengthMeters: number;
@@ -122,6 +125,7 @@ export interface QuantitiesSummaryTotals {
   totalLength: number;
   totalArea: number;
   totalDuctGiAreaSqM: number;
+  totalDuctWeightKg: number;
   totalDuctFittingsCount: number;
   totalDuctOffsetsCount: number;
   totalDuctElbowsCount: number;
@@ -144,13 +148,16 @@ function getFallbackBaseSizeText(dm: DuctRunMetadata): string {
   return '—';
 }
 
-function getFallbackBaseGauge(dm: DuctRunMetadata): string {
+function getFallbackBaseGauge(
+  dm: DuctRunMetadata,
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null
+): string {
   if (dm.shape === 'FLEX') return 'FLEX';
   const maxSide =
     dm.shape === 'ROUND'
       ? dm.diameterMm ?? 0
       : Math.max(dm.widthMm ?? 0, dm.heightMm ?? dm.widthMm ?? 0);
-  return maxSide > 0 ? getSmacnaGaugeLabel(maxSide) : '—';
+  return maxSide > 0 ? getSmacnaGaugeLabel(maxSide, gaugeGuideline) : '—';
 }
 
 export function buildMergedPointEventsList(
@@ -277,7 +284,8 @@ export function computeQuantitiesDuctDetails(
   pageWidthPx: number,
   pageHeightPx: number,
   language: AppLanguage,
-  dimUnit: DuctDimUnit = 'mm'
+  dimUnit: DuctDimUnit = 'mm',
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null
 ): QuantitiesDuctRunDetails | null {
   const dm = item.ductMeta;
   if (!dm) return null;
@@ -285,7 +293,14 @@ export function computeQuantitiesDuctDetails(
   const aspect = pageWidthPx / Math.max(1, pageHeightPx);
   const resolved =
     calibration && item.points.length >= 2
-      ? resolveRunSectionsWithElevations(item.points, dm, calibration, aspect)
+      ? resolveRunSectionsWithElevations(
+          item.points,
+          dm,
+          calibration,
+          aspect,
+          undefined,
+          gaugeGuideline
+        )
       : null;
 
   const sections = (resolved?.sections ?? []).map((sec, idx, arr) => {
@@ -308,13 +323,26 @@ export function computeQuantitiesDuctDetails(
     };
   });
   const baseSizeText = getFallbackBaseSizeText(dm);
-  const baseGauge = getFallbackBaseGauge(dm);
+  const baseGauge = getFallbackBaseGauge(dm, gaugeGuideline);
   const sizeText =
     sections.length > 0 ? summarizeMixedDuctSizeLabel(sections, baseSizeText) : baseSizeText;
   const gaugeLabel =
     sections.length > 0 ? summarizeMixedDuctGaugeLabel(sections, baseGauge) : baseGauge;
 
   const totalGiAreaSqM = resolved ? resolved.totalSurfaceAreaSqM : 0;
+  const totalWeightKg =
+    sections.length > 0
+      ? sections.reduce(
+          (acc, sec) =>
+            acc +
+            (sec.shape === 'FLEX' || dm.system === 'FLEX'
+              ? 0
+              : computeGiWeightKg(sec.surfaceAreaSqM, sec.gaugeLabel)),
+          0
+        )
+      : dm.shape === 'FLEX' || dm.system === 'FLEX'
+        ? 0
+        : computeGiWeightKg(totalGiAreaSqM, gaugeLabel);
   const ductAreaText =
     totalGiAreaSqM > 0
       ? `${totalGiAreaSqM.toFixed(1)} ${language === 'ar' ? 'م²' : 'm²'}`
@@ -454,6 +482,7 @@ export function computeQuantitiesDuctDetails(
     sizeText,
     gaugeLabel,
     totalGiAreaSqM,
+    totalWeightKg,
     ductAreaText,
     netLengthMeters: resolved?.totalLengthMeters ?? 0,
     riserLengthMeters: resolved?.riserLengthMeters ?? 0,
@@ -472,11 +501,13 @@ export function computeQuantitiesRowsAndTotals(
   displayUnit: MeasurementUnit,
   language: AppLanguage,
   noteFallbackTitle: string,
-  ductDimUnit: DuctDimUnit = displayUnit === 'cm' ? 'cm' : 'mm'
+  ductDimUnit: DuctDimUnit = displayUnit === 'cm' ? 'cm' : 'mm',
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null
 ): QuantitiesSummaryTotals {
   let totalLength = 0;
   let totalArea = 0;
   let totalDuctGiAreaSqM = 0;
+  let totalDuctWeightKg = 0;
   let totalDuctFittingsCount = 0;
   let totalDuctOffsetsCount = 0;
   let totalDuctElbowsCount = 0;
@@ -518,7 +549,15 @@ export function computeQuantitiesRowsAndTotals(
         }
 
         if (item.ductMeta) {
-          ductDetails = computeQuantitiesDuctDetails(item, cal, w, h, language, ductDimUnit);
+          ductDetails = computeQuantitiesDuctDetails(
+            item,
+            cal,
+            w,
+            h,
+            language,
+            ductDimUnit,
+            gaugeGuideline
+          );
           ductRunCount++;
           if (ductDetails) {
             if (cal && ductDetails.netLengthMeters > 0) {
@@ -533,6 +572,7 @@ export function computeQuantitiesRowsAndTotals(
               lengthInUnit = poly.totalValue;
             }
             totalDuctGiAreaSqM += ductDetails.totalGiAreaSqM;
+            totalDuctWeightKg += ductDetails.totalWeightKg;
             totalDuctFittingsCount += ductDetails.fittingCounts.totalFittings;
             totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
             totalDuctElbowsCount +=
@@ -578,6 +618,7 @@ export function computeQuantitiesRowsAndTotals(
     totalLength,
     totalArea,
     totalDuctGiAreaSqM,
+    totalDuctWeightKg,
     totalDuctFittingsCount,
     totalDuctOffsetsCount,
     totalDuctElbowsCount,
@@ -708,6 +749,7 @@ export function summarizeQuantitiesTotalsFromRows(
   let totalLength = 0;
   let totalArea = 0;
   let totalDuctGiAreaSqM = 0;
+  let totalDuctWeightKg = 0;
   let totalDuctFittingsCount = 0;
   let totalDuctOffsetsCount = 0;
   let totalDuctElbowsCount = 0;
@@ -721,6 +763,7 @@ export function summarizeQuantitiesTotalsFromRows(
     if (row.ductDetails) {
       ductRunCount++;
       totalDuctGiAreaSqM += row.ductDetails.totalGiAreaSqM;
+      totalDuctWeightKg += row.ductDetails.totalWeightKg;
       totalDuctFittingsCount += row.ductDetails.fittingCounts.totalFittings;
       totalDuctOffsetsCount += row.ductDetails.fittingCounts.offsets;
       totalDuctElbowsCount +=
@@ -738,6 +781,7 @@ export function summarizeQuantitiesTotalsFromRows(
     totalLength,
     totalArea,
     totalDuctGiAreaSqM,
+    totalDuctWeightKg,
     totalDuctFittingsCount,
     totalDuctOffsetsCount,
     totalDuctElbowsCount,

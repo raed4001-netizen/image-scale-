@@ -5,6 +5,7 @@ import {
   DuctCenterlineSnapResult,
   DuctCorridorBoundary,
   DuctElevationRef,
+  DuctGaugeGuidelineConfig,
   DuctLeaderTagLink,
   DuctLineInfoSnapshot,
   DuctRunMetadata,
@@ -159,6 +160,7 @@ export interface ResolveDuctLineInfoInput {
   segments?: PdfVectorSegment[];
   spatialIndex?: SpatialIndexLike;
   hiddenLayerIndices?: ReadonlySet<number>;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
 }
 
 /**
@@ -191,6 +193,7 @@ export function resolveDuctLineInfo(
     segments = [],
     spatialIndex,
     hiddenLayerIndices,
+    gaugeGuideline,
   } = input;
 
   const t = TRANSLATIONS[language];
@@ -717,7 +720,7 @@ export function resolveDuctLineInfo(
   } else if (widthMm && widthMm > 0) {
     maxSideMm = Math.max(widthMm, heightMm && heightMm > 0 ? heightMm : widthMm);
   }
-  const gaugeLabel = getSmacnaGaugeLabel(maxSideMm);
+  const gaugeLabel = getSmacnaGaugeLabel(maxSideMm, gaugeGuideline);
 
   // Corridor / preview segment length
   let corridorIso = 0;

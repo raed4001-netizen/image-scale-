@@ -4,6 +4,7 @@ import {
   DuctElbowRadiusRef,
   DuctFittingGroupRow,
   DuctFittingKind,
+  DuctGaugeGuidelineConfig,
   DuctLayerSizeGroupRow,
   DuctSegmentEditSource,
   DuctSizeScheduleSummary,
@@ -41,24 +42,26 @@ import {
   DuctExportStatus,
   resolveDuctRunOptionGroupName,
 } from './ductOrderGroups';
+import {
+  computeGiWeightKg,
+  computeSheetAreaSqM,
+  DEFAULT_SHEET_LENGTH_M,
+  DEFAULT_SHEET_WIDTH_M,
+  formatDimMmInMeters,
+  getSmacnaGaugeSpec,
+  normalizeGuidelineConfig,
+  SMACNA_GAUGE_CHART,
+  SMACNA_GAUGE_CODES,
+  type SmacnaGaugeSpec,
+} from './smacnaGaugeGuideline';
 
-export const STANDARD_GI_SHEET_WIDTH_M = 1.22;
-export const STANDARD_GI_SHEET_HEIGHT_M = 2.44;
+export const STANDARD_GI_SHEET_WIDTH_M = DEFAULT_SHEET_WIDTH_M;
+export const STANDARD_GI_SHEET_HEIGHT_M = DEFAULT_SHEET_LENGTH_M;
 export const STANDARD_GI_SHEET_AREA_SQM = STANDARD_GI_SHEET_WIDTH_M * STANDARD_GI_SHEET_HEIGHT_M; // 2.9768 m²
 
-export interface SmacnaGaugeSpec {
-  gaugeLabel: string;
-  thicknessMm: number;
-  kgPerSqM: number;
-}
+export type { SmacnaGaugeSpec };
 
-export const SMACNA_GAUGE_SPECS: Record<string, SmacnaGaugeSpec> = {
-  '26 Ga': { gaugeLabel: '26 Ga', thicknessMm: 0.55, kgPerSqM: 4.32 },
-  '24 Ga': { gaugeLabel: '24 Ga', thicknessMm: 0.70, kgPerSqM: 5.50 },
-  '22 Ga': { gaugeLabel: '22 Ga', thicknessMm: 0.85, kgPerSqM: 6.67 },
-  '20 Ga': { gaugeLabel: '20 Ga', thicknessMm: 1.00, kgPerSqM: 7.85 },
-  '18 Ga': { gaugeLabel: '18 Ga', thicknessMm: 1.30, kgPerSqM: 10.21 },
-};
+export const SMACNA_GAUGE_SPECS: Record<string, SmacnaGaugeSpec> = SMACNA_GAUGE_CHART;
 
 export type OrderFittingKind = DuctFittingKind | 'ELBOW_ARC' | 'OFFSET';
 
@@ -77,6 +80,8 @@ export interface DrawnDuctSegmentOrderRow {
   buyLengthMeters: number;
   netAreaSqM: number;
   buyAreaSqM: number;
+  netWeightKg?: number;
+  buyWeightKg?: number;
 }
 
 export interface DrawnDuctPointOrderRow {
@@ -102,6 +107,8 @@ export interface DrawnDuctRunOrderRow {
   stickCount: number;
   netAreaSqM: number;
   buyAreaSqM: number;
+  netWeightKg?: number;
+  buyWeightKg?: number;
   gaugeLabel: string;
   eventsSummary: string;
   fittingsCount: number;
@@ -119,6 +126,8 @@ export interface DrawnDuctRunOrderRow {
 export interface GiGaugeOrderRow {
   gaugeLabel: string;
   thicknessMm: number;
+  kgPerSqM: number;
+  lbPerSqFt: number;
   netAreaSqM: number;
   buyAreaSqM: number;
   sheetCount: number;
@@ -274,6 +283,7 @@ export function extractDrawnDuctRuns(input: {
   excludedRunIds?: ReadonlySet<string>;
   language: AppLanguage;
   dimUnit?: DuctDimUnit;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
 }): DrawnDuctRunOrderRow[] {
   const {
     measurements,
@@ -286,6 +296,7 @@ export function extractDrawnDuctRuns(input: {
     excludedRunIds,
     language,
     dimUnit = 'mm',
+    gaugeGuideline,
   } = input;
 
   const metersPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'm') : null;
@@ -302,7 +313,7 @@ export function extractDrawnDuctRuns(input: {
 
     const resolvedSections =
       calibrated && metersPerHeight
-        ? resolveRunSectionsWithElevations(m.points, dm, calibration, aspect)
+        ? resolveRunSectionsWithElevations(m.points, dm, calibration, aspect, undefined, gaugeGuideline)
         : null;
 
     const netLengthMeters = resolvedSections ? resolvedSections.totalLengthMeters : 0;
@@ -333,12 +344,13 @@ export function extractDrawnDuctRuns(input: {
           const segBuyLen = segNetLen * wasteMul;
           const segNetArea = segIsFlex ? 0 : sec.surfaceAreaSqM;
           const segBuyArea = segNetArea * wasteMul;
+          const segGaugeLabel = segIsFlex ? 'FLEX' : sec.gaugeLabel;
           return {
             segmentIndex: sec.segmentIndex,
             ...(effectiveName ? { name: effectiveName } : {}),
             shape: sec.shape,
             sizeText: sec.sizeText !== '—' ? `${sec.sizeText} mm` : baseSizeText,
-            gaugeLabel: segIsFlex ? 'FLEX' : sec.gaugeLabel,
+            gaugeLabel: segGaugeLabel,
             ...(sec.elevationMm !== undefined ? { elevationMm: sec.elevationMm } : {}),
             ...(sec.cfm !== undefined ? { cfm: sec.cfm } : {}),
             ...(effectiveInfo ? { info: effectiveInfo } : {}),
@@ -348,6 +360,8 @@ export function extractDrawnDuctRuns(input: {
             buyLengthMeters: segBuyLen,
             netAreaSqM: segNetArea,
             buyAreaSqM: segBuyArea,
+            netWeightKg: computeGiWeightKg(segNetArea, segGaugeLabel),
+            buyWeightKg: computeGiWeightKg(segBuyArea, segGaugeLabel),
           };
         })
       : [];
@@ -366,11 +380,23 @@ export function extractDrawnDuctRuns(input: {
             : fallbackNetAreaSqM
           : 0;
     const buyAreaSqM = netAreaSqM * wasteMul;
-    const baseGaugeLabel = isFlex ? 'FLEX' : maxDimMm > 0 ? getSmacnaGaugeLabel(maxDimMm) : '—';
+    const baseGaugeLabel = isFlex
+      ? 'FLEX'
+      : maxDimMm > 0
+        ? getSmacnaGaugeLabel(maxDimMm, gaugeGuideline)
+        : '—';
     const gaugeLabel =
       resolvedSections && resolvedSections.sections.length > 0
         ? summarizeMixedDuctGaugeLabel(resolvedSections.sections, baseGaugeLabel)
         : baseGaugeLabel;
+    const netWeightKg =
+      segmentRows.length > 0
+        ? segmentRows.reduce((acc, s) => acc + (s.netWeightKg ?? 0), 0)
+        : computeGiWeightKg(netAreaSqM, baseGaugeLabel);
+    const buyWeightKg =
+      segmentRows.length > 0
+        ? segmentRows.reduce((acc, s) => acc + (s.buyWeightKg ?? 0), 0)
+        : computeGiWeightKg(buyAreaSqM, baseGaugeLabel);
     const sizeText =
       resolvedSections && resolvedSections.sections.length > 0
         ? summarizeMixedDuctSizeLabel(resolvedSections.sections, baseSizeText)
@@ -461,6 +487,8 @@ export function extractDrawnDuctRuns(input: {
       stickCount,
       netAreaSqM,
       buyAreaSqM,
+      netWeightKg,
+      buyWeightKg,
       gaugeLabel,
       eventsSummary: eventChips.slice(0, 4).join(' · '),
       fittingsCount,
@@ -495,6 +523,8 @@ export interface ComputeDuctProcurementOrderInput {
   includeHangersAndFlanges?: boolean;
   fittingQtyOverrides?: Record<string, number>;
   customItems?: CustomOrderAccessoryItem[];
+  sheetWidthM?: number;
+  sheetLengthM?: number;
 }
 
 export function computeDuctProcurementOrder(
@@ -516,8 +546,11 @@ export function computeDuctProcurementOrder(
     includeHangersAndFlanges = true,
     fittingQtyOverrides = {},
     customItems = [],
+    sheetWidthM = DEFAULT_SHEET_WIDTH_M,
+    sheetLengthM = DEFAULT_SHEET_LENGTH_M,
   } = input;
 
+  const sheetAreaSqM = computeSheetAreaSqM(sheetWidthM, sheetLengthM);
   const calibrated = layerSummary.calibrated;
   const wasteMul = 1 + Math.max(0, wastePercent) / 100;
   const safeStickM = Math.max(0.1, stickLengthMeters);
@@ -602,18 +635,17 @@ export function computeDuctProcurementOrder(
     }
   }
 
-  const gaugeOrder = ['26 Ga', '24 Ga', '22 Ga', '20 Ga', '18 Ga'];
   const giSheetRowsByGauge: GiGaugeOrderRow[] = [];
   let totalNetAreaSqM = 0;
   let totalGiAreaSqM = 0;
   let totalSheets = 0;
   let totalWeightKg = 0;
 
-  for (const gLabel of gaugeOrder) {
+  for (const gLabel of SMACNA_GAUGE_CODES) {
     const b = gaugeBuckets.get(gLabel);
     if (!b) continue;
-    const spec = SMACNA_GAUGE_SPECS[gLabel];
-    const sheetCount = Math.max(1, Math.ceil(b.buyAreaSqM / STANDARD_GI_SHEET_AREA_SQM));
+    const spec = SMACNA_GAUGE_CHART[gLabel];
+    const sheetCount = Math.max(1, Math.ceil(b.buyAreaSqM / sheetAreaSqM));
     const weightKg = b.buyAreaSqM * spec.kgPerSqM;
     totalNetAreaSqM += b.netAreaSqM;
     totalGiAreaSqM += b.buyAreaSqM;
@@ -622,6 +654,8 @@ export function computeDuctProcurementOrder(
     giSheetRowsByGauge.push({
       gaugeLabel: gLabel,
       thicknessMm: spec.thicknessMm,
+      kgPerSqM: spec.kgPerSqM,
+      lbPerSqFt: spec.lbPerSqFt,
       netAreaSqM: b.netAreaSqM,
       buyAreaSqM: b.buyAreaSqM,
       sheetCount,
@@ -808,8 +842,21 @@ export function formatSupplierOrderText(input: {
   order: HvacProcurementOrderSummary;
   sizeSummary: DuctSizeScheduleSummary;
   layerSizeGroups?: DuctLayerSizeGroupRow[];
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  jointingKg?: number;
 }): string {
-  const { projectTitle, language, order, sizeSummary, layerSizeGroups = [] } = input;
+  const {
+    projectTitle,
+    language,
+    order,
+    sizeSummary,
+    layerSizeGroups = [],
+    sheetWidthM = DEFAULT_SHEET_WIDTH_M,
+    sheetLengthM = DEFAULT_SHEET_LENGTH_M,
+    jointingKg = 0,
+  } = input;
+  const sheetAreaSqM = computeSheetAreaSqM(sheetWidthM, sheetLengthM);
   const ar = language === 'ar';
   const t = TRANSLATIONS[language];
   const lines: string[] = [];
@@ -835,20 +882,22 @@ export function formatSupplierOrderText(input: {
     lines.push('');
     lines.push(
       ar
-        ? `1) ألواح الصاج المجلفن (1.22×2.44 م = 2.98 م²/لوح):`
-        : `1) GALVANIZED STEEL SHEETS (1.22×2.44 m = 2.98 m²/sheet):`
+        ? `1) ألواح الصاج المجلفن (${sheetWidthM.toFixed(2)}×${sheetLengthM.toFixed(2)} م = ${sheetAreaSqM.toFixed(2)} م²/لوح):`
+        : `1) GALVANIZED STEEL SHEETS (${sheetWidthM.toFixed(2)}×${sheetLengthM.toFixed(2)} m = ${sheetAreaSqM.toFixed(2)} m²/sheet):`
     );
     for (const g of order.giSheetRowsByGauge) {
       lines.push(
         ar
-          ? `  - ${g.gaugeLabel} (${g.thicknessMm.toFixed(2)} مم): ${g.sheetCount} لوح | ${g.buyAreaSqM.toFixed(1)} م² | ~${Math.round(g.weightKg)} كجم`
-          : `  - ${g.gaugeLabel} (${g.thicknessMm.toFixed(2)} mm): ${g.sheetCount} sheets | ${g.buyAreaSqM.toFixed(1)} m² | ~${Math.round(g.weightKg)} kg`
+          ? `  - ${g.gaugeLabel} (${g.thicknessMm.toFixed(2)} مم | ${g.kgPerSqM.toFixed(2)} كجم/م² | ${g.lbPerSqFt.toFixed(3)} lb/ft²): ${g.sheetCount} لوح | ${g.buyAreaSqM.toFixed(1)} م² | ~${Math.round(g.weightKg)} كجم`
+          : `  - ${g.gaugeLabel} (${g.thicknessMm.toFixed(2)} mm | ${g.kgPerSqM.toFixed(2)} kg/m² | ${g.lbPerSqFt.toFixed(3)} lb/ft²): ${g.sheetCount} sheets | ${g.buyAreaSqM.toFixed(1)} m² | ~${Math.round(g.weightKg)} kg`
       );
     }
+    const safeJointing = Number.isFinite(jointingKg) && jointingKg > 0 ? jointingKg : 0;
+    const finalWeightKg = order.totals.totalWeightKg + safeJointing;
     lines.push(
       ar
-        ? `  > الإجمالي: ${order.totals.totalSheets} لوح صاج | ${order.totals.totalGiAreaSqM.toFixed(1)} م² | ~${Math.round(order.totals.totalWeightKg)} كجم`
-        : `  > Total GI: ${order.totals.totalSheets} sheets | ${order.totals.totalGiAreaSqM.toFixed(1)} m² | ~${Math.round(order.totals.totalWeightKg)} kg`
+        ? `  > الإجمالي: ${order.totals.totalSheets} لوح صاج | ${order.totals.totalGiAreaSqM.toFixed(1)} م² | صافي ${order.totals.totalWeightKg.toFixed(1)} كجم${safeJointing > 0 ? ` + وصلات ${safeJointing.toFixed(1)} كجم = ${finalWeightKg.toFixed(1)} كجم` : ''}`
+        : `  > Total GI: ${order.totals.totalSheets} sheets | ${order.totals.totalGiAreaSqM.toFixed(1)} m² | Net ${order.totals.totalWeightKg.toFixed(1)} kg${safeJointing > 0 ? ` + Jointing ${safeJointing.toFixed(1)} kg = ${finalWeightKg.toFixed(1)} kg` : ''}`
     );
   }
 
@@ -873,22 +922,26 @@ export function formatSupplierOrderText(input: {
         : `3) MEASURED DUCT RUNS (${includedDrawn.length} runs in ${groupedDrawn.length} option group(s)):`
     );
     for (const grp of groupedDrawn) {
+      const grpKg = grp.totalWeightKg > 0 ? ` | ~${Math.round(grp.totalWeightKg)} ${ar ? 'كجم' : 'kg'}` : '';
       lines.push(
         ar
-          ? `  [${grp.groupName}] — ${grp.totalBuyMeters.toFixed(2)} م | ${grp.totalBuyAreaSqM.toFixed(1)} م² | ${grp.runsCount} خط`
-          : `  [${grp.groupName}] — ${grp.totalBuyMeters.toFixed(2)} m | ${grp.totalBuyAreaSqM.toFixed(1)} m² | ${grp.runsCount} line(s)`
+          ? `  [${grp.groupName}] — ${grp.totalBuyMeters.toFixed(2)} م | ${grp.totalBuyAreaSqM.toFixed(1)} م²${grpKg} | ${grp.runsCount} خط`
+          : `  [${grp.groupName}] — ${grp.totalBuyMeters.toFixed(2)} m | ${grp.totalBuyAreaSqM.toFixed(1)} m²${grpKg} | ${grp.runsCount} line(s)`
       );
       for (const r of grp.runs) {
         const elev = r.elevationMm ? (ar ? ` | منسوب ${r.elevationMm}` : ` | EL:${r.elevationMm}`) : '';
         const area = r.buyAreaSqM > 0 ? ` | ${r.buyAreaSqM.toFixed(1)} m²` : '';
+        const wt = r.buyWeightKg && r.buyWeightKg > 0 ? ` | ~${r.buyWeightKg.toFixed(1)} kg` : '';
         const statusTag =
           r.exportStatus === 'EXPORTED'
             ? ar
-              ? ' [مصدر سابقاً]'
-              : ' [Previously Exported]'
-            : '';
+              ? ' [منتهي]'
+              : ' [Done]'
+            : ar
+              ? ' [غير منتهي]'
+              : ' [Not Done]';
         lines.push(
-          `    - #${r.lineNumber} ${r.label} [${r.sizeText}${elev}]: ${r.buyLengthMeters.toFixed(2)} m (${r.stickCount} pcs${area})${statusTag}`
+          `    - #${r.lineNumber} ${r.label} [${r.sizeText} · ${r.gaugeLabel}${elev}]: ${r.buyLengthMeters.toFixed(2)} m (${r.stickCount} pcs${area}${wt})${statusTag}`
         );
         const showSegBreakdown =
           r.segments &&
@@ -898,8 +951,9 @@ export function formatSupplierOrderText(input: {
             const segTitle = seg.name ? `S${seg.segmentIndex + 1} (${seg.name})` : `S${seg.segmentIndex + 1}`;
             const segInfo = seg.info ? ` | ${seg.info}` : '';
             const segArea = seg.buyAreaSqM > 0 ? ` | ${seg.buyAreaSqM.toFixed(2)} m²` : '';
+            const segWt = seg.buyWeightKg && seg.buyWeightKg > 0 ? ` | ${seg.buyWeightKg.toFixed(1)} kg` : '';
             lines.push(
-              `        • ${segTitle}: ${seg.sizeText} (${seg.gaugeLabel}) · ${seg.buyLengthMeters.toFixed(2)} m${segArea}${segInfo}`
+              `        • ${segTitle}: ${seg.sizeText} (${seg.gaugeLabel}) · ${seg.buyLengthMeters.toFixed(2)} m${segArea}${segWt}${segInfo}`
             );
           }
         }

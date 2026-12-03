@@ -10,6 +10,7 @@ import {
   DuctFittingGroupRow,
   DuctFittingKind,
   DuctFittingScheduleSummary,
+  DuctGaugeGuidelineConfig,
   DuctLayerSizeGroupRow,
   DuctSizeBreakdownRow,
   DuctSizeScheduleSummary,
@@ -25,6 +26,14 @@ import {
   SymbolMatchCandidate,
   SymbolMatchResult,
 } from '../types/scalemeter';
+import {
+  DEFAULT_SHEET_LENGTH_M,
+  DEFAULT_SHEET_WIDTH_M,
+  formatDimMmInMeters,
+  getSmacnaGaugeSpec,
+  normalizeGuidelineConfig,
+  resolveGaugeFromGuideline,
+} from './smacnaGaugeGuideline';
 import { TRANSLATIONS } from '../i18n/translations';
 import { convertLength, formatNumeric, getScaleFactorPerHeight, isotropicDistance } from './geometry';
 import {
@@ -115,14 +124,13 @@ export function parseDuctSizeTag(rawText: string): ParsedDuctSize | null {
 
 /**
  * SMACNA low/medium-pressure galvanized steel duct sheet gauge recommendation by longest side / diameter.
+ * Honors custom DuctGaugeGuidelineConfig (e.g. 0.50m–1.25m rules) when provided.
  */
-export function getSmacnaGaugeLabel(maxDimMm: number): string {
-  if (!Number.isFinite(maxDimMm) || maxDimMm <= 0) return '—';
-  if (maxDimMm <= 300) return '26 Ga';
-  if (maxDimMm <= 750) return '24 Ga';
-  if (maxDimMm <= 1350) return '22 Ga';
-  if (maxDimMm <= 2100) return '20 Ga';
-  return '18 Ga';
+export function getSmacnaGaugeLabel(
+  maxDimMm: number,
+  guideline?: DuctGaugeGuidelineConfig | null
+): string {
+  return resolveGaugeFromGuideline(maxDimMm, guideline);
 }
 
 export function extractNormalizedAnnotationsFromDwgTexts(
@@ -239,6 +247,7 @@ export interface ComputeDuctSizeScheduleInput {
   selectedLayerIndices?: ReadonlySet<number>;
   systemFilter?: HvacSystemCategory | 'ALL';
   hiddenLayerIndices?: ReadonlySet<number>;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
 }
 
 /**
@@ -265,6 +274,7 @@ export function computeDuctSizeSchedule(
     selectedLayerIndices,
     systemFilter = 'ALL',
     hiddenLayerIndices,
+    gaugeGuideline,
   } = input;
 
   const aspect = pageWidthPx / Math.max(1, pageHeightPx);
@@ -425,7 +435,7 @@ export function computeDuctSizeSchedule(
       netLengthInUnit,
       buyLengthInUnit,
       surfaceAreaSqM,
-      gaugeLabel: b.widthMm > 0 ? getSmacnaGaugeLabel(b.widthMm) : '—',
+      gaugeLabel: b.widthMm > 0 ? getSmacnaGaugeLabel(b.widthMm, gaugeGuideline) : '—',
       stickCount,
       fittingsCount: b.fittingsCount,
       segmentCount: b.segmentCount,
@@ -1640,6 +1650,9 @@ export function buildFullHvacBomCsv(input: {
   systemFilter?: HvacSystemCategory | 'ALL';
   procurementOrder?: import('./hvacProcurementOrder').HvacProcurementOrderSummary;
   layerSizeGroups?: DuctLayerSizeGroupRow[];
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
 }): { csvContent: string; filename: string } {
   const {
     projectTitle,
@@ -1651,6 +1664,9 @@ export function buildFullHvacBomCsv(input: {
     systemFilter = 'ALL',
     procurementOrder,
     layerSizeGroups = [],
+    gaugeGuideline,
+    sheetWidthM = DEFAULT_SHEET_WIDTH_M,
+    sheetLengthM = DEFAULT_SHEET_LENGTH_M,
   } = input;
   const t = TRANSLATIONS[language];
   const lines: string[] = [];
@@ -1753,17 +1769,36 @@ export function buildFullHvacBomCsv(input: {
   if (procurementOrder) {
     if (procurementOrder.giSheetRowsByGauge.length > 0) {
       lines.push('');
-      lines.push(['=== GI SHEETS PURCHASE SCHEDULE BY SMACNA GAUGE (1.22x2.44m) ==='].map(escapeCsvCell).join(','));
       lines.push(
-        ['Gauge', 'Thickness (mm)', 'Net Area (m2)', 'Buy Area (m2)', 'Standard Sheets', 'Est. Weight (kg)', 'Sizes']
+        [
+          `=== GI SHEETS PURCHASE SCHEDULE BY SMACNA GAUGE (${sheetWidthM.toFixed(2)}x${sheetLengthM.toFixed(2)}m) ===`,
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+      lines.push(
+        [
+          'Gauge',
+          'Thickness (mm)',
+          'SMACNA Weight (kg/m2)',
+          'SMACNA Weight (lb/ft2)',
+          'Net Area (m2)',
+          'Buy Area (m2)',
+          'Standard Sheets',
+          'Est. Weight (kg)',
+          'Sizes',
+        ]
           .map(escapeCsvCell)
           .join(',')
       );
       for (const g of procurementOrder.giSheetRowsByGauge) {
+        const spec = getSmacnaGaugeSpec(g.gaugeLabel);
         lines.push(
           [
             g.gaugeLabel,
             g.thicknessMm.toFixed(2),
+            spec ? spec.kgPerSqM.toFixed(2) : '—',
+            spec ? spec.lbPerSqFt.toFixed(3) : '—',
             g.netAreaSqM.toFixed(2),
             g.buyAreaSqM.toFixed(2),
             g.sheetCount,
@@ -1776,6 +1811,46 @@ export function buildFullHvacBomCsv(input: {
       }
     }
 
+    if (gaugeGuideline) {
+      const normGuide = normalizeGuidelineConfig(gaugeGuideline);
+      lines.push('');
+      lines.push(['=== DUCT GAUGE GUIDELINE (SMACNA) ==='].map(escapeCsvCell).join(','));
+      lines.push(
+        ['Max Duct Size (m)', 'Max Duct Size (mm)', 'Gauge', 'Thickness (mm)', 'Weight (kg/m2)', 'Weight (lb/ft2)']
+          .map(escapeCsvCell)
+          .join(',')
+      );
+      for (const rule of normGuide.rules) {
+        const spec = getSmacnaGaugeSpec(rule.gaugeLabel);
+        lines.push(
+          [
+            `<= ${formatDimMmInMeters(rule.maxDimMm)} m`,
+            `<= ${rule.maxDimMm}`,
+            rule.gaugeLabel,
+            spec ? spec.thicknessMm.toFixed(2) : '—',
+            spec ? spec.kgPerSqM.toFixed(2) : '—',
+            spec ? spec.lbPerSqFt.toFixed(3) : '—',
+          ]
+            .map(escapeCsvCell)
+            .join(',')
+        );
+      }
+      const upperSpec = getSmacnaGaugeSpec(normGuide.upperGaugeLabel);
+      const maxRuleMm = normGuide.rules[normGuide.rules.length - 1]?.maxDimMm ?? 1250;
+      lines.push(
+        [
+          `> ${formatDimMmInMeters(maxRuleMm)} m`,
+          `> ${maxRuleMm}`,
+          normGuide.upperGaugeLabel,
+          upperSpec ? upperSpec.thicknessMm.toFixed(2) : '—',
+          upperSpec ? upperSpec.kgPerSqM.toFixed(2) : '—',
+          upperSpec ? upperSpec.lbPerSqFt.toFixed(3) : '—',
+        ]
+          .map(escapeCsvCell)
+          .join(',')
+      );
+    }
+
     const includedRuns = procurementOrder.drawnRunRows.filter((r) => r.included);
     if (includedRuns.length > 0) {
       lines.push('');
@@ -1784,7 +1859,7 @@ export function buildFullHvacBomCsv(input: {
         [
           'Line #',
           'Option Group',
-          'Export Status',
+          'Status',
           'Run Label',
           'System',
           'Size',
@@ -1794,6 +1869,7 @@ export function buildFullHvacBomCsv(input: {
           'Buy Length (m)',
           'Sticks',
           'GI Area (m2)',
+          'Est. Weight (kg)',
           'Events / Fittings',
         ]
           .map(escapeCsvCell)
@@ -1804,7 +1880,7 @@ export function buildFullHvacBomCsv(input: {
           [
             `#${r.lineNumber}`,
             r.optionGroup,
-            r.exportStatus === 'EXPORTED' ? 'Exported' : 'Pending',
+            r.exportStatus === 'EXPORTED' ? 'Done' : 'Not Done',
             r.label,
             t.ductSystems[r.system],
             r.sizeText,
@@ -1814,6 +1890,7 @@ export function buildFullHvacBomCsv(input: {
             r.buyLengthMeters.toFixed(2),
             r.stickCount,
             r.buyAreaSqM > 0 ? r.buyAreaSqM.toFixed(2) : '—',
+            r.buyWeightKg && r.buyWeightKg > 0 ? r.buyWeightKg.toFixed(1) : '—',
             r.eventsSummary || '—',
           ]
             .map(escapeCsvCell)
@@ -1839,6 +1916,7 @@ export function buildFullHvacBomCsv(input: {
                 seg.buyLengthMeters.toFixed(2),
                 '',
                 seg.buyAreaSqM > 0 ? seg.buyAreaSqM.toFixed(2) : '—',
+                seg.buyWeightKg && seg.buyWeightKg > 0 ? seg.buyWeightKg.toFixed(1) : '—',
                 seg.info || (seg.cfm ? `${seg.cfm} CFM` : '—'),
               ]
                 .map(escapeCsvCell)
@@ -1984,6 +2062,7 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
   wastePercent: number;
   stickLengthMeters: number;
   language: AppLanguage;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
 }): DuctBoxScanResult {
   const {
     projectId,
@@ -2006,6 +2085,7 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
     wastePercent,
     stickLengthMeters,
     language,
+    gaugeGuideline,
   } = input;
 
   const t = TRANSLATIONS[language];
@@ -2503,7 +2583,7 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
         ? Math.max(1, Math.ceil(buyLengthInUnit / stickInUnit))
         : 0;
     const maxDim = Math.max(g.widthMm, g.heightMm ?? 0);
-    const gaugeLabel = maxDim > 0 ? getSmacnaGaugeLabel(maxDim) : '—';
+    const gaugeLabel = maxDim > 0 ? getSmacnaGaugeLabel(maxDim, gaugeGuideline) : '—';
 
     totalNetLengthInUnit += g.netLengthInUnit;
     totalBuyLengthInUnit += buyLengthInUnit;

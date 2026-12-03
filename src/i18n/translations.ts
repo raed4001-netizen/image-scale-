@@ -817,6 +817,61 @@ export interface TranslationDict {
   ductRenameGroupPlaceholder: string;
   ductMoveToGroupLabel: string;
   ductExportedFilterEmptyNotice: string;
+  ductExportSelectAllBtn: string;
+  ductExportSelectNoneBtn: string;
+  ductExportSelectNotDoneBtn: string;
+  ductExportSelectDoneBtn: string;
+  ductExportSelectedCountLabel: (selected: number, total: number) => string;
+  ductMarkSelectedDoneBtn: string;
+  ductMarkSelectedNotDoneBtn: string;
+  ductExportHtmlBtn: string;
+  ductGuidelineTitle: string;
+  ductGuidelineSubtitle: string;
+  ductGuidelinePresetSmacna: string;
+  ductGuidelinePresetMetric: string;
+  ductGuidelinePresetHeavy: string;
+  ductGuidelineResetBtn: string;
+  ductGuidelineAddRuleBtn: string;
+  ductGuidelineMaxSizeMLabel: string;
+  ductGuidelineGaugeLabel: string;
+  ductGuidelineUpperGaugeLabel: string;
+  ductGuidelineSheetWidthLabel: string;
+  ductGuidelineSheetLengthLabel: string;
+  ductGuidelineWeightChartBtn: string;
+  ductGuidelineOpenBtn: string;
+  ductTabGuideline: string;
+  ductCadToolsToggleBtn: string;
+  ductGuidelineRangeCol: string;
+  ductGuidelineThickCol: string;
+  ductGuidelineKgPerSqMCol: string;
+  ductGuidelineKgPerSheetCol: string;
+  quantitiesTotalGiWeight: string;
+  quantitiesGroupFlat: string;
+  quantitiesGroupSystem: string;
+  quantitiesGroupStatus: string;
+  ductGuidelinePresetShopWidth: string;
+  ductJointingWeightLabel: string;
+  ductNetWeightLabel: string;
+  ductTotalWeightLabel: string;
+  ductShopWidthTableTitle: string;
+  ductCalcTitle: string;
+  ductCalcFittingLabel: string;
+  ductCalcAddToListBtn: string;
+  ductCalcClearListBtn: string;
+  ductCalcBatchListTitle: string;
+  ductCalcFittingNames: Record<
+    | 'STRAIGHT'
+    | 'ELBOW'
+    | 'REDUCING_ELBOW'
+    | 'REDUCER'
+    | 'DROP_NECK'
+    | 'END_CAP'
+    | 'OFFSET'
+    | 'TRANSITION'
+    | 'TEE'
+    | 'RADIUS_TEE',
+    string
+  >;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1720,16 +1775,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductOptionGroupOwnBtn: 'Own Group',
     ductExportStatusAll: 'All',
     ductExportStatusPending: 'Not Done',
-    ductExportStatusExported: 'Exported',
-    ductExportProgressLabel: (exported, total) => `${exported}/${total} exported`,
+    ductExportStatusExported: 'Done',
+    ductExportProgressLabel: (exported, total) => `${exported}/${total} done`,
     ductOrderRemainingOnlyBtn: 'Remaining Only',
-    ductExportStatusDoneBadge: 'Exported',
-    ductExportStatusPendingBadge: 'Pending',
+    ductExportStatusDoneBadge: 'Done',
+    ductExportStatusPendingBadge: 'Not Done',
     ductMarkExportedBtn: 'Mark Done',
-    ductResetPendingBtn: 'Mark Pending',
+    ductResetPendingBtn: 'Mark Not Done',
     ductMarkGroupDoneBtn: 'Mark Group Done',
     ductResetGroupPendingBtn: 'Reset Group',
-    ductResetAllPendingBtn: 'Reset All Pending',
+    ductResetAllPendingBtn: 'Reset All Not Done',
     ductSmartNameGroupsBtn: 'Smart Name All',
     ductSmartNameGroupsTitle: 'Smart Auto-Name All Groups',
     ductSmartStrategyAuto: 'Smart Auto',
@@ -1739,10 +1794,64 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductSmartPrefixPlaceholder: 'Prefix (e.g. Zone, Floor-1)...',
     ductApplySmartNamesBtn: 'Apply Names',
     ductSmartNamesAppliedToast: (groupCount) => `Smart-named ${groupCount} option group(s)`,
-    ductMarkedExportedToast: (count) => `Marked ${count} duct line(s) as exported`,
+    ductMarkedExportedToast: (count) => `Marked ${count} duct line(s) as Done`,
     ductRenameGroupPlaceholder: 'Group name...',
     ductMoveToGroupLabel: 'Group',
-    ductExportedFilterEmptyNotice: 'No duct runs match the current export status filter.',
+    ductExportedFilterEmptyNotice: 'No duct runs match the current status filter.',
+    ductExportSelectAllBtn: 'All',
+    ductExportSelectNoneBtn: 'None',
+    ductExportSelectNotDoneBtn: 'Not Done',
+    ductExportSelectDoneBtn: 'Done',
+    ductExportSelectedCountLabel: (selected, total) => `Selected ${selected} / ${total} lines`,
+    ductMarkSelectedDoneBtn: 'Mark Selected Done',
+    ductMarkSelectedNotDoneBtn: 'Mark Selected Not Done',
+    ductExportHtmlBtn: 'Export HTML',
+    ductGuidelineTitle: 'Duct Gauge Guideline (SMACNA 0.50m–1.25m)',
+    ductGuidelineSubtitle: 'Set max duct size (m) to SMACNA gauge & sheet width/length for exact kg weight.',
+    ductGuidelinePresetSmacna: 'SMACNA Std',
+    ductGuidelinePresetMetric: '0.50m–1.25m',
+    ductGuidelinePresetHeavy: 'Heavy 0.5–1.25m',
+    ductGuidelineResetBtn: 'Reset',
+    ductGuidelineAddRuleBtn: 'Add Rule',
+    ductGuidelineMaxSizeMLabel: 'Max Size (m)',
+    ductGuidelineGaugeLabel: 'Gauge',
+    ductGuidelineUpperGaugeLabel: 'Above Max Gauge',
+    ductGuidelineSheetWidthLabel: 'Sheet Width (m)',
+    ductGuidelineSheetLengthLabel: 'Sheet Length (m)',
+    ductGuidelineWeightChartBtn: 'SMACNA Weight Chart (26–16 Ga)',
+    ductGuidelineOpenBtn: 'Duct Guideline',
+    ductTabGuideline: 'Guideline',
+    ductCadToolsToggleBtn: 'CAD Scan Tools',
+    ductGuidelineRangeCol: 'Size Range (m)',
+    ductGuidelineThickCol: 'Thick',
+    ductGuidelineKgPerSqMCol: 'kg/m²',
+    ductGuidelineKgPerSheetCol: 'kg/Sheet',
+    quantitiesTotalGiWeight: 'Est. GI Weight',
+    quantitiesGroupFlat: 'Flat',
+    quantitiesGroupSystem: 'System',
+    quantitiesGroupStatus: 'Status',
+    ductGuidelinePresetShopWidth: 'Width W Rule',
+    ductJointingWeightLabel: 'Jointing (kg)',
+    ductNetWeightLabel: 'Net Weight',
+    ductTotalWeightLabel: 'Total Weight',
+    ductShopWidthTableTitle: 'Gauge from Width W (mm)',
+    ductCalcTitle: 'Area & Weight Calculator',
+    ductCalcFittingLabel: 'Fitting Type',
+    ductCalcAddToListBtn: 'Add to List',
+    ductCalcClearListBtn: 'Clear',
+    ductCalcBatchListTitle: 'Calculated Items',
+    ductCalcFittingNames: {
+      STRAIGHT: 'Straight',
+      ELBOW: 'Elbow',
+      REDUCING_ELBOW: 'Reducing elbow',
+      REDUCER: 'Reducer',
+      DROP_NECK: 'Drop neck',
+      END_CAP: 'End cap',
+      OFFSET: 'Offset',
+      TRANSITION: 'Transition',
+      TEE: 'Tee',
+      RADIUS_TEE: 'Radius tee',
+    },
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2647,17 +2756,17 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductOptionGroupPlaceholder: 'مجموعة مستقلة تلقائياً (أو اكتب Zone / AHU)...',
     ductOptionGroupOwnBtn: 'مجموعة مستقلة',
     ductExportStatusAll: 'الكل',
-    ductExportStatusPending: 'غير مصدّر',
-    ductExportStatusExported: 'تم التصدير',
-    ductExportProgressLabel: (exported, total) => `مصدّر \u2066${exported}/${total}\u2069`,
+    ductExportStatusPending: 'غير منتهي',
+    ductExportStatusExported: 'منتهي',
+    ductExportProgressLabel: (exported, total) => `منتهي \u2066${exported}/${total}\u2069`,
     ductOrderRemainingOnlyBtn: 'المتبقي فقط',
-    ductExportStatusDoneBadge: 'تم التصدير',
-    ductExportStatusPendingBadge: 'متبقي',
-    ductMarkExportedBtn: 'اعتماد كمصدّر',
-    ductResetPendingBtn: 'إرجاع للمتبقي',
-    ductMarkGroupDoneBtn: 'اعتماد المجموعة',
+    ductExportStatusDoneBadge: 'منتهي',
+    ductExportStatusPendingBadge: 'غير منتهي',
+    ductMarkExportedBtn: 'تحديد كمنتهي',
+    ductResetPendingBtn: 'تحديد كغير منتهي',
+    ductMarkGroupDoneBtn: 'تحديد المجموعة كمنتهية',
     ductResetGroupPendingBtn: 'إعادة تعيين المجموعة',
-    ductResetAllPendingBtn: 'إرجاع الكل للمتبقي',
+    ductResetAllPendingBtn: 'إرجاع الكل لغير منتهي',
     ductSmartNameGroupsBtn: 'تسمية ذكية للكل',
     ductSmartNameGroupsTitle: 'تسمية ذكية لجميع المجموعات تلقائياً',
     ductSmartStrategyAuto: 'تسمية ذكية',
@@ -2667,9 +2776,63 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductSmartPrefixPlaceholder: 'البادئة (مثال: منطقة، دور-1)...',
     ductApplySmartNamesBtn: 'تطبيق الأسماء',
     ductSmartNamesAppliedToast: (groupCount) => `تمت التسمية الذكية لـ \u2066${groupCount}\u2069 مجموعة`,
-    ductMarkedExportedToast: (count) => `تم تعليم \u2066${count}\u2069 خط دكت كمصدّر`,
+    ductMarkedExportedToast: (count) => `تم تحديد \u2066${count}\u2069 خط دكت كمنتهي`,
     ductRenameGroupPlaceholder: 'اسم المجموعة...',
     ductMoveToGroupLabel: 'المجموعة',
-    ductExportedFilterEmptyNotice: 'لا توجد خطوط دكت تطابق فلتر حالة التصدير الحالي.',
+    ductExportedFilterEmptyNotice: 'لا توجد خطوط دكت تطابق فلتر الحالة الحالي.',
+    ductExportSelectAllBtn: 'الكل',
+    ductExportSelectNoneBtn: 'لا شيء',
+    ductExportSelectNotDoneBtn: 'غير منتهي',
+    ductExportSelectDoneBtn: 'منتهي',
+    ductExportSelectedCountLabel: (selected, total) => `محدد \u2066${selected} / ${total}\u2069 خط`,
+    ductMarkSelectedDoneBtn: 'تحديد المحدد كمنتهي',
+    ductMarkSelectedNotDoneBtn: 'تحديد المحدد كغير منتهي',
+    ductExportHtmlBtn: 'تصدير HTML',
+    ductGuidelineTitle: 'دليل الجيج والوزن (SMACNA 0.50m–1.25m)',
+    ductGuidelineSubtitle: 'حدد مقاس الدكت (بالمتر) والجيج وعرض/طول اللوح لحساب الوزن كجم بدقة.',
+    ductGuidelinePresetSmacna: 'قياسي SMACNA',
+    ductGuidelinePresetMetric: '0.50م–1.25م',
+    ductGuidelinePresetHeavy: 'ثقيل 0.5–1.25م',
+    ductGuidelineResetBtn: 'استعادة',
+    ductGuidelineAddRuleBtn: 'إضافة قاعدة',
+    ductGuidelineMaxSizeMLabel: 'أقصى مقاس (م)',
+    ductGuidelineGaugeLabel: 'الجيج',
+    ductGuidelineUpperGaugeLabel: 'جيج فوق الحد الأقصى',
+    ductGuidelineSheetWidthLabel: 'عرض اللوح (م)',
+    ductGuidelineSheetLengthLabel: 'طول اللوح (م)',
+    ductGuidelineWeightChartBtn: 'جدول أوزان SMACNA (26–16 Ga)',
+    ductGuidelineOpenBtn: 'دليل الجيج',
+    ductTabGuideline: 'الدليل',
+    ductCadToolsToggleBtn: 'أدوات المسح',
+    ductGuidelineRangeCol: 'نطاق المقاس (م)',
+    ductGuidelineThickCol: 'السمك',
+    ductGuidelineKgPerSqMCol: 'كجم/م²',
+    ductGuidelineKgPerSheetCol: 'كجم/لوح',
+    quantitiesTotalGiWeight: 'الوزن التقديري GI',
+    quantitiesGroupFlat: 'قائمة',
+    quantitiesGroupSystem: 'النظام',
+    quantitiesGroupStatus: 'الحالة',
+    ductGuidelinePresetShopWidth: 'حسب العرض W',
+    ductJointingWeightLabel: 'الوصلات (كجم)',
+    ductNetWeightLabel: 'الوزن الصافي',
+    ductTotalWeightLabel: 'الوزن الإجمالي',
+    ductShopWidthTableTitle: 'جدول الجيج حسب العرض W (مم)',
+    ductCalcTitle: 'حاسبة المساحة والوزن للقطع',
+    ductCalcFittingLabel: 'نوع القطعة',
+    ductCalcAddToListBtn: 'إضافة للقائمة',
+    ductCalcClearListBtn: 'مسح',
+    ductCalcBatchListTitle: 'البنود المحسوبة',
+    ductCalcFittingNames: {
+      STRAIGHT: 'مستقيم (Straight)',
+      ELBOW: 'كوع (Elbow)',
+      REDUCING_ELBOW: 'كوع نقّاص (Reducing elbow)',
+      REDUCER: 'نقّاص (Reducer)',
+      DROP_NECK: 'رقبة نازلة (Drop neck)',
+      END_CAP: 'طبة نهاية (End cap)',
+      OFFSET: 'أوفست (Offset)',
+      TRANSITION: 'تحويلة دائري (Transition)',
+      TEE: 'مشترك (Tee)',
+      RADIUS_TEE: 'مشترك دائري (Radius tee)',
+    },
   },
 };

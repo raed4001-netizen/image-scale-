@@ -4,6 +4,7 @@ import {
   DuctFabricationFittingSpec,
   DuctFabricationStraightSpec,
   DuctFabricationSummary,
+  DuctGaugeGuidelineConfig,
   HvacSystemCategory,
   MeasurementItem,
   PageCalibration,
@@ -27,6 +28,7 @@ export interface BuildFabricationCutListInput {
   standardJointMm?: number;
   connectorStyle?: DuctConnectorStyle;
   dimUnit?: DuctDimUnit;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
 }
 
 export function buildHvacFabricationCutList(
@@ -41,6 +43,7 @@ export function buildHvacFabricationCutList(
     standardJointMm = 1200,
     connectorStyle = 'TDC',
     dimUnit = 'mm',
+    gaugeGuideline,
   } = input;
 
   const t = TRANSLATIONS[language];
@@ -91,7 +94,14 @@ export function buildHvacFabricationCutList(
   for (const m of measurements) {
     if (!m.ductMeta) continue;
     const dm = m.ductMeta;
-    const resolved = resolveRunSectionsWithElevations(m.points, dm, calibration, aspect);
+    const resolved = resolveRunSectionsWithElevations(
+      m.points,
+      dm,
+      calibration,
+      aspect,
+      undefined,
+      gaugeGuideline
+    );
 
     const offsetHandledSegs = new Set<number>();
     const reducerHandledSegs = new Set<number>();

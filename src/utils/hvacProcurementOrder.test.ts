@@ -261,3 +261,104 @@ test('computeDuctProcurementOrder aggregates GI sheets by gauge, merges fittings
   assert.ok(csv.csvContent.includes('MEASURED SMART DUCT RUNS'));
   assert.ok(csv.csvContent.includes('Canvas Connector'));
 });
+
+test('custom 0.50m-1.25m gaugeGuideline and sheet dimensions recalculate gauges, kg weight, and sheet counts', () => {
+  const customGuideline = {
+    rules: [
+      { id: 'r-500', maxDimMm: 500, gaugeLabel: '24 Ga' as const },
+      { id: 'r-1000', maxDimMm: 1000, gaugeLabel: '20 Ga' as const },
+      { id: 'r-1250', maxDimMm: 1250, gaugeLabel: '18 Ga' as const },
+    ],
+    upperGaugeLabel: '16 Ga' as const,
+  };
+
+  const runs = extractDrawnDuctRuns({
+    measurements: [
+      {
+        id: 'r-heavy',
+        projectId: 'p1',
+        pageIndex: 0,
+        type: 'DISTANCE',
+        points: [
+          { x: 0, y: 0 },
+          { x: 0.5, y: 0 }, // 5.0 m
+        ],
+        label: 'Main 900x400',
+        color: '#38BDF8',
+        createdAt: 1,
+        ductMeta: {
+          system: 'SUPPLY',
+          shape: 'RECTANGULAR',
+          widthMm: 900,
+          heightMm: 400,
+          events: [],
+        },
+      },
+    ],
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    calibration: CAL_10M,
+    wastePercent: 0,
+    stickLengthMeters: 1.2,
+    language: 'en',
+    gaugeGuideline: customGuideline,
+  });
+
+  // 900 mm <= 1.00 m -> 20 Ga (8.09 kg/m2)
+  assert.equal(runs[0].gaugeLabel, '20 Ga');
+  // Perimeter = 2*(0.9+0.4) = 2.6m * 5.0m = 13.0 m2 -> 13 * 8.09 = 105.17 kg
+  assert.ok(Math.abs(runs[0].buyAreaSqM - 13.0) < 1e-4);
+  assert.ok(Math.abs((runs[0].buyWeightKg ?? 0) - 13.0 * 8.09) < 0.05);
+
+  const layerSummary: DuctBuySummary = {
+    rows: [],
+    totalNetValue: 0,
+    totalBuyValue: 0,
+    totalStickCount: 0,
+    totalGiantRunCount: 0,
+    calibrated: true,
+    unitShort: 'm',
+    stickLengthInUnit: 1.2,
+    wastePercent: 0,
+  };
+  const sizeSummary: DuctSizeScheduleSummary = {
+    rows: [],
+    totalSurfaceAreaSqM: 0,
+    totalNetInUnit: 0,
+    totalBuyInUnit: 0,
+    totalStickCount: 0,
+    unitShort: 'm',
+    calibrated: true,
+  };
+
+  const orderNarrowSheet = computeDuctProcurementOrder({
+    language: 'en',
+    displayUnit: 'm',
+    layerSummary,
+    sizeSummary,
+    fittingGroups: [],
+    drawnRunRows: runs,
+    wastePercent: 0,
+    stickLengthMeters: 1.2,
+    includeCadLayersInOrder: false,
+    includeDrawnRunsInOrder: true,
+    sheetWidthM: 0.75,
+    sheetLengthM: 2.0, // 1.50 m2 per sheet
+  });
+
+  const g20 = orderNarrowSheet.giSheetRowsByGauge.find((g) => g.gaugeLabel === '20 Ga')!;
+  assert.equal(g20.sheetCount, Math.ceil(13.0 / 1.5)); // 9 sheets
+  assert.ok(Math.abs(orderNarrowSheet.totals.totalWeightKg - 13.0 * 8.09) < 0.1);
+
+  const text = formatSupplierOrderText({
+    projectTitle: 'Plant A',
+    language: 'en',
+    order: orderNarrowSheet,
+    sizeSummary,
+    sheetWidthM: 0.75,
+    sheetLengthM: 2.0,
+  });
+  assert.ok(text.includes('0.75'));
+  assert.ok(text.includes('8.09 kg/m²'));
+});
+

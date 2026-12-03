@@ -518,6 +518,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const preferredStrokeWidth = preferences.preferredStrokeWidth ?? 2.2;
   const cadDarkMode = preferences.darkBlueprint ?? false;
   const cadLineWeight = preferences.cadLineWeight ?? 1.0;
+  const ductGaugeGuideline = preferences.ductGaugeGuideline ?? null;
+  const ductSheetWidthM = preferences.ductSheetWidthM;
+  const ductSheetLengthM = preferences.ductSheetLengthM;
 
   // Document & Page state
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
@@ -12486,6 +12489,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       segments: resolvedSegments,
       spatialIndex: resolvedSpatialIndex,
       hiddenLayerIndices,
+      gaugeGuideline: ductGaugeGuideline,
     });
   }, [
     renderedPage,
@@ -12521,6 +12525,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     smartDuctAnalysis,
     getFastRecognitionPool,
     hiddenLayerIndices,
+    ductGaugeGuideline,
   ]);
   liveDuctLineInfoRef.current = liveDuctLineInfo;
 
@@ -19662,6 +19667,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               void handleAiScanViewShapes('FITTINGS');
             }}
             isAiScanningFittings={isAiScanningFittings}
+            currentPageIndex={currentPageIndex}
+            project={project}
+            gaugeGuideline={ductGaugeGuideline}
+            onUpdateGaugeGuideline={(cfg) => onUpdatePreferences({ ductGaugeGuideline: cfg })}
+            sheetWidthM={ductSheetWidthM}
+            sheetLengthM={ductSheetLengthM}
+            onUpdateSheetSize={(w, l) =>
+              onUpdatePreferences({ ductSheetWidthM: w, ductSheetLengthM: l })
+            }
             onClose={() => {
               setHoveredLayerIndex(null);
               setIsDuctOrderOpen(false);
@@ -19682,6 +19696,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             calibrations={calibrations}
             displayUnit={displayUnit}
             ductDimUnit={ductDimUnit}
+            gaugeGuideline={ductGaugeGuideline}
             selectedId={selectedId}
             hoveredMeasurementId={drawerHoveredMeasurementId}
             onHoverMeasurement={setDrawerHoveredMeasurementId}

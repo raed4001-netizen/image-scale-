@@ -9,6 +9,7 @@ import {
   Crosshair,
   Download,
   Eye,
+  FileCode2,
   Focus,
   FolderKanban,
   GitBranch,
@@ -17,6 +18,8 @@ import {
   ListPlus,
   Loader2,
   MapPin,
+  Maximize2,
+  Minimize2,
   Minus,
   PackageCheck,
   Pencil,
@@ -26,6 +29,7 @@ import {
   Scan,
   Search,
   Share2,
+  SlidersHorizontal,
   Sparkles,
   TableProperties,
   Trash2,
@@ -44,6 +48,7 @@ import {
   CadTextAnnotation,
   DetectedDuctFitting,
   DuctFittingGroupRow,
+  DuctGaugeGuidelineConfig,
   DuctLayerSizeGroupRow,
   DuctRunMetadata,
   DuctWallMode,
@@ -52,6 +57,7 @@ import {
   MeasurementUnit,
   PageCalibration,
   PdfVectorSegment,
+  Project,
   SymbolMatchResult,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -67,7 +73,6 @@ import {
   CustomOrderAccessoryItem,
   extractDrawnDuctRuns,
   formatSupplierOrderText,
-  STANDARD_GI_SHEET_AREA_SQM,
 } from '../utils/hvacProcurementOrder';
 import {
   buildDuctOptionGroups,
@@ -81,13 +86,23 @@ import {
 } from '../utils/ductOrderGroups';
 import { updateDuctMeasurementMainLine } from '../utils/quantitiesDuctSummary';
 import { canUseWebShare, shareOrDownloadFile, triggerBlobDownload } from '../utils/exportEngine';
+import { buildQuantitiesOfflineHtml } from '../utils/offlineHtmlExport';
+import {
+  computeGiWeightKg,
+  computeSheetAreaSqM,
+  DEFAULT_SHEET_LENGTH_M,
+  DEFAULT_SHEET_WIDTH_M,
+  DEFAULT_SMACNA_GUIDELINE,
+  normalizeGuidelineConfig,
+} from '../utils/smacnaGaugeGuideline';
 import { DuctFabricationTab } from './DuctFabricationTab';
+import { DuctGaugeGuidelinePanel } from './DuctGaugeGuidelinePanel';
 import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
 } from './DuctMainLineExpandedEditor';
 
-export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER' | 'CUT_LIST';
+export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER' | 'CUT_LIST' | 'GUIDELINE';
 
 interface DuctOrderDrawerProps {
   isOpen: boolean;
@@ -153,6 +168,13 @@ interface DuctOrderDrawerProps {
     pushUndo?: boolean
   ) => void;
   onDeleteMeasurement?: (id: string) => void;
+  currentPageIndex?: number;
+  project?: Project;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+  onUpdateGaugeGuideline?: (cfg: DuctGaugeGuidelineConfig) => void;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  onUpdateSheetSize?: (widthM: number, lengthM: number) => void;
   onClose: () => void;
 }
 
@@ -236,6 +258,13 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   onOpenEditDuctSpecs,
   onBatchUpdateDuctMeta,
   onDeleteMeasurement,
+  currentPageIndex = 0,
+  project: propProject,
+  gaugeGuideline: propGaugeGuideline,
+  onUpdateGaugeGuideline,
+  sheetWidthM: propSheetWidthM,
+  sheetLengthM: propSheetLengthM,
+  onUpdateSheetSize,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
@@ -275,6 +304,29 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   const [newCustomQty, setNewCustomQty] = useState<string>('2');
   const [newCustomUnit, setNewCustomUnit] = useState<string>('pcs');
   const [orderCopied, setOrderCopied] = useState<boolean>(false);
+
+  // SMACNA Duct Gauge Guideline & GI Sheet Dimensions
+  const [localGuideline, setLocalGuideline] = useState<DuctGaugeGuidelineConfig>(() =>
+    normalizeGuidelineConfig(DEFAULT_SMACNA_GUIDELINE)
+  );
+  const [localSheetW, setLocalSheetW] = useState<number>(DEFAULT_SHEET_WIDTH_M);
+  const [localSheetL, setLocalSheetL] = useState<number>(DEFAULT_SHEET_LENGTH_M);
+  const [orderJointingKgStr, setOrderJointingKgStr] = useState<string>('0');
+  const [isWideView, setIsWideView] = useState<boolean>(false);
+  const [cadToolsCollapsed, setCadToolsCollapsed] = useState<boolean>(false);
+
+  const orderJointingKg =
+    Number.isFinite(Number(orderJointingKgStr)) && Number(orderJointingKgStr) > 0
+      ? Number(orderJointingKgStr)
+      : 0;
+
+  const activeGuideline = useMemo(
+    () => normalizeGuidelineConfig(propGaugeGuideline ?? localGuideline),
+    [propGaugeGuideline, localGuideline]
+  );
+  const activeSheetW = propSheetWidthM ?? localSheetW;
+  const activeSheetL = propSheetLengthM ?? localSheetL;
+  const activeSheetAreaSqM = computeSheetAreaSqM(activeSheetW, activeSheetL);
 
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
@@ -489,6 +541,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       selectedLayerIndices: selectedLayerSet,
       systemFilter,
       hiddenLayerIndices,
+      gaugeGuideline: activeGuideline,
     });
   }, [
     isOpen,
@@ -508,6 +561,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     selectedLayerSet,
     systemFilter,
     hiddenLayerIndices,
+    activeGuideline,
   ]);
 
   const effectiveExcludedDrawnRunIds = useMemo(() => {
@@ -535,6 +589,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       excludedRunIds: effectiveExcludedDrawnRunIds,
       language,
       dimUnit: ductDimUnit,
+      gaugeGuideline: activeGuideline,
     });
   }, [
     isOpen,
@@ -548,9 +603,14 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     effectiveExcludedDrawnRunIds,
     language,
     ductDimUnit,
+    activeGuideline,
   ]);
 
   const exportProgress = useMemo(() => summarizeExportProgress(drawnRunRows), [drawnRunRows]);
+  const includedDrawnRunRows = useMemo(
+    () => drawnRunRows.filter((r) => r.included),
+    [drawnRunRows]
+  );
   const filteredDrawnRunRows = useMemo(
     () => filterRunsByExportStatus(drawnRunRows, exportStatusFilter),
     [drawnRunRows, exportStatusFilter]
@@ -582,6 +642,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       includeHangersAndFlanges,
       fittingQtyOverrides,
       customItems,
+      sheetWidthM: activeSheetW,
+      sheetLengthM: activeSheetL,
     });
   }, [
     isOpen,
@@ -600,6 +662,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     includeHangersAndFlanges,
     fittingQtyOverrides,
     customItems,
+    activeSheetW,
+    activeSheetL,
   ]);
 
   if (!isOpen || !summary || !sizeSummary || !procurementOrder) return null;
@@ -760,6 +824,44 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     setNewCustomQty('2');
   };
 
+  const updateGuideline = (next: DuctGaugeGuidelineConfig) => {
+    const normalized = normalizeGuidelineConfig(next);
+    setLocalGuideline(normalized);
+    onUpdateGaugeGuideline?.(normalized);
+  };
+
+  const updateSheetSize = (w: number, l: number) => {
+    const clampedW = Number.isFinite(w) && w >= 0.3 && w <= 3.0 ? Number(w.toFixed(2)) : DEFAULT_SHEET_WIDTH_M;
+    const clampedL = Number.isFinite(l) && l >= 0.5 && l <= 6.0 ? Number(l.toFixed(2)) : DEFAULT_SHEET_LENGTH_M;
+    setLocalSheetW(clampedW);
+    setLocalSheetL(clampedL);
+    onUpdateSheetSize?.(clampedW, clampedL);
+  };
+
+  const handleSelectExportDrawnAll = () => {
+    setOnlyPendingInOrder(false);
+    setExcludedDrawnRunIds(new Set());
+  };
+
+  const handleSelectExportDrawnNone = () => {
+    setOnlyPendingInOrder(false);
+    setExcludedDrawnRunIds(new Set(drawnRunRows.map((r) => r.id)));
+  };
+
+  const handleSelectExportDrawnNotDone = () => {
+    setOnlyPendingInOrder(false);
+    setExcludedDrawnRunIds(
+      new Set(drawnRunRows.filter((r) => r.exportStatus === 'EXPORTED').map((r) => r.id))
+    );
+  };
+
+  const handleSelectExportDrawnDone = () => {
+    setOnlyPendingInOrder(false);
+    setExcludedDrawnRunIds(
+      new Set(drawnRunRows.filter((r) => r.exportStatus !== 'EXPORTED').map((r) => r.id))
+    );
+  };
+
   const handleCopySupplierOrder = async () => {
     const text = formatSupplierOrderText({
       projectTitle,
@@ -767,6 +869,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       order: procurementOrder,
       sizeSummary,
       layerSizeGroups: latestScanLayerSizeGroups,
+      sheetWidthM: activeSheetW,
+      sheetLengthM: activeSheetL,
+      jointingKg: orderJointingKg,
     });
     try {
       await navigator.clipboard.writeText(text);
@@ -808,12 +913,44 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       systemFilter,
       procurementOrder,
       layerSizeGroups: latestScanLayerSizeGroups,
+      gaugeGuideline: activeGuideline,
+      sheetWidthM: activeSheetW,
+      sheetLengthM: activeSheetL,
     });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     triggerBlobDownload(blob, filename);
     if (activeTab === 'ORDER') {
       markIncludedRunsAsExportedIfNeeded();
     }
+  };
+
+  const handleExportOrderHtml = () => {
+    const selectedIds = new Set(includedDrawnRunRows.map((r) => r.id));
+    const fallbackProject: Project = propProject ?? {
+      id: 'duct-order',
+      title: projectTitle || 'ScaleMeter',
+      sourceType: 'PDF',
+      mimeType: 'application/pdf',
+      pageCount: 1,
+      thumbnailDataUrl: '',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    };
+    const { htmlContent, filename } = buildQuantitiesOfflineHtml({
+      project: fallbackProject,
+      measurements: drawnDuctMeasurements,
+      calibrations: { [currentPageIndex]: calibration },
+      pageDimensions: { [currentPageIndex]: { width: pageWidthPx, height: pageHeightPx } },
+      displayUnit,
+      language,
+      scopePageIndex: currentPageIndex,
+      ductDimUnit,
+      selectedIds,
+      gaugeGuideline: activeGuideline,
+    });
+    const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
+    triggerBlobDownload(blob, filename);
+    markIncludedRunsAsExportedIfNeeded();
   };
 
   const handleShareBomCsv = async () => {
@@ -831,6 +968,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       systemFilter,
       procurementOrder,
       layerSizeGroups: latestScanLayerSizeGroups,
+      gaugeGuideline: activeGuideline,
+      sheetWidthM: activeSheetW,
+      sheetLengthM: activeSheetL,
     });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
     await shareOrDownloadFile(blob, filename, `${projectTitle} — ${t.ductOrderTitle}`);
@@ -861,14 +1001,16 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       <aside
         data-testid="duct-order-drawer"
         aria-label={t.ductOrderTitle}
-        className="fixed inset-x-0 bottom-0 z-40 flex h-[92dvh] max-h-[92dvh] w-full shrink-0 flex-col overscroll-y-contain rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl sm:static sm:z-20 sm:h-full sm:max-h-none sm:w-[440px] sm:max-w-[460px] sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none"
+        className={`fixed inset-x-0 bottom-0 z-40 flex h-[92dvh] max-h-[92dvh] w-full shrink-0 flex-col overscroll-y-contain rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl transition-[width,max-width] duration-200 sm:static sm:z-20 sm:h-full sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none ${
+          isWideView ? 'sm:w-[840px] sm:max-w-[840px]' : 'sm:w-[460px] sm:max-w-[460px]'
+        }`}
       >
         <div className="flex justify-center pt-1.5 sm:hidden" aria-hidden="true">
           <div className="h-1 w-10 rounded-full bg-[#334155]" />
         </div>
 
         {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-3.5 py-2 sm:items-start sm:px-4 sm:py-3">
+        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-3.5 py-2 sm:px-4 sm:py-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <Wind className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
@@ -876,18 +1018,59 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 {t.ductOrderTitle}
               </h2>
             </div>
-            <p className="mt-0.5 hidden text-[11px] leading-snug text-[#94A3B8] sm:block">
+            <p className="mt-0.5 hidden truncate text-[11px] leading-snug text-[#94A3B8] sm:block">
               {t.ductOrderSubtitle}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={t.cancel}
-            className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0 sm:p-1"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {(activeTab === 'ORDER' || activeTab === 'GUIDELINE' || activeTab === 'SIZES' || activeTab === 'CUT_LIST') && (
+              <button
+                type="button"
+                onClick={() => setCadToolsCollapsed((v) => !v)}
+                aria-pressed={!cadToolsCollapsed}
+                className={`hidden items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-medium transition-colors whitespace-nowrap sm:inline-flex ${
+                  !cadToolsCollapsed
+                    ? 'border-[#F59E0B]/50 bg-[#F59E0B]/12 text-[#F59E0B]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                <Zap className="h-3 w-3" aria-hidden="true" />
+                <span>{t.ductCadToolsToggleBtn}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              data-testid="duct-order-wide-toggle"
+              onClick={() => setIsWideView((v) => !v)}
+              title={isWideView ? t.quantitiesCompactViewBtn : t.quantitiesWideViewBtn}
+              aria-label={isWideView ? t.quantitiesCompactViewBtn : t.quantitiesWideViewBtn}
+              aria-pressed={isWideView}
+              className="hidden min-h-0 shrink-0 items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[10.5px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap sm:inline-flex"
+            >
+              {isWideView ? (
+                <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>
+                {isWideView
+                  ? language === 'ar'
+                    ? 'تصغير'
+                    : 'Compact'
+                  : language === 'ar'
+                    ? 'توسيع'
+                    : 'Wide'}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={t.cancel}
+              className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-lg text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0 sm:p-1"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Uncalibrated CAD 1:1 Auto-Scale Callout */}
@@ -912,7 +1095,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
         )}
 
-        {/* Rapid Bulk Double-Wall Scan, Box Scan, AI Snap & Symbol Count Bar */}
+        {/* Rapid Bulk Double-Wall Scan, Box Scan, AI Snap & Symbol Count Bar (shown in Layers/Fittings or when toggled) */}
+        {(activeTab === 'LAYERS' || activeTab === 'FITTINGS' || !cadToolsCollapsed) && (
         <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/90 px-3 py-2 sm:px-4 sm:py-2.5">
           {(onToggleBoxScanMode || onFastScanLayerRuns || onToggleZoneNetworkMode) && (
             <div className="flex flex-wrap items-center gap-1.5">
@@ -1020,6 +1204,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             <p className="text-[11px] leading-snug text-[#34D399]">{aiDuctSummary}</p>
           )}
         </div>
+        )}
 
         {/* HVAC System Quick-Filter + System Isolation Strip */}
         <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-[#243040] bg-[#0B0F14]/60 px-4 py-2 sm:flex-wrap">
@@ -1083,29 +1268,30 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           )}
         </div>
 
-        {/* 4 Scrollable Tabs: By Layer | Sizes & m² | Fittings | Purchase Order */}
+        {/* 6 Organized Tabs (2x3 clean grid on Mobile & Compact, 1-row bar in Wide mode) */}
         <div
           role="tablist"
           aria-label={t.ductOrderTitle}
-          className="no-scrollbar flex items-center gap-0.5 overflow-x-auto border-b border-[#243040] bg-[#0B0F14] px-2.5 py-1.5 text-[10.5px] sm:px-3"
+          className={`grid grid-cols-3 gap-1 border-b border-[#243040] bg-[#0B0F14] px-2.5 py-1.5 text-[10.5px] sm:px-3 ${
+            isWideView ? 'sm:flex sm:items-center sm:gap-1' : 'sm:grid sm:grid-cols-3'
+          }`}
         >
           <button
             type="button"
             role="tab"
             data-testid="duct-tab-layers"
             aria-selected={activeTab === 'LAYERS'}
-            onClick={(e) => {
-              setActiveTab('LAYERS');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-            }}
-            className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
+            onClick={() => setActiveTab('LAYERS')}
+            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+              isWideView ? 'sm:flex-1' : ''
+            } ${
               activeTab === 'LAYERS'
                 ? 'bg-[#1B2430] text-[#F59E0B]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
             <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t.ductTabLayers}</span>
+            <span className="truncate">{t.ductTabLayers}</span>
             <span className="font-mono-tabular text-[10px] opacity-80">
               ({filteredLayerRows.length})
             </span>
@@ -1116,18 +1302,17 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-sizes"
             aria-selected={activeTab === 'SIZES'}
-            onClick={(e) => {
-              setActiveTab('SIZES');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-            }}
-            className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
+            onClick={() => setActiveTab('SIZES')}
+            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+              isWideView ? 'sm:flex-1' : ''
+            } ${
               activeTab === 'SIZES'
                 ? 'bg-[#1B2430] text-[#38BDF8]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
             <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t.ductTabSizes}</span>
+            <span className="truncate">{t.ductTabSizes}</span>
             <span className="font-mono-tabular text-[10px] opacity-80">
               ({sizeSummary.rows.length})
             </span>
@@ -1138,18 +1323,17 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-fittings"
             aria-selected={activeTab === 'FITTINGS'}
-            onClick={(e) => {
-              setActiveTab('FITTINGS');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
-            }}
-            className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
+            onClick={() => setActiveTab('FITTINGS')}
+            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+              isWideView ? 'sm:flex-1' : ''
+            } ${
               activeTab === 'FITTINGS'
                 ? 'bg-[#1B2430] text-[#34D399]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
             <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t.ductTabFittings}</span>
+            <span className="truncate">{t.ductTabFittings}</span>
             <span className="font-mono-tabular text-[10px] opacity-80">
               ({totalFittingsDisplay})
             </span>
@@ -1160,18 +1344,20 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-order"
             aria-selected={activeTab === 'ORDER'}
-            onClick={(e) => {
+            onClick={() => {
               setActiveTab('ORDER');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              setCadToolsCollapsed(true);
             }}
-            className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
+            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+              isWideView ? 'sm:flex-1' : ''
+            } ${
               activeTab === 'ORDER'
                 ? 'bg-[#1B2430] text-[#00E5FF]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
             <PackageCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t.ductTabOrder}</span>
+            <span className="truncate">{t.ductTabOrder}</span>
             {orderItemsBadgeCount > 0 && (
               <span className="font-mono-tabular text-[10px] opacity-85">
                 ({orderItemsBadgeCount})
@@ -1182,20 +1368,43 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           <button
             type="button"
             role="tab"
+            data-testid="duct-tab-guideline"
+            aria-selected={activeTab === 'GUIDELINE'}
+            onClick={() => {
+              setActiveTab('GUIDELINE');
+              setCadToolsCollapsed(true);
+            }}
+            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+              isWideView ? 'sm:flex-1' : ''
+            } ${
+              activeTab === 'GUIDELINE'
+                ? 'bg-[#1B2430] text-[#38BDF8]'
+                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t.ductTabGuideline}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             data-testid="duct-tab-cutlist"
             aria-selected={activeTab === 'CUT_LIST'}
-            onClick={(e) => {
+            onClick={() => {
               setActiveTab('CUT_LIST');
-              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+              setCadToolsCollapsed(true);
             }}
-            className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
+            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+              isWideView ? 'sm:flex-1' : ''
+            } ${
               activeTab === 'CUT_LIST'
                 ? 'bg-[#1B2430] text-[#A78BFA]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
             }`}
           >
             <Hammer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>{t.ductTabCutList}</span>
+            <span className="truncate">{t.ductTabCutList}</span>
           </button>
         </div>
 
@@ -1596,20 +1805,38 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               </div>
             )}
 
-            {procurementOrder.giSheetRowsByGauge.length > 0 && (
-              <div className="flex items-center justify-between gap-2 bg-[#0B0F14]/85 px-4 py-2 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0F14]/85 px-4 py-2 text-[11px]">
+              <div className="flex items-center gap-2">
                 <span className="font-medium text-[#CBD5E1]">{t.ductTotalSheetsLabel}:</span>
-                <div className="font-mono-tabular flex items-center gap-2 font-bold text-[#38BDF8]">
-                  <span>
-                    {procurementOrder.totals.totalSheets} {t.ductSheetCountUnit}
+                {procurementOrder.giSheetRowsByGauge.length > 0 ? (
+                  <div className="font-mono-tabular flex items-center gap-1.5 font-bold text-[#38BDF8]" dir="ltr">
+                    <span>
+                      {procurementOrder.totals.totalSheets} {t.ductSheetCountUnit}
+                    </span>
+                    <span className="text-[#64748B]">·</span>
+                    <span className="text-[#F59E0B]">
+                      ~{Math.round(procurementOrder.totals.totalWeightKg)} kg
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-[#64748B]" dir="ltr">
+                    {activeSheetW.toFixed(2)}×{activeSheetL.toFixed(2)}m
                   </span>
-                  <span className="text-[#64748B]">·</span>
-                  <span className="text-[#F59E0B]">
-                    ~{Math.round(procurementOrder.totals.totalWeightKg)} kg
-                  </span>
-                </div>
+                )}
               </div>
-            )}
+              <button
+                type="button"
+                data-testid="duct-sizes-open-guideline-btn"
+                onClick={() => {
+                  setActiveTab('GUIDELINE');
+                  setCadToolsCollapsed(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-md border border-[#38BDF8]/45 bg-[#38BDF8]/12 px-2 py-1 text-[10.5px] font-semibold text-[#38BDF8] hover:bg-[#38BDF8]/22"
+              >
+                <SlidersHorizontal className="h-3 w-3" aria-hidden="true" />
+                <span>{t.ductGuidelineOpenBtn}</span>
+              </button>
+            </div>
 
             {latestScanLayerSizeGroups.length > 0 && (
               <div
@@ -1666,8 +1893,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 const sysColor = SYSTEM_ACCENTS[s.system];
                 const sheetCount =
                   s.surfaceAreaSqM > 0
-                    ? Math.max(1, Math.ceil(s.surfaceAreaSqM / STANDARD_GI_SHEET_AREA_SQM))
+                    ? Math.max(1, Math.ceil(s.surfaceAreaSqM / activeSheetAreaSqM))
                     : 0;
+                const estKg =
+                  s.surfaceAreaSqM > 0 ? computeGiWeightKg(s.surfaceAreaSqM, s.gaugeLabel) : 0;
                 return (
                   <div
                     key={s.sizeKey}
@@ -1698,6 +1927,11 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                         {sheetCount > 0 && (
                           <span className="font-mono-tabular text-[#38BDF8]">
                             {sheetCount} {t.ductSheetCountUnit}
+                          </span>
+                        )}
+                        {estKg > 0 && (
+                          <span dir="ltr" className="font-mono-tabular text-[#F59E0B]">
+                            ~{estKg.toFixed(1)} kg
                           </span>
                         )}
                       </div>
@@ -1890,20 +2124,20 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
         {activeTab === 'ORDER' && (
           <div
             data-testid="duct-order-panel"
-            className="flex-1 space-y-3 overflow-y-auto p-3.5 sm:p-4"
+            className="flex-1 space-y-3.5 overflow-y-auto p-3.5 sm:p-4"
           >
-            {/* Order Source Toggles */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#243040] bg-[#0B0F14]/80 px-3 py-2">
-              <span className="text-[11px] font-semibold text-[#94A3B8]">
-                {t.ductSourcesHeader}
-              </span>
-              <div className="flex items-center gap-1.5">
+            {/* Compact Sources & Active Guideline Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#243040] bg-[#0B0F14]/85 px-3 py-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-medium text-[#94A3B8] me-1">
+                  {t.ductSourcesHeader}:
+                </span>
                 <button
                   type="button"
                   data-testid="duct-order-source-cad"
                   aria-pressed={includeCadLayersInOrder}
                   onClick={() => setIncludeCadLayersInOrder((v) => !v)}
-                  className={`flex min-h-[30px] items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     includeCadLayersInOrder
                       ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
                       : 'border-[#243040] bg-[#131A22] text-[#94A3B8]'
@@ -1917,7 +2151,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   data-testid="duct-order-source-drawn"
                   aria-pressed={includeDrawnRunsInOrder}
                   onClick={() => setIncludeDrawnRunsInOrder((v) => !v)}
-                  className={`flex min-h-[30px] items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  className={`flex min-h-[28px] items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
                     includeDrawnRunsInOrder
                       ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                       : 'border-[#243040] bg-[#131A22] text-[#94A3B8]'
@@ -1929,16 +2163,32 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   </span>
                 </button>
               </div>
+
+              <button
+                type="button"
+                data-testid="duct-guideline-toggle"
+                onClick={() => {
+                  setActiveTab('GUIDELINE');
+                  setCadToolsCollapsed(true);
+                }}
+                className="flex items-center gap-1.5 rounded-md border border-[#38BDF8]/40 bg-[#131A22] px-2.5 py-1 text-[10.5px] font-semibold text-[#38BDF8] transition-colors hover:border-[#38BDF8] hover:bg-[#38BDF8]/12 whitespace-nowrap"
+              >
+                <SlidersHorizontal className="h-3 w-3 shrink-0" aria-hidden="true" />
+                <span>{t.ductGuidelineOpenBtn}</span>
+                <span dir="ltr" className="font-mono-tabular text-[#94A3B8]">
+                  · {activeSheetW.toFixed(2)}×{activeSheetL.toFixed(2)}m
+                </span>
+              </button>
             </div>
 
-            {/* Section 1: Galvanized Steel Sheets by SMACNA Gauge */}
-            <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/75">
-              <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3 py-2">
+            {/* Section 1: Galvanized Steel Sheets by SMACNA Gauge (Structured Table) */}
+            <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/80">
+              <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
                 <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductGiSheetsTitle}</h3>
                 {procurementOrder.totals.totalSheets > 0 && (
                   <span className="font-mono-tabular text-[11px] font-bold text-[#38BDF8]" dir="ltr">
-                    {procurementOrder.totals.totalSheets} {t.ductSheetCountUnit} · ~
-                    {Math.round(procurementOrder.totals.totalWeightKg)} kg
+                    {procurementOrder.totals.totalSheets} {t.ductSheetCountUnit} ·{' '}
+                    {(procurementOrder.totals.totalWeightKg + orderJointingKg).toFixed(1)} kg
                   </span>
                 )}
               </div>
@@ -1950,41 +2200,79 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                     : t.ductNoOrderItemsNotice}
                 </p>
               ) : (
-                <div className="divide-y divide-[#243040]/70">
-                  {procurementOrder.giSheetRowsByGauge.map((g) => (
-                    <div
-                      key={g.gaugeLabel}
-                      data-testid={`duct-order-gauge-${g.gaugeLabel.replace(/\s+/g, '-')}`}
-                      className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5" dir="ltr">
-                          <span className="font-mono-tabular rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-1.5 py-0.5 text-[11px] font-bold text-[#38BDF8]">
-                            {g.gaugeLabel}
-                          </span>
-                          <span className="font-mono-tabular text-[11px] text-[#94A3B8]">
-                            ({g.thicknessMm.toFixed(2)} mm)
-                          </span>
-                        </div>
-                        {g.sizesIncluded.length > 0 && (
-                          <p
-                            dir="ltr"
-                            className="mt-0.5 truncate text-start font-mono-tabular text-[10px] text-[#64748B]"
-                          >
-                            {g.sizesIncluded.join(' · ')}
-                          </p>
-                        )}
-                      </div>
-                      <div className="shrink-0 text-end">
-                        <div className="font-mono-tabular text-xs font-bold text-[#F1F5F9]">
-                          {g.sheetCount} {t.ductSheetCountUnit}
-                        </div>
-                        <div className="font-mono-tabular text-[10px] text-[#94A3B8]" dir="ltr">
-                          {g.buyAreaSqM.toFixed(1)} m² · ~{Math.round(g.weightKg)} kg
-                        </div>
-                      </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-xs">
+                    <thead className="border-b border-[#243040]/80 bg-[#131A22]/60 text-[10.5px] text-[#94A3B8]">
+                      <tr>
+                        <th className="px-3 py-1.5 text-start font-medium">{t.ductGuidelineGaugeLabel}</th>
+                        <th className="px-2 py-1.5 text-start font-medium">{t.ductTabSizes}</th>
+                        <th className="px-2 py-1.5 text-end font-medium">{t.ductSheetCountUnit}</th>
+                        <th className="px-3 py-1.5 text-end font-medium">m² · kg</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#243040]/60">
+                      {procurementOrder.giSheetRowsByGauge.map((g) => (
+                        <tr
+                          key={g.gaugeLabel}
+                          data-testid={`duct-order-gauge-${g.gaugeLabel.replace(/\s+/g, '-')}`}
+                          className="hover:bg-[#1B2430]/40"
+                        >
+                          <td className="px-3 py-2 align-top whitespace-nowrap" dir="ltr">
+                            <span className="font-mono-tabular font-bold text-[#38BDF8]">
+                              {g.gaugeLabel}
+                            </span>
+                            <span className="ms-1 font-mono-tabular text-[10px] text-[#64748B]">
+                              ({g.thicknessMm.toFixed(2)}mm)
+                            </span>
+                          </td>
+                          <td className="max-w-[170px] px-2 py-2 align-top font-mono-tabular text-[10.5px] text-[#94A3B8]" dir="ltr">
+                            <span className="block truncate">
+                              {g.sizesIncluded.length > 0 ? g.sizesIncluded.join(' · ') : '—'}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 text-end align-top font-mono-tabular font-bold text-[#F1F5F9] whitespace-nowrap">
+                            {g.sheetCount}
+                          </td>
+                          <td className="px-3 py-2 text-end align-top font-mono-tabular text-[10.5px] text-[#94A3B8] whitespace-nowrap" dir="ltr">
+                            {g.buyAreaSqM.toFixed(1)} m² ·{' '}
+                            <span className="font-semibold text-[#F59E0B]">
+                              ~{Math.round(g.weightKg)} kg
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#243040] bg-[#131A22]/80 px-3.5 py-2 text-[11px]">
+                    <label className="flex items-center gap-1.5 text-[#94A3B8]">
+                      <span>{t.ductJointingWeightLabel}:</span>
+                      <input
+                        type="number"
+                        inputMode="decimal"
+                        min="0"
+                        step="0.5"
+                        data-testid="duct-order-jointing-kg"
+                        value={orderJointingKgStr}
+                        onChange={(e) => setOrderJointingKgStr(e.target.value)}
+                        className="font-mono-tabular w-16 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-end text-[11px] font-bold text-[#34D399] outline-none focus:border-[#34D399]"
+                      />
+                    </label>
+                    <div className="font-mono-tabular flex items-center gap-2 text-[#CBD5E1]" dir="ltr">
+                      <span>
+                        {t.ductNetWeightLabel}:{' '}
+                        <strong className="text-[#F59E0B]">
+                          {procurementOrder.totals.totalWeightKg.toFixed(1)} kg
+                        </strong>
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {t.ductTotalWeightLabel}:{' '}
+                        <strong className="text-[#34D399]" data-testid="duct-order-total-kg">
+                          {(procurementOrder.totals.totalWeightKg + orderJointingKg).toFixed(1)} kg
+                        </strong>
+                      </span>
                     </div>
-                  ))}
+                  </div>
                 </div>
               )}
             </section>
@@ -2000,9 +2288,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             )}
 
             {/* Section 2: User Drawn Smart Duct Runs — Option Groups, Smart Naming & Export Status */}
-            <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/75">
+            <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/80">
               {/* Header Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3 py-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
                 <div className="flex min-w-0 items-center gap-2">
                   <FolderKanban className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
                   <h3 className="truncate text-xs font-bold text-[#F1F5F9]">
@@ -2010,9 +2298,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   </h3>
                   <span
                     data-testid="duct-order-drawn-progress-badge"
-                    className="font-mono-tabular shrink-0 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10px] font-semibold text-[#CBD5E1]"
+                    className="font-mono-tabular shrink-0 text-[10.5px] font-medium text-[#94A3B8]"
                   >
-                    {t.ductExportProgressLabel(exportProgress.exported, exportProgress.total)}
+                    · {t.ductExportProgressLabel(exportProgress.exported, exportProgress.total)}
                   </span>
                 </div>
 
@@ -2132,29 +2420,29 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 </div>
               )}
 
-              {/* Exported vs Not-Done Filter + Remaining-Only Order Switch */}
+              {/* Streamlined Status Filter + Selection & Batch Strip */}
               {drawnRunRows.length > 0 && (
-                <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/90 px-3 py-2">
-                  {/* Progress Bar */}
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1B2430]">
+                <div className="space-y-2 border-b border-[#243040] bg-[#0B0F14]/90 px-3 py-2.5">
+                  {/* Thin Progress Bar */}
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-[#1B2430]">
                     <div
                       className="h-full rounded-full bg-[#34D399] transition-all duration-300"
                       style={{ width: `${exportProgress.percentExported}%` }}
                     />
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-1.5">
-                    {/* Filter Pills: All | Not Done | Exported */}
-                    <div className="flex flex-wrap items-center gap-1">
+                  {/* Row 1: Segmented Status Filter + Remaining Switch */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center rounded-lg border border-[#243040] bg-[#131A22] p-0.5 text-[10.5px]">
                       <button
                         type="button"
                         data-testid="duct-order-status-filter-all"
                         aria-pressed={exportStatusFilter === 'ALL'}
                         onClick={() => setExportStatusFilter('ALL')}
-                        className={`min-h-[34px] rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                        className={`rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
                           exportStatusFilter === 'ALL'
-                            ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                            : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                            ? 'bg-[#1B2430] text-[#00E5FF]'
+                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                         }`}
                       >
                         {t.ductExportStatusAll} ({exportProgress.total})
@@ -2164,10 +2452,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                         data-testid="duct-order-status-filter-pending"
                         aria-pressed={exportStatusFilter === 'PENDING'}
                         onClick={() => setExportStatusFilter('PENDING')}
-                        className={`min-h-[34px] rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                        className={`rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
                           exportStatusFilter === 'PENDING'
-                            ? 'border-[#F59E0B] bg-[#F59E0B]/18 text-[#F59E0B]'
-                            : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                            ? 'bg-[#F59E0B]/18 text-[#F59E0B]'
+                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                         }`}
                       >
                         {t.ductExportStatusPending} ({exportProgress.pending})
@@ -2177,23 +2465,23 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                         data-testid="duct-order-status-filter-exported"
                         aria-pressed={exportStatusFilter === 'EXPORTED'}
                         onClick={() => setExportStatusFilter('EXPORTED')}
-                        className={`min-h-[34px] rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                        className={`rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
                           exportStatusFilter === 'EXPORTED'
-                            ? 'border-[#34D399] bg-[#34D399]/18 text-[#34D399]'
-                            : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                            ? 'bg-[#34D399]/18 text-[#34D399]'
+                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                         }`}
                       >
                         {t.ductExportStatusExported} ({exportProgress.exported})
                       </button>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
                         data-testid="duct-order-only-pending-toggle"
                         aria-pressed={onlyPendingInOrder}
                         onClick={() => setOnlyPendingInOrder((v) => !v)}
-                        className={`flex min-h-[34px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                        className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
                           onlyPendingInOrder
                             ? 'border-[#F59E0B] bg-[#F59E0B] text-[#0B0F14]'
                             : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#F59E0B]/50'
@@ -2213,12 +2501,100 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                               .map((r) => r.id);
                             markRunsExportStatus(exportedIds, 'PENDING', true);
                           }}
-                          className="flex min-h-[34px] items-center gap-1 rounded-md border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10.5px] font-medium text-[#94A3B8] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap sm:min-h-[26px]"
+                          title={t.ductResetAllPendingBtn}
+                          className="flex items-center gap-1 rounded-md border border-[#243040] bg-[#131A22] px-2 py-1 text-[10.5px] font-medium text-[#94A3B8] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap"
                         >
                           <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
                           <span>{t.ductResetAllPendingBtn}</span>
                         </button>
                       )}
+                    </div>
+                  </div>
+
+                  {/* Row 2: Export Selection Links + Batch Done Actions */}
+                  <div
+                    data-testid="duct-order-selection-bar"
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-[#243040]/70 pt-2 text-[10.5px]"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        data-testid="duct-order-selected-count"
+                        className="font-mono-tabular font-semibold text-[#00E5FF]"
+                      >
+                        {t.ductExportSelectedCountLabel(
+                          includedDrawnRunRows.length,
+                          drawnRunRows.length
+                        )}
+                      </span>
+                      <span className="text-[#334155]" aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        data-testid="duct-order-select-all"
+                        onClick={handleSelectExportDrawnAll}
+                        className="font-semibold text-[#CBD5E1] hover:text-[#00E5FF] hover:underline whitespace-nowrap"
+                      >
+                        {t.ductExportSelectAllBtn}
+                      </button>
+                      <span className="text-[#475569]" aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        data-testid="duct-order-select-none"
+                        onClick={handleSelectExportDrawnNone}
+                        className="font-semibold text-[#94A3B8] hover:text-[#FB7185] hover:underline whitespace-nowrap"
+                      >
+                        {t.ductExportSelectNoneBtn}
+                      </button>
+                      <span className="text-[#475569]" aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        data-testid="duct-order-select-not-done"
+                        onClick={handleSelectExportDrawnNotDone}
+                        className="font-semibold text-[#F59E0B] hover:underline whitespace-nowrap"
+                      >
+                        {t.ductExportSelectNotDoneBtn}
+                      </button>
+                      <span className="text-[#475569]" aria-hidden="true">·</span>
+                      <button
+                        type="button"
+                        data-testid="duct-order-select-done"
+                        onClick={handleSelectExportDrawnDone}
+                        className="font-semibold text-[#34D399] hover:underline whitespace-nowrap"
+                      >
+                        {t.ductExportSelectDoneBtn}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid="duct-order-mark-selected-done"
+                        disabled={includedDrawnRunRows.length === 0}
+                        onClick={() =>
+                          markRunsExportStatus(
+                            includedDrawnRunRows.map((r) => r.id),
+                            'EXPORTED',
+                            false
+                          )
+                        }
+                        className="rounded-md border border-[#34D399]/45 bg-[#34D399]/12 px-2 py-0.5 text-[10px] font-semibold text-[#34D399] hover:bg-[#34D399]/22 disabled:opacity-40"
+                      >
+                        {t.ductMarkSelectedDoneBtn}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="duct-order-mark-selected-pending"
+                        disabled={includedDrawnRunRows.length === 0}
+                        onClick={() =>
+                          markRunsExportStatus(
+                            includedDrawnRunRows.map((r) => r.id),
+                            'PENDING',
+                            true
+                          )
+                        }
+                        className="rounded-md border border-[#F59E0B]/45 bg-[#F59E0B]/12 px-2 py-0.5 text-[10px] font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/22 disabled:opacity-40"
+                      >
+                        {t.ductMarkSelectedNotDoneBtn}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -2359,19 +2735,20 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                             </div>
                           </div>
 
-                          <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 pl-6 text-[10px]">
+                          <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 ps-6 text-[10.5px]">
                             <div className="flex items-center gap-1.5">
-                              <span className="font-mono-tabular rounded bg-[#0B0F14] px-1.5 py-0.5 font-semibold text-[#94A3B8]">
+                              <span className="font-mono-tabular font-medium text-[#94A3B8]">
                                 {grp.runsCount}{' '}
                                 {language === 'ar' ? 'خط' : grp.runsCount === 1 ? 'line' : 'lines'}
                               </span>
+                              <span className="text-[#334155]" aria-hidden="true">·</span>
                               <span
-                                className={`rounded px-1.5 py-0.5 font-bold ${
+                                className={`font-semibold ${
                                   allGroupDone
-                                    ? 'bg-[#34D399]/18 text-[#34D399]'
+                                    ? 'text-[#34D399]'
                                     : grp.exportedCount > 0
-                                      ? 'bg-[#38BDF8]/15 text-[#7DD3FC]'
-                                      : 'bg-[#F59E0B]/15 text-[#F59E0B]'
+                                      ? 'text-[#7DD3FC]'
+                                      : 'text-[#F59E0B]'
                                 }`}
                               >
                                 {allGroupDone
@@ -2384,6 +2761,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                               className="font-mono-tabular font-bold text-[#F59E0B]"
                             >
                               {grp.totalBuyMeters.toFixed(2)} m · {grp.totalBuyAreaSqM.toFixed(1)} m²
+                              {grp.totalWeightKg > 0 ? ` · ~${Math.round(grp.totalWeightKg)} kg` : ''}
                               {grp.totalFittings > 0 ? ` · ${grp.totalFittings} fit` : ''}
                             </span>
                           </div>
@@ -2422,6 +2800,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                                   <div className="flex items-start gap-2">
                                     <input
                                       type="checkbox"
+                                      data-testid={`duct-order-run-check-${run.id}`}
                                       checked={run.included}
                                       onChange={() => toggleDrawnRunIncluded(run.id)}
                                       aria-label={run.label}
@@ -2584,6 +2963,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                                       </div>
                                       <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
                                         {run.buyAreaSqM > 0 ? `${run.buyAreaSqM.toFixed(1)} m²` : ''}
+                                        {(run.buyWeightKg ?? 0) > 0
+                                          ? ` · ~${(run.buyWeightKg ?? 0).toFixed(1)} kg`
+                                          : ''}
                                         {run.stickCount > 0 ? ` · ${run.stickCount} pcs` : ''}
                                       </div>
                                     </div>
@@ -2949,7 +3331,22 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
         )}
 
-        {/* TAB 5: SHOP CUT LIST, TDC / SLIP-DRIVE, TURNING VANES & BRANCH TREE */}
+        {/* TAB 5: SMACNA GAUGE & SHEET WEIGHT GUIDELINE (0.50m - 1.25m) */}
+        {activeTab === 'GUIDELINE' && (
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4">
+            <DuctGaugeGuidelinePanel
+              language={language}
+              guideline={activeGuideline}
+              sheetWidthM={activeSheetW}
+              sheetLengthM={activeSheetL}
+              isWideView={isWideView}
+              onUpdateGuideline={updateGuideline}
+              onUpdateSheetSize={updateSheetSize}
+            />
+          </div>
+        )}
+
+        {/* TAB 6: SHOP CUT LIST, TDC / SLIP-DRIVE, TURNING VANES & BRANCH TREE */}
         {activeTab === 'CUT_LIST' && (
           <div className="flex-1 overflow-y-auto p-3.5 sm:p-4">
             <DuctFabricationTab
@@ -2960,6 +3357,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               pageHeightPx={pageHeightPx}
               calibration={calibration}
               dimUnit={ductDimUnit}
+              gaugeGuideline={activeGuideline}
               onSelectMeasurement={onSelectMeasurement}
               onUpdateDuctMeasurement={onUpdateDuctMeasurement}
               onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
@@ -3090,6 +3488,19 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               >
                 <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{t.ductCaptureRunsBtn}</span>
+              </button>
+            )}
+
+            {activeTab === 'ORDER' && (
+              <button
+                type="button"
+                data-testid="duct-order-export-html-btn"
+                disabled={includedDrawnRunRows.length === 0}
+                onClick={handleExportOrderHtml}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-3 py-2 text-xs font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 disabled:opacity-40 whitespace-nowrap shrink-0 sm:min-h-0"
+              >
+                <FileCode2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.ductExportHtmlBtn}</span>
               </button>
             )}
 

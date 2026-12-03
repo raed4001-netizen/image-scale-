@@ -256,6 +256,21 @@ export interface MeasurementItem {
   ductMeta?: DuctRunMetadata;
 }
 
+export type SmacnaGaugeCode = '26 Ga' | '24 Ga' | '22 Ga' | '20 Ga' | '18 Ga' | '16 Ga';
+
+export interface DuctGaugeGuidelineRule {
+  id: string;
+  /** Maximum duct dimension (longest side or diameter) in mm for this bracket (e.g. 500 for 0.50 m, 1250 for 1.25 m). */
+  maxDimMm: number;
+  gaugeLabel: SmacnaGaugeCode;
+}
+
+export interface DuctGaugeGuidelineConfig {
+  rules: DuctGaugeGuidelineRule[];
+  /** Gauge applied above the largest rule maxDimMm. */
+  upperGaugeLabel: SmacnaGaugeCode;
+}
+
 export interface UserPreferences {
   language: AppLanguage;
   defaultUnit: MeasurementUnit;
@@ -277,6 +292,9 @@ export interface UserPreferences {
   ductSnapMode?: DuctSnapMode;
   ductDimensionUnit?: 'mm' | 'cm';
   clearanceLaserMode?: ClearanceLaserMode;
+  ductGaugeGuideline?: DuctGaugeGuidelineConfig;
+  ductSheetWidthM?: number;
+  ductSheetLengthM?: number;
 }
 
 export interface PdfDimensionTextHint {

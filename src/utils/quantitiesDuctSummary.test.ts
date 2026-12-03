@@ -544,5 +544,46 @@ describe('quantitiesDuctSummary', () => {
     assert.equal(rows[0].ductDetails?.fittingCounts.elbows30, 1);
     assert.equal(rows[0].ductDetails?.fittingCounts.elbows60, 1);
   });
-});
 
+  it('computes SMACNA GI weight from active gaugeGuideline and toggles Done / Not Done exportStatus', () => {
+    const run = makeAhuRun();
+    const heavyGuideline = {
+      rules: [{ id: 'r-1250', maxDimMm: 1250, gaugeLabel: '18 Ga' as const }],
+      upperGaugeLabel: '16 Ga' as const,
+    };
+
+    const resHeavy = computeQuantitiesRowsAndTotals(
+      [run],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note',
+      'mm',
+      heavyGuideline
+    );
+    // 600x400 <= 1250 -> 18 Ga (10.53 kg/m2)
+    assert.equal(resHeavy.rows[0].ductDetails?.gaugeLabel, '18 Ga');
+    assert.ok(
+      Math.abs(
+        resHeavy.totalDuctWeightKg - resHeavy.totalDuctGiAreaSqM * 10.53
+      ) < 0.2
+    );
+
+    const markedDone = updateDuctMeasurementMainLine(
+      run,
+      { exportStatus: 'EXPORTED', exportedAt: 123456 },
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(markedDone.ductMeta.exportStatus, 'EXPORTED');
+    assert.equal(markedDone.ductMeta.exportedAt, 123456);
+
+    const markedPending = updateDuctMeasurementMainLine(
+      { ...run, ...markedDone },
+      { exportStatus: 'PENDING', exportedAt: undefined },
+      { language: 'en', calibration: CALIBRATION, aspectRatio: 1 }
+    );
+    assert.equal(markedPending.ductMeta.exportStatus, 'PENDING');
+  });
+});

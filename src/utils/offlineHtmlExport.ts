@@ -1,5 +1,6 @@
 import {
   AppLanguage,
+  DuctGaugeGuidelineConfig,
   MeasurementItem,
   MeasurementUnit,
   PageCalibration,
@@ -10,6 +11,13 @@ import { formatNumeric } from './geometry';
 import { DuctDimUnit } from './hvacFittingAutoNameInfo';
 import { buildQuantitiesBreakdown, DuctRunBreakdown } from './quantitiesBreakdown';
 import { computeQuantitiesRowsAndTotals, QuantitiesComputedRow } from './quantitiesDuctSummary';
+import {
+  computeGiWeightKg,
+  formatDimMmInMeters,
+  normalizeGuidelineConfig,
+  SMACNA_GAUGE_CHART,
+  SMACNA_GAUGE_LIST,
+} from './smacnaGaugeGuideline';
 
 export interface OfflineHtmlExportInput {
   project: Project;
@@ -20,6 +28,8 @@ export interface OfflineHtmlExportInput {
   language: AppLanguage;
   scopePageIndex?: number;
   ductDimUnit?: DuctDimUnit;
+  selectedIds?: ReadonlySet<string>;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
 }
 
 export function escapeHtml(raw: unknown): string {
@@ -83,10 +93,13 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
   const dir = ar ? 'rtl' : 'ltr';
   const dimUnitTag = ar ? (ductDimUnit === 'cm' ? 'سم' : 'مم') : ductDimUnit;
 
-  const filtered =
+  const scopeFiltered =
     scopePageIndex !== undefined
       ? measurements.filter((m) => m.pageIndex === scopePageIndex)
       : measurements;
+  const filtered = input.selectedIds
+    ? scopeFiltered.filter((m) => input.selectedIds!.has(m.id))
+    : scopeFiltered;
 
   const defaultDims = pageDimensions[scopePageIndex ?? 0] ?? { width: 1000, height: 1000 };
   const summary = computeQuantitiesRowsAndTotals(
@@ -97,8 +110,10 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
     displayUnit,
     language,
     t.typeNames.NOTE,
-    ductDimUnit
+    ductDimUnit,
+    input.gaugeGuideline
   );
+  const activeGuideline = normalizeGuidelineConfig(input.gaugeGuideline);
 
   const breakdown = buildQuantitiesBreakdown(summary.rows, language, ductDimUnit);
   const lenUnit = t.units[displayUnit].short;
@@ -147,6 +162,16 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
           ? `${ar ? 'محيط:' : 'P:'} ${secondary}`
           : '—';
 
+      const statusBadge = item.ductMeta
+        ? item.ductMeta.exportStatus === 'EXPORTED'
+          ? `<span class="badge badge-straight">${escapeHtml(t.ductExportStatusDoneBadge)}</span>`
+          : `<span class="badge badge-elbow">${escapeHtml(t.ductExportStatusPendingBadge)}</span>`
+        : '—';
+      const weightOrPerim =
+        ductDetails && ductDetails.totalWeightKg > 0
+          ? `${ductDetails.ductAreaText ?? ''} (${ductDetails.totalWeightKg.toFixed(1)} kg)`
+          : giOrPerim;
+
       return `<tr class="q-row" data-cat="${escapeHtml(rowCategory)}">
         <td class="num">${idx + 1}</td>
         <td class="num">P${item.pageIndex + 1}</td>
@@ -156,9 +181,10 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
           ${subText ? `<div class="row-sub">${escapeHtml(subText)}</div>` : ''}
         </td>
         <td>${buildRunBadgesHtml(runBd, language)}</td>
+        <td>${statusBadge}</td>
         <td class="muted">${escapeHtml(item.cadLayerName || '—')}</td>
         <td class="num strong" dir="ltr">${escapeHtml(item.type === 'NOTE' ? '—' : primary)}</td>
-        <td class="num accent" dir="ltr">${escapeHtml(giOrPerim)}</td>
+        <td class="num accent" dir="ltr">${escapeHtml(weightOrPerim)}</td>
       </tr>`;
     })
     .join('\n');
@@ -172,7 +198,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         <td class="num strong" dir="ltr">${escapeHtml(s.sizeText)}</td>
         <td class="num" dir="ltr">${escapeHtml(s.gaugeLabel)}</td>
         <td class="num strong" dir="ltr">${s.lengthMeters.toFixed(2)} ${escapeHtml(meterUnit)}</td>
-        <td class="num accent" dir="ltr">${s.giAreaSqM.toFixed(2)} ${escapeHtml(sqMUnit)}</td>
+        <td class="num accent" dir="ltr">${s.giAreaSqM.toFixed(2)} ${escapeHtml(sqMUnit)} · ${computeGiWeightKg(s.giAreaSqM, s.gaugeLabel).toFixed(1)} kg</td>
         <td class="num" dir="ltr">${s.elevationMm !== undefined ? s.elevationMm : '—'}</td>
         <td class="num" dir="ltr">${s.cfm ?? '—'}</td>
         <td class="muted">${escapeHtml(s.info || s.sourceLabel)}</td>
@@ -500,6 +526,14 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         <span class="kpi-label">${escapeHtml(t.quantitiesTotalGiArea)}</span>
         <span class="kpi-value" style="color:var(--accent)" dir="ltr">${summary.totalDuctGiAreaSqM.toFixed(1)} ${escapeHtml(sqMUnit)}</span>
       </div>
+      ${
+        summary.totalDuctWeightKg > 0
+          ? `<div class="kpi-card">
+        <span class="kpi-label">${ar ? 'وزن الصاج (SMACNA)' : 'GI Weight (SMACNA)'}</span>
+        <span class="kpi-value" style="color:var(--amber)" dir="ltr">${summary.totalDuctWeightKg.toFixed(1)} kg</span>
+      </div>`
+          : ''
+      }
       <div class="kpi-card">
         <span class="kpi-label">${escapeHtml(t.quantitiesCatReducer)}</span>
         <span class="kpi-value" style="color:var(--accent)" dir="ltr">${breakdown.totals.totalReducerCount}</span>
@@ -544,12 +578,13 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
               <th>${escapeHtml(t.quantitiesColType)}</th>
               <th>${escapeHtml(t.quantitiesColLabel)}</th>
               <th>${escapeHtml(t.quantitiesBreakdownTitle)}</th>
+              <th>${ar ? 'الحالة' : 'Status'}</th>
               <th>${escapeHtml(t.layerTagLabel)}</th>
               <th>${escapeHtml(t.quantitiesColPrimary)}</th>
-              <th>${ar ? 'صاج GI / المحيط' : 'GI / Perimeter'}</th>
+              <th>${ar ? 'صاج GI / الوزن' : 'GI / Weight'}</th>
             </tr>
           </thead>
-          <tbody>${mainRowsHtml || `<tr><td colspan="8" class="muted">${escapeHtml(t.quantitiesEmpty)}</td></tr>`}</tbody>
+          <tbody>${mainRowsHtml || `<tr><td colspan="9" class="muted">${escapeHtml(t.quantitiesEmpty)}</td></tr>`}</tbody>
         </table>
       </div>
     </section>
@@ -662,6 +697,78 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         ? `<section class="panel">
       <h2>${escapeHtml(t.quantitiesBreakdownTitle)} (${breakdown.runs.length})</h2>
       ${perRunCardsHtml}
+    </section>`
+        : ''
+    }
+
+    ${
+      summary.ductRunCount > 0
+        ? `<section class="panel">
+      <h2>${ar ? 'دليل الجيج والوزن المعتمد (SMACNA)' : 'SMACNA Duct Gauge Guideline & Weight Chart'}</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>${ar ? 'أقصى مقاس (م / مم)' : 'Max Duct Side'}</th>
+              <th>${ar ? 'الجيج' : 'Gauge'}</th>
+              <th>${ar ? 'السماكة (مم)' : 'Thickness (mm)'}</th>
+              <th>kg/m²</th>
+              <th>lb/ft²</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${activeGuideline.rules
+              .map((rule) => {
+                const spec = SMACNA_GAUGE_CHART[rule.gaugeLabel];
+                return `<tr>
+                  <td class="num strong" dir="ltr">&le; ${escapeHtml(formatDimMmInMeters(rule.maxDimMm))} m (${rule.maxDimMm} mm)</td>
+                  <td class="num strong" dir="ltr">${escapeHtml(rule.gaugeLabel)}</td>
+                  <td class="num" dir="ltr">${spec.thicknessMm.toFixed(2)}</td>
+                  <td class="num" dir="ltr">${spec.kgPerSqM.toFixed(2)}</td>
+                  <td class="num" dir="ltr">${spec.lbPerSqFt.toFixed(3)}</td>
+                </tr>`;
+              })
+              .join('\n')}
+            <tr>
+              <td class="num strong" dir="ltr">&gt; ${escapeHtml(
+                activeGuideline.rules.length > 0
+                  ? `${formatDimMmInMeters(activeGuideline.rules[activeGuideline.rules.length - 1].maxDimMm)} m`
+                  : '1.25 m'
+              )}</td>
+              <td class="num strong" dir="ltr">${escapeHtml(activeGuideline.upperGaugeLabel)}</td>
+              <td class="num" dir="ltr">${SMACNA_GAUGE_CHART[activeGuideline.upperGaugeLabel].thicknessMm.toFixed(2)}</td>
+              <td class="num" dir="ltr">${SMACNA_GAUGE_CHART[activeGuideline.upperGaugeLabel].kgPerSqM.toFixed(2)}</td>
+              <td class="num" dir="ltr">${SMACNA_GAUGE_CHART[activeGuideline.upperGaugeLabel].lbPerSqFt.toFixed(3)}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div style="margin-top:10px" class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>SMACNA Gauge</th>
+              <th>mm</th>
+              <th>in</th>
+              <th>kg/m²</th>
+              <th>lb/ft²</th>
+              <th>${ar ? 'الحد الأقصى SMACNA' : 'SMACNA Max Duct'}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${SMACNA_GAUGE_LIST.map(
+              (g) => `<tr>
+                <td class="num strong" dir="ltr">${escapeHtml(g.gaugeLabel)}</td>
+                <td class="num" dir="ltr">${g.thicknessMm.toFixed(2)}</td>
+                <td class="num" dir="ltr">${g.thicknessIn.toFixed(4)}</td>
+                <td class="num" dir="ltr">${g.kgPerSqM.toFixed(2)}</td>
+                <td class="num" dir="ltr">${g.lbPerSqFt.toFixed(3)}</td>
+                <td class="num" dir="ltr">&le; ${escapeHtml(formatDimMmInMeters(g.smacnaMaxDimMm))} m</td>
+              </tr>`
+            ).join('\n')}
+          </tbody>
+        </table>
+      </div>
     </section>`
         : ''
     }
