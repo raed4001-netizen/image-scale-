@@ -1389,16 +1389,25 @@ export function reconcileDuctRunTransitions(
       const up = getUpstreamState(k);
       const curSp = segMap.get(k);
       const nextSp = k + 1 < segCount ? segMap.get(k + 1) : undefined;
-      const targetShape = nextSp?.shape ?? curSp?.shape ?? up.shape;
+      const nextHasSize = hasExplicitSizeFields(nextSp);
+      const baseSameShapeFallback =
+        (nextSp?.shape ?? input.baseMeta.shape) === input.baseMeta.shape ? input.baseMeta : up;
+      const baseNorm = normalizeSpecSizeTuple(undefined, input.baseMeta);
+      const downRefSpec = nextHasSize
+        ? normalizeSpecSizeTuple(nextSp, baseSameShapeFallback)
+        : !nextSp && !ductSizesOrShapesMatch(up, baseNorm)
+          ? baseNorm
+          : undefined;
+      const targetShape = downRefSpec?.shape ?? curSp?.shape ?? up.shape;
       const targetIsRound = targetShape === 'ROUND' || targetShape === 'FLEX';
       const endW = !targetIsRound
-        ? nextSp?.widthMm ?? curSp?.widthMm ?? up.widthMm
+        ? downRefSpec?.widthMm ?? curSp?.widthMm ?? up.widthMm
         : undefined;
       const endH = !targetIsRound
-        ? nextSp?.heightMm ?? curSp?.heightMm ?? up.heightMm
+        ? downRefSpec?.heightMm ?? curSp?.heightMm ?? up.heightMm
         : undefined;
       const endD = targetIsRound
-        ? nextSp?.diameterMm ?? curSp?.diameterMm ?? up.diameterMm
+        ? downRefSpec?.diameterMm ?? curSp?.diameterMm ?? up.diameterMm
         : undefined;
       const nextH = getDuctSectionVerticalHeightMm(targetShape, endH, endW, endD);
       const upVertH = getDuctSectionVerticalHeightMm(
@@ -1524,10 +1533,28 @@ export function reconcileDuctRunTransitions(
     if (midSp?.manualStraightLock) continue;
 
     const up = getUpstreamState(k);
+    const isEditingCurrentSegSizeOrToggle =
+      trigger?.segmentIndex === k &&
+      (trigger.kind === 'SEGMENT_SIZE' ||
+        trigger.kind === 'SEGMENT_SPEC' ||
+        trigger.kind === 'REDUCER_TOGGLE');
+
+    const getEffectiveDownNorm = () => {
+      if (downSp && hasExplicitSizeFields(downSp)) {
+        const downShape = downSp.shape ?? input.baseMeta.shape;
+        const baseFallback = downShape === input.baseMeta.shape ? input.baseMeta : up;
+        return normalizeSpecSizeTuple(downSp, baseFallback);
+      }
+      return normalizeSpecSizeTuple(undefined, input.baseMeta);
+    };
 
     // If k was previously auto-detected as REDUCER/OFFSET, check if upstream and downstream now match again
-    if (midSp?.autoDetectedKind === 'REDUCER' && isReducerSeg(k) && downSp && hasExplicitSizeFields(downSp)) {
-      const downNorm = normalizeSpecSizeTuple(downSp, up);
+    if (
+      !isEditingCurrentSegSizeOrToggle &&
+      midSp?.autoDetectedKind === 'REDUCER' &&
+      isReducerSeg(k)
+    ) {
+      const downNorm = getEffectiveDownNorm();
       if (ductSizesOrShapesMatch(up, downNorm)) {
         curveMap.delete(k);
         const ev = findSegEvent(k);
@@ -1587,118 +1614,103 @@ export function reconcileDuctRunTransitions(
     }
 
     if (isReducerSeg(k) || isOffsetSeg(k)) continue;
-    if (!downSp) continue;
 
-    // 1) Auto-Detect REDUCER when P1-P2 and P3-P4 have differing sizes or shapes
-    const downHasSize = hasExplicitSizeFields(downSp);
-    const downNorm = normalizeSpecSizeTuple(downSp, up);
-    const sizesDiffer = downHasSize && !ductSizesOrShapesMatch(up, downNorm);
+    // 1) Auto-Detect REDUCER whenever P1-P2 (upstream) and P3-P4 (downstream) have differing sizes or shapes
+    const downNorm = getEffectiveDownNorm();
+    const sizesDiffer = !ductSizesOrShapesMatch(up, downNorm);
 
     if (sizesDiffer) {
-      const midHasSize = hasExplicitSizeFields(midSp);
-      const midNorm = normalizeSpecSizeTuple(midSp, up);
-      const midMatchesUp = !midHasSize || ductSizesOrShapesMatch(up, midNorm);
-      const midMatchesDown = midHasSize && ductSizesOrShapesMatch(midNorm, downNorm);
-      const lenK = input.segmentLengthsMeters?.[k];
-      const lenPrev = input.segmentLengthsMeters?.[k - 1] ?? 0;
-      const lenNext = input.segmentLengthsMeters?.[k + 1] ?? 0;
-      const maxNeighborLen = Math.max(lenPrev, lenNext);
-      const isShortK =
-        lenK !== undefined &&
-        lenK > 0 &&
-        (lenK <= 2.4 || (maxNeighborLen > 0 && lenK <= 0.72 * maxNeighborLen));
-
-      if (midMatchesUp || midMatchesDown || isShortK) {
-        const upVertH = getDuctSectionVerticalHeightMm(
-          up.shape,
-          up.heightMm,
-          up.widthMm,
-          up.diameterMm
-        );
-        const downVertH = getDuctSectionVerticalHeightMm(
-          downNorm.shape,
-          downNorm.heightMm,
-          downNorm.widthMm,
-          downNorm.diameterMm
-        );
-        const downElForInfer = downSp.elevationMm ?? midSp?.elevationMm;
-        const downElRefForInfer =
-          downSp.elevationRef ?? midSp?.elevationRef ?? up.elevationRef;
-        const inferredAlign: DuctReducerAlignment | undefined =
-          !midSp?.reducerAlignment && up.triad && downVertH > 0
-            ? downElForInfer !== undefined && Number.isFinite(downElForInfer)
+      const upVertH = getDuctSectionVerticalHeightMm(
+        up.shape,
+        up.heightMm,
+        up.widthMm,
+        up.diameterMm
+      );
+      const downVertH = getDuctSectionVerticalHeightMm(
+        downNorm.shape,
+        downNorm.heightMm,
+        downNorm.widthMm,
+        downNorm.diameterMm
+      );
+      const downElForInfer = downSp?.elevationMm ?? midSp?.elevationMm;
+      const downElRefForInfer =
+        downSp?.elevationRef ?? midSp?.elevationRef ?? up.elevationRef;
+      const inferredAlign: DuctReducerAlignment | undefined =
+        !midSp?.reducerAlignment && up.triad && downVertH > 0
+          ? downElForInfer !== undefined && Number.isFinite(downElForInfer)
+            ? inferReducerAlignmentFromLevels({
+                upTriad: up.triad,
+                upVertH,
+                downElevationMm: downElForInfer,
+                downElevationRef: downElRefForInfer,
+                downVertH,
+              })
+            : up.elevationRef === 'TOP' || up.elevationRef === 'BOP'
               ? inferReducerAlignmentFromLevels({
                   upTriad: up.triad,
                   upVertH,
-                  downElevationMm: downElForInfer,
-                  downElevationRef: downElRefForInfer,
+                  downElevationMm: up.elevationMm,
+                  downElevationRef: up.elevationRef,
                   downVertH,
                 })
-              : up.elevationRef === 'TOP' || up.elevationRef === 'BOP'
-                ? inferReducerAlignmentFromLevels({
-                    upTriad: up.triad,
-                    upVertH,
-                    downElevationMm: up.elevationMm,
-                    downElevationRef: up.elevationRef,
-                    downVertH,
-                  })
-                : undefined
-            : undefined;
-        const align: DuctReducerAlignment =
-          midSp?.reducerAlignment ?? inferredAlign ?? 'MIDDLE';
-        const side: DuctEccentricSide = midSp?.eccentricSide ?? 'CENTER';
-        const fromSize = formatConnSizeText(up.shape, up.widthMm, up.heightMm, up.diameterMm);
-        const toSize = formatConnSizeText(
-          downNorm.shape,
-          downNorm.widthMm,
-          downNorm.heightMm,
-          downNorm.diameterMm
-        );
+              : undefined
+          : undefined;
+      const align: DuctReducerAlignment =
+        midSp?.reducerAlignment ?? inferredAlign ?? 'MIDDLE';
+      const side: DuctEccentricSide = midSp?.eccentricSide ?? 'CENTER';
+      const fromSize = formatConnSizeText(up.shape, up.widthMm, up.heightMm, up.diameterMm);
+      const toSize = formatConnSizeText(
+        downNorm.shape,
+        downNorm.widthMm,
+        downNorm.heightMm,
+        downNorm.diameterMm
+      );
 
-        curveMap.set(k, {
-          segmentIndex: k,
-          kind: 'REDUCER',
-          ...(downNorm.widthMm ? { endWidthMm: downNorm.widthMm } : {}),
-          ...(downNorm.heightMm ? { endHeightMm: downNorm.heightMm } : {}),
-          ...(downNorm.diameterMm ? { endDiameterMm: downNorm.diameterMm } : {}),
-          reducerAlignment: align,
-          ...(side !== 'CENTER' ? { eccentricSide: side } : {}),
-        });
-        segMap.set(k, {
-          ...(midSp ?? { segmentIndex: k }),
-          segmentIndex: k,
-          shape: downNorm.shape,
-          ...(downNorm.widthMm ? { widthMm: downNorm.widthMm } : { widthMm: undefined }),
-          ...(downNorm.heightMm ? { heightMm: downNorm.heightMm } : { heightMm: undefined }),
-          ...(downNorm.diameterMm ? { diameterMm: downNorm.diameterMm } : { diameterMm: undefined }),
-          reducerAlignment: align,
-          ...(side !== 'CENTER' ? { eccentricSide: side } : {}),
-          autoDetectedKind: 'REDUCER',
-        });
-        const vIdx = k + 1;
-        const prevEv = eventMap.get(vIdx);
-        eventMap.set(vIdx, {
-          ...(prevEv ?? { vertexIndex: vIdx }),
-          vertexIndex: vIdx,
-          segmentIndex: k,
-          fittingType: 'REDUCER',
-          ...(downNorm.widthMm ? { endWidthMm: downNorm.widthMm } : {}),
-          ...(downNorm.heightMm ? { endHeightMm: downNorm.heightMm } : {}),
-          ...(downNorm.diameterMm ? { endDiameterMm: downNorm.diameterMm } : {}),
-          reducerAlignment: align,
-          ...(side !== 'CENTER' ? { eccentricSide: side } : {}),
-          ...(toSize ? { connectionSize: toSize } : {}),
-          detectedFromCad: false,
-        });
-        autoPromotedTransitions.push({
-          segmentIndex: k,
-          kind: 'REDUCER',
-          fromSize,
-          toSize,
-        });
-        continue;
-      }
+      curveMap.set(k, {
+        segmentIndex: k,
+        kind: 'REDUCER',
+        ...(downNorm.widthMm ? { endWidthMm: downNorm.widthMm } : {}),
+        ...(downNorm.heightMm ? { endHeightMm: downNorm.heightMm } : {}),
+        ...(downNorm.diameterMm ? { endDiameterMm: downNorm.diameterMm } : {}),
+        reducerAlignment: align,
+        ...(side !== 'CENTER' ? { eccentricSide: side } : {}),
+      });
+      segMap.set(k, {
+        ...(midSp ?? { segmentIndex: k }),
+        segmentIndex: k,
+        shape: downNorm.shape,
+        ...(downNorm.widthMm ? { widthMm: downNorm.widthMm } : { widthMm: undefined }),
+        ...(downNorm.heightMm ? { heightMm: downNorm.heightMm } : { heightMm: undefined }),
+        ...(downNorm.diameterMm ? { diameterMm: downNorm.diameterMm } : { diameterMm: undefined }),
+        reducerAlignment: align,
+        ...(side !== 'CENTER' ? { eccentricSide: side } : {}),
+        autoDetectedKind: 'REDUCER',
+      });
+      const vIdx = k + 1;
+      const prevEv = eventMap.get(vIdx);
+      eventMap.set(vIdx, {
+        ...(prevEv ?? { vertexIndex: vIdx }),
+        vertexIndex: vIdx,
+        segmentIndex: k,
+        fittingType: 'REDUCER',
+        ...(downNorm.widthMm ? { endWidthMm: downNorm.widthMm } : {}),
+        ...(downNorm.heightMm ? { endHeightMm: downNorm.heightMm } : {}),
+        ...(downNorm.diameterMm ? { endDiameterMm: downNorm.diameterMm } : {}),
+        reducerAlignment: align,
+        ...(side !== 'CENTER' ? { eccentricSide: side } : {}),
+        ...(toSize ? { connectionSize: toSize } : {}),
+        detectedFromCad: false,
+      });
+      autoPromotedTransitions.push({
+        segmentIndex: k,
+        kind: 'REDUCER',
+        fromSize,
+        toSize,
+      });
+      continue;
     }
+
+    if (!downSp) continue;
 
     // 2) Auto-Detect OFFSET when P1-P2 and P3-P4 differ in level across a short transition span
     if (
@@ -2281,6 +2293,63 @@ export function resolveDoubleWallSegmentStartWidths(
     } else {
       widths.push(secW);
       if (secW && secW > 0) prevW = secW;
+    }
+  }
+  return widths;
+}
+
+/**
+ * Resolves per-segment start widths directly from `DuctRunMetadata` without requiring
+ * page calibration, so uncalibrated double-wall duct runs and drafts still render
+ * tapered `P1–P2 (W1) -> P2–P3 Reducer (W1->W2) -> P3–P4 (W2)` walls accurately.
+ */
+export function resolveDoubleWallSegmentStartWidthsFromMeta(
+  segmentCount: number,
+  ductMeta: {
+    shape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+    widthMm?: number;
+    diameterMm?: number;
+    segments?: DuctSegmentSpec[];
+    segmentCurves?: DuctSegmentCurve[];
+  } | undefined
+): Array<number | undefined> | undefined {
+  if (segmentCount <= 0 || !ductMeta) return undefined;
+  const specBySeg = new Map<number, DuctSegmentSpec>();
+  for (const s of ductMeta.segments ?? []) {
+    specBySeg.set(s.segmentIndex, s);
+  }
+  const curveBySeg = new Map<number, DuctSegmentCurve>();
+  for (const c of ductMeta.segmentCurves ?? []) {
+    curveBySeg.set(c.segmentIndex, c);
+  }
+
+  let currShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' = ductMeta.shape ?? 'RECTANGULAR';
+  const baseIsRound = currShape === 'ROUND' || currShape === 'FLEX';
+  let currW = baseIsRound
+    ? ductMeta.diameterMm ?? ductMeta.widthMm
+    : ductMeta.widthMm ?? ductMeta.diameterMm;
+
+  const widths: Array<number | undefined> = [];
+  for (let i = 0; i < segmentCount; i++) {
+    const sp = specBySeg.get(i);
+    const cv = curveBySeg.get(i);
+    if (sp?.shape) currShape = sp.shape;
+    const isRound = currShape === 'ROUND' || currShape === 'FLEX';
+
+    if (cv?.kind === 'REDUCER') {
+      // Reducer starts at upstream width (`currW`) and ends at `cv.endWidthMm` / `endDiameterMm`
+      widths.push(currW);
+      const nextEndW = isRound
+        ? cv.endDiameterMm ?? cv.endWidthMm ?? sp?.diameterMm ?? sp?.widthMm
+        : cv.endWidthMm ?? cv.endDiameterMm ?? sp?.widthMm ?? sp?.diameterMm;
+      if (nextEndW && nextEndW > 0) currW = nextEndW;
+    } else {
+      const explicitW = isRound
+        ? sp?.diameterMm ?? sp?.widthMm
+        : sp?.widthMm ?? sp?.diameterMm;
+      const segW = explicitW && explicitW > 0 ? explicitW : currW;
+      widths.push(segW);
+      if (segW && segW > 0) currW = segW;
     }
   }
   return widths;

@@ -35,6 +35,7 @@ import {
 } from './hvacDuctTakeoff';
 import type { CadWorldBounds } from './cadGeometry';
 import type { DwgTextPrimitive } from './dwgEngine';
+import { classifyElbowFittingTypeFromAngleDeg } from './smartDuctPathEngine';
 
 export interface ParsedDuctSize {
   sizeKey: string;
@@ -451,6 +452,8 @@ export function computeDuctSizeSchedule(
 
 function classifyBlockFittingKind(templateName: string, layerName: string): DuctFittingKind | null {
   const combined = `${templateName} ${layerName}`.toUpperCase();
+  if (/(\b30\b|30DEG|ELBOW.?30|BEND.?30)/i.test(combined)) return 'ELBOW_30';
+  if (/(\b60\b|60DEG|ELBOW.?60|BEND.?60)/i.test(combined)) return 'ELBOW_60';
   if (/(\b45\b|45DEG|ELBOW.?45|BEND.?45)/i.test(combined)) return 'ELBOW_45';
   if (/(ELBOW|BEND|90DEG|MITER)/i.test(combined)) return 'ELBOW_90';
   if (/(\bTEE\b|BRANCH|WYE|CROSS)/i.test(combined)) return 'TEE';
@@ -669,9 +672,16 @@ export function detectDuctFittings(
     if (sweep < 1e-4) sweep = TWO_PI;
     if (sweep > Math.PI * 1.15) sweep = TWO_PI - sweep;
     const deg = (sweep * 180) / Math.PI;
-    let kind: DuctFittingKind | null = null;
-    if (deg >= 32 && deg <= 62) kind = 'ELBOW_45';
-    else if (deg >= 72 && deg <= 112) kind = 'ELBOW_90';
+    const kind: DuctFittingKind | null =
+      deg >= 18 && deg < 37.5
+        ? 'ELBOW_30'
+        : deg >= 37.5 && deg < 52.5
+          ? 'ELBOW_45'
+          : deg >= 52.5 && deg <= 70
+            ? 'ELBOW_60'
+            : deg > 70 && deg <= 115
+              ? 'ELBOW_90'
+              : null;
     if (!kind) continue;
 
     const midAng = c.startAngle + sweep * 0.5;
@@ -856,22 +866,45 @@ export function detectDuctFittings(
               confidence: 0.72,
             });
           }
-        } else if (dot < -0.78 && dot > -0.96 && Math.min(d0.len, d1.len) >= 0.004) {
-          // Tapered reducer / transition wall angle (~16°..38° deflection from straight)
-          const nearSize = findNearestSizeTag(base.pt, aspect, sizeGrid, 0.045);
-          rawCandidates.push({
-            id: `fit-${seq++}`,
-            kind: 'REDUCER',
-            label: getFittingKindLabel('REDUCER', language),
-            system: sys,
-            layerIndex: base.layerIndex,
-            layerName: lName || undefined,
-            center: base.pt,
-            radiusNorm: 0.008,
-            sizeTag: nearSize?.sizeKey,
-            source: 'GEOMETRY_TOPOLOGY',
-            confidence: 0.74,
-          });
+        } else if (Math.min(d0.len, d1.len) >= 0.004) {
+          const defDeg = (Math.acos(Math.max(-1, Math.min(1, -dot))) * 180) / Math.PI;
+          const minLegLen = Math.min(d0.len, d1.len);
+          if (dot < -0.78 && dot > -0.96 && minLegLen < 0.018) {
+            // Tapered reducer / transition wall angle (~16°..38° deflection on short reducer cheek)
+            const nearSize = findNearestSizeTag(base.pt, aspect, sizeGrid, 0.045);
+            rawCandidates.push({
+              id: `fit-${seq++}`,
+              kind: 'REDUCER',
+              label: getFittingKindLabel('REDUCER', language),
+              system: sys,
+              layerIndex: base.layerIndex,
+              layerName: lName || undefined,
+              center: base.pt,
+              radiusNorm: 0.008,
+              sizeTag: nearSize?.sizeKey,
+              source: 'GEOMETRY_TOPOLOGY',
+              confidence: 0.74,
+            });
+          } else if (minLegLen >= 0.014 && defDeg >= 18 && defDeg < 70) {
+            // Mitered 30° / 45° / 60° angled elbow corner
+            const elbowKind = classifyElbowFittingTypeFromAngleDeg(defDeg);
+            if (elbowKind && elbowKind !== 'ELBOW_90') {
+              const nearSize = findNearestSizeTag(base.pt, aspect, sizeGrid, 0.045);
+              rawCandidates.push({
+                id: `fit-${seq++}`,
+                kind: elbowKind,
+                label: getFittingKindLabel(elbowKind, language),
+                system: sys,
+                layerIndex: base.layerIndex,
+                layerName: lName || undefined,
+                center: base.pt,
+                radiusNorm: 0.008,
+                sizeTag: nearSize?.sizeKey,
+                source: 'GEOMETRY_TOPOLOGY',
+                confidence: 0.72,
+              });
+            }
+          }
         }
       }
     }
@@ -2153,10 +2186,9 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
         if (l1 > 1e-6 && l2 > 1e-6) {
           const dot = Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (l1 * l2)));
           const deg = Math.round((Math.acos(dot) * 180) / Math.PI);
-          if (deg >= 65 && deg <= 115) {
-            events.push({ vertexIndex: p, fittingType: 'ELBOW_90', angleDeg: deg, detectedFromCad: true });
-          } else if (deg >= 25 && deg < 65) {
-            events.push({ vertexIndex: p, fittingType: 'ELBOW_45', angleDeg: deg, detectedFromCad: true });
+          const elbowType = classifyElbowFittingTypeFromAngleDeg(deg);
+          if (elbowType) {
+            events.push({ vertexIndex: p, fittingType: elbowType, angleDeg: deg, detectedFromCad: true });
           }
         }
       }

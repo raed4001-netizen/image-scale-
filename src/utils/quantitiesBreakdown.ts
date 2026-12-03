@@ -446,7 +446,9 @@ export function buildQuantitiesBreakdown(
 
       const isElbow =
         ev.fittingType === 'ELBOW_90' ||
+        ev.fittingType === 'ELBOW_60' ||
         ev.fittingType === 'ELBOW_45' ||
+        ev.fittingType === 'ELBOW_30' ||
         ev.fittingType === 'ELBOW_ARC';
 
       const adjEffWidth =
@@ -476,7 +478,15 @@ export function buildQuantitiesBreakdown(
         sizeText: adjSec?.sizeText ?? ductDetails.sizeText,
         angleDeg:
           ev.angleDeg ??
-          (ev.fittingType === 'ELBOW_45' ? 45 : ev.fittingType === 'ELBOW_90' ? 90 : undefined),
+          (ev.fittingType === 'ELBOW_30'
+            ? 30
+            : ev.fittingType === 'ELBOW_45'
+              ? 45
+              : ev.fittingType === 'ELBOW_60'
+                ? 60
+                : ev.fittingType === 'ELBOW_90'
+                  ? 90
+                  : undefined),
         radiusClMm: ev.arcRadiusMm,
         radiusHeelMm: heelR,
         arcLengthMm: ev.arcLengthMm,

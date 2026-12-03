@@ -64,12 +64,31 @@ export const DuctRunCategoryBreakdown: React.FC<DuctRunCategoryBreakdownProps> =
             <span dir="ltr">{breakdown.offsets.length}</span>
           </span>
         )}
-        {breakdown.elbowCount > 0 && (
-          <span className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-1.5 py-0.5 font-semibold text-[#FCD34D]">
-            <span>{t.quantitiesCatElbow}:</span>
-            <span dir="ltr">{breakdown.elbowCount}</span>
-          </span>
-        )}
+        {breakdown.elbowCount > 0 && (() => {
+          const degCounts = { d90: 0, d60: 0, d45: 0, d30: 0, arc: 0 };
+          for (const el of breakdown.elbows) {
+            if (el.fittingType === 'ELBOW_30') degCounts.d30++;
+            else if (el.fittingType === 'ELBOW_45') degCounts.d45++;
+            else if (el.fittingType === 'ELBOW_60') degCounts.d60++;
+            else if (el.fittingType === 'ELBOW_ARC') degCounts.arc++;
+            else degCounts.d90++;
+          }
+          const angleParts: string[] = [];
+          if (degCounts.d90 > 0) angleParts.push(`${degCounts.d90}×90°`);
+          if (degCounts.d60 > 0) angleParts.push(`${degCounts.d60}×60°`);
+          if (degCounts.d45 > 0) angleParts.push(`${degCounts.d45}×45°`);
+          if (degCounts.d30 > 0) angleParts.push(`${degCounts.d30}×30°`);
+          if (degCounts.arc > 0) angleParts.push(`${degCounts.arc}×Arc`);
+          return (
+            <span className="inline-flex items-center gap-1 rounded border border-[#F59E0B]/35 bg-[#F59E0B]/10 px-1.5 py-0.5 font-semibold text-[#FCD34D]">
+              <span>{t.quantitiesCatElbow}:</span>
+              <span dir="ltr">
+                {breakdown.elbowCount}
+                {angleParts.length > 0 ? ` (${angleParts.join(' · ')})` : ''}
+              </span>
+            </span>
+          );
+        })()}
         {breakdown.otherCount > 0 && (
           <span className="inline-flex items-center gap-1 rounded border border-[#334155] bg-[#1E293B]/70 px-1.5 py-0.5 font-semibold text-[#CBD5E1]">
             <span>{t.quantitiesCatFittings}:</span>

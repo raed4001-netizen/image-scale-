@@ -316,4 +316,42 @@ describe('hvacFittingsAndSizesEngine', () => {
     assert.ok(csv.csvContent.includes('500×300 mm'));
     assert.ok(csv.csvContent.includes('Damper (VCD/FD)'));
   });
+
+  it('recognizes and separates 30°, 45°, and 60° elbows from CAD arcs and mitered bends', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 4 },
+    ];
+    const curves: CadCurvePrimitive[] = [
+      // 30° arc
+      { kind: 'ARC', cx: 0.2, cy: 0.2, rx: 0.02, ry: 0.02, startAngle: 0, endAngle: (30 * Math.PI) / 180, layerIndex: 1 },
+      // 60° arc
+      { kind: 'ARC', cx: 0.4, cy: 0.2, rx: 0.02, ry: 0.02, startAngle: 0, endAngle: (60 * Math.PI) / 180, layerIndex: 1 },
+    ];
+    // Mitered 60° vector elbow bend (leg length 0.12 > 0.014 threshold)
+    const rad60 = (60 * Math.PI) / 180;
+    const vectorSegments: PdfVectorSegment[] = [
+      { p1: { x: 0.5, y: 0.5 }, p2: { x: 0.62, y: 0.5 }, lengthNorm: 0.12, layerIndex: 1 },
+      {
+        p1: { x: 0.62, y: 0.5 },
+        p2: { x: 0.62 + Math.cos(rad60) * 0.12, y: 0.5 + Math.sin(rad60) * 0.12 },
+        lengthNorm: 0.12,
+        layerIndex: 1,
+      },
+    ];
+
+    const summary = detectDuctFittings({
+      layers,
+      vectorSegments,
+      curvePrimitives: curves,
+      pageWidthPx: 1000,
+      pageHeightPx: 1000,
+      language: 'en',
+    });
+
+    const el30 = summary.groups.find((r) => r.kind === 'ELBOW_30');
+    const el60 = summary.groups.find((r) => r.kind === 'ELBOW_60');
+    assert.ok(el30 && el30.count >= 1);
+    assert.ok(el60 && el60.count >= 2); // 1 arc + 1 mitered vector bend
+  });
 });
+

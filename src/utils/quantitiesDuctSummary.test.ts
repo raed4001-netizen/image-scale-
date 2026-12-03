@@ -484,4 +484,65 @@ describe('quantitiesDuctSummary', () => {
     assert.equal(midCurve?.endHeightMm, 200);
     assert.equal(midCurve?.reducerAlignment, 'FLAT_TOP');
   });
+
+  it('preserves ELBOW_60 / ELBOW_30 at P3 on REDUCER toggle and separates 30°/45°/60°/90° counts in summary', () => {
+    const run: MeasurementItem = {
+      id: 'm-ang-red',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.5 },
+        { x: 0.3, y: 0.5 },
+        { x: 0.45, y: 0.5 },
+        { x: 0.65, y: 0.65 },
+      ],
+      label: 'SA-2',
+      color: '#F59E0B',
+      createdAt: 130,
+      ductMeta: {
+        mainLineName: 'SA-2',
+        system: 'SUPPLY',
+        shape: 'RECTANGULAR',
+        widthMm: 800,
+        heightMm: 500,
+        events: [
+          { vertexIndex: 1, fittingType: 'ELBOW_30', angleDeg: 30 },
+          { vertexIndex: 2, fittingType: 'ELBOW_60', angleDeg: 60 },
+        ],
+        segments: [
+          { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+          { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+          { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300 },
+        ],
+      },
+    };
+
+    const toggled = setDuctMeasurementSegmentKind(run, 1, 'REDUCER', {
+      language: 'en',
+      calibration: CALIBRATION,
+      aspectRatio: 1,
+    });
+    const curve1 = toggled.ductMeta.segmentCurves?.find((c) => c.segmentIndex === 1);
+    assert.equal(curve1?.kind, 'REDUCER');
+    assert.equal(curve1?.endWidthMm, 400);
+    assert.equal(curve1?.endHeightMm, 300);
+    assert.equal(toggled.ductMeta.events?.find((e) => e.vertexIndex === 2)?.fittingType, 'ELBOW_60');
+
+    const updatedRun: MeasurementItem = { ...run, ...toggled };
+    const { rows } = computeQuantitiesRowsAndTotals(
+      [updatedRun],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note'
+    );
+    assert.ok(rows[0].ductDetails?.ductSummaryLine?.includes('1 Elbow 30°'));
+    assert.ok(rows[0].ductDetails?.ductSummaryLine?.includes('1 Elbow 60°'));
+    assert.equal(rows[0].ductDetails?.fittingCounts.elbows30, 1);
+    assert.equal(rows[0].ductDetails?.fittingCounts.elbows60, 1);
+  });
 });
+

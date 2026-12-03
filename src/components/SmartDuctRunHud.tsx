@@ -57,6 +57,7 @@ import {
   parseDisplayDimToMm,
 } from '../utils/ductSnapAndReducer';
 import {
+  formatDuctSizeTupleForUnit,
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
@@ -171,7 +172,9 @@ interface SmartDuctRunHudProps {
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
   'ELBOW_ARC',
   'ELBOW_90',
+  'ELBOW_60',
   'ELBOW_45',
+  'ELBOW_30',
   'OFFSET',
   'TEE_CONNECTION',
   'REDUCER',
@@ -196,7 +199,9 @@ function getEventAccentColor(type: DuctVertexFittingType): string {
     case 'ELBOW_ARC':
       return '#34D399';
     case 'ELBOW_90':
+    case 'ELBOW_60':
     case 'ELBOW_45':
+    case 'ELBOW_30':
       return '#F59E0B';
     case 'OFFSET':
       return '#A78BFA';
@@ -2334,11 +2339,41 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                           spec?.reducerAlignment ?? curve?.reducerAlignment ?? sec?.reducerAlignment ?? 'MIDDLE';
                         const segSide: DuctEccentricSide =
                           spec?.eccentricSide ?? curve?.eccentricSide ?? sec?.eccentricSide ?? 'CENTER';
+                        const prevSec = segIdx > 0 ? resolvedSections?.[segIdx - 1] : undefined;
+                        const prevSp = segIdx > 0 ? segments.find((s) => s.segmentIndex === segIdx - 1) : undefined;
+                        const inTuple = formatDuctSizeTupleForUnit(
+                          sec?.startShape ?? prevSec?.shape ?? prevSp?.shape ?? draftMeta.shape,
+                          sec?.startWidthMm ?? prevSec?.widthMm ?? prevSp?.widthMm ?? (Number(draftMeta.widthMm) || undefined),
+                          sec?.startHeightMm ?? prevSec?.heightMm ?? prevSp?.heightMm ?? (Number(draftMeta.heightMm) || undefined),
+                          sec?.startDiameterMm ?? prevSec?.diameterMm ?? prevSp?.diameterMm ?? (Number(draftMeta.diameterMm) || undefined),
+                          dimUnit
+                        );
+                        const outTuple = formatDuctSizeTupleForUnit(
+                          effShape,
+                          spec?.widthMm ?? curve?.endWidthMm ?? sec?.widthMm ?? (Number(draftMeta.widthMm) || undefined),
+                          spec?.heightMm ?? curve?.endHeightMm ?? sec?.heightMm ?? (Number(draftMeta.heightMm) || undefined),
+                          spec?.diameterMm ?? curve?.endDiameterMm ?? sec?.diameterMm ?? (Number(draftMeta.diameterMm) || undefined),
+                          dimUnit
+                        );
                         return (
                           <div
                             data-testid={`duct-seg-reducer-controls-${segIdx}`}
                             className="space-y-1 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 p-1.5 text-[9.5px]"
                           >
+                            {(inTuple || outTuple) && (
+                              <div
+                                dir="ltr"
+                                className="font-mono-tabular flex flex-wrap items-center justify-between gap-1 rounded bg-[#0B0F14]/85 px-1.5 py-1 text-[10px] font-semibold"
+                              >
+                                <span className="text-[#94A3B8]">
+                                  P{segIdx + 1} In: <b className="text-[#E2E8F0]">{inTuple || '—'}</b>
+                                  {segIdx > 0 ? ` (P${segIdx}–P${segIdx + 1})` : ''}
+                                </span>
+                                <span className="text-[#38BDF8]">
+                                  → P{segIdx + 2} Out: <b className="text-[#7DD3FC]">{outTuple || '—'}</b>
+                                </span>
+                              </div>
+                            )}
                             <div className="flex items-center justify-between gap-1.5">
                               <span className="shrink-0 font-semibold text-[#7DD3FC]">
                                 {t.ductReducerAlignLabel}
@@ -2719,7 +2754,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               <div className="grid grid-cols-2 gap-1.5">
                 {(activeVertexEvent.fittingType === 'ELBOW_ARC' ||
                   activeVertexEvent.fittingType === 'ELBOW_90' ||
+                  activeVertexEvent.fittingType === 'ELBOW_60' ||
                   activeVertexEvent.fittingType === 'ELBOW_45' ||
+                  activeVertexEvent.fittingType === 'ELBOW_30' ||
                   activeVertexEvent.fittingType === 'OFFSET') && (
                   <input
                     type="number"

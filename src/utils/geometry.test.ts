@@ -22,7 +22,7 @@ import {
   computeLayerDetectedSummary,
   filterLayersByCriteria,
 } from './cadGeometry';
-import { findLayerAtCanvasPoint } from './snapEngine';
+import { applyOrthoLock, findLayerAtCanvasPoint, HVAC_POLAR_ANGLES_DEG } from './snapEngine';
 import { CadDetectedShape, CadLayerInfo, MeasurementItem, PageCalibration } from '../types/scalemeter';
 
 test('convertLength and convertArea handle metric and imperial conversions accurately', () => {
@@ -730,4 +730,50 @@ test('buildDoubleWallDuctSvgData aligns eccentric reducer flush RIGHT and LEFT w
   // Screen-left wall steps inward to x = 500
   assert.equal(Math.round(flushRight.rightWallPoints[flushRight.rightWallPoints.length - 1].x), 500);
 });
+
+test('applyOrthoLock with HVAC_POLAR_ANGLES_DEG snaps near 30, 45, 60, and 90 degree angles', () => {
+  const anchor = { x: 0.5, y: 0.5 };
+  const radius = 0.2;
+  const targets = [30, 45, 60, 90];
+  for (const deg of targets) {
+    const jitteredRad = ((deg + 2.5) * Math.PI) / 180;
+    const raw = {
+      x: anchor.x + Math.cos(jitteredRad) * radius,
+      y: anchor.y + Math.sin(jitteredRad) * radius,
+    };
+    const snapped = applyOrthoLock(anchor, raw, 1, HVAC_POLAR_ANGLES_DEG);
+    const actualDeg = (Math.atan2(snapped.y - anchor.y, snapped.x - anchor.x) * 180) / Math.PI;
+    assert.ok(Math.abs(actualDeg - deg) < 1e-6, `Expected ~${deg} deg, got ${actualDeg}`);
+  }
+});
+
+test('buildDoubleWallDuctSvgData renders tapered P2->P3 reducer walls even without page calibration', () => {
+  const pts = [
+    { x: 0.1, y: 0.5 },
+    { x: 0.3, y: 0.5 },
+    { x: 0.5, y: 0.5 },
+    { x: 0.8, y: 0.5 },
+  ];
+  const svg = buildDoubleWallDuctSvgData(
+    pts,
+    [{ segmentIndex: 1, kind: 'REDUCER', endWidthMm: 400 }],
+    800,
+    undefined,
+    'RECTANGULAR',
+    undefined,
+    1000,
+    1000,
+    [800, 800, 400]
+  );
+  assert.ok(svg);
+  // P1-P2 half-width (800mm) is ~2x P3-P4 half-width (400mm) even uncalibrated
+  const startWidthPx = Math.abs(svg.leftWallPoints[0].y - svg.rightWallPoints[0].y);
+  const endWidthPx = Math.abs(
+    svg.leftWallPoints[svg.leftWallPoints.length - 1].y -
+      svg.rightWallPoints[svg.rightWallPoints.length - 1].y
+  );
+  assert.ok(startWidthPx > 0 && endWidthPx > 0);
+  assert.ok(Math.abs(startWidthPx / endWidthPx - 2.0) < 0.05);
+});
+
 

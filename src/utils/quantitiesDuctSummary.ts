@@ -55,7 +55,9 @@ import {
 export const DUCT_VERTEX_FITTING_OPTIONS: readonly DuctVertexFittingType[] = [
   'NONE',
   'ELBOW_90',
+  'ELBOW_60',
   'ELBOW_45',
+  'ELBOW_30',
   'ELBOW_ARC',
   'OFFSET',
   'TEE_CONNECTION',
@@ -76,7 +78,9 @@ const METERS_TO_UNIT: Record<MeasurementUnit, number> = {
 
 export interface DuctFittingSummaryCounts {
   elbows90: number;
+  elbows60: number;
   elbows45: number;
+  elbows30: number;
   elbowsArc: number;
   offsets: number;
   connections: number;
@@ -236,7 +240,12 @@ export function formatDuctPointEventShortDetail(
     if (ev.angleDeg) bits.push(`${ev.angleDeg}°`);
     if (ev.arcRadiusMm) bits.push(`R${formatMmForUnit(ev.arcRadiusMm, dimUnit)}`);
     if (ev.arcLengthMm) bits.push(`L${formatMmForUnit(ev.arcLengthMm, dimUnit)}${unitTag}`);
-  } else if (ev.fittingType === 'ELBOW_90' || ev.fittingType === 'ELBOW_45') {
+  } else if (
+    ev.fittingType === 'ELBOW_90' ||
+    ev.fittingType === 'ELBOW_60' ||
+    ev.fittingType === 'ELBOW_45' ||
+    ev.fittingType === 'ELBOW_30'
+  ) {
     if (ev.angleDeg) bits.push(`${ev.angleDeg}°`);
   } else if (ev.fittingType === 'REDUCER') {
     if (ev.endDiameterMm) bits.push(`→ Ø${formatMmForUnit(ev.endDiameterMm, dimUnit)}`);
@@ -332,7 +341,9 @@ export function computeQuantitiesDuctDetails(
   const riserCount = sections.filter((s) => s.riserDeltaMm >= 50).length;
   const totalFittings =
     evCounts.elbows90 +
+    evCounts.elbows60 +
     evCounts.elbows45 +
+    evCounts.elbows30 +
     evCounts.elbowsArc +
     totalOffsets +
     evCounts.connections +
@@ -370,9 +381,25 @@ export function computeQuantitiesDuctDetails(
   if (evCounts.elbowsArc > 0) {
     bits.push(ar ? `${ltr(String(evCounts.elbowsArc))} كوع آرك` : `${evCounts.elbowsArc} Arc`);
   }
-  if (evCounts.elbows90 + evCounts.elbows45 > 0) {
-    const cnt = evCounts.elbows90 + evCounts.elbows45;
-    bits.push(ar ? `${ltr(String(cnt))} كوع` : `${cnt} Elbow`);
+  if (evCounts.elbows90 > 0) {
+    bits.push(
+      ar ? `${ltr(String(evCounts.elbows90))} كوع 90°` : `${evCounts.elbows90} Elbow 90°`
+    );
+  }
+  if (evCounts.elbows60 > 0) {
+    bits.push(
+      ar ? `${ltr(String(evCounts.elbows60))} كوع 60°` : `${evCounts.elbows60} Elbow 60°`
+    );
+  }
+  if (evCounts.elbows45 > 0) {
+    bits.push(
+      ar ? `${ltr(String(evCounts.elbows45))} كوع 45°` : `${evCounts.elbows45} Elbow 45°`
+    );
+  }
+  if (evCounts.elbows30 > 0) {
+    bits.push(
+      ar ? `${ltr(String(evCounts.elbows30))} كوع 30°` : `${evCounts.elbows30} Elbow 30°`
+    );
   }
   if (totalOffsets > 0) {
     bits.push(ar ? `${ltr(String(totalOffsets))} أوفست` : `${totalOffsets} Offset`);
@@ -484,7 +511,9 @@ export function computeQuantitiesRowsAndTotals(
             totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
             totalDuctElbowsCount +=
               ductDetails.fittingCounts.elbows90 +
+              ductDetails.fittingCounts.elbows60 +
               ductDetails.fittingCounts.elbows45 +
+              ductDetails.fittingCounts.elbows30 +
               ductDetails.fittingCounts.elbowsArc +
               ductDetails.fittingCounts.riserElbows;
           }
@@ -670,7 +699,9 @@ export function summarizeQuantitiesTotalsFromRows(
       totalDuctOffsetsCount += row.ductDetails.fittingCounts.offsets;
       totalDuctElbowsCount +=
         row.ductDetails.fittingCounts.elbows90 +
+        row.ductDetails.fittingCounts.elbows60 +
         row.ductDetails.fittingCounts.elbows45 +
+        row.ductDetails.fittingCounts.elbows30 +
         row.ductDetails.fittingCounts.elbowsArc +
         row.ductDetails.fittingCounts.riserElbows;
     }
@@ -897,7 +928,9 @@ export function updateDuctMeasurementSegment(
         if (
           existingEv &&
           (existingEv.fittingType === 'ELBOW_90' ||
+            existingEv.fittingType === 'ELBOW_60' ||
             existingEv.fittingType === 'ELBOW_45' ||
+            existingEv.fittingType === 'ELBOW_30' ||
             existingEv.fittingType === 'ELBOW_ARC' ||
             existingEv.fittingType === 'DAMPER') &&
           ev.fittingType === 'REDUCER'
@@ -1023,13 +1056,87 @@ export function setDuctMeasurementSegmentKind(
   }
 
   const otherSegs = (prev.segments ?? []).filter((s) => s.segmentIndex !== segIdx);
-  const nextSegments = sanitizeDuctSegmentsList([...otherSegs, nextSpec], maxSegs);
+  let nextSegments = sanitizeDuctSegmentsList([...otherSegs, nextSpec], maxSegs);
+  let nextCurves = filteredCurves;
+  let mergedEvents = nextEvents;
+
+  if (item.points.length >= 2) {
+    const mmPerH = options.calibration
+      ? getScaleFactorPerHeight(options.calibration, 'mm')
+      : null;
+    const aspect =
+      options.aspectRatio !== undefined && options.aspectRatio > 0 ? options.aspectRatio : 1;
+    const segLengthsM =
+      mmPerH && mmPerH > 0
+        ? Array.from({ length: item.points.length - 1 }, (_, idx) =>
+            (isotropicDistance(item.points[idx], item.points[idx + 1], aspect) * mmPerH) / 1000
+          )
+        : undefined;
+    const triggerKind =
+      kind === 'REDUCER'
+        ? 'REDUCER_TOGGLE'
+        : kind === 'OFFSET'
+          ? 'OFFSET_TOGGLE'
+          : 'STRAIGHT_TOGGLE';
+    const rec = reconcileDuctRunTransitions({
+      segmentCount: maxSegs,
+      baseMeta: {
+        shape: prev.shape,
+        widthMm: prev.widthMm,
+        heightMm: prev.heightMm,
+        diameterMm: prev.diameterMm,
+        elevationMm: prev.elevationMm,
+        elevationRef: prev.elevationRef,
+        cfm: prev.cfm,
+      },
+      segments: nextSegments,
+      segmentCurves: nextCurves,
+      events: mergedEvents,
+      segmentLengthsMeters: segLengthsM,
+      trigger: { kind: triggerKind, segmentIndex: segIdx },
+    });
+    nextSegments = sanitizeDuctSegmentsList(rec.segments, maxSegs);
+    nextCurves = rec.segmentCurves;
+
+    const mergedMap = new Map<number, DuctVertexEvent>();
+    for (const ev of mergedEvents) {
+      mergedMap.set(ev.vertexIndex, ev);
+    }
+    for (const ev of rec.events) {
+      const existingEv = mergedMap.get(ev.vertexIndex);
+      if (
+        existingEv &&
+        (existingEv.fittingType === 'ELBOW_90' ||
+          existingEv.fittingType === 'ELBOW_60' ||
+          existingEv.fittingType === 'ELBOW_45' ||
+          existingEv.fittingType === 'ELBOW_30' ||
+          existingEv.fittingType === 'ELBOW_ARC' ||
+          existingEv.fittingType === 'DAMPER') &&
+        ev.fittingType === 'REDUCER'
+      ) {
+        continue;
+      }
+      if (
+        ev.fittingType !== 'NONE' ||
+        Boolean(ev.note?.trim()) ||
+        ev.downstreamElevationMm !== undefined ||
+        ev.downstreamCfm !== undefined
+      ) {
+        mergedMap.set(ev.vertexIndex, ev);
+      } else {
+        mergedMap.delete(ev.vertexIndex);
+      }
+    }
+    mergedEvents = Array.from(mergedMap.values()).sort(
+      (a, b) => a.vertexIndex - b.vertexIndex
+    );
+  }
 
   const nextMeta: DuctRunMetadata = {
     ...prev,
-    events: nextEvents,
+    events: mergedEvents,
     segments: nextSegments.length > 0 ? nextSegments : undefined,
-    segmentCurves: filteredCurves.length > 0 ? filteredCurves : undefined,
+    segmentCurves: nextCurves.length > 0 ? nextCurves : undefined,
   };
 
   return {
@@ -1074,9 +1181,17 @@ export function upsertDuctMeasurementVertexEvent(
     if (resolvedPatch.angleDeg === undefined && existing.angleDeg === undefined) {
       resolvedPatch.angleDeg = 90;
     }
+  } else if (patch.fittingType === 'ELBOW_60' && existing.fittingType !== 'ELBOW_60') {
+    if (resolvedPatch.angleDeg === undefined && existing.angleDeg === undefined) {
+      resolvedPatch.angleDeg = 60;
+    }
   } else if (patch.fittingType === 'ELBOW_45' && existing.fittingType !== 'ELBOW_45') {
     if (resolvedPatch.angleDeg === undefined && existing.angleDeg === undefined) {
       resolvedPatch.angleDeg = 45;
+    }
+  } else if (patch.fittingType === 'ELBOW_30' && existing.fittingType !== 'ELBOW_30') {
+    if (resolvedPatch.angleDeg === undefined && existing.angleDeg === undefined) {
+      resolvedPatch.angleDeg = 30;
     }
   }
 

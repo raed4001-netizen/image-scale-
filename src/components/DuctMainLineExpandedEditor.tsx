@@ -149,19 +149,21 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
   const effMainElbowWidth = getEffectiveElbowWidthMm(dm);
 
   const fc = ductDetails.fittingCounts;
+  const ar = language === 'ar';
   const tallyItems = [
-    fc.elbows90 + fc.elbows45 > 0
-      ? `${fc.elbows90 + fc.elbows45} ${language === 'ar' ? 'كوع' : 'Elbow'}`
-      : null,
-    fc.elbowsArc > 0 ? `${fc.elbowsArc} ${language === 'ar' ? 'آرك' : 'Arc'}` : null,
-    fc.offsets > 0 ? `${fc.offsets} ${language === 'ar' ? 'أوفست' : 'Offset'}` : null,
-    fc.reducers > 0 ? `${fc.reducers} ${language === 'ar' ? 'نقّاص' : 'Reducer'}` : null,
-    fc.connections > 0 ? `${fc.connections} ${language === 'ar' ? 'كونيكشن' : 'Conn'}` : null,
-    fc.dampers > 0 ? `${fc.dampers} ${language === 'ar' ? 'دنبر' : 'Damper'}` : null,
+    fc.elbows90 > 0 ? `${fc.elbows90} ${ar ? 'كوع 90°' : '90° Elbow'}` : null,
+    fc.elbows60 > 0 ? `${fc.elbows60} ${ar ? 'كوع 60°' : '60° Elbow'}` : null,
+    fc.elbows45 > 0 ? `${fc.elbows45} ${ar ? 'كوع 45°' : '45° Elbow'}` : null,
+    fc.elbows30 > 0 ? `${fc.elbows30} ${ar ? 'كوع 30°' : '30° Elbow'}` : null,
+    fc.elbowsArc > 0 ? `${fc.elbowsArc} ${ar ? 'آرك' : 'Arc'}` : null,
+    fc.offsets > 0 ? `${fc.offsets} ${ar ? 'أوفست' : 'Offset'}` : null,
+    fc.reducers > 0 ? `${fc.reducers} ${ar ? 'نقّاص' : 'Reducer'}` : null,
+    fc.connections > 0 ? `${fc.connections} ${ar ? 'كونيكشن' : 'Conn'}` : null,
+    fc.dampers > 0 ? `${fc.dampers} ${ar ? 'دنبر' : 'Damper'}` : null,
     fc.diffusers + fc.vavUnits > 0
-      ? `${fc.diffusers + fc.vavUnits} ${language === 'ar' ? 'مخرج/وحدة' : 'Term'}`
+      ? `${fc.diffusers + fc.vavUnits} ${ar ? 'مخرج/وحدة' : 'Term'}`
       : null,
-    fc.riserElbows > 0 ? `${fc.riserElbows} ${language === 'ar' ? 'رايزر' : 'Riser'}` : null,
+    fc.riserElbows > 0 ? `${fc.riserElbows} ${ar ? 'رايزر' : 'Riser'}` : null,
   ].filter(Boolean) as string[];
 
   return (
@@ -1117,7 +1119,9 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                       {(ev.fittingType === 'OFFSET' ||
                         ev.fittingType === 'ELBOW_ARC' ||
                         ev.fittingType === 'ELBOW_90' ||
-                        ev.fittingType === 'ELBOW_45') && (
+                        ev.fittingType === 'ELBOW_60' ||
+                        ev.fittingType === 'ELBOW_45' ||
+                        ev.fittingType === 'ELBOW_30') && (
                         <label className="block">
                           <span className="mb-0.5 block text-[9.5px] text-[#94A3B8]">
                             {t.ductAngleDegLabel}
@@ -1130,9 +1134,13 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                             data-testid={`${testIdPrefix}-pt-angle-${item.id}-${ev.vertexIndex}`}
                             value={ev.angleDeg ?? ''}
                             placeholder={
-                              ev.fittingType === 'ELBOW_45' || ev.fittingType === 'OFFSET'
-                                ? '45'
-                                : '90'
+                              ev.fittingType === 'ELBOW_30'
+                                ? '30'
+                                : ev.fittingType === 'ELBOW_60'
+                                  ? '60'
+                                  : ev.fittingType === 'ELBOW_45' || ev.fittingType === 'OFFSET'
+                                    ? '45'
+                                    : '90'
                             }
                             onChange={(e) => {
                               const next = upsertDuctMeasurementVertexEvent(

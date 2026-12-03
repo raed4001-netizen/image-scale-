@@ -675,19 +675,23 @@ export function analyzeDuctDraftPath(input: {
       const ang = turnAngles[i];
       const absAng = Math.abs(ang);
 
-      // Check for Z/S-Offset across vertex i and i+1
+      // Check for Z/S-Offset across vertex i and i+1 (tight jog length guard so real 30°/45°/60° runs aren't absorbed)
       if (i + 1 < points.length - 1) {
         const nextAng = turnAngles[i + 1];
         const absNext = Math.abs(nextAng);
         const jogIso = isotropicDistance(points[i], points[i + 1], aspect);
+        const prevLegIso = i > 0 ? isotropicDistance(points[i - 1], points[i], aspect) : 0;
+        const nextLegIso = i + 2 < points.length ? isotropicDistance(points[i + 1], points[i + 2], aspect) : 0;
+        const maxAdjLegIso = Math.max(prevLegIso, nextLegIso);
         if (
           ang * nextAng < 0 &&
           absAng >= 20 &&
           absAng <= 72 &&
           absNext >= 20 &&
           absNext <= 72 &&
-          Math.abs(absAng - absNext) <= 18 &&
-          jogIso <= 0.12
+          Math.abs(absAng - absNext) <= 12 &&
+          jogIso <= 0.075 &&
+          (maxAdjLegIso <= 1e-6 || jogIso <= maxAdjLegIso * 0.72)
         ) {
           const avgDeg = Math.round((absAng + absNext) * 0.5);
           const depthIso = jogIso * Math.sin((avgDeg * Math.PI) / 180);
@@ -705,17 +709,11 @@ export function analyzeDuctDraftPath(input: {
         }
       }
 
-      if (absAng >= 68 && absAng <= 115) {
+      const elbowType = classifyElbowFittingTypeFromAngleDeg(absAng);
+      if (elbowType) {
         autoEvents.push({
           vertexIndex: i,
-          fittingType: 'ELBOW_90',
-          angleDeg: Math.round(absAng),
-          detectedFromCad: false,
-        });
-      } else if (absAng >= 22 && absAng < 68) {
-        autoEvents.push({
-          vertexIndex: i,
-          fittingType: 'ELBOW_45',
+          fittingType: elbowType,
           angleDeg: Math.round(absAng),
           detectedFromCad: false,
         });
@@ -945,9 +943,22 @@ export function analyzeDuctDraftPath(input: {
   };
 }
 
+export function classifyElbowFittingTypeFromAngleDeg(
+  absDeg: number
+): 'ELBOW_30' | 'ELBOW_45' | 'ELBOW_60' | 'ELBOW_90' | null {
+  if (!Number.isFinite(absDeg)) return null;
+  if (absDeg >= 70 && absDeg <= 120) return 'ELBOW_90';
+  if (absDeg >= 52.5 && absDeg < 70) return 'ELBOW_60';
+  if (absDeg >= 37.5 && absDeg < 52.5) return 'ELBOW_45';
+  if (absDeg >= 18 && absDeg < 37.5) return 'ELBOW_30';
+  return null;
+}
+
 export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
   elbows90: number;
+  elbows60: number;
   elbows45: number;
+  elbows30: number;
   elbowsArc: number;
   offsets: number;
   connections: number;
@@ -958,7 +969,9 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
   endCaps: number;
 } {
   let elbows90 = 0;
+  let elbows60 = 0;
   let elbows45 = 0;
+  let elbows30 = 0;
   let elbowsArc = 0;
   let offsets = 0;
   let connections = 0;
@@ -972,8 +985,14 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
       case 'ELBOW_90':
         elbows90++;
         break;
+      case 'ELBOW_60':
+        elbows60++;
+        break;
       case 'ELBOW_45':
         elbows45++;
+        break;
+      case 'ELBOW_30':
+        elbows30++;
         break;
       case 'ELBOW_ARC':
         elbowsArc++;
@@ -1005,7 +1024,9 @@ export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
   }
   return {
     elbows90,
+    elbows60,
     elbows45,
+    elbows30,
     elbowsArc,
     offsets,
     connections,
@@ -1061,10 +1082,18 @@ export function getDuctFittingEventShortLabel(
       return (ar
         ? `كوع ${ev.angleDeg ?? 90}°`
         : `${ev.angleDeg ?? 90}° Elbow`) + elTag;
+    case 'ELBOW_60':
+      return (ar
+        ? `كوع ${ev.angleDeg ?? 60}°`
+        : `${ev.angleDeg ?? 60}° Elbow`) + elTag;
     case 'ELBOW_45':
       return (ar
         ? `كوع ${ev.angleDeg ?? 45}°`
         : `${ev.angleDeg ?? 45}° Elbow`) + elTag;
+    case 'ELBOW_30':
+      return (ar
+        ? `كوع ${ev.angleDeg ?? 30}°`
+        : `${ev.angleDeg ?? 30}° Elbow`) + elTag;
     case 'ELBOW_ARC': {
       const activeR =
         elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
@@ -1209,15 +1238,23 @@ export function buildSmartDuctMeasurementLabel(
   }
 
   const c = summarizeDuctVertexEvents(meta.events);
-  const totalElbows = c.elbows90 + c.elbows45 + c.elbowsArc;
+  const totalElbows = c.elbows90 + c.elbows60 + c.elbows45 + c.elbows30 + c.elbowsArc;
   if (c.elbowsArc > 0) {
     parts.push(ar ? `${c.elbowsArc} كوع آرك` : `${c.elbowsArc} Arc`);
   }
-  if (c.elbows90 + c.elbows45 > 0) {
-    parts.push(
-      ar ? `${c.elbows90 + c.elbows45} كوع` : `${c.elbows90 + c.elbows45} Elbow`
-    );
-  } else if (totalElbows === 0 && c.offsets === 0 && c.connections === 0 && lengthMeters) {
+  if (c.elbows90 > 0) {
+    parts.push(ar ? `${c.elbows90} كوع 90°` : `${c.elbows90} Elbow 90°`);
+  }
+  if (c.elbows60 > 0) {
+    parts.push(ar ? `${c.elbows60} كوع 60°` : `${c.elbows60} Elbow 60°`);
+  }
+  if (c.elbows45 > 0) {
+    parts.push(ar ? `${c.elbows45} كوع 45°` : `${c.elbows45} Elbow 45°`);
+  }
+  if (c.elbows30 > 0) {
+    parts.push(ar ? `${c.elbows30} كوع 30°` : `${c.elbows30} Elbow 30°`);
+  }
+  if (totalElbows === 0 && c.offsets === 0 && c.connections === 0 && lengthMeters) {
     parts.push(`${lengthMeters.toFixed(1)}m`);
   }
   if (c.offsets > 0) {
@@ -1280,7 +1317,7 @@ export function buildQuantitiesDuctCsvSection(
       : '=== SMART POINT-TO-POINT DUCT RUNS ==='
   );
   rows.push(
-    'Run Label,System,Shape,Width (mm),Height/Dia (mm),Elevation (mm),Length (m),GI Area (m2),Elbows 90/45,Arc Elbows,Offsets,Connections,Reducers,Dampers,Diffusers,VAV/FCU,Notes'
+    'Run Label,System,Shape,Width (mm),Height/Dia (mm),Elevation (mm),Length (m),GI Area (m2),Elbows 90°,Elbows 60°,Elbows 45°,Elbows 30°,Arc Elbows,Offsets,Connections,Reducers,Dampers,Diffusers,VAV/FCU,Notes'
   );
   const esc = (v: string) => `"${String(v ?? '').replace(/"/g, '""')}"`;
 
@@ -1313,7 +1350,10 @@ export function buildQuantitiesDuctCsvSection(
         dm.elevationMm ?? '',
         lenM > 0 ? lenM.toFixed(2) : '',
         areaSqM,
-        c.elbows90 + c.elbows45,
+        c.elbows90,
+        c.elbows60,
+        c.elbows45,
+        c.elbows30,
         c.elbowsArc,
         c.offsets,
         c.connections,
@@ -1352,6 +1392,9 @@ export function buildQuantitiesDuctCsvSection(
             '',
             '',
             '',
+            '',
+            '',
+            '',
             esc(segNoteParts.join(' | ')),
           ].join(',')
         );
@@ -1377,6 +1420,9 @@ export function buildQuantitiesDuctCsvSection(
             spec.widthMm ?? '',
             (spec.shape ?? dm.shape) === 'ROUND' ? (spec.diameterMm ?? '') : (spec.heightMm ?? ''),
             spec.elevationMm ?? '',
+            '',
+            '',
+            '',
             '',
             '',
             '',
@@ -1441,7 +1487,10 @@ export function buildQuantitiesDuctCsvSection(
           ev.downstreamElevationMm ?? '',
           ev.arcLengthMm ? (ev.arcLengthMm / 1000).toFixed(2) : '',
           '',
-          ev.fittingType === 'ELBOW_90' || ev.fittingType === 'ELBOW_45' ? 1 : '',
+          ev.fittingType === 'ELBOW_90' ? 1 : '',
+          ev.fittingType === 'ELBOW_60' ? 1 : '',
+          ev.fittingType === 'ELBOW_45' ? 1 : '',
+          ev.fittingType === 'ELBOW_30' ? 1 : '',
           ev.fittingType === 'ELBOW_ARC' ? 1 : '',
           ev.fittingType === 'OFFSET' ? 1 : '',
           ev.fittingType === 'TEE_CONNECTION' ? 1 : '',

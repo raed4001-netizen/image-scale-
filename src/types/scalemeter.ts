@@ -63,7 +63,9 @@ export type DuctOffsetDirection = 'RISE' | 'DROP' | 'LATERAL';
 export type DuctVertexFittingType =
   | 'NONE'
   | 'ELBOW_90'
+  | 'ELBOW_60'
   | 'ELBOW_45'
+  | 'ELBOW_30'
   | 'ELBOW_ARC'
   | 'OFFSET'
   | 'TEE_CONNECTION'
@@ -826,7 +828,9 @@ export interface AiDuctTakeoffResponse {
 
 export type DuctFittingKind =
   | 'ELBOW_90'
+  | 'ELBOW_60'
   | 'ELBOW_45'
+  | 'ELBOW_30'
   | 'TEE'
   | 'REDUCER'
   | 'END_CAP'

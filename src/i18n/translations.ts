@@ -403,7 +403,9 @@ export interface TranslationDict {
   ductExportBomCsvBtn: string;
   fittingKinds: Record<
     | 'ELBOW_90'
+    | 'ELBOW_60'
     | 'ELBOW_45'
+    | 'ELBOW_30'
     | 'TEE'
     | 'REDUCER'
     | 'END_CAP'
@@ -462,7 +464,9 @@ export interface TranslationDict {
     | 'NONE'
     | 'ELBOW_ARC'
     | 'ELBOW_90'
+    | 'ELBOW_60'
     | 'ELBOW_45'
+    | 'ELBOW_30'
     | 'OFFSET'
     | 'TEE_CONNECTION'
     | 'REDUCER'
@@ -1236,7 +1240,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductExportBomCsvBtn: 'Full BOM CSV',
     fittingKinds: {
       ELBOW_90: '90° Elbow',
+      ELBOW_60: '60° Elbow',
       ELBOW_45: '45° Elbow',
+      ELBOW_30: '30° Elbow',
       TEE: 'Tee / Branch',
       REDUCER: 'Reducer / Transition',
       END_CAP: 'End Cap',
@@ -1313,7 +1319,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       NONE: 'Point',
       ELBOW_ARC: 'Arc Elbow',
       ELBOW_90: '90° Elbow',
+      ELBOW_60: '60° Elbow',
       ELBOW_45: '45° Elbow',
+      ELBOW_30: '30° Elbow',
       OFFSET: 'Offset',
       TEE_CONNECTION: 'Connection / Tee',
       REDUCER: 'Reducer',
@@ -2127,7 +2135,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductExportBomCsvBtn: 'تصدير BOM شامل',
     fittingKinds: {
       ELBOW_90: 'كوع 90°',
+      ELBOW_60: 'كوع 60°',
       ELBOW_45: 'كوع 45°',
+      ELBOW_30: 'كوع 30°',
       TEE: 'مشترك / تفريعة (Tee)',
       REDUCER: 'نقّاص / تحويلة',
       END_CAP: 'طبة نهاية (End Cap)',
@@ -2204,7 +2214,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       NONE: 'نقطة عادية',
       ELBOW_ARC: 'كوع آرك',
       ELBOW_90: 'كوع 90°',
+      ELBOW_60: 'كوع 60°',
       ELBOW_45: 'كوع 45°',
+      ELBOW_30: 'كوع 30°',
       OFFSET: 'أوفست (Offset)',
       TEE_CONNECTION: 'كونيكشن / تفريعة',
       REDUCER: 'نقّاص (Reducer)',

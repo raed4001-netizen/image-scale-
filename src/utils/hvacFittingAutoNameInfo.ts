@@ -297,10 +297,19 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
 
   if (
     ev.fittingType === 'ELBOW_90' ||
+    ev.fittingType === 'ELBOW_60' ||
     ev.fittingType === 'ELBOW_45' ||
+    ev.fittingType === 'ELBOW_30' ||
     ev.fittingType === 'ELBOW_ARC'
   ) {
-    const defaultDeg = ev.fittingType === 'ELBOW_45' ? 45 : 90;
+    const defaultDeg =
+      ev.fittingType === 'ELBOW_30'
+        ? 30
+        : ev.fittingType === 'ELBOW_45'
+          ? 45
+          : ev.fittingType === 'ELBOW_60'
+            ? 60
+            : 90;
     const deg = ev.angleDeg && Number.isFinite(ev.angleDeg) ? Math.round(ev.angleDeg) : defaultDeg;
     const autoName =
       ev.fittingType === 'ELBOW_ARC'

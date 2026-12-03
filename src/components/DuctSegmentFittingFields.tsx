@@ -143,11 +143,18 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
           className="space-y-1.5 border-t border-[#243040]/70 pt-1.5"
         >
           {(fromTuple || toTuple) && (
-            <div dir="ltr" className="font-mono-tabular text-[10.5px] font-semibold text-[#7DD3FC]">
-              {fromTuple || '—'} → {toTuple || '—'} {unitTag}
-              {section && section.totalLengthMeters > 0
-                ? ` · L ${section.totalLengthMeters.toFixed(2)} m`
-                : ''}
+            <div
+              dir="ltr"
+              className="font-mono-tabular flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-semibold text-[#7DD3FC]"
+            >
+              <span>
+                P{segIdx + 1} In: <b className="text-[#E2E8F0]">{fromTuple || '—'}</b>
+                {segIdx > 0 ? ` (P${segIdx}–P${segIdx + 1})` : ''} → P{segIdx + 2} Out:{' '}
+                <b>{toTuple || '—'}</b> {unitTag}
+              </span>
+              {section && section.totalLengthMeters > 0 && (
+                <span>L {section.totalLengthMeters.toFixed(2)} m</span>
+              )}
             </div>
           )}
 

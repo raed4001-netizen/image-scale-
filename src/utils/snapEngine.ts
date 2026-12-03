@@ -12,14 +12,20 @@ import {
 import { isPointInPolygonNorm, pointToSegmentDistancePx } from './geometry';
 import { resolveSnapToGeometryCenterline } from './ductCenterlineEngine';
 
+export const HVAC_POLAR_ANGLES_DEG: readonly number[] = [
+  0, 30, 45, 60, 90, 120, 135, 150, 180, -30, -45, -60, -90, -120, -135, -150, -180,
+];
+
 /**
- * Snaps `raw` relative to `anchor` to the nearest 45-degree increment (0°, 45°, 90°, 135°, 180°...)
- * in isotropic page coordinates so 90° on screen is true orthogonal on the blueprint.
+ * Snaps `raw` relative to `anchor` to the nearest angle increment (default 45° multiples, or
+ * customAnglesDeg such as `HVAC_POLAR_ANGLES_DEG` for 0°/30°/45°/60°/90°) in isotropic page coordinates
+ * so angles on screen are true to the blueprint.
  */
 export function applyOrthoLock(
   anchor: NormalizedPoint,
   raw: NormalizedPoint,
-  aspectRatio: number
+  aspectRatio: number,
+  customAnglesDeg?: readonly number[]
 ): NormalizedPoint {
   const dxIso = (raw.x - anchor.x) * aspectRatio;
   const dyIso = raw.y - anchor.y;
@@ -27,8 +33,23 @@ export function applyOrthoLock(
   if (dist < 1e-6) return raw;
 
   const angle = Math.atan2(dyIso, dxIso);
-  const step = Math.PI / 4;
-  const snappedAngle = Math.round(angle / step) * step;
+  let snappedAngle: number;
+  if (customAnglesDeg && customAnglesDeg.length > 0) {
+    let bestRad = angle;
+    let bestDiff = Infinity;
+    for (const deg of customAnglesDeg) {
+      const candRad = (deg * Math.PI) / 180;
+      const diff = Math.abs(Math.atan2(Math.sin(angle - candRad), Math.cos(angle - candRad)));
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestRad = candRad;
+      }
+    }
+    snappedAngle = bestRad;
+  } else {
+    const step = Math.PI / 4;
+    snappedAngle = Math.round(angle / step) * step;
+  }
 
   const nextX = anchor.x + (Math.cos(snappedAngle) * dist) / aspectRatio;
   const nextY = anchor.y + Math.sin(snappedAngle) * dist;

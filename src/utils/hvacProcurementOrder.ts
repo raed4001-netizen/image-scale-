@@ -220,8 +220,12 @@ function mapVertexTypeToOrderKind(fittingType: DuctVertexFittingType): OrderFitt
   switch (fittingType) {
     case 'ELBOW_90':
       return 'ELBOW_90';
+    case 'ELBOW_60':
+      return 'ELBOW_60';
     case 'ELBOW_45':
       return 'ELBOW_45';
+    case 'ELBOW_30':
+      return 'ELBOW_30';
     case 'ELBOW_ARC':
       return 'ELBOW_ARC';
     case 'OFFSET':
@@ -367,7 +371,9 @@ export function extractDrawnDuctRuns(input: {
     const riserElbows = resolvedSections?.riserElbowsCount ?? 0;
     const fittingsCount =
       evCounts.elbows90 +
+      evCounts.elbows60 +
       evCounts.elbows45 +
+      evCounts.elbows30 +
       evCounts.elbowsArc +
       evCounts.offsets +
       evCounts.connections +

@@ -208,7 +208,13 @@ export function buildHvacFabricationCutList(
       const baseSize = sec?.sizeText || '—';
       const wForVanes = sec?.widthMm ?? dm.widthMm ?? 400;
 
-      if (ev.fittingType === 'ELBOW_90' || ev.fittingType === 'ELBOW_45' || ev.fittingType === 'ELBOW_ARC') {
+      if (
+        ev.fittingType === 'ELBOW_90' ||
+        ev.fittingType === 'ELBOW_60' ||
+        ev.fittingType === 'ELBOW_45' ||
+        ev.fittingType === 'ELBOW_30' ||
+        ev.fittingType === 'ELBOW_ARC'
+      ) {
         const disp = resolveDuctVertexFittingDisplayNameAndInfo({
           event: ev,
           section: sec,
@@ -219,9 +225,13 @@ export function buildHvacFabricationCutList(
         const vanes =
           ev.fittingType === 'ELBOW_90' && dm.shape === 'RECTANGULAR' && dm.turnVanes !== false
             ? Math.max(3, Math.ceil(wForVanes / 100))
-            : ev.fittingType === 'ELBOW_45' && dm.shape === 'RECTANGULAR' && dm.turnVanes !== false
-              ? Math.max(2, Math.ceil(wForVanes / 140))
-              : 0;
+            : ev.fittingType === 'ELBOW_60' && dm.shape === 'RECTANGULAR' && dm.turnVanes !== false
+              ? Math.max(2, Math.ceil(wForVanes / 125))
+              : (ev.fittingType === 'ELBOW_45' || ev.fittingType === 'ELBOW_30') &&
+                  dm.shape === 'RECTANGULAR' &&
+                  dm.turnVanes !== false
+                ? Math.max(2, Math.ceil(wForVanes / 140))
+                : 0;
         addFitting(ev.fittingType, disp.displayName, dm.system, disp.displayInfo || baseSize, vanes, 1);
       } else if (ev.fittingType === 'OFFSET') {
         if (offsetHandledSegs.has(segIdx)) continue;

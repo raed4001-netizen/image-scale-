@@ -16,6 +16,7 @@ import {
   propagateMainDuctSizeToSegments,
   reconcileDuctRunTransitions,
   resolveDoubleWallSegmentStartWidths,
+  resolveDoubleWallSegmentStartWidthsFromMeta,
   resolveDuctCalloutTargetAction,
   resolveDuctSnapPolicy,
   resolveInLineReducerSegmentTransition,
@@ -1059,5 +1060,70 @@ test('reconcileDuctRunTransitions auto-infers FLAT_TOP / FLAT_BOTTOM on P2-P3 re
     'FLAT_TOP'
   );
 });
+
+test('reconcileDuctRunTransitions auto-promotes P2-P3 to REDUCER between differing P1-P2 and P3-P4 sizes regardless of span length or calibration', () => {
+  // Even a long 4.5m middle span P2-P3 between P1-P2 (800x500) and P3-P4 (400x300) auto-promotes to REDUCER
+  const longSpanAuto = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: { shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300 },
+    ],
+    segmentCurves: [],
+    events: [],
+    segmentLengthsMeters: [5.0, 4.5, 5.0],
+    trigger: { kind: 'SEGMENT_SPEC', segmentIndex: 2 },
+  });
+  const longCurve = longSpanAuto.segmentCurves.find((c) => c.segmentIndex === 1);
+  assert.equal(longCurve?.kind, 'REDUCER');
+  assert.equal(longCurve?.endWidthMm, 400);
+  assert.equal(longCurve?.endHeightMm, 300);
+
+  // Changing P1-P2 (seg 0) while P3-P4 inherits baseMeta (400x300) also promotes P2-P3 (seg 1)
+  const editUpAuto = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: { shape: 'RECTANGULAR', widthMm: 400, heightMm: 300 },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+    ],
+    segmentCurves: [],
+    events: [],
+    trigger: { kind: 'SEGMENT_SPEC', segmentIndex: 0 },
+  });
+  const editUpCurve = editUpAuto.segmentCurves.find((c) => c.segmentIndex === 1);
+  assert.equal(editUpCurve?.kind, 'REDUCER');
+  assert.equal(editUpCurve?.endWidthMm, 400);
+  assert.equal(editUpCurve?.endHeightMm, 300);
+
+  // Manual REDUCER_TOGGLE on P2-P3 pulls P3-P4 (400x300) as P3 output face when P1-P2 is 800x500
+  const manualToggle = reconcileDuctRunTransitions({
+    segmentCount: 3,
+    baseMeta: { shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 800, heightMm: 500 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 800, heightMm: 500, manualStraightLock: true },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300 },
+    ],
+    segmentCurves: [],
+    events: [],
+    trigger: { kind: 'REDUCER_TOGGLE', segmentIndex: 1 },
+  });
+  const toggleCurve = manualToggle.segmentCurves.find((c) => c.segmentIndex === 1);
+  assert.equal(toggleCurve?.kind, 'REDUCER');
+  assert.equal(toggleCurve?.endWidthMm, 400);
+  assert.equal(toggleCurve?.endHeightMm, 300);
+
+  // Uncalibrated double-wall start widths resolve [800, 800, 400] for P1-P2, P2-P3 reducer, P3-P4
+  const widths = resolveDoubleWallSegmentStartWidthsFromMeta(3, {
+    shape: 'RECTANGULAR',
+    widthMm: 800,
+    segments: longSpanAuto.segments,
+    segmentCurves: longSpanAuto.segmentCurves,
+  });
+  assert.deepEqual(widths, [800, 800, 400]);
+});
+
 
 

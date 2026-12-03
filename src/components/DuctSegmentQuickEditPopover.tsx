@@ -12,7 +12,10 @@ import {
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { formatMmForUnit } from '../utils/ductSnapAndReducer';
-import { resolveDuctSegmentDisplayNameAndInfo } from '../utils/hvacFittingAutoNameInfo';
+import {
+  formatDuctSizeTupleForUnit,
+  resolveDuctSegmentDisplayNameAndInfo,
+} from '../utils/hvacFittingAutoNameInfo';
 import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 import { DimNumberInput, SmartDuctDraftMetaState } from './SmartDuctRunHud';
 
@@ -22,6 +25,7 @@ interface DuctSegmentQuickEditPopoverProps {
   segIdx: number;
   pointCount: number;
   spec?: DuctSegmentSpec;
+  prevSpec?: DuctSegmentSpec;
   section?: DuctSectionSizingSegment;
   prevSection?: DuctSectionSizingSegment;
   curve?: DuctSegmentCurve;
@@ -42,6 +46,7 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
   segIdx,
   pointCount,
   spec,
+  prevSpec,
   section,
   prevSection,
   curve,
@@ -95,11 +100,51 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
   const effElRef: DuctElevationRef =
     spec?.elevationRef ?? section?.elevationRef ?? draftMeta.elevationRef ?? 'CL';
 
+  const reducerFromTuple = useMemo(() => {
+    const upShape =
+      section?.startShape ?? prevSection?.shape ?? prevSpec?.shape ?? draftMeta.shape;
+    const upW =
+      section?.startWidthMm ??
+      prevSection?.widthMm ??
+      prevSpec?.widthMm ??
+      (Number(draftMeta.widthMm) > 0 ? Number(draftMeta.widthMm) : undefined);
+    const upH =
+      section?.startHeightMm ??
+      prevSection?.heightMm ??
+      prevSpec?.heightMm ??
+      (Number(draftMeta.heightMm) > 0 ? Number(draftMeta.heightMm) : undefined);
+    const upD =
+      section?.startDiameterMm ??
+      prevSection?.diameterMm ??
+      prevSpec?.diameterMm ??
+      (Number(draftMeta.diameterMm) > 0 ? Number(draftMeta.diameterMm) : undefined);
+    return formatDuctSizeTupleForUnit(upShape, upW, upH, upD, dimUnit);
+  }, [section, prevSection, prevSpec, draftMeta, dimUnit]);
+
+  const reducerToTuple = useMemo(() => {
+    const dnW =
+      spec?.widthMm ??
+      curve?.endWidthMm ??
+      section?.widthMm ??
+      (Number(draftMeta.widthMm) > 0 ? Number(draftMeta.widthMm) : undefined);
+    const dnH =
+      spec?.heightMm ??
+      curve?.endHeightMm ??
+      section?.heightMm ??
+      (Number(draftMeta.heightMm) > 0 ? Number(draftMeta.heightMm) : undefined);
+    const dnD =
+      spec?.diameterMm ??
+      curve?.endDiameterMm ??
+      section?.diameterMm ??
+      (Number(draftMeta.diameterMm) > 0 ? Number(draftMeta.diameterMm) : undefined);
+    return formatDuctSizeTupleForUnit(effShape, dnW, dnH, dnD, dimUnit);
+  }, [effShape, spec, curve, section, draftMeta, dimUnit]);
+
   const popPosition = useMemo(() => {
     const winW = viewportBounds.width > 0 ? viewportBounds.width : 1024;
     const winH = viewportBounds.height > 0 ? viewportBounds.height : 768;
     const popW = Math.min(324, Math.max(260, winW - 24));
-    const estH = segKind === 'STRAIGHT' ? 305 : 395;
+    const estH = segKind === 'STRAIGHT' ? 305 : 410;
     const gap = 14;
 
     let left = anchorClientPos.x + gap;
@@ -182,7 +227,11 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
             dir="ltr"
             className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[9.5px] text-[#94A3B8]"
           >
-            <span className="text-[#CBD5E1]">{section?.sizeText ?? '—'}</span>
+            <span className="text-[#CBD5E1]">
+              {segKind === 'REDUCER'
+                ? `${reducerFromTuple || '—'} → ${reducerToTuple || '—'}`
+                : section?.sizeText ?? reducerToTuple ?? '—'}
+            </span>
             {section && section.totalLengthMeters > 0 && (
               <span>· {section.totalLengthMeters.toFixed(2)}m</span>
             )}
@@ -440,6 +489,23 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
             spec?.eccentricSide ?? curve?.eccentricSide ?? section?.eccentricSide ?? 'CENTER';
           return (
             <div className="space-y-1 rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 p-1.5 text-[9.5px]">
+              {(reducerFromTuple || reducerToTuple) && (
+                <div
+                  dir="ltr"
+                  data-testid={`duct-quick-reducer-faces-${segIdx}`}
+                  className="font-mono-tabular flex flex-wrap items-center justify-between gap-1 rounded bg-[#0B0F14]/85 px-1.5 py-1 text-[10px] font-semibold"
+                >
+                  <span className="text-[#94A3B8]">
+                    P{segIdx + 1} In:{' '}
+                    <b className="text-[#E2E8F0]">{reducerFromTuple || '—'}</b>
+                    {segIdx > 0 ? ` (P${segIdx}–P${segIdx + 1})` : ''}
+                  </span>
+                  <span className="text-[#38BDF8]">
+                    → P{segIdx + 2} Out:{' '}
+                    <b className="text-[#7DD3FC]">{reducerToTuple || '—'}</b>
+                  </span>
+                </div>
+              )}
               <div className="grid grid-cols-3 gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
                 {(
                   [

@@ -5,6 +5,7 @@ import {
   buildQuantitiesDuctCsvSection,
   buildSmartDuctMeasurementLabel,
   centerlineToHeelRadiusMm,
+  classifyElbowFittingTypeFromAngleDeg,
   computeElbowArcLengthMm,
   computeTurnAngleSignedDeg,
   findNearestCadArcElbow,
@@ -513,7 +514,79 @@ describe('smartDuctPathEngine', () => {
     assert.ok(Math.abs(withRiser.netLengthMeters - 3.8) < 0.01);
     assert.ok(Math.abs(withRiser.surfaceAreaSqM - flat.surfaceAreaSqM - 1.6) < 0.02);
   });
+
+  it('classifies 30°, 45°, 60°, and 90° elbows separately without false OFFSET triggers and outputs separate schedule/CSV counts', () => {
+    assert.equal(classifyElbowFittingTypeFromAngleDeg(28), 'ELBOW_30');
+    assert.equal(classifyElbowFittingTypeFromAngleDeg(45), 'ELBOW_45');
+    assert.equal(classifyElbowFittingTypeFromAngleDeg(60), 'ELBOW_60');
+    assert.equal(classifyElbowFittingTypeFromAngleDeg(90), 'ELBOW_90');
+
+    // Full-length Z-path with 30° and 60° bends (middle leg 0.25 > 0.075 threshold) stays ELBOW_30 and ELBOW_60 (not OFFSET)
+    const p0 = { x: 0.1, y: 0.5 };
+    const p1 = { x: 0.35, y: 0.5 }; // horizontal 0.25
+    const p2 = {
+      x: p1.x + Math.cos((30 * Math.PI) / 180) * 0.25,
+      y: p1.y + Math.sin((30 * Math.PI) / 180) * 0.25,
+    }; // +30° turn
+    const p3 = {
+      x: p2.x + Math.cos(((30 - 60) * Math.PI) / 180) * 0.25,
+      y: p2.y + Math.sin(((30 - 60) * Math.PI) / 180) * 0.25,
+    }; // -60° turn
+
+    const analysis = analyzeDuctDraftPath({
+      points: [p0, p1, p2, p3],
+      segments: [],
+      calibration: cal,
+      displayUnit: 'mm',
+      aspectRatio: 1,
+    });
+    const ev1 = analysis.autoEvents.find((e) => e.vertexIndex === 1);
+    const ev2 = analysis.autoEvents.find((e) => e.vertexIndex === 2);
+    assert.equal(ev1?.fittingType, 'ELBOW_30');
+    assert.equal(ev2?.fittingType, 'ELBOW_60');
+
+    const counts = summarizeDuctVertexEvents(analysis.autoEvents);
+    assert.equal(counts.elbows30, 1);
+    assert.equal(counts.elbows60, 1);
+    assert.equal(counts.elbows45, 0);
+    assert.equal(counts.elbows90, 0);
+    assert.equal(counts.offsets, 0);
+
+    const label = buildSmartDuctMeasurementLabel(
+      {
+        mainLineName: 'SA-1',
+        system: 'SUPPLY',
+        shape: 'RECTANGULAR',
+        widthMm: 600,
+        heightMm: 400,
+        events: analysis.autoEvents,
+      },
+      'en'
+    );
+    assert.ok(label.includes('1 Elbow 60°'));
+    assert.ok(label.includes('1 Elbow 30°'));
+
+    const csv = buildQuantitiesDuctCsvSection(
+      [
+        {
+          label,
+          ductMeta: {
+            mainLineName: 'SA-1',
+            system: 'SUPPLY',
+            shape: 'RECTANGULAR',
+            widthMm: 600,
+            heightMm: 400,
+            events: analysis.autoEvents,
+          },
+        },
+      ],
+      () => 7.5,
+      'en'
+    );
+    assert.ok(csv.includes('Elbows 90°,Elbows 60°,Elbows 45°,Elbows 30°'));
+  });
 });
+
 
 
 
