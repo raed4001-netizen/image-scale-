@@ -194,6 +194,10 @@ export interface DuctRunMetadata {
   branchLabel?: string;
   elbowRadiusMode?: DuctElbowRadiusRef;
   defaultElbowRadiusMm?: number;
+  lineNumber?: number;
+  optionGroup?: string;
+  exportStatus?: 'PENDING' | 'EXPORTED';
+  exportedAt?: number;
   notes?: string;
   events: DuctVertexEvent[];
   segmentCurves?: DuctSegmentCurve[];

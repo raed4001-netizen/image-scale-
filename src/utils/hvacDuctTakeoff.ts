@@ -435,12 +435,12 @@ function sampleArcEndpointLocal(
 ): Omit<IndexedArcInfo, 'index' | 'concentricMateIdx'> | null {
   if (c.kind !== 'ARC') return null;
   const rIso = (c.rx * aspect + c.ry) * 0.5;
-  if (rIso < 0.001 || rIso > 0.18) return null;
+  if (rIso < 0.00045 || rIso > 0.18) return null;
   const TWO_PI = Math.PI * 2;
   let sweepRad = ((c.endAngle - c.startAngle) % TWO_PI + TWO_PI) % TWO_PI;
   if (sweepRad < 1e-4) sweepRad = TWO_PI;
   const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
-  if (sweepDeg < 15 || sweepDeg > 150) return null;
+  if (sweepDeg < 15 || sweepDeg > 145) return null;
 
   const ptAt = (a: number): NormalizedPoint => ({
     x: Math.max(0, Math.min(1, c.cx + Math.cos(a) * c.rx)),
@@ -525,13 +525,14 @@ function getCachedCurveGrid(
   for (let i = 0; i < arcs.length; i++) {
     if (arcs[i].concentricMateIdx >= 0) continue;
     const a = arcs[i];
-    const centerTol = Math.max(0.0022, a.rIso * 0.14);
+    const centerTol = Math.max(0.0024, a.rIso * 0.16);
+    const centerCellSpan = Math.max(1, Math.ceil(centerTol / cellSize));
     const ccx = Math.floor((a.curve.cx * aspectRatio) / cellSize);
     const ccy = Math.floor(a.curve.cy / cellSize);
     let bestMate = -1;
     let bestDiff = Infinity;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -centerCellSpan; dx <= centerCellSpan; dx++) {
+      for (let dy = -centerCellSpan; dy <= centerCellSpan; dy++) {
         const cl = centerBuckets.get(`${ccx + dx},${ccy + dy}`);
         if (!cl) continue;
         for (let k = 0; k < cl.length; k++) {
@@ -548,8 +549,8 @@ function getCachedCurveGrid(
           const cDist = Math.hypot((b.curve.cx - a.curve.cx) * aspectRatio, b.curve.cy - a.curve.cy);
           if (cDist > centerTol) continue;
           const dr = Math.abs(b.rIso - a.rIso);
-          if (dr < 0.0005 || dr > 0.065) continue;
-          if (Math.abs(b.sweepDeg - a.sweepDeg) > 15) continue;
+          if (dr < 0.00018 || dr > 0.068) continue;
+          if (Math.abs(b.sweepDeg - a.sweepDeg) > 18) continue;
           if (dr < bestDiff) {
             bestDiff = dr;
             bestMate = j;
@@ -1576,13 +1577,13 @@ export function traceGiantDuctLine(
         const tipStaggerAlong =
           ((curTipA.x - curTipB.x) * aspect * curDir.x + (curTipA.y - curTipB.y) * curDir.y);
         if (
-          Math.abs(tipStaggerAlong) >= W0 * 0.25 &&
+          Math.abs(tipStaggerAlong) >= W0 * 0.18 &&
           Math.abs(tipStaggerAlong) <= W0 * 1.7
         ) {
           const innerIsA = tipStaggerAlong < 0;
           const innerTip = innerIsA ? curTipA : curTipB;
           const nextInner = findNextSegment(innerTip, curDir, visited, null, 0, W0);
-          if (nextInner && nextInner.gap <= CONNECTED_GAP && nextInner.dot >= -0.15 && nextInner.dot <= 0.88) {
+          if (nextInner && nextInner.gap <= CONNECTED_GAP && nextInner.dot >= -0.15 && nextInner.dot <= 0.94) {
             const innerStart =
               nextInner.nearEnd === 0
                 ? layerSegs[nextInner.segIdx].p1

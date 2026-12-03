@@ -58,8 +58,8 @@ export function resolveDuctSnapPolicy(input: {
   // Strict screen-pixel bounds without large normalized floors so zoomed-in plans never jump far away
   const centerlineMaxSearchIso = Math.min(0.016, (cadSnapTolerancePx * 1.35) / safeH);
   const arcMaxDistIso = Math.min(
-    0.016,
-    ((isCoarsePointer ? 18 : 12) / safeH)
+    0.026,
+    (isCoarsePointer ? 26 : 16) / safeH
   );
 
   if (ductSnapMode === 'FREE') {

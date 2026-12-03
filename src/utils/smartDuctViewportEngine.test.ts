@@ -280,3 +280,44 @@ test('mergeAiSmartScanIntoViewport unmaps cropRoi coordinates accurately', () =>
   assert.equal(merged.symbols[0].shortCode, 'DIFF');
   assert.ok(Math.abs(merged.symbols[0].center.x - 0.8) < 1e-6); // 0.4 + 0.8*0.5
 });
+
+test('scanViewportSmartDuctsAndSymbols counts 1 ELBOW_ARC as 1 elbow (not 3) and reducer steps as 0 elbows', () => {
+  const layers: CadLayerInfo[] = [
+    { index: 1, name: 'M-SA-DUCT', color: '#00E5FF', defaultVisible: true, entityCount: 10 },
+  ];
+  // Double-wall corridor with ONE 40° concentric CAD arc elbow + continuation leg
+  const rad40 = (40 * Math.PI) / 180;
+  const cx = 0.4;
+  const cy = 0.5;
+  const rIn = 0.02;
+  const rOut = 0.04;
+  const startAng = Math.PI / 2 - rad40;
+  const endAng = Math.PI / 2;
+  const inEnd = { x: cx + Math.cos(startAng) * rIn, y: cy - Math.sin(startAng) * rIn };
+  const outEnd = { x: cx + Math.cos(startAng) * rOut, y: cy - Math.sin(startAng) * rOut };
+  const dirOut = { x: Math.sin(startAng), y: Math.cos(startAng) };
+
+  const segments: PdfVectorSegment[] = [
+    makeSeg(0.1, cy - rIn, cx, cy - rIn, 1),
+    makeSeg(0.1, cy - rOut, cx, cy - rOut, 1),
+    makeSeg(inEnd.x, inEnd.y, inEnd.x + dirOut.x * 0.2, inEnd.y + dirOut.y * 0.2, 1),
+    makeSeg(outEnd.x, outEnd.y, outEnd.x + dirOut.x * 0.2, outEnd.y + dirOut.y * 0.2, 1),
+  ];
+
+  const scan = scanViewportSmartDuctsAndSymbols({
+    viewportBounds: { minX: 0, minY: 0, maxX: 1, maxY: 1 },
+    vectorSegments: segments,
+    curvePrimitives: [
+      { kind: 'ARC', cx, cy, rx: rIn, ry: rIn, startAngle: startAng, endAngle: endAng, layerIndex: 1 },
+      { kind: 'ARC', cx, cy, rx: rOut, ry: rOut, startAngle: startAng, endAngle: endAng, layerIndex: 1 },
+    ],
+    layers,
+    calibration: TEST_CAL,
+    aspectRatio: 1,
+    language: 'en',
+  });
+
+  assert.equal(scan.ductLines.length, 1);
+  assert.equal(scan.ductLines[0].elbowsCount, 1);
+});
+

@@ -36,6 +36,11 @@ import {
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from './hvacFittingAutoNameInfo';
+import {
+  buildDuctOptionGroups,
+  DuctExportStatus,
+  resolveDuctRunOptionGroupName,
+} from './ductOrderGroups';
 
 export const STANDARD_GI_SHEET_WIDTH_M = 1.22;
 export const STANDARD_GI_SHEET_HEIGHT_M = 2.44;
@@ -105,6 +110,10 @@ export interface DrawnDuctRunOrderRow {
   pointDetails: DrawnDuctPointOrderRow[];
   segments: DrawnDuctSegmentOrderRow[];
   included: boolean;
+  lineNumber: number;
+  optionGroup: string;
+  exportStatus: DuctExportStatus;
+  exportedAt?: number;
 }
 
 export interface GiGaugeOrderRow {
@@ -424,6 +433,21 @@ export function extractDrawnDuctRuns(input: {
       });
     }
 
+    const fallbackRowIdx = rows.length;
+    const resolvedLineNumber =
+      typeof dm.lineNumber === 'number' && Number.isFinite(dm.lineNumber) && dm.lineNumber > 0
+        ? Math.round(dm.lineNumber)
+        : fallbackRowIdx + 1;
+    const resolvedOptionGroup = resolveDuctRunOptionGroupName({
+      optionGroup: dm.optionGroup,
+      mainLineName: dm.mainLineName,
+      lineNumber: resolvedLineNumber,
+      fallbackIndex: fallbackRowIdx,
+      language,
+    });
+    const resolvedExportStatus: DuctExportStatus =
+      dm.exportStatus === 'EXPORTED' ? 'EXPORTED' : 'PENDING';
+
     rows.push({
       id: m.id,
       label: m.label,
@@ -445,6 +469,10 @@ export function extractDrawnDuctRuns(input: {
       pointDetails,
       segments: segmentRows,
       included: !(excludedRunIds && excludedRunIds.has(m.id)),
+      lineNumber: resolvedLineNumber,
+      optionGroup: resolvedOptionGroup,
+      exportStatus: resolvedExportStatus,
+      ...(dm.exportedAt ? { exportedAt: dm.exportedAt } : {}),
     });
   }
 
@@ -834,30 +862,46 @@ export function formatSupplierOrderText(input: {
     );
   }
 
-  // 3. Drawn Runs
+  // 3. Drawn Runs (grouped by Option Group)
   const includedDrawn = order.drawnRunRows.filter((r) => r.included);
   if (includedDrawn.length > 0) {
+    const groupedDrawn = buildDuctOptionGroups(includedDrawn, language);
     lines.push('');
     lines.push(
-      ar ? `3) مسارات الدكت المقاسة (${includedDrawn.length}):` : `3) MEASURED DUCT RUNS (${includedDrawn.length}):`
+      ar
+        ? `3) مسارات الدكت المقاسة (${includedDrawn.length} مسار / ${groupedDrawn.length} مجموعة):`
+        : `3) MEASURED DUCT RUNS (${includedDrawn.length} runs in ${groupedDrawn.length} option group(s)):`
     );
-    for (const r of includedDrawn) {
-      const elev = r.elevationMm ? (ar ? ` | منسوب ${r.elevationMm}` : ` | EL:${r.elevationMm}`) : '';
-      const area = r.buyAreaSqM > 0 ? ` | ${r.buyAreaSqM.toFixed(1)} m²` : '';
+    for (const grp of groupedDrawn) {
       lines.push(
-        `  - ${r.label} [${r.sizeText}${elev}]: ${r.buyLengthMeters.toFixed(2)} m (${r.stickCount} pcs${area})`
+        ar
+          ? `  [${grp.groupName}] — ${grp.totalBuyMeters.toFixed(2)} م | ${grp.totalBuyAreaSqM.toFixed(1)} م² | ${grp.runsCount} خط`
+          : `  [${grp.groupName}] — ${grp.totalBuyMeters.toFixed(2)} m | ${grp.totalBuyAreaSqM.toFixed(1)} m² | ${grp.runsCount} line(s)`
       );
-      const showSegBreakdown =
-        r.segments &&
-        (r.segments.length > 1 || r.segments.some((s) => s.name || s.info || s.hasOverride));
-      if (showSegBreakdown) {
-        for (const seg of r.segments) {
-          const segTitle = seg.name ? `S${seg.segmentIndex + 1} (${seg.name})` : `S${seg.segmentIndex + 1}`;
-          const segInfo = seg.info ? ` | ${seg.info}` : '';
-          const segArea = seg.buyAreaSqM > 0 ? ` | ${seg.buyAreaSqM.toFixed(2)} m²` : '';
-          lines.push(
-            `      • ${segTitle}: ${seg.sizeText} (${seg.gaugeLabel}) · ${seg.buyLengthMeters.toFixed(2)} m${segArea}${segInfo}`
-          );
+      for (const r of grp.runs) {
+        const elev = r.elevationMm ? (ar ? ` | منسوب ${r.elevationMm}` : ` | EL:${r.elevationMm}`) : '';
+        const area = r.buyAreaSqM > 0 ? ` | ${r.buyAreaSqM.toFixed(1)} m²` : '';
+        const statusTag =
+          r.exportStatus === 'EXPORTED'
+            ? ar
+              ? ' [مصدر سابقاً]'
+              : ' [Previously Exported]'
+            : '';
+        lines.push(
+          `    - #${r.lineNumber} ${r.label} [${r.sizeText}${elev}]: ${r.buyLengthMeters.toFixed(2)} m (${r.stickCount} pcs${area})${statusTag}`
+        );
+        const showSegBreakdown =
+          r.segments &&
+          (r.segments.length > 1 || r.segments.some((s) => s.name || s.info || s.hasOverride));
+        if (showSegBreakdown) {
+          for (const seg of r.segments) {
+            const segTitle = seg.name ? `S${seg.segmentIndex + 1} (${seg.name})` : `S${seg.segmentIndex + 1}`;
+            const segInfo = seg.info ? ` | ${seg.info}` : '';
+            const segArea = seg.buyAreaSqM > 0 ? ` | ${seg.buyAreaSqM.toFixed(2)} m²` : '';
+            lines.push(
+              `        • ${segTitle}: ${seg.sizeText} (${seg.gaugeLabel}) · ${seg.buyLengthMeters.toFixed(2)} m${segArea}${segInfo}`
+            );
+          }
         }
       }
     }

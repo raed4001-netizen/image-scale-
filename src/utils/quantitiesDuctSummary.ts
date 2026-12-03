@@ -378,27 +378,53 @@ export function computeQuantitiesDuctDetails(
         : `Riser +${resolved.riserLengthMeters.toFixed(2)}m`
     );
   }
+  let sumEl90 = 0;
+  let sumEl60 = 0;
+  let sumEl45 = 0;
+  let sumEl40 = 0;
+  let sumEl30 = 0;
+  for (const ev of dm.events ?? []) {
+    if (
+      ev.fittingType !== 'ELBOW_90' &&
+      ev.fittingType !== 'ELBOW_60' &&
+      ev.fittingType !== 'ELBOW_45' &&
+      ev.fittingType !== 'ELBOW_30'
+    ) {
+      continue;
+    }
+    const rDeg = ev.angleDeg !== undefined ? Math.round(ev.angleDeg) : undefined;
+    if (rDeg !== undefined && rDeg >= 38 && rDeg <= 42) sumEl40++;
+    else if (ev.fittingType === 'ELBOW_30') sumEl30++;
+    else if (ev.fittingType === 'ELBOW_45') sumEl45++;
+    else if (ev.fittingType === 'ELBOW_60') sumEl60++;
+    else sumEl90++;
+  }
   if (evCounts.elbowsArc > 0) {
     bits.push(ar ? `${ltr(String(evCounts.elbowsArc))} كوع آرك` : `${evCounts.elbowsArc} Arc`);
   }
-  if (evCounts.elbows90 > 0) {
+  if (sumEl90 > 0) {
     bits.push(
-      ar ? `${ltr(String(evCounts.elbows90))} كوع 90°` : `${evCounts.elbows90} Elbow 90°`
+      ar ? `${ltr(String(sumEl90))} كوع 90°` : `${sumEl90} Elbow 90°`
     );
   }
-  if (evCounts.elbows60 > 0) {
+  if (sumEl60 > 0) {
     bits.push(
-      ar ? `${ltr(String(evCounts.elbows60))} كوع 60°` : `${evCounts.elbows60} Elbow 60°`
+      ar ? `${ltr(String(sumEl60))} كوع 60°` : `${sumEl60} Elbow 60°`
     );
   }
-  if (evCounts.elbows45 > 0) {
+  if (sumEl45 > 0) {
     bits.push(
-      ar ? `${ltr(String(evCounts.elbows45))} كوع 45°` : `${evCounts.elbows45} Elbow 45°`
+      ar ? `${ltr(String(sumEl45))} كوع 45°` : `${sumEl45} Elbow 45°`
     );
   }
-  if (evCounts.elbows30 > 0) {
+  if (sumEl40 > 0) {
     bits.push(
-      ar ? `${ltr(String(evCounts.elbows30))} كوع 30°` : `${evCounts.elbows30} Elbow 30°`
+      ar ? `${ltr(String(sumEl40))} كوع 40°` : `${sumEl40} Elbow 40°`
+    );
+  }
+  if (sumEl30 > 0) {
+    bits.push(
+      ar ? `${ltr(String(sumEl30))} كوع 30°` : `${sumEl30} Elbow 30°`
     );
   }
   if (totalOffsets > 0) {
@@ -754,6 +780,10 @@ export function updateDuctMeasurementMainLine(
     elevationMm: number | undefined;
     cfm: number | undefined;
     notes: string;
+    lineNumber: number | undefined;
+    optionGroup: string;
+    exportStatus: 'PENDING' | 'EXPORTED' | undefined;
+    exportedAt: number | undefined;
   }>,
   options: DuctMutationOptions
 ): { ductMeta: DuctRunMetadata; label: string } {
@@ -772,6 +802,10 @@ export function updateDuctMeasurementMainLine(
       patch.mainLineName !== undefined
         ? patch.mainLineName.trim() || undefined
         : prev.mainLineName,
+    optionGroup:
+      patch.optionGroup !== undefined
+        ? patch.optionGroup.trim() || undefined
+        : prev.optionGroup,
     notes: patch.notes !== undefined ? patch.notes.trim() || undefined : prev.notes,
   };
 

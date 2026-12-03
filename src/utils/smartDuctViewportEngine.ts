@@ -34,6 +34,75 @@ import {
 } from './hvacFittingsAndSizesEngine';
 import { parseCfmFromCadText } from './hvacSectionSizingEngine';
 import { parseElevationMmFromCadText } from './ductLineInfoEngine';
+import { computeTurnAngleSignedDeg } from './smartDuctPathEngine';
+
+function countUniqueRunElbows(run: GiantDuctTraceResult, aspectRatio: number): number {
+  const pts = run.points;
+  if (!pts || pts.length < 2) return 0;
+
+  const arcSegs = new Set<number>();
+  for (const c of run.segmentCurves ?? []) {
+    if (c.kind === 'ELBOW_ARC') arcSegs.add(c.segmentIndex);
+  }
+
+  let count = arcSegs.size;
+  const coveredVertices = new Set<number>();
+  for (const segIdx of arcSegs) {
+    coveredVertices.add(segIdx);
+    coveredVertices.add(segIdx + 1);
+  }
+  for (const c of run.segmentCurves ?? []) {
+    if (c.kind === 'REDUCER' || c.kind === 'OFFSET') {
+      coveredVertices.add(c.segmentIndex);
+      coveredVertices.add(c.segmentIndex + 1);
+    }
+  }
+  for (const ev of run.events ?? []) {
+    if (
+      ev.fittingType === 'REDUCER' ||
+      ev.fittingType === 'OFFSET' ||
+      ev.fittingType === 'TEE_CONNECTION' ||
+      ev.fittingType === 'END_CAP' ||
+      ev.fittingType === 'DAMPER' ||
+      ev.fittingType === 'DIFFUSER' ||
+      ev.fittingType === 'VAV_EQUIPMENT'
+    ) {
+      coveredVertices.add(ev.vertexIndex);
+      continue;
+    }
+    if (ev.fittingType === 'ELBOW_ARC') {
+      const segIdx = ev.segmentIndex ?? Math.max(0, ev.vertexIndex - 1);
+      if (arcSegs.has(segIdx) || coveredVertices.has(ev.vertexIndex)) {
+        coveredVertices.add(ev.vertexIndex);
+        continue;
+      }
+      coveredVertices.add(ev.vertexIndex);
+      count++;
+      continue;
+    }
+    if (
+      (ev.fittingType === 'ELBOW_90' ||
+        ev.fittingType === 'ELBOW_60' ||
+        ev.fittingType === 'ELBOW_45' ||
+        ev.fittingType === 'ELBOW_30') &&
+      !coveredVertices.has(ev.vertexIndex)
+    ) {
+      coveredVertices.add(ev.vertexIndex);
+      count++;
+    }
+  }
+
+  for (let v = 1; v < pts.length - 1; v++) {
+    if (coveredVertices.has(v)) continue;
+    const absDeg = Math.abs(
+      computeTurnAngleSignedDeg(pts[v - 1], pts[v], pts[v + 1], aspectRatio)
+    );
+    if (absDeg >= 18 && absDeg <= 125) {
+      count++;
+    }
+  }
+  return count;
+}
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -785,9 +854,7 @@ export function scanViewportSmartDuctsAndSymbols(input: {
           ? `${widthMm} mm`
           : undefined;
 
-    const elbowsCount =
-      (run.segmentCurves?.filter((c) => c.kind === 'ELBOW_ARC').length ?? 0) +
-      Math.max(0, run.points.length - 2);
+    const elbowsCount = countUniqueRunElbows(run, aspectRatio);
     const reducersCount = run.reducersCount ?? 0;
 
     shapeCounts[classified.shape]++;

@@ -218,9 +218,9 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
       </div>
 
       {/* Row 2: Vertex Point Controls + Duct Specs + Style + Delete */}
-      <div className="no-scrollbar mt-1.5 flex items-center justify-between gap-1 overflow-x-auto">
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 sm:flex-nowrap sm:gap-1">
         {hasVertices && (
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 sm:shrink-0 sm:flex-nowrap">
             <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
               <button
                 type="button"

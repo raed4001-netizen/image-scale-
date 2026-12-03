@@ -9,9 +9,11 @@ import {
   computeElbowArcLengthMm,
   computeTurnAngleSignedDeg,
   findNearestCadArcElbow,
+  findNearestCadElbowFromHighlights,
   getDuctFittingEventShortLabel,
   heelToCenterlineRadiusMm,
   refineDuctRunWithCadGeometry,
+  scanCadElbowsInViewport,
   solveArcApexFromRadius,
   summarizeDuctVertexEvents,
 } from './smartDuctPathEngine';
@@ -585,7 +587,193 @@ describe('smartDuctPathEngine', () => {
     );
     assert.ok(csv.includes('Elbows 90°,Elbows 60°,Elbows 45°,Elbows 30°'));
   });
+
+  it('recognizes 30°, 40°, and 60° concentric arc and mitered elbows in viewport without >1 over-counting', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 12 },
+    ];
+    // Concentric double-wall 40° arc centered at (0.2, 0.2), r_in=0.012, r_out=0.022
+    const rad40 = (40 * Math.PI) / 180;
+    const rad30 = (30 * Math.PI) / 180;
+    const rad60 = (60 * Math.PI) / 180;
+    const curves: CadCurvePrimitive[] = [
+      { kind: 'ARC', cx: 0.2, cy: 0.2, rx: 0.012, ry: 0.012, startAngle: 0, endAngle: rad40, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.2, cy: 0.2, rx: 0.022, ry: 0.022, startAngle: 0, endAngle: rad40, layerIndex: 1 },
+      // Compact 30° arc at (0.4, 0.2), r=0.0008 (tight CAD sheet)
+      { kind: 'ARC', cx: 0.4, cy: 0.2, rx: 0.0008, ry: 0.0008, startAngle: 0, endAngle: rad30, layerIndex: 1 },
+      // 60° arc at (0.6, 0.2)
+      { kind: 'ARC', cx: 0.6, cy: 0.2, rx: 0.018, ry: 0.018, startAngle: 0, endAngle: rad60, layerIndex: 1 },
+    ];
+
+    // Paired double-wall 40° miter elbow around (0.3, 0.6)
+    const vectorSegments: PdfVectorSegment[] = [
+      { p1: { x: 0.2, y: 0.59 }, p2: { x: 0.3, y: 0.59 }, lengthNorm: 0.1, layerIndex: 1 },
+      {
+        p1: { x: 0.3, y: 0.59 },
+        p2: { x: 0.3 + Math.cos(rad40) * 0.08, y: 0.59 + Math.sin(rad40) * 0.08 },
+        lengthNorm: 0.08,
+        layerIndex: 1,
+      },
+      { p1: { x: 0.2, y: 0.61 }, p2: { x: 0.3, y: 0.61 }, lengthNorm: 0.1, layerIndex: 1 },
+      {
+        p1: { x: 0.3, y: 0.61 },
+        p2: { x: 0.3 + Math.cos(rad40) * 0.08, y: 0.61 + Math.sin(rad40) * 0.08 },
+        lengthNorm: 0.08,
+        layerIndex: 1,
+      },
+    ];
+
+    const highlights = scanCadElbowsInViewport({
+      curvePrimitives: curves,
+      vectorSegments,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+      ductWidthMm: 400,
+    });
+
+    // Concentric 40° pair = 1, 30° compact arc = 1, 60° arc = 1, paired 40° miter = 1 => 4 unique elbows total
+    assert.equal(highlights.length, 4);
+    assert.equal(highlights.filter((h) => h.kind === 'ARC' && h.sweepDeg === 40).length, 1);
+    assert.equal(highlights.filter((h) => h.kind === 'ARC' && h.sweepDeg === 30).length, 1);
+    assert.equal(highlights.filter((h) => h.kind === 'ARC' && h.sweepDeg === 60).length, 1);
+    assert.equal(highlights.filter((h) => h.kind === 'MITER' && h.sweepDeg === 40).length, 1);
+
+    // Near cursor probe on miter elbow finds it cleanly
+    const miterNearest = findNearestCadElbowFromHighlights({ x: 0.305, y: 0.602 }, highlights, 1, 0.02);
+    assert.ok(miterNearest);
+    assert.equal(miterNearest.kind, 'MITER');
+    assert.equal(miterNearest.sweepDeg, 40);
+
+    // Tangent-apex hit for compact 30° arc works even slightly off-arc at tangent corner
+    const hit40 = findNearestCadArcElbow({ x: 0.215, y: 0.194 }, curves, {
+      aspectRatio: 1,
+      calibration: cal,
+      maxDistIso: 0.025,
+    });
+    assert.ok(hit40);
+    assert.equal(hit40.sweepDeg, 40);
+  });
+
+  it('registers exactly 1 elbow (never >1) for 1-click ELBOW_ARC, manual CAD arc trace, and multi-chord tessellated bend', () => {
+    const rad40 = (40 * Math.PI) / 180;
+    const curves: CadCurvePrimitive[] = [
+      {
+        kind: 'ARC',
+        cx: 0.4,
+        cy: 0.5,
+        rx: 0.03,
+        ry: 0.03,
+        startAngle: Math.PI / 2 - rad40,
+        endAngle: Math.PI / 2,
+        layerIndex: 1,
+      },
+    ];
+    // Arc runs from top (0.4, 0.47) going right-down to exit (0.4 + sin40*0.03, 0.5 - cos40*0.03)
+    const entry = { x: 0.4, y: 0.47 };
+    const exit = {
+      x: 0.4 + Math.sin(rad40) * 0.03,
+      y: 0.5 - Math.cos(rad40) * 0.03,
+    };
+    const apex = {
+      x: 0.4 + Math.sin(rad40 * 0.5) * 0.03,
+      y: 0.5 - Math.cos(rad40 * 0.5) * 0.03,
+    };
+    const pStart = { x: 0.1, y: 0.47 };
+    const pEnd = {
+      x: exit.x + Math.cos(rad40) * 0.2,
+      y: exit.y + Math.sin(rad40) * 0.2,
+    };
+
+    // Case 1: 1-click ELBOW_ARC segment curve between entry (idx 1) and exit (idx 2)
+    const oneClickAnalysis = analyzeDuctDraftPath({
+      points: [pStart, entry, exit, pEnd],
+      segments: [],
+      curvePrimitives: curves,
+      segmentCurves: [
+        {
+          segmentIndex: 1,
+          kind: 'ELBOW_ARC',
+          apex,
+          angleDeg: 40,
+          arcRadiusMm: 300,
+        },
+      ],
+      manualEvents: [
+        {
+          vertexIndex: 2,
+          segmentIndex: 1,
+          fittingType: 'ELBOW_ARC',
+          angleDeg: 40,
+          arcRadiusMm: 300,
+        },
+      ],
+      calibration: cal,
+      displayUnit: 'm',
+      aspectRatio: 1,
+    });
+    const countTotalElbows = (s: ReturnType<typeof summarizeDuctVertexEvents>) =>
+      s.elbows90 + s.elbows60 + s.elbows45 + s.elbows30 + s.elbowsArc;
+
+    const oneClickSummary = summarizeDuctVertexEvents(oneClickAnalysis.autoEvents);
+    assert.equal(countTotalElbows(oneClickSummary), 1);
+    assert.equal(oneClickSummary.elbowsArc, 1);
+    assert.equal(oneClickSummary.elbows30, 0);
+    assert.equal(oneClickSummary.elbows45, 0);
+
+    // Case 2: Manual trace touching BOTH entry & exit of the same CAD arc without explicit segmentCurves
+    const manualArcAnalysis = analyzeDuctDraftPath({
+      points: [pStart, entry, exit, pEnd],
+      segments: [],
+      curvePrimitives: curves,
+      calibration: cal,
+      displayUnit: 'm',
+      aspectRatio: 1,
+    });
+    const manualArcSummary = summarizeDuctVertexEvents(manualArcAnalysis.autoEvents);
+    assert.equal(countTotalElbows(manualArcSummary), 1);
+
+    // Case 3: Short multi-chord manual tessellation (3×13.3° = 40° turn along short 0.015 chords) -> 1 elbow, NOT 3
+    const degStep = 13.333;
+    const ptsMulti = [{ x: 0.1, y: 0.7 }, { x: 0.3, y: 0.7 }];
+    let curAng = 0;
+    for (let k = 1; k <= 3; k++) {
+      curAng += (degStep * Math.PI) / 180;
+      const last = ptsMulti[ptsMulti.length - 1];
+      ptsMulti.push({
+        x: last.x + Math.cos(curAng) * (k === 3 ? 0.18 : 0.015),
+        y: last.y + Math.sin(curAng) * (k === 3 ? 0.18 : 0.015),
+      });
+    }
+    const multiAnalysis = analyzeDuctDraftPath({
+      points: ptsMulti,
+      segments: [],
+      calibration: cal,
+      displayUnit: 'm',
+      aspectRatio: 1,
+    });
+    const multiSummary = summarizeDuctVertexEvents(multiAnalysis.autoEvents);
+    assert.equal(countTotalElbows(multiSummary), 1);
+
+    const lbl40 = buildSmartDuctMeasurementLabel(
+      {
+        system: 'SUPPLY',
+        shape: 'RECTANGULAR',
+        events: [
+          { vertexIndex: 1, fittingType: 'ELBOW_45', angleDeg: 40 },
+          { vertexIndex: 2, fittingType: 'ELBOW_30', angleDeg: 30 },
+          { vertexIndex: 3, fittingType: 'ELBOW_60', angleDeg: 60 },
+        ],
+      },
+      'en'
+    );
+    assert.ok(lbl40.includes('1 Elbow 40°'));
+    assert.ok(lbl40.includes('1 Elbow 30°'));
+    assert.ok(lbl40.includes('1 Elbow 60°'));
+    assert.equal(lbl40.includes('45°'), false);
+  });
 });
+
 
 
 

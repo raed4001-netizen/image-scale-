@@ -61,10 +61,12 @@ import {
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
+import { DuctLineCounterSummary } from '../utils/ductOrderGroups';
 import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 
 export interface SmartDuctDraftMetaState {
   mainLineName: string;
+  optionGroup?: string;
   system: HvacSystemCategory;
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   widthMm: string;
@@ -167,6 +169,8 @@ interface SmartDuctRunHudProps {
   onApplyLineInfo?: (info: DuctLineInfoSnapshot) => void;
   detectedFlowUnitSignal?: { unit: 'CFM' | 'LS'; lps?: number; seq: number } | null;
   focusSegmentScrollSignal?: number;
+  lineCounter?: DuctLineCounterSummary;
+  existingOptionGroups?: string[];
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -361,6 +365,8 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   onApplyLineInfo,
   detectedFlowUnitSignal = null,
   focusSegmentScrollSignal = 0,
+  lineCounter,
+  existingOptionGroups = [],
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
@@ -738,20 +744,79 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         );
       })()}
 
-      {/* Main Line Name Input */}
-      <label className="block">
-        <span className="mb-0.5 block text-[10px] font-semibold text-[#F59E0B]">
-          {t.ductMainLineNameLabel}
-        </span>
-        <input
-          type="text"
-          data-testid="smart-duct-mainline-name-input"
-          value={draftMeta.mainLineName}
-          placeholder={t.ductMainLineNamePlaceholder}
-          onChange={(e) => onChangeDraftMeta({ mainLineName: e.target.value })}
-          className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
-        />
-      </label>
+      {/* Main Line Name & Option Group */}
+      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        <label className="block">
+          <span className="mb-0.5 block text-[10px] font-semibold text-[#F59E0B]">
+            {t.ductMainLineNameLabel}
+          </span>
+          <input
+            type="text"
+            data-testid="smart-duct-mainline-name-input"
+            value={draftMeta.mainLineName}
+            placeholder={t.ductMainLineNamePlaceholder}
+            onChange={(e) => onChangeDraftMeta({ mainLineName: e.target.value })}
+            className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
+          />
+        </label>
+
+        <div className="block">
+          <span className="mb-0.5 block text-[10px] font-semibold text-[#38BDF8]">
+            {t.ductOptionGroupLabel}
+          </span>
+          <input
+            type="text"
+            dir="auto"
+            data-testid="smart-duct-option-group-input"
+            value={draftMeta.optionGroup ?? ''}
+            placeholder={
+              lineCounter
+                ? `${language === 'ar' ? 'خط' : 'Line'} ${lineCounter.activeLineNumber}`
+                : t.ductOptionGroupPlaceholder
+            }
+            onChange={(e) => onChangeDraftMeta({ optionGroup: e.target.value })}
+            className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#7DD3FC] placeholder-[#64748B] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-2 sm:text-[11px]"
+          />
+        </div>
+      </div>
+
+      {(existingOptionGroups.length > 0 || Boolean(draftMeta.optionGroup?.trim())) && (
+        <div
+          data-testid="smart-duct-option-group-chips"
+          className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5"
+        >
+          <button
+            type="button"
+            data-testid="smart-duct-option-group-own"
+            onClick={() => onChangeDraftMeta({ optionGroup: '' })}
+            className={`shrink-0 rounded border px-2 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+              !draftMeta.optionGroup?.trim()
+                ? 'border-[#38BDF8] bg-[#38BDF8]/18 text-[#7DD3FC]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            {t.ductOptionGroupOwnBtn}
+          </button>
+          {existingOptionGroups.slice(0, 8).map((grp) => {
+            const active =
+              (draftMeta.optionGroup ?? '').trim().toLowerCase() === grp.trim().toLowerCase();
+            return (
+              <button
+                key={grp}
+                type="button"
+                onClick={() => onChangeDraftMeta({ optionGroup: grp })}
+                className={`max-w-[140px] shrink-0 truncate rounded border px-2 py-0.5 text-[10px] font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'border-[#38BDF8] bg-[#38BDF8]/18 text-[#7DD3FC]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#38BDF8]/50'
+                }`}
+              >
+                {grp}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {!isEditingExisting && (
         <div className="flex w-full items-center gap-1">
@@ -3253,8 +3318,25 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
               ) : null}
             </div>
 
-            {/* Row 2: Leader Pick + Snap + Active Size Sheet Toggle + Next Reducer Action */}
+            {/* Row 2: Line Counter + Leader Pick + Snap + Active Size Sheet Toggle + Next Reducer Action */}
             <div className="flex items-center gap-1">
+              {lineCounter && (
+                <span
+                  data-testid="smart-duct-line-counter"
+                  title={t.ductLineCounterBadge(
+                    lineCounter.activeLineNumber,
+                    lineCounter.startedCount,
+                    lineCounter.isDraftStarted
+                  )}
+                  className={`font-mono-tabular flex min-h-[32px] shrink-0 items-center rounded-lg border px-1.5 text-[10px] font-bold whitespace-nowrap ${
+                    lineCounter.isDraftStarted
+                      ? 'border-[#34D399]/65 bg-[#34D399]/18 text-[#34D399]'
+                      : 'border-[#38BDF8]/45 bg-[#38BDF8]/12 text-[#7DD3FC]'
+                  }`}
+                >
+                  #{lineCounter.activeLineNumber} · {lineCounter.startedCount}
+                </span>
+              )}
               {onTogglePickLeader && (
                 <button
                   type="button"
@@ -3597,6 +3679,21 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   <span className="max-w-[140px] truncate font-semibold text-[#F1F5F9]">
                     {draftMeta.mainLineName?.trim() || t.toolDuct}
                   </span>
+                  {lineCounter && (
+                    <span
+                      className={`font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        lineCounter.isDraftStarted
+                          ? 'bg-[#34D399]/20 text-[#34D399]'
+                          : 'bg-[#38BDF8]/15 text-[#7DD3FC]'
+                      }`}
+                    >
+                      {t.ductLineCounterBadge(
+                        lineCounter.activeLineNumber,
+                        lineCounter.startedCount,
+                        lineCounter.isDraftStarted
+                      )}
+                    </span>
+                  )}
                   <span className="font-mono-tabular text-[11px] font-bold text-[#F59E0B]">
                     {draftPoints.length >= 2 ? lengthText : `P${draftPoints.length}`}
                   </span>
@@ -3658,11 +3755,27 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
     >
       {/* Header Row: Title + Live Length + GI m² + Quick Finish (when collapsed) + Collapse */}
       <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3 py-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           <Wind className="h-4 w-4 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-          <span className="max-w-[160px] truncate font-semibold text-[#F1F5F9]">
+          <span className="max-w-[145px] truncate font-semibold text-[#F1F5F9]">
             {draftMeta.mainLineName?.trim() || t.toolDuct}
           </span>
+          {lineCounter && (
+            <span
+              data-testid="smart-duct-line-counter"
+              className={`font-mono-tabular whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                lineCounter.isDraftStarted
+                  ? 'border border-[#34D399]/50 bg-[#34D399]/18 text-[#34D399]'
+                  : 'border border-[#38BDF8]/40 bg-[#38BDF8]/14 text-[#7DD3FC]'
+              }`}
+            >
+              {t.ductLineCounterBadge(
+                lineCounter.activeLineNumber,
+                lineCounter.startedCount,
+                lineCounter.isDraftStarted
+              )}
+            </span>
+          )}
           <span
             data-testid="smart-duct-live-length"
             className="font-mono-tabular whitespace-nowrap rounded bg-[#F59E0B]/15 px-1.5 py-0.5 text-[11px] font-bold text-[#F59E0B]"

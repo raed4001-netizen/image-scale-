@@ -353,5 +353,59 @@ describe('hvacFittingsAndSizesEngine', () => {
     assert.ok(el30 && el30.count >= 1);
     assert.ok(el60 && el60.count >= 2); // 1 arc + 1 mitered vector bend
   });
+
+  it('deduplicates concentric 30°/40°/60° double-wall arcs and paired mitered elbows to 1 each without REDUCER misidentification', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 16 },
+    ];
+    const rad30 = (30 * Math.PI) / 180;
+    const rad40 = (40 * Math.PI) / 180;
+    const rad60 = (60 * Math.PI) / 180;
+    const curves: CadCurvePrimitive[] = [
+      // Concentric double-wall 40° arc pair
+      { kind: 'ARC', cx: 0.2, cy: 0.2, rx: 0.012, ry: 0.012, startAngle: 0, endAngle: rad40, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.2, cy: 0.2, rx: 0.024, ry: 0.024, startAngle: 0, endAngle: rad40, layerIndex: 1 },
+      // Concentric double-wall 60° arc pair
+      { kind: 'ARC', cx: 0.45, cy: 0.2, rx: 0.014, ry: 0.014, startAngle: 0, endAngle: rad60, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.45, cy: 0.2, rx: 0.026, ry: 0.026, startAngle: 0, endAngle: rad60, layerIndex: 1 },
+    ];
+
+    // Paired double-wall 30° mitered elbow (leg length 0.016, wall width 0.015) — previously risked REDUCER misclassification
+    const vectorSegments: PdfVectorSegment[] = [
+      { p1: { x: 0.15, y: 0.7 }, p2: { x: 0.3, y: 0.7 }, lengthNorm: 0.15, layerIndex: 1 },
+      {
+        p1: { x: 0.3, y: 0.7 },
+        p2: { x: 0.3 + Math.cos(rad30) * 0.016, y: 0.7 + Math.sin(rad30) * 0.016 },
+        lengthNorm: 0.016,
+        layerIndex: 1,
+      },
+      { p1: { x: 0.15, y: 0.715 }, p2: { x: 0.3, y: 0.715 }, lengthNorm: 0.15, layerIndex: 1 },
+      {
+        p1: { x: 0.3, y: 0.715 },
+        p2: { x: 0.3 + Math.cos(rad30) * 0.016, y: 0.715 + Math.sin(rad30) * 0.016 },
+        lengthNorm: 0.016,
+        layerIndex: 1,
+      },
+    ];
+
+    const summary = detectDuctFittings({
+      layers,
+      vectorSegments,
+      curvePrimitives: curves,
+      pageWidthPx: 1000,
+      pageHeightPx: 1000,
+      language: 'en',
+    });
+
+    const el30 = summary.groups.find((r) => r.kind === 'ELBOW_30');
+    const el45 = summary.groups.find((r) => r.kind === 'ELBOW_45');
+    const el60 = summary.groups.find((r) => r.kind === 'ELBOW_60');
+    const reducers = summary.groups.find((r) => r.kind === 'REDUCER');
+    assert.equal(el30?.count ?? 0, 1);
+    assert.equal(el45?.count ?? 0, 1); // 40° buckets into 45° schedule group
+    assert.equal(el60?.count ?? 0, 1);
+    assert.equal(reducers?.count ?? 0, 0);
+  });
 });
+
 

@@ -1,13 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ClipboardCopy,
+  Clock,
   Crosshair,
   Download,
   Eye,
   Focus,
+  FolderKanban,
   GitBranch,
   Hammer,
   Layers,
@@ -26,6 +29,7 @@ import {
   Sparkles,
   TableProperties,
   Trash2,
+  Wand2,
   Wind,
   Wrench,
   X,
@@ -41,6 +45,7 @@ import {
   DetectedDuctFitting,
   DuctFittingGroupRow,
   DuctLayerSizeGroupRow,
+  DuctRunMetadata,
   DuctWallMode,
   HvacSystemCategory,
   MeasurementItem,
@@ -64,6 +69,17 @@ import {
   formatSupplierOrderText,
   STANDARD_GI_SHEET_AREA_SQM,
 } from '../utils/hvacProcurementOrder';
+import {
+  buildDuctOptionGroups,
+  DuctExportStatus,
+  DuctExportStatusFilter,
+  DuctOptionGroupSummary,
+  filterRunsByExportStatus,
+  generateSmartOptionGroupAssignments,
+  SmartOptionGroupStrategy,
+  summarizeExportProgress,
+} from '../utils/ductOrderGroups';
+import { updateDuctMeasurementMainLine } from '../utils/quantitiesDuctSummary';
 import { canUseWebShare, shareOrDownloadFile, triggerBlobDownload } from '../utils/exportEngine';
 import { DuctFabricationTab } from './DuctFabricationTab';
 import {
@@ -132,6 +148,10 @@ interface DuctOrderDrawerProps {
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segmentIndex: number) => void;
   onStartPickLeaderForSegment?: (item: MeasurementItem, segmentIndex: number) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onBatchUpdateDuctMeta?: (
+    updates: Array<{ id: string; patch: Partial<DuctRunMetadata> }>,
+    pushUndo?: boolean
+  ) => void;
   onDeleteMeasurement?: (id: string) => void;
   onClose: () => void;
 }
@@ -214,6 +234,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   onAutoFillDuctSegmentFromCad,
   onStartPickLeaderForSegment,
   onOpenEditDuctSpecs,
+  onBatchUpdateDuctMeta,
   onDeleteMeasurement,
   onClose,
 }) => {
@@ -232,6 +253,17 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   // Procurement Order state
   const [excludedDrawnRunIds, setExcludedDrawnRunIds] = useState<Set<string>>(new Set());
   const [expandedDrawnRunIds, setExpandedDrawnRunIds] = useState<Record<string, boolean>>({});
+  const [exportStatusFilter, setExportStatusFilter] = useState<DuctExportStatusFilter>('ALL');
+  const [onlyPendingInOrder, setOnlyPendingInOrder] = useState<boolean>(false);
+  const [collapsedGroupKeys, setCollapsedGroupKeys] = useState<Record<string, boolean>>({});
+  const [editingGroupKey, setEditingGroupKey] = useState<string | null>(null);
+  const [editingGroupName, setEditingGroupName] = useState<string>('');
+  const [smartNamingOpen, setSmartNamingOpen] = useState<boolean>(false);
+  const [smartStrategy, setSmartStrategy] = useState<SmartOptionGroupStrategy>('AUTO_SMART');
+  const [smartCustomPrefix, setSmartCustomPrefix] = useState<string>(
+    language === 'ar' ? 'منطقة' : 'Zone'
+  );
+  const [orderActionNotice, setOrderActionNotice] = useState<string | null>(null);
   const [includeCadLayersInOrder, setIncludeCadLayersInOrder] = useState<boolean>(true);
   const [includeDrawnRunsInOrder, setIncludeDrawnRunsInOrder] = useState<boolean>(true);
   const [includeInsulation, setIncludeInsulation] = useState<boolean>(true);
@@ -478,6 +510,18 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     hiddenLayerIndices,
   ]);
 
+  const effectiveExcludedDrawnRunIds = useMemo(() => {
+    const set = new Set(excludedDrawnRunIds);
+    if (onlyPendingInOrder) {
+      for (const m of drawnDuctMeasurements) {
+        if (m.ductMeta?.exportStatus === 'EXPORTED') {
+          set.add(m.id);
+        }
+      }
+    }
+    return set;
+  }, [excludedDrawnRunIds, onlyPendingInOrder, drawnDuctMeasurements]);
+
   const drawnRunRows = useMemo(() => {
     if (!isOpen) return [];
     return extractDrawnDuctRuns({
@@ -488,7 +532,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       wastePercent,
       stickLengthMeters,
       systemFilter,
-      excludedRunIds: excludedDrawnRunIds,
+      excludedRunIds: effectiveExcludedDrawnRunIds,
       language,
       dimUnit: ductDimUnit,
     });
@@ -501,10 +545,24 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     wastePercent,
     stickLengthMeters,
     systemFilter,
-    excludedDrawnRunIds,
+    effectiveExcludedDrawnRunIds,
     language,
     ductDimUnit,
   ]);
+
+  const exportProgress = useMemo(() => summarizeExportProgress(drawnRunRows), [drawnRunRows]);
+  const filteredDrawnRunRows = useMemo(
+    () => filterRunsByExportStatus(drawnRunRows, exportStatusFilter),
+    [drawnRunRows, exportStatusFilter]
+  );
+  const optionGroups = useMemo(
+    () => buildDuctOptionGroups(filteredDrawnRunRows, language),
+    [filteredDrawnRunRows, language]
+  );
+  const allOptionGroupNames = useMemo(
+    () => buildDuctOptionGroups(drawnRunRows, language).map((g) => g.groupName),
+    [drawnRunRows, language]
+  );
 
   const procurementOrder = useMemo(() => {
     if (!isOpen || !summary || !sizeSummary) return null;
@@ -545,6 +603,118 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   ]);
 
   if (!isOpen || !summary || !sizeSummary || !procurementOrder) return null;
+
+  const drawnItemById = new Map<string, MeasurementItem>();
+  for (const m of drawnDuctMeasurements) drawnItemById.set(m.id, m);
+
+  const flashOrderNotice = (msg: string) => {
+    setOrderActionNotice(msg);
+    window.setTimeout(() => {
+      setOrderActionNotice((prev) => (prev === msg ? null : prev));
+    }, 2800);
+  };
+
+  const applyBatchDuctUpdates = (
+    updates: Array<{ id: string; patch: Partial<DuctRunMetadata> }>,
+    pushUndo = true
+  ) => {
+    if (updates.length === 0) return;
+    if (onBatchUpdateDuctMeta) {
+      onBatchUpdateDuctMeta(updates, pushUndo);
+      return;
+    }
+    if (!onUpdateDuctMeasurement) return;
+    const w = calibration?.pageWidthPx ?? pageWidthPx;
+    const h = calibration?.pageHeightPx ?? pageHeightPx;
+    const opts = {
+      language,
+      calibration,
+      aspectRatio: w / Math.max(1, h),
+    };
+    updates.forEach((u, idx) => {
+      const item = drawnItemById.get(u.id);
+      if (!item) return;
+      const next = updateDuctMeasurementMainLine(
+        item,
+        {
+          ...(u.patch.mainLineName !== undefined ? { mainLineName: u.patch.mainLineName } : {}),
+          ...(u.patch.optionGroup !== undefined ? { optionGroup: u.patch.optionGroup } : {}),
+          ...(u.patch.exportStatus !== undefined ? { exportStatus: u.patch.exportStatus } : {}),
+          ...('exportedAt' in u.patch ? { exportedAt: u.patch.exportedAt } : {}),
+        },
+        opts
+      );
+      onUpdateDuctMeasurement(u.id, { ...next, pushUndo: pushUndo && idx === 0 });
+    });
+  };
+
+  const markRunsExportStatus = (runIds: string[], status: DuctExportStatus, silent = false) => {
+    if (runIds.length === 0) return;
+    const now = Date.now();
+    const updates = runIds.map((id) => ({
+      id,
+      patch: {
+        exportStatus: status,
+        exportedAt: status === 'EXPORTED' ? now : undefined,
+      } as Partial<DuctRunMetadata>,
+    }));
+    applyBatchDuctUpdates(updates, false);
+    if (!silent && status === 'EXPORTED') {
+      flashOrderNotice(t.ductMarkedExportedToast(runIds.length));
+    }
+  };
+
+  const markIncludedRunsAsExportedIfNeeded = () => {
+    if (!includeDrawnRunsInOrder) return;
+    const targetIds = procurementOrder.drawnRunRows
+      .filter((r) => r.included && r.exportStatus !== 'EXPORTED')
+      .map((r) => r.id);
+    if (targetIds.length > 0) {
+      markRunsExportStatus(targetIds, 'EXPORTED', false);
+    }
+  };
+
+  const toggleGroupIncluded = (grp: DuctOptionGroupSummary) => {
+    const ids = grp.runs.map((r) => r.id);
+    setExcludedDrawnRunIds((prev) => {
+      const next = new Set(prev);
+      if (grp.allIncluded) {
+        ids.forEach((id) => next.add(id));
+      } else {
+        ids.forEach((id) => next.delete(id));
+      }
+      return next;
+    });
+  };
+
+  const commitGroupRename = (grp: DuctOptionGroupSummary) => {
+    const trimmed = editingGroupName.trim();
+    if (trimmed && trimmed !== grp.groupName) {
+      applyBatchDuctUpdates(
+        grp.runs.map((r) => ({ id: r.id, patch: { optionGroup: trimmed } })),
+        true
+      );
+    }
+    setEditingGroupKey(null);
+    setEditingGroupName('');
+  };
+
+  const handleApplySmartNaming = () => {
+    const assignments = generateSmartOptionGroupAssignments({
+      runs: drawnRunRows,
+      strategy: smartStrategy,
+      customPrefix: smartCustomPrefix,
+      language,
+    });
+    if (assignments.length === 0) return;
+    applyBatchDuctUpdates(
+      assignments.map((a) => ({ id: a.id, patch: { optionGroup: a.optionGroup } })),
+      true
+    );
+    const uniqueCount = new Set(assignments.map((a) => a.optionGroup.toLowerCase())).size;
+    flashOrderNotice(t.ductSmartNamesAppliedToast(uniqueCount));
+    setSmartNamingOpen(false);
+  };
 
   const toggleLayerChecked = (layerIndex: number) => {
     setDeselectedIndices((prev) => {
@@ -614,6 +784,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
         document.body.removeChild(ta);
       }
     }
+    markIncludedRunsAsExportedIfNeeded();
     setOrderCopied(true);
     window.setTimeout(() => setOrderCopied(false), 2200);
   };
@@ -640,6 +811,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     triggerBlobDownload(blob, filename);
+    if (activeTab === 'ORDER') {
+      markIncludedRunsAsExportedIfNeeded();
+    }
   };
 
   const handleShareBomCsv = async () => {
@@ -660,6 +834,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     });
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
     await shareOrDownloadFile(blob, filename, `${projectTitle} — ${t.ductOrderTitle}`);
+    if (activeTab === 'ORDER') {
+      markIncludedRunsAsExportedIfNeeded();
+    }
   };
 
   const selectedIndicesArr = Array.from(selectedLayerSet).filter((idx) => idx >= -1);
@@ -672,9 +849,6 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     procurementOrder.totals.totalSheets > 0
       ? procurementOrder.totals.totalSheets
       : procurementOrder.totals.includedDrawnRunsCount;
-
-  const drawnItemById = new Map<string, MeasurementItem>();
-  for (const m of drawnDuctMeasurements) drawnItemById.set(m.id, m);
 
   return (
     <>
@@ -920,7 +1094,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-layers"
             aria-selected={activeTab === 'LAYERS'}
-            onClick={() => setActiveTab('LAYERS')}
+            onClick={(e) => {
+              setActiveTab('LAYERS');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
             className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
               activeTab === 'LAYERS'
                 ? 'bg-[#1B2430] text-[#F59E0B]'
@@ -939,7 +1116,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-sizes"
             aria-selected={activeTab === 'SIZES'}
-            onClick={() => setActiveTab('SIZES')}
+            onClick={(e) => {
+              setActiveTab('SIZES');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
             className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
               activeTab === 'SIZES'
                 ? 'bg-[#1B2430] text-[#38BDF8]'
@@ -958,7 +1138,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-fittings"
             aria-selected={activeTab === 'FITTINGS'}
-            onClick={() => setActiveTab('FITTINGS')}
+            onClick={(e) => {
+              setActiveTab('FITTINGS');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
             className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
               activeTab === 'FITTINGS'
                 ? 'bg-[#1B2430] text-[#34D399]'
@@ -977,7 +1160,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-order"
             aria-selected={activeTab === 'ORDER'}
-            onClick={() => setActiveTab('ORDER')}
+            onClick={(e) => {
+              setActiveTab('ORDER');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
             className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
               activeTab === 'ORDER'
                 ? 'bg-[#1B2430] text-[#00E5FF]'
@@ -998,7 +1184,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             role="tab"
             data-testid="duct-tab-cutlist"
             aria-selected={activeTab === 'CUT_LIST'}
-            onClick={() => setActiveTab('CUT_LIST')}
+            onClick={(e) => {
+              setActiveTab('CUT_LIST');
+              e.currentTarget.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }}
             className={`flex min-h-[42px] shrink-0 items-center justify-center gap-1 rounded-md px-2.5 py-1.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
               activeTab === 'CUT_LIST'
                 ? 'bg-[#1B2430] text-[#A78BFA]'
@@ -1810,275 +1999,768 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               </div>
             )}
 
-            {/* Section 2: User Drawn Smart Duct Runs */}
+            {/* Section 2: User Drawn Smart Duct Runs — Option Groups, Smart Naming & Export Status */}
             <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/75">
-              <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3 py-2">
-                <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductDrawnRunsTitle}</h3>
-                <span className="font-mono-tabular text-[11px] text-[#00E5FF]">
-                  {procurementOrder.totals.includedDrawnRunsCount} / {drawnRunRows.length}
-                </span>
+              {/* Header Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3 py-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  <FolderKanban className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                  <h3 className="truncate text-xs font-bold text-[#F1F5F9]">
+                    {t.ductDrawnRunsTitle}
+                  </h3>
+                  <span
+                    data-testid="duct-order-drawn-progress-badge"
+                    className="font-mono-tabular shrink-0 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10px] font-semibold text-[#CBD5E1]"
+                  >
+                    {t.ductExportProgressLabel(exportProgress.exported, exportProgress.total)}
+                  </span>
+                </div>
+
+                {drawnRunRows.length > 0 && (
+                  <button
+                    type="button"
+                    data-testid="duct-order-smart-name-toggle"
+                    aria-expanded={smartNamingOpen}
+                    onClick={() => setSmartNamingOpen((v) => !v)}
+                    className={`flex min-h-[36px] items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[28px] sm:px-2 sm:text-[10.5px] ${
+                      smartNamingOpen
+                        ? 'border-[#A78BFA] bg-[#A78BFA]/20 text-[#C4B5FD]'
+                        : 'border-[#A78BFA]/45 bg-[#A78BFA]/12 text-[#C4B5FD] hover:bg-[#A78BFA]/20'
+                    }`}
+                  >
+                    <Wand2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.ductSmartNameGroupsBtn}</span>
+                  </button>
+                )}
               </div>
+
+              {orderActionNotice && (
+                <div
+                  data-testid="duct-order-action-notice"
+                  className="border-b border-[#34D399]/35 bg-[#34D399]/12 px-3 py-1.5 text-[11px] font-medium text-[#34D399]"
+                >
+                  {orderActionNotice}
+                </div>
+              )}
+
+              {/* Smart Auto-Name All Groups Panel */}
+              {smartNamingOpen && drawnRunRows.length > 0 && (
+                <div
+                  data-testid="duct-order-smart-name-panel"
+                  className="space-y-2 border-b border-[#A78BFA]/35 bg-[#131A22]/95 p-3"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#C4B5FD]">
+                      {t.ductSmartNameGroupsTitle}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSmartNamingOpen(false)}
+                      aria-label={t.cancel}
+                      className="text-[#94A3B8] hover:text-[#F1F5F9]"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'AUTO_SMART', label: t.ductSmartStrategyAuto },
+                        { id: 'SYSTEM_SIZE', label: t.ductSmartStrategySysSize },
+                        { id: 'SPLIT_OWN', label: t.ductSmartStrategySplitOwn },
+                        { id: 'CUSTOM_PREFIX', label: t.ductSmartStrategyPrefix },
+                      ] as const
+                    ).map((st) => (
+                      <button
+                        key={st.id}
+                        type="button"
+                        data-testid={`duct-order-smart-strategy-${st.id.toLowerCase()}`}
+                        aria-pressed={smartStrategy === st.id}
+                        onClick={() => setSmartStrategy(st.id)}
+                        className={`min-h-[38px] rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors sm:min-h-[30px] sm:text-[10.5px] ${
+                          smartStrategy === st.id
+                            ? 'border-[#A78BFA] bg-[#A78BFA] text-[#0B0F14]'
+                            : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#A78BFA]/50'
+                        }`}
+                      >
+                        {st.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {smartStrategy === 'CUSTOM_PREFIX' && (
+                    <input
+                      type="text"
+                      dir="auto"
+                      data-testid="duct-order-smart-prefix-input"
+                      value={smartCustomPrefix}
+                      onChange={(e) => setSmartCustomPrefix(e.target.value)}
+                      placeholder={t.ductSmartPrefixPlaceholder}
+                      className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#A78BFA] sm:min-h-[32px] sm:text-xs"
+                    />
+                  )}
+
+                  {(() => {
+                    const previewAssignments = generateSmartOptionGroupAssignments({
+                      runs: drawnRunRows,
+                      strategy: smartStrategy,
+                      customPrefix: smartCustomPrefix,
+                      language,
+                    });
+                    const uniqueNames = Array.from(
+                      new Set(previewAssignments.map((a) => a.optionGroup))
+                    );
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <span className="min-w-0 flex-1 truncate text-[10.5px] text-[#94A3B8]">
+                          {uniqueNames.slice(0, 3).join(' · ')}
+                          {uniqueNames.length > 3 ? ` (+${uniqueNames.length - 3})` : ''}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="duct-order-smart-name-apply"
+                          onClick={handleApplySmartNaming}
+                          className="flex min-h-[40px] shrink-0 items-center gap-1.5 rounded-lg bg-[#A78BFA] px-3 py-1 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#C4B5FD] sm:min-h-[32px]"
+                        >
+                          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t.ductApplySmartNamesBtn}</span>
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Exported vs Not-Done Filter + Remaining-Only Order Switch */}
+              {drawnRunRows.length > 0 && (
+                <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/90 px-3 py-2">
+                  {/* Progress Bar */}
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1B2430]">
+                    <div
+                      className="h-full rounded-full bg-[#34D399] transition-all duration-300"
+                      style={{ width: `${exportProgress.percentExported}%` }}
+                    />
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    {/* Filter Pills: All | Not Done | Exported */}
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="duct-order-status-filter-all"
+                        aria-pressed={exportStatusFilter === 'ALL'}
+                        onClick={() => setExportStatusFilter('ALL')}
+                        className={`min-h-[34px] rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                          exportStatusFilter === 'ALL'
+                            ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                            : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {t.ductExportStatusAll} ({exportProgress.total})
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="duct-order-status-filter-pending"
+                        aria-pressed={exportStatusFilter === 'PENDING'}
+                        onClick={() => setExportStatusFilter('PENDING')}
+                        className={`min-h-[34px] rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                          exportStatusFilter === 'PENDING'
+                            ? 'border-[#F59E0B] bg-[#F59E0B]/18 text-[#F59E0B]'
+                            : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {t.ductExportStatusPending} ({exportProgress.pending})
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="duct-order-status-filter-exported"
+                        aria-pressed={exportStatusFilter === 'EXPORTED'}
+                        onClick={() => setExportStatusFilter('EXPORTED')}
+                        className={`min-h-[34px] rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                          exportStatusFilter === 'EXPORTED'
+                            ? 'border-[#34D399] bg-[#34D399]/18 text-[#34D399]'
+                            : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {t.ductExportStatusExported} ({exportProgress.exported})
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="duct-order-only-pending-toggle"
+                        aria-pressed={onlyPendingInOrder}
+                        onClick={() => setOnlyPendingInOrder((v) => !v)}
+                        className={`flex min-h-[34px] items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                          onlyPendingInOrder
+                            ? 'border-[#F59E0B] bg-[#F59E0B] text-[#0B0F14]'
+                            : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#F59E0B]/50'
+                        }`}
+                      >
+                        <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span>{t.ductOrderRemainingOnlyBtn}</span>
+                      </button>
+
+                      {exportProgress.exported > 0 && (
+                        <button
+                          type="button"
+                          data-testid="duct-order-reset-all-pending"
+                          onClick={() => {
+                            const exportedIds = drawnRunRows
+                              .filter((r) => r.exportStatus === 'EXPORTED')
+                              .map((r) => r.id);
+                            markRunsExportStatus(exportedIds, 'PENDING', true);
+                          }}
+                          className="flex min-h-[34px] items-center gap-1 rounded-md border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10.5px] font-medium text-[#94A3B8] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap sm:min-h-[26px]"
+                        >
+                          <RotateCcw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{t.ductResetAllPendingBtn}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {drawnRunRows.length === 0 ? (
                 <p className="p-3 text-[11px] leading-relaxed text-[#94A3B8]">
                   {t.ductNoDrawnRunsNotice}
                 </p>
+              ) : optionGroups.length === 0 ? (
+                <p className="p-3 text-[11px] leading-relaxed text-[#94A3B8]">
+                  {t.ductExportedFilterEmptyNotice}
+                </p>
               ) : (
-                <div className="divide-y divide-[#243040]/70">
-                  {drawnRunRows.map((run) => {
-                    const sysColor = SYSTEM_ACCENTS[run.system];
-                    const itemRef = drawnItemById.get(run.id);
-                    const hasSegBreakdown =
-                      run.segments &&
-                      (run.segments.length > 1 ||
-                        run.segments.some((s) => s.name || s.info || s.hasOverride));
-                    const hasPointDetails = run.pointDetails && run.pointDetails.length > 0;
-                    const canInlineEdit = Boolean(itemRef && onUpdateDuctMeasurement);
-                    const canExpandDetails = Boolean(
-                      canInlineEdit || hasSegBreakdown || hasPointDetails
-                    );
-                    const isRunExpanded = Boolean(expandedDrawnRunIds[run.id]);
-                    const ptsCount = itemRef?.points.length ?? Math.max(2, (run.segments?.length ?? 0) + 1);
-                    const segsCount = run.segments?.length ?? Math.max(1, ptsCount - 1);
+                <div className="space-y-2 p-2.5">
+                  {optionGroups.map((grp) => {
+                    const isGroupCollapsed = Boolean(collapsedGroupKeys[grp.groupKey]);
+                    const isRenaming = editingGroupKey === grp.groupKey;
+                    const allGroupDone = grp.runsCount > 0 && grp.pendingCount === 0;
 
                     return (
                       <div
-                        key={run.id}
-                        data-testid={`duct-order-drawn-run-${run.id}`}
-                        className={`px-3 py-2 transition-opacity ${
-                          run.included ? 'opacity-100' : 'opacity-45'
-                        }`}
+                        key={grp.groupKey}
+                        data-testid={`duct-order-group-${grp.groupKey}`}
+                        className="overflow-hidden rounded-lg border border-[#243040] bg-[#131A22]/70"
                       >
-                        <div className="flex items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={run.included}
-                            onChange={() => toggleDrawnRunIncluded(run.id)}
-                            aria-label={run.label}
-                            className="h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
-                          />
-                          <div className="min-w-0 flex-1">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                if (!canExpandDetails) return;
-                                setExpandedDrawnRunIds((prev) => ({
-                                  ...prev,
-                                  [run.id]: !prev[run.id],
-                                }));
-                              }}
-                              className="w-full text-start"
-                            >
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className="h-2 w-2 shrink-0 rounded-full"
-                                  style={{ backgroundColor: sysColor }}
-                                />
-                                <span
-                                  dir="auto"
-                                  className="truncate text-xs font-semibold text-[#F1F5F9]"
-                                >
-                                  {run.mainLineName || run.label}
-                                </span>
-                              </div>
-                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-[#94A3B8]">
-                                <span dir="ltr" className="font-mono-tabular text-[#CBD5E1]">
-                                  {run.sizeText}
-                                </span>
-                                {run.elevationMm !== undefined && (
-                                  <span dir="ltr" className="font-mono-tabular">
-                                    EL:{run.elevationMm}
-                                  </span>
-                                )}
-                                {run.gaugeLabel !== '—' && (
-                                  <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
-                                    {run.gaugeLabel}
-                                  </span>
-                                )}
-                                {run.eventsSummary && (
-                                  <span className="truncate text-[#34D399]">{run.eventsSummary}</span>
-                                )}
-                              </div>
-                            </button>
+                        {/* Option Group Header (2-row responsive so full group name is readable on mobile & desktop) */}
+                        <div className="border-b border-[#243040]/80 bg-[#1B2430]/70 px-2.5 py-2">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={grp.allIncluded}
+                                ref={(el) => {
+                                  if (el) el.indeterminate = grp.someIncluded;
+                                }}
+                                onChange={() => toggleGroupIncluded(grp)}
+                                aria-label={grp.groupName}
+                                className="h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
+                              />
 
-                            {canExpandDetails && (
+                              {isRenaming ? (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    commitGroupRename(grp);
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-1"
+                                >
+                                  <input
+                                    type="text"
+                                    dir="auto"
+                                    autoFocus
+                                    data-testid={`duct-order-group-rename-input-${grp.groupKey}`}
+                                    value={editingGroupName}
+                                    placeholder={t.ductRenameGroupPlaceholder}
+                                    onChange={(e) => setEditingGroupName(e.target.value)}
+                                    onBlur={() => commitGroupRename(grp)}
+                                    className="min-h-[36px] min-w-0 flex-1 rounded border border-[#00E5FF] bg-[#0B0F14] px-2 py-0.5 text-xs font-semibold text-[#F1F5F9] outline-none sm:min-h-[26px]"
+                                  />
+                                </form>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingGroupKey(grp.groupKey);
+                                    setEditingGroupName(grp.groupName);
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-start hover:text-[#00E5FF]"
+                                  title={`${grp.groupName} (${t.renameAction})`}
+                                >
+                                  <span
+                                    dir="auto"
+                                    data-testid={`duct-order-group-name-${grp.groupKey}`}
+                                    className="truncate text-xs font-bold text-[#F1F5F9]"
+                                  >
+                                    {grp.groupName}
+                                  </span>
+                                  <Pencil
+                                    className="h-3 w-3 shrink-0 text-[#94A3B8]"
+                                    aria-hidden="true"
+                                  />
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1">
                               <button
                                 type="button"
-                                data-testid={`duct-order-expand-${run.id}`}
-                                aria-expanded={isRunExpanded}
+                                data-testid={`duct-order-group-status-${grp.groupKey}`}
+                                title={
+                                  allGroupDone
+                                    ? t.ductResetGroupPendingBtn
+                                    : t.ductMarkGroupDoneBtn
+                                }
+                                aria-label={
+                                  allGroupDone
+                                    ? t.ductResetGroupPendingBtn
+                                    : t.ductMarkGroupDoneBtn
+                                }
                                 onClick={() =>
-                                  setExpandedDrawnRunIds((prev) => ({
+                                  markRunsExportStatus(
+                                    grp.runs.map((r) => r.id),
+                                    allGroupDone ? 'PENDING' : 'EXPORTED',
+                                    true
+                                  )
+                                }
+                                className={`flex min-h-[34px] min-w-[34px] items-center justify-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold transition-colors sm:min-h-[26px] sm:min-w-[26px] ${
+                                  allGroupDone
+                                    ? 'border-[#34D399]/50 bg-[#34D399]/15 text-[#34D399] hover:bg-[#34D399]/25'
+                                    : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#34D399] hover:text-[#34D399]'
+                                }`}
+                              >
+                                {allGroupDone ? (
+                                  <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                ) : (
+                                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                )}
+                              </button>
+
+                              <button
+                                type="button"
+                                aria-label={isGroupCollapsed ? 'Expand group' : 'Collapse group'}
+                                onClick={() =>
+                                  setCollapsedGroupKeys((prev) => ({
                                     ...prev,
-                                    [run.id]: !prev[run.id],
+                                    [grp.groupKey]: !prev[grp.groupKey],
                                   }))
                                 }
-                                className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#00E5FF] hover:text-[#7DD3FC]"
+                                className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded text-[#94A3B8] hover:text-[#F1F5F9] sm:min-h-[26px] sm:min-w-[26px]"
                               >
-                                {canInlineEdit && (
-                                  <Pencil className="h-2.5 w-2.5" aria-hidden="true" />
-                                )}
-                                <span>
-                                  {canInlineEdit ? `${t.ductEditLineBtn} · ` : ''}
-                                  {t.quantitiesExpandSummary(ptsCount, segsCount, run.fittingsCount)}
-                                </span>
-                                {isRunExpanded ? (
-                                  <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                {isGroupCollapsed ? (
+                                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                                 ) : (
-                                  <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
                                 )}
                               </button>
-                            )}
-                          </div>
-                          <div className="shrink-0 text-end" dir="ltr">
-                            <div className="font-mono-tabular text-xs font-bold text-[#F59E0B]">
-                              {run.buyLengthMeters > 0 ? `${run.buyLengthMeters.toFixed(2)} m` : '—'}
-                            </div>
-                            <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
-                              {run.buyAreaSqM > 0 ? `${run.buyAreaSqM.toFixed(1)} m²` : ''}
-                              {run.stickCount > 0 ? ` · ${run.stickCount} pcs` : ''}
                             </div>
                           </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            {itemRef && onOpenQuantitiesForRun && (
-                              <button
-                                type="button"
-                                data-testid={`duct-order-open-quantities-${run.id}`}
-                                onClick={() => onOpenQuantitiesForRun(itemRef)}
-                                title={t.quantitiesTitle}
-                                aria-label={`${t.quantitiesTitle} ${run.label}`}
-                                className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#F59E0B] hover:text-[#F59E0B] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
+
+                          <div className="mt-1 flex flex-wrap items-center justify-between gap-1.5 pl-6 text-[10px]">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono-tabular rounded bg-[#0B0F14] px-1.5 py-0.5 font-semibold text-[#94A3B8]">
+                                {grp.runsCount}{' '}
+                                {language === 'ar' ? 'خط' : grp.runsCount === 1 ? 'line' : 'lines'}
+                              </span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-bold ${
+                                  allGroupDone
+                                    ? 'bg-[#34D399]/18 text-[#34D399]'
+                                    : grp.exportedCount > 0
+                                      ? 'bg-[#38BDF8]/15 text-[#7DD3FC]'
+                                      : 'bg-[#F59E0B]/15 text-[#F59E0B]'
+                                }`}
                               >
-                                <TableProperties className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            )}
-                            {itemRef && onSelectMeasurement && (
-                              <button
-                                type="button"
-                                onClick={() => onSelectMeasurement(itemRef)}
-                                title={t.ductJumpToRunBtn}
-                                aria-label={`${t.ductJumpToRunBtn} ${run.label}`}
-                                className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
-                              >
-                                <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                              </button>
-                            )}
+                                {allGroupDone
+                                  ? t.ductExportStatusDoneBadge
+                                  : `${grp.pendingCount} ${t.ductExportStatusPendingBadge}`}
+                              </span>
+                            </div>
+                            <span
+                              dir="ltr"
+                              className="font-mono-tabular font-bold text-[#F59E0B]"
+                            >
+                              {grp.totalBuyMeters.toFixed(2)} m · {grp.totalBuyAreaSqM.toFixed(1)} m²
+                              {grp.totalFittings > 0 ? ` · ${grp.totalFittings} fit` : ''}
+                            </span>
                           </div>
                         </div>
 
-                        {canExpandDetails && isRunExpanded && (
-                          <div
-                            data-testid={`duct-order-details-${run.id}`}
-                            className="mt-2 space-y-2 border-t border-[#243040]/70 pt-2"
-                          >
-                            {canInlineEdit && itemRef ? (
-                              <DuctMainLineExpandedEditor
-                                item={itemRef}
-                                language={language}
-                                calibration={calibration}
-                                pageWidthPx={pageWidthPx}
-                                pageHeightPx={pageHeightPx}
-                                dimUnit={ductDimUnit}
-                                onUpdateDuctMeasurement={onUpdateDuctMeasurement}
-                                onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
-                                onStartPickLeaderForSegment={onStartPickLeaderForSegment}
-                                onOpenEditDuctSpecs={onOpenEditDuctSpecs}
-                                onDeleteRun={onDeleteMeasurement}
-                                testIdPrefix="duct-order-edit"
-                              />
-                            ) : (
-                              <>
-                                {hasSegBreakdown && (
-                                  <div className="space-y-1">
-                                    {run.segments.map((seg) => (
-                                      <div
-                                        key={seg.segmentIndex}
-                                        data-testid={`duct-order-seg-row-${run.id}-${seg.segmentIndex}`}
-                                        className="flex items-center justify-between gap-2 text-[10px]"
-                                      >
-                                        <div className="min-w-0 flex-1">
-                                          <div className="flex flex-wrap items-center gap-x-1.5">
-                                            <span className="font-mono-tabular font-bold text-[#F59E0B]">
-                                              S{seg.segmentIndex + 1}
-                                            </span>
-                                            {seg.name && (
-                                              <span className="truncate font-semibold text-[#F1F5F9]">
-                                                {seg.name}
-                                              </span>
-                                            )}
-                                            <span dir="ltr" className="font-mono-tabular text-[#CBD5E1]">
-                                              {seg.sizeText}
-                                            </span>
-                                            {seg.gaugeLabel !== '—' && (
-                                              <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
-                                                · {seg.gaugeLabel}
-                                              </span>
-                                            )}
-                                          </div>
-                                          {seg.info && (
-                                            <p className="truncate text-[9.5px] text-[#94A3B8]">
-                                              {seg.info}
-                                            </p>
-                                          )}
-                                        </div>
-                                        <div
-                                          dir="ltr"
-                                          className="shrink-0 text-end font-mono-tabular text-[#94A3B8]"
-                                        >
-                                          <span className="text-[#CBD5E1]">
-                                            {seg.buyLengthMeters.toFixed(2)}m
-                                          </span>
-                                          {seg.buyAreaSqM > 0 && (
-                                            <span> · {seg.buyAreaSqM.toFixed(2)}m²</span>
-                                          )}
-                                        </div>
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
+                        {/* Lines inside Option Group */}
+                        {!isGroupCollapsed && (
+                          <div className="divide-y divide-[#243040]/70 bg-[#0B0F14]/55">
+                            {grp.runs.map((run) => {
+                              const sysColor = SYSTEM_ACCENTS[run.system];
+                              const itemRef = drawnItemById.get(run.id);
+                              const hasSegBreakdown =
+                                run.segments &&
+                                (run.segments.length > 1 ||
+                                  run.segments.some((s) => s.name || s.info || s.hasOverride));
+                              const hasPointDetails = run.pointDetails && run.pointDetails.length > 0;
+                              const canInlineEdit = Boolean(itemRef && onUpdateDuctMeasurement);
+                              const canExpandDetails = Boolean(
+                                canInlineEdit || hasSegBreakdown || hasPointDetails
+                              );
+                              const isRunExpanded = Boolean(expandedDrawnRunIds[run.id]);
+                              const ptsCount =
+                                itemRef?.points.length ??
+                                Math.max(2, (run.segments?.length ?? 0) + 1);
+                              const segsCount = run.segments?.length ?? Math.max(1, ptsCount - 1);
+                              const isExported = run.exportStatus === 'EXPORTED';
 
-                                {hasPointDetails && (
-                                  <div className="space-y-1 border-t border-[#243040]/70 pt-1.5">
-                                    <div className="text-[9.5px] font-semibold text-[#6EE7B7]">
-                                      {t.ductOrderPointsFittingsLabel} ({run.pointDetails.length})
-                                    </div>
-                                    {run.pointDetails.map((pt) => (
-                                      <div
-                                        key={pt.vertexIndex}
-                                        data-testid={`duct-order-pt-row-${run.id}-${pt.vertexIndex}`}
-                                        className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[10px]"
+                              return (
+                                <div
+                                  key={run.id}
+                                  data-testid={`duct-order-drawn-run-${run.id}`}
+                                  className={`px-2.5 py-2 transition-opacity ${
+                                    run.included ? 'opacity-100' : 'opacity-45'
+                                  }`}
+                                >
+                                  <div className="flex items-start gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={run.included}
+                                      onChange={() => toggleDrawnRunIncluded(run.id)}
+                                      aria-label={run.label}
+                                      className="mt-1 h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          if (!canExpandDetails) return;
+                                          setExpandedDrawnRunIds((prev) => ({
+                                            ...prev,
+                                            [run.id]: !prev[run.id],
+                                          }));
+                                        }}
+                                        className="w-full text-start"
                                       >
-                                        <span className="font-mono-tabular font-bold text-[#00E5FF]">
-                                          P{pt.vertexIndex + 1}
-                                        </span>
-                                        <span className="font-semibold text-[#F1F5F9]">
-                                          {pt.label}
-                                        </span>
-                                        {pt.detail && (
-                                          <span dir="ltr" className="font-mono-tabular text-[#34D399]">
-                                            · {pt.detail}
+                                        <div className="flex flex-wrap items-center gap-1.5">
+                                          <span
+                                            className="h-2 w-2 shrink-0 rounded-full"
+                                            style={{ backgroundColor: sysColor }}
+                                          />
+                                          <span className="font-mono-tabular shrink-0 rounded bg-[#1B2430] px-1 py-0 text-[10px] font-bold text-[#F59E0B]">
+                                            #{run.lineNumber}
                                           </span>
+                                          <span
+                                            dir="auto"
+                                            className="truncate text-xs font-semibold text-[#F1F5F9]"
+                                          >
+                                            {run.mainLineName || run.label}
+                                          </span>
+                                        </div>
+                                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[10px] text-[#94A3B8]">
+                                          <span
+                                            dir="ltr"
+                                            className="font-mono-tabular text-[#CBD5E1]"
+                                          >
+                                            {run.sizeText}
+                                          </span>
+                                          {run.elevationMm !== undefined && (
+                                            <span dir="ltr" className="font-mono-tabular">
+                                              EL:{run.elevationMm}
+                                            </span>
+                                          )}
+                                          {run.gaugeLabel !== '—' && (
+                                            <span
+                                              dir="ltr"
+                                              className="font-mono-tabular text-[#38BDF8]"
+                                            >
+                                              {run.gaugeLabel}
+                                            </span>
+                                          )}
+                                          {run.eventsSummary && (
+                                            <span className="truncate text-[#34D399]">
+                                              {run.eventsSummary}
+                                            </span>
+                                          )}
+                                        </div>
+                                      </button>
+
+                                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                        <button
+                                          type="button"
+                                          data-testid={`duct-order-run-status-${run.id}`}
+                                          onClick={() =>
+                                            markRunsExportStatus(
+                                              [run.id],
+                                              isExported ? 'PENDING' : 'EXPORTED',
+                                              true
+                                            )
+                                          }
+                                          title={
+                                            isExported
+                                              ? t.ductResetPendingBtn
+                                              : t.ductMarkExportedBtn
+                                          }
+                                          className={`inline-flex min-h-[28px] items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold transition-colors sm:min-h-[22px] ${
+                                            isExported
+                                              ? 'border-[#34D399]/50 bg-[#34D399]/18 text-[#34D399]'
+                                              : 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#F59E0B]'
+                                          }`}
+                                        >
+                                          {isExported ? (
+                                            <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
+                                          ) : (
+                                            <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                                          )}
+                                          <span>
+                                            {isExported
+                                              ? t.ductExportStatusDoneBadge
+                                              : t.ductExportStatusPendingBadge}
+                                          </span>
+                                        </button>
+
+                                        {allOptionGroupNames.length > 0 && (
+                                          <select
+                                            data-testid={`duct-order-run-group-select-${run.id}`}
+                                            aria-label={`${t.ductMoveToGroupLabel} ${run.label}`}
+                                            value={run.optionGroup}
+                                            onChange={(e) =>
+                                              applyBatchDuctUpdates(
+                                                [
+                                                  {
+                                                    id: run.id,
+                                                    patch: { optionGroup: e.target.value },
+                                                  },
+                                                ],
+                                                true
+                                              )
+                                            }
+                                            className="min-h-[28px] max-w-[165px] rounded border border-[#243040] bg-[#131A22] px-1.5 py-0 text-[10px] font-medium text-[#7DD3FC] outline-none focus:border-[#38BDF8] sm:min-h-[22px]"
+                                          >
+                                            {allOptionGroupNames.map((gName) => (
+                                              <option key={gName} value={gName}>
+                                                {gName}
+                                              </option>
+                                            ))}
+                                          </select>
                                         )}
-                                        {pt.downstreamElevationMm !== undefined && (
-                                          <span dir="ltr" className="font-mono-tabular text-[#38BDF8]">
-                                            · ΔEL:{pt.downstreamElevationMm}
-                                          </span>
-                                        )}
-                                        {pt.downstreamCfm !== undefined && pt.downstreamCfm > 0 && (
-                                          <span dir="ltr" className="font-mono-tabular text-[#A78BFA]">
-                                            · {pt.downstreamCfm} CFM
-                                          </span>
-                                        )}
-                                        {pt.note && (
-                                          <span dir="auto" className="text-[#94A3B8]">
-                                            · {pt.note}
-                                          </span>
+
+                                        {canExpandDetails && (
+                                          <button
+                                            type="button"
+                                            data-testid={`duct-order-expand-${run.id}`}
+                                            aria-expanded={isRunExpanded}
+                                            onClick={() =>
+                                              setExpandedDrawnRunIds((prev) => ({
+                                                ...prev,
+                                                [run.id]: !prev[run.id],
+                                              }))
+                                            }
+                                            className="inline-flex min-h-[28px] items-center gap-1 whitespace-nowrap rounded border border-[#243040]/80 bg-[#131A22] px-1.5 py-0.5 text-[10px] font-semibold text-[#00E5FF] hover:border-[#00E5FF]/50 hover:text-[#7DD3FC] sm:min-h-[22px]"
+                                          >
+                                            {canInlineEdit && (
+                                              <Pencil className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                            )}
+                                            <span>
+                                              {canInlineEdit ? `${t.ductEditLineBtn} · ` : ''}
+                                              {t.quantitiesExpandSummary(
+                                                ptsCount,
+                                                segsCount,
+                                                run.fittingsCount
+                                              )}
+                                            </span>
+                                            {isRunExpanded ? (
+                                              <ChevronUp className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                            ) : (
+                                              <ChevronDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                                            )}
+                                          </button>
                                         )}
                                       </div>
-                                    ))}
+                                    </div>
+
+                                    <div className="shrink-0 text-end" dir="ltr">
+                                      <div className="font-mono-tabular text-xs font-bold text-[#F59E0B]">
+                                        {run.buyLengthMeters > 0
+                                          ? `${run.buyLengthMeters.toFixed(2)} m`
+                                          : '—'}
+                                      </div>
+                                      <div className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                                        {run.buyAreaSqM > 0 ? `${run.buyAreaSqM.toFixed(1)} m²` : ''}
+                                        {run.stickCount > 0 ? ` · ${run.stickCount} pcs` : ''}
+                                      </div>
+                                    </div>
+
+                                    <div className="flex shrink-0 items-center gap-1">
+                                      {itemRef && onOpenQuantitiesForRun && (
+                                        <button
+                                          type="button"
+                                          data-testid={`duct-order-open-quantities-${run.id}`}
+                                          onClick={() => onOpenQuantitiesForRun(itemRef)}
+                                          title={t.quantitiesTitle}
+                                          aria-label={`${t.quantitiesTitle} ${run.label}`}
+                                          className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#F59E0B] hover:text-[#F59E0B] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
+                                        >
+                                          <TableProperties
+                                            className="h-3.5 w-3.5"
+                                            aria-hidden="true"
+                                          />
+                                        </button>
+                                      )}
+                                      {itemRef && onSelectMeasurement && (
+                                        <button
+                                          type="button"
+                                          onClick={() => onSelectMeasurement(itemRef)}
+                                          title={t.ductJumpToRunBtn}
+                                          aria-label={`${t.ductJumpToRunBtn} ${run.label}`}
+                                          className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:h-7 sm:min-h-0 sm:w-7 sm:min-w-0"
+                                        >
+                                          <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
-                                )}
-                              </>
-                            )}
+
+                                  {canExpandDetails && isRunExpanded && (
+                                    <div
+                                      data-testid={`duct-order-details-${run.id}`}
+                                      className="mt-2 space-y-2 border-t border-[#243040]/70 pt-2"
+                                    >
+                                      {canInlineEdit && itemRef ? (
+                                        <DuctMainLineExpandedEditor
+                                          item={itemRef}
+                                          language={language}
+                                          calibration={calibration}
+                                          pageWidthPx={pageWidthPx}
+                                          pageHeightPx={pageHeightPx}
+                                          dimUnit={ductDimUnit}
+                                          onUpdateDuctMeasurement={onUpdateDuctMeasurement}
+                                          onAutoFillDuctSegmentFromCad={
+                                            onAutoFillDuctSegmentFromCad
+                                          }
+                                          onStartPickLeaderForSegment={
+                                            onStartPickLeaderForSegment
+                                          }
+                                          onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+                                          onDeleteRun={onDeleteMeasurement}
+                                          testIdPrefix="duct-order-edit"
+                                        />
+                                      ) : (
+                                        <>
+                                          {hasSegBreakdown && (
+                                            <div className="space-y-1">
+                                              {run.segments.map((seg) => (
+                                                <div
+                                                  key={seg.segmentIndex}
+                                                  data-testid={`duct-order-seg-row-${run.id}-${seg.segmentIndex}`}
+                                                  className="flex items-center justify-between gap-2 text-[10px]"
+                                                >
+                                                  <div className="min-w-0 flex-1">
+                                                    <div className="flex flex-wrap items-center gap-x-1.5">
+                                                      <span className="font-mono-tabular font-bold text-[#F59E0B]">
+                                                        S{seg.segmentIndex + 1}
+                                                      </span>
+                                                      {seg.name && (
+                                                        <span className="truncate font-semibold text-[#F1F5F9]">
+                                                          {seg.name}
+                                                        </span>
+                                                      )}
+                                                      <span
+                                                        dir="ltr"
+                                                        className="font-mono-tabular text-[#CBD5E1]"
+                                                      >
+                                                        {seg.sizeText}
+                                                      </span>
+                                                      {seg.gaugeLabel !== '—' && (
+                                                        <span
+                                                          dir="ltr"
+                                                          className="font-mono-tabular text-[#38BDF8]"
+                                                        >
+                                                          · {seg.gaugeLabel}
+                                                        </span>
+                                                      )}
+                                                    </div>
+                                                    {seg.info && (
+                                                      <p className="truncate text-[9.5px] text-[#94A3B8]">
+                                                        {seg.info}
+                                                      </p>
+                                                    )}
+                                                  </div>
+                                                  <div
+                                                    dir="ltr"
+                                                    className="shrink-0 text-end font-mono-tabular text-[#94A3B8]"
+                                                  >
+                                                    <span className="text-[#CBD5E1]">
+                                                      {seg.buyLengthMeters.toFixed(2)}m
+                                                    </span>
+                                                    {seg.buyAreaSqM > 0 && (
+                                                      <span>
+                                                        {' '}
+                                                        · {seg.buyAreaSqM.toFixed(2)}m²
+                                                      </span>
+                                                    )}
+                                                  </div>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+
+                                          {hasPointDetails && (
+                                            <div className="space-y-1 border-t border-[#243040]/70 pt-1.5">
+                                              <div className="text-[9.5px] font-semibold text-[#6EE7B7]">
+                                                {t.ductOrderPointsFittingsLabel} (
+                                                {run.pointDetails.length})
+                                              </div>
+                                              {run.pointDetails.map((pt) => (
+                                                <div
+                                                  key={pt.vertexIndex}
+                                                  data-testid={`duct-order-pt-row-${run.id}-${pt.vertexIndex}`}
+                                                  className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[10px]"
+                                                >
+                                                  <span className="font-mono-tabular font-bold text-[#00E5FF]">
+                                                    P{pt.vertexIndex + 1}
+                                                  </span>
+                                                  <span className="font-semibold text-[#F1F5F9]">
+                                                    {pt.label}
+                                                  </span>
+                                                  {pt.detail && (
+                                                    <span
+                                                      dir="ltr"
+                                                      className="font-mono-tabular text-[#34D399]"
+                                                    >
+                                                      · {pt.detail}
+                                                    </span>
+                                                  )}
+                                                  {pt.downstreamElevationMm !== undefined && (
+                                                    <span
+                                                      dir="ltr"
+                                                      className="font-mono-tabular text-[#38BDF8]"
+                                                    >
+                                                      · ΔEL:{pt.downstreamElevationMm}
+                                                    </span>
+                                                  )}
+                                                  {pt.downstreamCfm !== undefined &&
+                                                    pt.downstreamCfm > 0 && (
+                                                      <span
+                                                        dir="ltr"
+                                                        className="font-mono-tabular text-[#A78BFA]"
+                                                      >
+                                                        · {pt.downstreamCfm} CFM
+                                                      </span>
+                                                    )}
+                                                  {pt.note && (
+                                                    <span dir="auto" className="text-[#94A3B8]">
+                                                      · {pt.note}
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </>
+                                      )}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
                           </div>
                         )}
                       </div>

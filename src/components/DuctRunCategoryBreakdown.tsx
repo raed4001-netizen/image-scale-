@@ -65,9 +65,12 @@ export const DuctRunCategoryBreakdown: React.FC<DuctRunCategoryBreakdownProps> =
           </span>
         )}
         {breakdown.elbowCount > 0 && (() => {
-          const degCounts = { d90: 0, d60: 0, d45: 0, d30: 0, arc: 0 };
+          const degCounts = { d90: 0, d60: 0, d45: 0, d40: 0, d30: 0, arc: 0 };
           for (const el of breakdown.elbows) {
-            if (el.fittingType === 'ELBOW_30') degCounts.d30++;
+            const roundedDeg = el.angleDeg !== undefined ? Math.round(el.angleDeg) : undefined;
+            if (roundedDeg !== undefined && roundedDeg >= 38 && roundedDeg <= 42) {
+              degCounts.d40++;
+            } else if (el.fittingType === 'ELBOW_30') degCounts.d30++;
             else if (el.fittingType === 'ELBOW_45') degCounts.d45++;
             else if (el.fittingType === 'ELBOW_60') degCounts.d60++;
             else if (el.fittingType === 'ELBOW_ARC') degCounts.arc++;
@@ -77,6 +80,7 @@ export const DuctRunCategoryBreakdown: React.FC<DuctRunCategoryBreakdownProps> =
           if (degCounts.d90 > 0) angleParts.push(`${degCounts.d90}×90°`);
           if (degCounts.d60 > 0) angleParts.push(`${degCounts.d60}×60°`);
           if (degCounts.d45 > 0) angleParts.push(`${degCounts.d45}×45°`);
+          if (degCounts.d40 > 0) angleParts.push(`${degCounts.d40}×40°`);
           if (degCounts.d30 > 0) angleParts.push(`${degCounts.d30}×30°`);
           if (degCounts.arc > 0) angleParts.push(`${degCounts.arc}×Arc`);
           return (

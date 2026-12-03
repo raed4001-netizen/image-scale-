@@ -788,6 +788,35 @@ export interface TranslationDict {
   shareBtn: string;
   androidSavedToDocumentsNotice: (file: string) => string;
   androidSharedNotice: (file: string) => string;
+  ductLineCounterBadge: (lineNum: number, startedCount: number, isStarted: boolean) => string;
+  ductOptionGroupLabel: string;
+  ductOptionGroupPlaceholder: string;
+  ductOptionGroupOwnBtn: string;
+  ductExportStatusAll: string;
+  ductExportStatusPending: string;
+  ductExportStatusExported: string;
+  ductExportProgressLabel: (exported: number, total: number) => string;
+  ductOrderRemainingOnlyBtn: string;
+  ductExportStatusDoneBadge: string;
+  ductExportStatusPendingBadge: string;
+  ductMarkExportedBtn: string;
+  ductResetPendingBtn: string;
+  ductMarkGroupDoneBtn: string;
+  ductResetGroupPendingBtn: string;
+  ductResetAllPendingBtn: string;
+  ductSmartNameGroupsBtn: string;
+  ductSmartNameGroupsTitle: string;
+  ductSmartStrategyAuto: string;
+  ductSmartStrategySysSize: string;
+  ductSmartStrategySplitOwn: string;
+  ductSmartStrategyPrefix: string;
+  ductSmartPrefixPlaceholder: string;
+  ductApplySmartNamesBtn: string;
+  ductSmartNamesAppliedToast: (groupCount: number) => string;
+  ductMarkedExportedToast: (count: number) => string;
+  ductRenameGroupPlaceholder: string;
+  ductMoveToGroupLabel: string;
+  ductExportedFilterEmptyNotice: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1682,6 +1711,38 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     shareBtn: 'Share',
     androidSavedToDocumentsNotice: (file) => `Saved to Documents/ScaleMeter/${file}`,
     androidSharedNotice: (file) => `Shared ${file}`,
+    ductLineCounterBadge: (lineNum, startedCount, isStarted) =>
+      isStarted
+        ? `Line #${lineNum} · ${startedCount} started`
+        : `Next #${lineNum} · ${startedCount} saved`,
+    ductOptionGroupLabel: 'Option Group',
+    ductOptionGroupPlaceholder: 'Auto own group (or enter Zone / AHU)...',
+    ductOptionGroupOwnBtn: 'Own Group',
+    ductExportStatusAll: 'All',
+    ductExportStatusPending: 'Not Done',
+    ductExportStatusExported: 'Exported',
+    ductExportProgressLabel: (exported, total) => `${exported}/${total} exported`,
+    ductOrderRemainingOnlyBtn: 'Remaining Only',
+    ductExportStatusDoneBadge: 'Exported',
+    ductExportStatusPendingBadge: 'Pending',
+    ductMarkExportedBtn: 'Mark Done',
+    ductResetPendingBtn: 'Mark Pending',
+    ductMarkGroupDoneBtn: 'Mark Group Done',
+    ductResetGroupPendingBtn: 'Reset Group',
+    ductResetAllPendingBtn: 'Reset All Pending',
+    ductSmartNameGroupsBtn: 'Smart Name All',
+    ductSmartNameGroupsTitle: 'Smart Auto-Name All Groups',
+    ductSmartStrategyAuto: 'Smart Auto',
+    ductSmartStrategySysSize: 'System + Size',
+    ductSmartStrategySplitOwn: 'Own Group / Line',
+    ductSmartStrategyPrefix: 'Custom Prefix',
+    ductSmartPrefixPlaceholder: 'Prefix (e.g. Zone, Floor-1)...',
+    ductApplySmartNamesBtn: 'Apply Names',
+    ductSmartNamesAppliedToast: (groupCount) => `Smart-named ${groupCount} option group(s)`,
+    ductMarkedExportedToast: (count) => `Marked ${count} duct line(s) as exported`,
+    ductRenameGroupPlaceholder: 'Group name...',
+    ductMoveToGroupLabel: 'Group',
+    ductExportedFilterEmptyNotice: 'No duct runs match the current export status filter.',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2578,5 +2639,37 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     shareBtn: 'مشاركة',
     androidSavedToDocumentsNotice: (file) => `تم الحفظ في Documents/ScaleMeter/${file}`,
     androidSharedNotice: (file) => `تمت مشاركة ${file}`,
+    ductLineCounterBadge: (lineNum, startedCount, isStarted) =>
+      isStarted
+        ? `خط #\u2066${lineNum}\u2069 · \u2066${startedCount}\u2069 مبدوء`
+        : `التالي #\u2066${lineNum}\u2069 · \u2066${startedCount}\u2069 محفوظ`,
+    ductOptionGroupLabel: 'مجموعة الخيارات',
+    ductOptionGroupPlaceholder: 'مجموعة مستقلة تلقائياً (أو اكتب Zone / AHU)...',
+    ductOptionGroupOwnBtn: 'مجموعة مستقلة',
+    ductExportStatusAll: 'الكل',
+    ductExportStatusPending: 'غير مصدّر',
+    ductExportStatusExported: 'تم التصدير',
+    ductExportProgressLabel: (exported, total) => `مصدّر \u2066${exported}/${total}\u2069`,
+    ductOrderRemainingOnlyBtn: 'المتبقي فقط',
+    ductExportStatusDoneBadge: 'تم التصدير',
+    ductExportStatusPendingBadge: 'متبقي',
+    ductMarkExportedBtn: 'اعتماد كمصدّر',
+    ductResetPendingBtn: 'إرجاع للمتبقي',
+    ductMarkGroupDoneBtn: 'اعتماد المجموعة',
+    ductResetGroupPendingBtn: 'إعادة تعيين المجموعة',
+    ductResetAllPendingBtn: 'إرجاع الكل للمتبقي',
+    ductSmartNameGroupsBtn: 'تسمية ذكية للكل',
+    ductSmartNameGroupsTitle: 'تسمية ذكية لجميع المجموعات تلقائياً',
+    ductSmartStrategyAuto: 'تسمية ذكية',
+    ductSmartStrategySysSize: 'النظام + المقاس',
+    ductSmartStrategySplitOwn: 'مجموعة لكل خط',
+    ductSmartStrategyPrefix: 'بادئة مخصصة',
+    ductSmartPrefixPlaceholder: 'البادئة (مثال: منطقة، دور-1)...',
+    ductApplySmartNamesBtn: 'تطبيق الأسماء',
+    ductSmartNamesAppliedToast: (groupCount) => `تمت التسمية الذكية لـ \u2066${groupCount}\u2069 مجموعة`,
+    ductMarkedExportedToast: (count) => `تم تعليم \u2066${count}\u2069 خط دكت كمصدّر`,
+    ductRenameGroupPlaceholder: 'اسم المجموعة...',
+    ductMoveToGroupLabel: 'المجموعة',
+    ductExportedFilterEmptyNotice: 'لا توجد خطوط دكت تطابق فلتر حالة التصدير الحالي.',
   },
 };

@@ -219,7 +219,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
 
       {/* Main Line Name + System + Shape + Base Size + Elevation + CFM + Notes */}
       <div className="min-w-0 space-y-1.5 rounded-lg border border-[#243040] bg-[#131A22]/85 p-2">
-        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
           <label className="block min-w-0">
             <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
               {t.ductMainLineNameLabel}
@@ -240,6 +240,29 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                 onUpdateDuctMeasurement(item.id, next);
               }}
               className="min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-[30px] sm:text-xs"
+            />
+          </label>
+
+          <label className="block min-w-0">
+            <span className="mb-0.5 block text-[10px] text-[#38BDF8]">
+              {t.ductOptionGroupLabel}
+            </span>
+            <input
+              type="text"
+              dir="auto"
+              data-testid={`${testIdPrefix}-option-group-${item.id}`}
+              value={dm.optionGroup ?? ''}
+              placeholder={t.ductOptionGroupPlaceholder}
+              onChange={(e) => {
+                if (!onUpdateDuctMeasurement) return;
+                const next = updateDuctMeasurementMainLine(
+                  item,
+                  { optionGroup: e.target.value },
+                  opts
+                );
+                onUpdateDuctMeasurement(item.id, next);
+              }}
+              className="min-h-[42px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm font-medium text-[#7DD3FC] placeholder-[#64748B] outline-none focus:border-[#38BDF8] sm:min-h-[30px] sm:text-xs"
             />
           </label>
 
