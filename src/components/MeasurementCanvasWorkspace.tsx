@@ -719,6 +719,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [isolatedSystem, setIsolatedSystem] = useState<HvacSystemCategory | null>(null);
   const [highlightedFittingGroup, setHighlightedFittingGroup] =
     useState<DuctFittingGroupRow | null>(null);
+  const [focusedFittingTarget, setFocusedFittingTarget] = useState<{
+    groupKey: string;
+    itemId: string;
+    center: NormalizedPoint;
+  } | null>(null);
   const [isSymbolMatchMode, setIsSymbolMatchMode] = useState(false);
   const [symbolMatchResult, setSymbolMatchResult] = useState<SymbolMatchResult | null>(null);
 
@@ -4124,18 +4129,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         applyDuctLineInfoToDraft(liveDuctLineInfoRef.current, { forceIfDetected: true });
       }
 
-      // Auto-fill duct width (mm) from snapped double-wall pair if empty
+      // Auto-fill duct width (mm) from snapped double-wall pair or elbow heel-to-throat span if empty
+      const effectiveCenterlineWidthIso =
+        centerlineWidthIso && centerlineWidthIso > 0
+          ? centerlineWidthIso
+          : arcHit?.inferredWidthIso;
+      let resolvedInferredWidthMm: number | undefined = arcHit?.inferredWidthMm;
       if (
-        centerlineWidthIso &&
-        centerlineWidthIso > 0 &&
+        effectiveCenterlineWidthIso &&
+        effectiveCenterlineWidthIso > 0 &&
         !ductDraftMeta.widthMm &&
         ductDraftMeta.sizeTagSource !== 'MANUAL' &&
         currentCalibration
       ) {
         const mmPerH = getScaleFactorPerHeight(currentCalibration, 'mm');
         if (mmPerH && mmPerH > 0) {
-          const estW = Math.round((centerlineWidthIso * mmPerH) / 25) * 25;
+          const estW =
+            arcHit?.inferredWidthMm ??
+            Math.round((effectiveCenterlineWidthIso * mmPerH) / 25) * 25;
           if (estW >= 100 && estW <= 3000) {
+            resolvedInferredWidthMm = estW;
             setDuctDraftMeta((prev) =>
               prev.widthMm || prev.sizeTagSource === 'MANUAL'
                 ? prev
@@ -4147,7 +4160,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       const effWidthMm = getEffectiveElbowWidthMm({
         shape: ductDraftMeta.shape,
-        widthMm: Number(ductDraftMeta.widthMm) > 0 ? Number(ductDraftMeta.widthMm) : undefined,
+        widthMm:
+          Number(ductDraftMeta.widthMm) > 0
+            ? Number(ductDraftMeta.widthMm)
+            : resolvedInferredWidthMm,
         diameterMm:
           Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
       });
@@ -6820,16 +6836,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       Boolean(ductPolicy?.allowArcElbowSnap)
         ? (crosshairCadElbow?.kind === 'ARC' && crosshairCadElbow.arcHit
             ? crosshairCadElbow.arcHit
-            : (renderedPage.curvePrimitives?.length ?? 0) > 0
-              ? findNearestCadArcElbow(crosshairNorm, renderedPage.curvePrimitives, {
-                  aspectRatio: aspect,
-                  calibration: currentCalibration,
-                  hiddenLayerIndices,
-                  maxDistIso: ductPolicy?.arcMaxDistIso ?? Math.min(0.016, 14 / Math.max(1, pageH)),
-                  ductWidthMm: activeEffW,
-                  radiusRef: ductDraftMeta.elbowRadiusMode,
-                })
-              : null)
+            : findNearestCadArcElbow(crosshairNorm, renderedPage.curvePrimitives, {
+                aspectRatio: aspect,
+                calibration: currentCalibration,
+                hiddenLayerIndices,
+                maxDistIso: ductPolicy?.arcMaxDistIso ?? Math.min(0.016, 14 / Math.max(1, pageH)),
+                ductWidthMm: activeEffW,
+                radiusRef: ductDraftMeta.elbowRadiusMode,
+                vectorSegments: pool,
+                fallbackElbows: viewportCadElbows,
+              }))
         : null;
 
     const snappedMiterElbow =
@@ -8010,22 +8026,36 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           const elbowLabel =
             vpElbow.kind === 'ARC'
               ? (() => {
-                  const rTag =
+                  const rPrimary =
                     ductDraftMeta.elbowRadiusMode === 'HEEL' && vpElbow.heelRadiusMm
-                      ? `RH${vpElbow.heelRadiusMm}mm`
+                      ? `RH${vpElbow.heelRadiusMm}`
                       : vpElbow.radiusMm && vpElbow.radiusMm > 0
-                        ? `R${vpElbow.radiusMm}mm`
-                        : vpElbow.heelRadiusMm
-                          ? `RH${vpElbow.heelRadiusMm}mm`
-                          : '';
+                        ? `R${vpElbow.radiusMm}`
+                        : '';
+                  const rSecondary =
+                    ductDraftMeta.elbowRadiusMode === 'HEEL'
+                      ? vpElbow.radiusMm && vpElbow.radiusMm !== vpElbow.heelRadiusMm
+                        ? `R${vpElbow.radiusMm}`
+                        : ''
+                      : vpElbow.heelRadiusMm && vpElbow.heelRadiusMm !== vpElbow.radiusMm
+                        ? `RH${vpElbow.heelRadiusMm}`
+                        : '';
                   const totalArcMm =
                     ductDraftMeta.elbowRadiusMode === 'HEEL' && vpElbow.heelArcLengthMm
                       ? vpElbow.heelArcLengthMm
                       : vpElbow.arcLengthMm;
                   const lenTag = totalArcMm ? `L=${totalArcMm}mm` : '';
-                  return [`${Math.round(vpElbow.sweepDeg)}°`, lenTag, rTag].filter(Boolean).join(' · ');
+                  return [`${Math.round(vpElbow.sweepDeg)}°`, rPrimary, rSecondary, lenTag]
+                    .filter(Boolean)
+                    .join(' · ');
                 })()
-              : `${Math.round(vpElbow.sweepDeg)}°`;
+              : [
+                  `${Math.round(vpElbow.sweepDeg)}°`,
+                  vpElbow.inferredWidthMm ? `W${vpElbow.inferredWidthMm}` : '',
+                  vpElbow.heelSamples ? 'HEEL' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
           setHoveredCadElbow({ hit: vpElbow, label: elbowLabel });
           if (vpElbow.kind === 'ARC' && vpElbow.arcHit && Boolean(ductPolicy?.allowArcElbowSnap)) {
             arcHit = vpElbow.arcHit;
@@ -8038,7 +8068,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }
         } else if (
           Boolean(ductPolicy?.allowArcElbowSnap) &&
-          (renderedPage.curvePrimitives?.length ?? 0) > 0
+          ((renderedPage.curvePrimitives?.length ?? 0) > 0 || fastPool.length >= 4)
         ) {
           const effW = getEffectiveElbowWidthMm({
             shape: ductDraftMeta.shape,
@@ -8053,22 +8083,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             maxDistIso: ductPolicy?.arcMaxDistIso ?? Math.min(0.016, 14 / Math.max(1, pageScreenH)),
             ductWidthMm: effW,
             radiusRef: ductDraftMeta.elbowRadiusMode,
+            vectorSegments: fastPool,
+            fallbackElbows: viewportCadElbows,
           });
           if (arcHit) {
-            const rTag =
+            const rPrimary =
               ductDraftMeta.elbowRadiusMode === 'HEEL' && arcHit.heelRadiusMm
-                ? `RH${arcHit.heelRadiusMm}mm`
+                ? `RH${arcHit.heelRadiusMm}`
                 : arcHit.radiusMm && arcHit.radiusMm > 0
-                  ? `R${arcHit.radiusMm}mm`
-                  : arcHit.heelRadiusMm
-                    ? `RH${arcHit.heelRadiusMm}mm`
-                    : '';
+                  ? `R${arcHit.radiusMm}`
+                  : '';
+            const rSecondary =
+              ductDraftMeta.elbowRadiusMode === 'HEEL'
+                ? arcHit.radiusMm && arcHit.radiusMm !== arcHit.heelRadiusMm
+                  ? `R${arcHit.radiusMm}`
+                  : ''
+                : arcHit.heelRadiusMm && arcHit.heelRadiusMm !== arcHit.radiusMm
+                  ? `RH${arcHit.heelRadiusMm}`
+                  : '';
             const totalArcMm =
               ductDraftMeta.elbowRadiusMode === 'HEEL' && arcHit.heelArcLengthMm
                 ? arcHit.heelArcLengthMm
                 : arcHit.arcLengthMm;
             const lenTag = totalArcMm ? `L=${totalArcMm}mm` : '';
-            const arcLabel = [`${Math.round(arcHit.sweepDeg)}°`, lenTag, rTag]
+            const arcLabel = [`${Math.round(arcHit.sweepDeg)}°`, rPrimary, rSecondary, lenTag]
               .filter(Boolean)
               .join(' · ');
             setHoveredCadArc({ hit: arcHit, label: arcLabel });
@@ -8081,9 +8119,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 startPoint: arcHit.startPoint,
                 endPoint: arcHit.endPoint,
                 arcSamples: arcHit.arcSamples,
+                heelSamples: arcHit.heelSamples,
+                throatSamples: arcHit.throatSamples,
+                centerPoint: arcHit.centerPoint,
                 radiusIso: arcHit.radiusIso,
                 radiusMm: arcHit.radiusMm,
                 heelRadiusMm: arcHit.heelRadiusMm,
+                throatRadiusMm: arcHit.throatRadiusMm,
+                inferredWidthIso: arcHit.inferredWidthIso,
+                inferredWidthMm: arcHit.inferredWidthMm,
                 arcLengthMm: arcHit.arcLengthMm,
                 heelArcLengthMm: arcHit.heelArcLengthMm,
                 arcHit,
@@ -9508,6 +9552,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   maxDistIso: ductPolicy.arcMaxDistIso,
                   ductWidthMm: effW,
                   radiusRef: ductDraftMeta.elbowRadiusMode,
+                  vectorSegments: renderedPage.vectorSegments,
+                  fallbackElbows: viewportCadElbows,
                 }))
           : null;
         const miterSnapPt =
@@ -12577,7 +12623,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       corridorGuide: activeDuctSmartGuide,
       centerlineHit: hoveredCenterline ?? crosshairResolved.centerlineHit ?? null,
       giantDuctHit: hoveredGiantDuct ?? crosshairResolved.giantDuctHit ?? null,
-      arcElbowHit: hoveredCadArc?.hit ?? crosshairResolved.arcElbowHit ?? null,
+      arcElbowHit:
+        hoveredCadArc?.hit ??
+        (hoveredCadElbow?.hit.kind === 'ARC' ? hoveredCadElbow.hit.arcHit : undefined) ??
+        crosshairResolved.arcElbowHit ??
+        null,
       layers: dwgLayers,
       textAnnotations: cadTextAnnotationsList,
       calibration: currentCalibration,
@@ -15399,23 +15449,41 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelArcLengthMm
                                 ? h.heelArcLengthMm
                                 : h.arcLengthMm;
-                            const rTag =
+                            const rPrimary =
                               ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelRadiusMm
-                                ? `RH${h.heelRadiusMm}mm`
+                                ? `RH${h.heelRadiusMm}`
                                 : h.radiusMm
-                                  ? `R${h.radiusMm}mm`
+                                  ? `R${h.radiusMm}`
+                                  : '';
+                            const rSecondary =
+                              ductDraftMeta.elbowRadiusMode === 'HEEL'
+                                ? h.radiusMm && h.radiusMm !== h.heelRadiusMm
+                                  ? `R${h.radiusMm}`
+                                  : ''
+                                : h.heelRadiusMm && h.heelRadiusMm !== h.radiusMm
+                                  ? `RH${h.heelRadiusMm}`
                                   : '';
                             return {
                               hit: h,
                               label: [
                                 `${Math.round(h.sweepDeg)}°`,
+                                rPrimary,
+                                rSecondary,
                                 totalArcMm ? `L=${totalArcMm}mm` : '',
-                                rTag,
                               ]
                                 .filter(Boolean)
                                 .join(' · '),
                             };
                           })()
+                        : null);
+
+                    const visualArcOverlay =
+                      activeArcOverlay ??
+                      (hoveredCadElbow && hoveredCadElbow.hit.kind === 'ARC'
+                        ? {
+                            hit: hoveredCadElbow.hit.arcHit ?? hoveredCadElbow.hit,
+                            label: hoveredCadElbow.label,
+                          }
                         : null);
 
                     const aspect = W / Math.max(1, H);
@@ -15554,7 +15622,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           )
                         : null;
                     const activeCorridorGuide =
-                      !activeArcOverlay && activeTargetNorm ? activeDuctSmartGuide : null;
+                      !visualArcOverlay && activeTargetNorm ? activeDuctSmartGuide : null;
                     const activeStopBadgeText = getStopBoundaryBadgeLabel(activeCorridorGuide);
                     return (
                       <g data-testid="smart-duct-draft-overlay">
@@ -15648,10 +15716,62 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             )}
                           </g>
                         )}
-                        {activeArcOverlay && activeArcOverlay.hit.arcSamples.length >= 2 && (
+                        {visualArcOverlay && visualArcOverlay.hit.arcSamples.length >= 2 && (
                           <g data-testid="cad-arc-elbow-hover-overlay">
+                            {visualArcOverlay.hit.throatSamples &&
+                              visualArcOverlay.hit.throatSamples.length >= 2 && (
+                                <polyline
+                                  data-testid="cad-elbow-throat-line"
+                                  points={visualArcOverlay.hit.throatSamples
+                                    .map((sp) => `${sp.x * W},${sp.y * H}`)
+                                    .join(' ')}
+                                  fill="none"
+                                  stroke="#34D399"
+                                  strokeOpacity={0.7}
+                                  strokeWidth={2.2 * inv}
+                                  strokeDasharray={`${4 * inv} ${3 * inv}`}
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              )}
+                            {visualArcOverlay.hit.heelSamples &&
+                              visualArcOverlay.hit.heelSamples.length >= 2 && (() => {
+                                const hSamples = visualArcOverlay.hit.heelSamples;
+                                const hMid = hSamples[Math.floor(hSamples.length / 2)];
+                                return (
+                                  <g data-testid="cad-elbow-heel-line">
+                                    <line
+                                      x1={visualArcOverlay.hit.snapPoint.x * W}
+                                      y1={visualArcOverlay.hit.snapPoint.y * H}
+                                      x2={hMid.x * W}
+                                      y2={hMid.y * H}
+                                      stroke="#00E5FF"
+                                      strokeOpacity={0.65}
+                                      strokeWidth={1.6 * inv}
+                                      strokeDasharray={`${3 * inv} ${2.5 * inv}`}
+                                    />
+                                    <polyline
+                                      points={hSamples.map((sp) => `${sp.x * W},${sp.y * H}`).join(' ')}
+                                      fill="none"
+                                      stroke="#00E5FF"
+                                      strokeOpacity={0.95}
+                                      strokeWidth={3.6 * inv}
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    />
+                                    <circle
+                                      cx={hMid.x * W}
+                                      cy={hMid.y * H}
+                                      r={4.2 * inv}
+                                      fill="#00E5FF"
+                                      stroke="#0B0F14"
+                                      strokeWidth={1.2 * inv}
+                                    />
+                                  </g>
+                                );
+                              })()}
                             <polyline
-                              points={activeArcOverlay.hit.arcSamples
+                              points={visualArcOverlay.hit.arcSamples
                                 .map((sp) => `${sp.x * W},${sp.y * H}`)
                                 .join(' ')}
                               fill="none"
@@ -15661,28 +15781,70 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               strokeLinejoin="round"
                             />
                             <circle
-                              cx={activeArcOverlay.hit.snapPoint.x * W}
-                              cy={activeArcOverlay.hit.snapPoint.y * H}
+                              cx={visualArcOverlay.hit.snapPoint.x * W}
+                              cy={visualArcOverlay.hit.snapPoint.y * H}
                               r={6.5 * inv}
                               fill="#34D399"
                               stroke="#0B0F14"
                               strokeWidth={1.6 * inv}
                             />
                             {renderCalloutSvg(
-                              activeArcOverlay.hit.snapPoint.x * W,
-                              activeArcOverlay.hit.snapPoint.y * H - 18 * inv,
-                              [`${t.ductArcDetectedTag} · ${activeArcOverlay.label}`],
+                              visualArcOverlay.hit.snapPoint.x * W,
+                              visualArcOverlay.hit.snapPoint.y * H - 18 * inv,
+                              [`${t.ductArcDetectedTag} · ${visualArcOverlay.label}`],
                               '#34D399',
                               true,
                               0.85
                             )}
                           </g>
                         )}
-                        {!activeArcOverlay &&
+                        {!visualArcOverlay &&
                           hoveredCadElbow &&
                           hoveredCadElbow.hit.kind === 'MITER' &&
                           hoveredCadElbow.hit.arcSamples.length >= 2 && (
                             <g data-testid="cad-miter-elbow-hover-overlay">
+                              {hoveredCadElbow.hit.throatSamples &&
+                                hoveredCadElbow.hit.throatSamples.length >= 2 && (
+                                  <polyline
+                                    data-testid="cad-elbow-throat-line"
+                                    points={hoveredCadElbow.hit.throatSamples
+                                      .map((sp) => `${sp.x * W},${sp.y * H}`)
+                                      .join(' ')}
+                                    fill="none"
+                                    stroke="#34D399"
+                                    strokeOpacity={0.68}
+                                    strokeWidth={2.2 * inv}
+                                    strokeDasharray={`${4 * inv} ${3 * inv}`}
+                                    strokeLinecap="round"
+                                    strokeLinejoin="round"
+                                  />
+                                )}
+                              {hoveredCadElbow.hit.heelSamples &&
+                                hoveredCadElbow.hit.heelSamples.length >= 2 && (
+                                  <g data-testid="cad-elbow-heel-line">
+                                    <polyline
+                                      points={hoveredCadElbow.hit.heelSamples
+                                        .map((sp) => `${sp.x * W},${sp.y * H}`)
+                                        .join(' ')}
+                                      fill="none"
+                                      stroke="#00E5FF"
+                                      strokeOpacity={0.95}
+                                      strokeWidth={3.6 * inv}
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    />
+                                    {hoveredCadElbow.hit.heelCorner && (
+                                      <circle
+                                        cx={hoveredCadElbow.hit.heelCorner.x * W}
+                                        cy={hoveredCadElbow.hit.heelCorner.y * H}
+                                        r={4.2 * inv}
+                                        fill="#00E5FF"
+                                        stroke="#0B0F14"
+                                        strokeWidth={1.2 * inv}
+                                      />
+                                    )}
+                                  </g>
+                                )}
                               <polyline
                                 points={hoveredCadElbow.hit.arcSamples
                                   .map((sp) => `${sp.x * W},${sp.y * H}`)
@@ -15713,7 +15875,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               {renderCalloutSvg(
                                 hoveredCadElbow.hit.snapPoint.x * W,
                                 hoveredCadElbow.hit.snapPoint.y * H - 18 * inv,
-                                [`${hoveredCadElbow.label} Elbow`],
+                                [`${t.ductMiterDetectedTag} · ${hoveredCadElbow.label}`],
                                 '#34D399',
                                 true,
                                 0.85
@@ -16166,6 +16328,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         const cx = fit.center.x * W;
                         const cy = fit.center.y * H;
                         const rPx = Math.max(8 * inv, Math.min(24 * inv, fit.radiusNorm * H));
+                        const isFocused =
+                          focusedFittingTarget?.groupKey === highlightedFittingGroup.key &&
+                          focusedFittingTarget?.itemId === fit.id;
                         const accent =
                           fit.source === 'SYMBOL_MATCH' ? '#00E5FF' : '#34D399';
                         return (
@@ -16177,36 +16342,67 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                 width={Math.max(8 * inv, fit.boundsNorm.w * W + 4 * inv)}
                                 height={Math.max(8 * inv, fit.boundsNorm.h * H + 4 * inv)}
                                 rx={3 * inv}
-                                fill={accent}
-                                fillOpacity={0.16}
-                                stroke={accent}
-                                strokeWidth={1.6 * inv}
+                                fill={isFocused ? '#F59E0B' : accent}
+                                fillOpacity={isFocused ? 0.24 : 0.16}
+                                stroke={isFocused ? '#F59E0B' : accent}
+                                strokeWidth={(isFocused ? 2.4 : 1.6) * inv}
                               />
                             ) : (
                               <circle
                                 cx={cx}
                                 cy={cy}
-                                r={rPx}
-                                fill={accent}
-                                fillOpacity={0.18}
-                                stroke={accent}
-                                strokeWidth={1.8 * inv}
+                                r={isFocused ? rPx * 1.2 : rPx}
+                                fill={isFocused ? '#F59E0B' : accent}
+                                fillOpacity={isFocused ? 0.26 : 0.18}
+                                stroke={isFocused ? '#F59E0B' : accent}
+                                strokeWidth={(isFocused ? 2.5 : 1.8) * inv}
                               />
+                            )}
+                            {isFocused && (
+                              <g data-testid="duct-fitting-focus-reticle">
+                                <circle
+                                  cx={cx}
+                                  cy={cy}
+                                  r={Math.max(rPx * 1.65, 16 * inv)}
+                                  fill="none"
+                                  stroke="#F59E0B"
+                                  strokeWidth={2 * inv}
+                                  strokeDasharray={`${4 * inv} ${3 * inv}`}
+                                />
+                                <line
+                                  x1={cx - Math.max(rPx * 2.1, 20 * inv)}
+                                  y1={cy}
+                                  x2={cx + Math.max(rPx * 2.1, 20 * inv)}
+                                  y2={cy}
+                                  stroke="#F59E0B"
+                                  strokeWidth={1.2 * inv}
+                                  strokeOpacity={0.85}
+                                />
+                                <line
+                                  x1={cx}
+                                  y1={cy - Math.max(rPx * 2.1, 20 * inv)}
+                                  x2={cx}
+                                  y2={cy + Math.max(rPx * 2.1, 20 * inv)}
+                                  stroke="#F59E0B"
+                                  strokeWidth={1.2 * inv}
+                                  strokeOpacity={0.85}
+                                />
+                              </g>
                             )}
                             <circle
                               cx={cx}
                               cy={cy}
                               r={2.8 * inv}
-                              fill={accent}
+                              fill={isFocused ? '#F59E0B' : accent}
                               stroke="#0B0F14"
                               strokeWidth={1 * inv}
                             />
-                            {idx < 60 && (
+                            {(idx < 60 || isFocused) && (
                               <text
                                 x={cx + rPx * 0.7}
                                 y={cy - rPx * 0.6}
-                                fill={accent}
-                                fontSize={9.5 * inv}
+                                fill={isFocused ? '#F59E0B' : accent}
+                                fontSize={(isFocused ? 11 : 9.5) * inv}
                                 fontWeight="700"
                                 stroke="#0B0F14"
                                 strokeWidth={2.2 * inv}
@@ -16365,9 +16561,33 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           const sx = elb.snapPoint.x * W;
                           const sy = elb.snapPoint.y * H;
                           const color = elb.kind === 'ARC' ? '#10B981' : '#FBBF24';
-                          const angleText = `${Math.round(elb.sweepDeg)}°`;
+                          const angleText =
+                            elb.kind === 'ARC' && (elb.radiusMm || elb.heelRadiusMm)
+                              ? `${Math.round(elb.sweepDeg)}° ${
+                                  elb.heelRadiusMm
+                                    ? `RH${elb.heelRadiusMm}`
+                                    : `R${elb.radiusMm}`
+                                }`
+                              : `${Math.round(elb.sweepDeg)}°`;
+                          const badgeWidth = Math.max(28, angleText.length * 5.8 + 12) * inv;
                           return (
                             <g key={elb.id}>
+                              {elb.heelSamples && elb.heelSamples.length >= 2 && (
+                                <polyline
+                                  points={elb.heelSamples
+                                    .map((sp) => `${sp.x * W},${sp.y * H}`)
+                                    .join(' ')}
+                                  fill="none"
+                                  stroke="#00E5FF"
+                                  strokeOpacity={0.72}
+                                  strokeWidth={2.0 * inv}
+                                  strokeDasharray={
+                                    elb.kind === 'MITER' ? `${3.5 * inv} ${2.5 * inv}` : undefined
+                                  }
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                />
+                              )}
                               <polyline
                                 points={elb.arcSamples
                                   .map((sp) => `${sp.x * W},${sp.y * H}`)
@@ -16406,9 +16626,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               {prioritizedLabelIds.has(elb.id) && (
                                 <g transform={`translate(${sx}, ${sy - 12 * inv})`}>
                                   <rect
-                                    x={-13 * inv}
+                                    x={-badgeWidth * 0.5}
                                     y={-7.5 * inv}
-                                    width={26 * inv}
+                                    width={badgeWidth}
                                     height={12 * inv}
                                     rx={2.5 * inv}
                                     fill="#0B0F14"
@@ -18645,6 +18865,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 events={mergedDuctEvents}
                 onUpdateVertexEvent={handleUpdateDuctVertexEvent}
                 hoveredArcLabel={hoveredCadArc?.label ?? hoveredCadElbow?.label ?? null}
+                hoveredElbowKind={hoveredCadArc ? 'ARC' : (hoveredCadElbow?.hit.kind ?? null)}
                 isAiReading={isAiReadingDuctRun}
                 aiReadError={aiReadDuctError}
                 aiReadSummary={aiReadDuctSummary}
@@ -19761,7 +19982,42 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onIsolateSystem={handleIsolateSystem}
             onClearSystemIsolation={handleClearSystemIsolation}
             activeFittingGroupKey={highlightedFittingGroup?.key ?? null}
-            onToggleFittingGroupHighlight={(grp) => setHighlightedFittingGroup(grp)}
+            onToggleFittingGroupHighlight={(grp) => {
+              setHighlightedFittingGroup(grp);
+              if (!grp) {
+                setFocusedFittingTarget(null);
+              }
+            }}
+            focusedFittingItemId={
+              focusedFittingTarget &&
+              focusedFittingTarget.groupKey === highlightedFittingGroup?.key
+                ? focusedFittingTarget.itemId
+                : null
+            }
+            onFocusFittingOnCanvas={(payload) => {
+              if (!payload) {
+                setFocusedFittingTarget(null);
+                return;
+              }
+              setHighlightedFittingGroup(payload.group);
+              setFocusedFittingTarget({
+                groupKey: payload.group.key,
+                itemId: payload.item.id,
+                center: payload.item.center,
+              });
+              handlePanToNormalized(payload.item.center.x, payload.item.center.y);
+            }}
+            onFocusDrawnFittingOnCanvas={(item, point) => {
+              if (item.pageIndex !== currentPageIndex) {
+                setCurrentPageIndex(item.pageIndex);
+              }
+              setSelectedId(item.id);
+              setActiveTool('PAN');
+              handlePanToNormalized(point.x, point.y);
+              if (viewportSize.width < 640) {
+                setIsDuctOrderOpen(false);
+              }
+            }}
             isSymbolMatchMode={isSymbolMatchMode}
             onToggleSymbolMatchMode={() => setIsSymbolMatchMode((v) => !v)}
             symbolMatchResult={symbolMatchResult}
@@ -19769,6 +20025,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               setSymbolMatchResult(null);
               if (highlightedFittingGroup?.kind === 'CUSTOM_SYMBOL') {
                 setHighlightedFittingGroup(null);
+                setFocusedFittingTarget(null);
               }
             }}
             onApplyCadAutoScale={handleApplyCadAutoScale}

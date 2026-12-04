@@ -93,3 +93,55 @@ test('buildWorkspaceSettingsResetPatch restores factory drawing/display defaults
   assert.equal('language' in patch, false);
   assert.equal('defaultUnit' in patch, false);
 });
+
+test('WORKSPACE_SETTINGS_SECTIONS_BY_TAB covers every catalog item without duplicates', async () => {
+  const { WORKSPACE_SETTINGS_SECTIONS_BY_TAB } = await import('./settingsTabsConfig');
+  const seen = new Set<string>();
+  for (const tabId of WORKSPACE_SETTINGS_TAB_ORDER) {
+    const sections = WORKSPACE_SETTINGS_SECTIONS_BY_TAB[tabId];
+    assert.ok(sections.length >= 2, `Expected sections for tab ${tabId}`);
+    for (const sec of sections) {
+      for (const id of sec.settingIds) {
+        assert.equal(seen.has(id), false, `Duplicate section setting id ${id}`);
+        seen.add(id);
+      }
+    }
+  }
+  for (const entry of WORKSPACE_SETTINGS_CATALOG) {
+    assert.equal(seen.has(entry.id), true, `Catalog entry ${entry.id} missing from section anchors`);
+  }
+});
+
+test('resolveActiveSectionFromOffsets picks active section cleanly while scrolling', async () => {
+  const { resolveActiveSectionFromOffsets } = await import('./settingsTabsConfig');
+  const sections = [
+    { id: 'precision-snap', offsetTop: 0 },
+    { id: 'drawing-flow', offsetTop: 320 },
+    { id: 'tool-defaults', offsetTop: 540 },
+  ];
+  assert.equal(resolveActiveSectionFromOffsets(sections, 0), 'precision-snap');
+  assert.equal(resolveActiveSectionFromOffsets(sections, 300), 'drawing-flow');
+  assert.equal(resolveActiveSectionFromOffsets(sections, 520), 'tool-defaults');
+  assert.equal(resolveActiveSectionFromOffsets(sections, 250, 28, true), 'tool-defaults');
+  assert.equal(resolveActiveSectionFromOffsets([], 100), null);
+});
+
+test('buildTabSettingsResetPatch scopes reset strictly to the chosen tab', async () => {
+  const { buildTabSettingsResetPatch, sumModifiedSettings } = await import('./settingsTabsConfig');
+  const displayReset = buildTabSettingsResetPatch('DISPLAY', 1.22, 2.44);
+  assert.equal(displayReset.darkBlueprint, false);
+  assert.equal(displayReset.preferredStrokeColor, '#00E5FF');
+  assert.equal('snapEnabled' in displayReset, false);
+
+  const hvacReset = buildTabSettingsResetPatch('HVAC_STANDARDS', 1.22, 2.44);
+  assert.equal(hvacReset.ductDimensionUnit, 'mm');
+  assert.equal(hvacReset.ductSheetWidthM, 1.22);
+  assert.equal('darkBlueprint' in hvacReset, false);
+
+  assert.equal(
+    sumModifiedSettings({ DISPLAY: 2, SNAP_DRAW: 3, HVAC_STANDARDS: 1, GENERAL: 0 }),
+    6
+  );
+});
+
+

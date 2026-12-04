@@ -804,18 +804,28 @@ export function traceGiantDuctLine(
     }
   }
 
-  // Also check if cursor is hovering directly on a CAD ARC elbow (when no segment hit or arc is closer)
+  // Also check if cursor is hovering directly on a CAD ARC elbow or its outer heel arc
   let seedArc: { info: IndexedArcInfo; dist: number } | null = null;
   if (curveGrid && curveGrid.arcs.length > 0) {
     const arcSearchTol = Math.max(maxPickDistIso * 1.4, 0.024);
     for (let i = 0; i < curveGrid.arcs.length; i++) {
       const a = curveGrid.arcs[i];
       if (hidden && a.curve.layerIndex !== undefined && hidden.has(a.curve.layerIndex)) continue;
-      const d = Math.min(
+      let d = Math.min(
         isotropicDistance(seedNorm, a.midPt, aspect),
         isotropicDistance(seedNorm, a.startPt, aspect),
         isotropicDistance(seedNorm, a.endPt, aspect)
       );
+      if (a.concentricMateIdx >= 0) {
+        const mate = curveGrid.arcs[a.concentricMateIdx];
+        const rIn = Math.min(a.rIso, mate.rIso);
+        const rOut = Math.max(a.rIso, mate.rIso);
+        const cd = Math.hypot((seedNorm.x - a.curve.cx) * aspect, seedNorm.y - a.curve.cy);
+        if (cd >= rIn - 0.003 && cd <= rOut + 0.003) {
+          const minBand = Math.min(Math.abs(cd - rOut), Math.abs(cd - rIn), Math.abs(cd - (rIn + rOut) * 0.5));
+          d = Math.min(d, minBand);
+        }
+      }
       if (d < arcSearchTol && (!seedArc || d < seedArc.dist)) {
         seedArc = { info: a, dist: d };
       }

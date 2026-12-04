@@ -23,6 +23,10 @@ import {
   extractConnectedVectorShapes,
 } from './cadGeometry';
 import {
+  tessellateCubicBezierNorm,
+  tessellateQuadraticBezierNorm,
+} from './geometry';
+import {
   buildRenderedDwgPage,
   computeDwgCanvasSize,
   DwgScene,
@@ -55,6 +59,8 @@ const SCALE_RATIO_REGEX =
 const MAX_EXTRACTED_SEGMENTS = 24000;
 const MAX_INTERSECTION_SOURCE_SEGMENTS = 10000;
 const MAX_INTERSECTIONS = 6000;
+
+export { tessellateCubicBezierNorm, tessellateQuadraticBezierNorm };
 
 export function createCalibrationFromPdfRatio(
   ratio: number,
@@ -192,9 +198,7 @@ async function extractPdfVectorSegments(
     }
   };
 
-  const pushSegment = (ctm: number[], x1: number, y1: number, x2: number, y2: number) => {
-    const p1 = toNormPoint(ctm, x1, y1);
-    const p2 = toNormPoint(ctm, x2, y2);
+  const pushNormSegment = (p1: NormalizedPoint, p2: NormalizedPoint, minLen = 0.0015) => {
     if (
       p1.x < -0.05 ||
       p1.x > 1.05 ||
@@ -208,13 +212,72 @@ async function extractPdfVectorSegments(
       return;
     }
     const len = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    // Allow fine CAD linework down to 0.15% of page span
-    if (len < 0.0015) return;
+    // Allow fine CAD linework down to 0.15% of page span (or finer on curve chords)
+    if (len < minLen) return;
     segments.push({
       p1: { x: Math.max(0, Math.min(1, p1.x)), y: Math.max(0, Math.min(1, p1.y)) },
       p2: { x: Math.max(0, Math.min(1, p2.x)), y: Math.max(0, Math.min(1, p2.y)) },
       lengthNorm: len,
     });
+  };
+
+  const pushSegment = (ctm: number[], x1: number, y1: number, x2: number, y2: number) => {
+    pushNormSegment(toNormPoint(ctm, x1, y1), toNormPoint(ctm, x2, y2), 0.0015);
+  };
+
+  const pushCubicBezier = (
+    ctm: number[],
+    x0: number,
+    y0: number,
+    cx1: number,
+    cy1: number,
+    cx2: number,
+    cy2: number,
+    x3: number,
+    y3: number
+  ) => {
+    const pts = tessellateCubicBezierNorm(
+      toNormPoint(ctm, x0, y0),
+      toNormPoint(ctm, cx1, cy1),
+      toNormPoint(ctm, cx2, cy2),
+      toNormPoint(ctm, x3, y3)
+    );
+    let lastPushed = pts[0];
+    for (let s = 1; s < pts.length; s++) {
+      const nextPt = pts[s];
+      const d = Math.hypot(nextPt.x - lastPushed.x, nextPt.y - lastPushed.y);
+      if (d >= 0.0005 || s === pts.length - 1) {
+        pushNormSegment(lastPushed, nextPt, 0.0005);
+        activePathPts.push(nextPt);
+        lastPushed = nextPt;
+      }
+    }
+  };
+
+  const pushQuadraticBezier = (
+    ctm: number[],
+    x0: number,
+    y0: number,
+    cx1: number,
+    cy1: number,
+    x2: number,
+    y2: number
+  ) => {
+    const pts = tessellateQuadraticBezierNorm(
+      toNormPoint(ctm, x0, y0),
+      toNormPoint(ctm, cx1, cy1),
+      toNormPoint(ctm, x2, y2)
+    );
+    let lastPushed = pts[0];
+    for (let s = 1; s < pts.length; s++) {
+      const nextPt = pts[s];
+      const d = Math.hypot(nextPt.x - lastPushed.x, nextPt.y - lastPushed.y);
+      if (d >= 0.0005 || s === pts.length - 1) {
+        pushNormSegment(lastPushed, nextPt, 0.0005);
+        activePathPts.push(nextPt);
+        lastPushed = nextPt;
+      }
+    }
   };
 
   try {
@@ -283,6 +346,18 @@ async function extractPdfVectorSegments(
         curX = args[0];
         curY = args[1];
         activePathPts.push(toNormPoint(ctm, curX, curY));
+      } else if (fn === OPS.curveTo && args?.length >= 6) {
+        pushCubicBezier(ctm, curX, curY, args[0], args[1], args[2], args[3], args[4], args[5]);
+        curX = args[4];
+        curY = args[5];
+      } else if (fn === OPS.curveTo2 && args?.length >= 4) {
+        pushCubicBezier(ctm, curX, curY, curX, curY, args[0], args[1], args[2], args[3]);
+        curX = args[2];
+        curY = args[3];
+      } else if (fn === OPS.curveTo3 && args?.length >= 4) {
+        pushCubicBezier(ctm, curX, curY, args[0], args[1], args[2], args[3], args[2], args[3]);
+        curX = args[2];
+        curY = args[3];
       } else if (fn === OPS.closePath) {
         pushSegment(ctm, curX, curY, startX, startY);
         flushActivePath(true);
@@ -322,15 +397,31 @@ async function extractPdfVectorSegments(
               curY = ny;
               activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (sop === OPS.curveTo || sop === 15) {
-              cIdx += 4;
-              curX = coords[cIdx++];
-              curY = coords[cIdx++];
-              activePathPts.push(toNormPoint(ctm, curX, curY));
-            } else if (sop === OPS.curveTo2 || sop === OPS.curveTo3 || sop === 16 || sop === 17) {
-              cIdx += 2;
-              curX = coords[cIdx++];
-              curY = coords[cIdx++];
-              activePathPts.push(toNormPoint(ctm, curX, curY));
+              const cx1 = coords[cIdx++];
+              const cy1 = coords[cIdx++];
+              const cx2 = coords[cIdx++];
+              const cy2 = coords[cIdx++];
+              const nx = coords[cIdx++];
+              const ny = coords[cIdx++];
+              pushCubicBezier(ctm, curX, curY, cx1, cy1, cx2, cy2, nx, ny);
+              curX = nx;
+              curY = ny;
+            } else if (sop === OPS.curveTo2 || sop === 16) {
+              const cx2 = coords[cIdx++];
+              const cy2 = coords[cIdx++];
+              const nx = coords[cIdx++];
+              const ny = coords[cIdx++];
+              pushCubicBezier(ctm, curX, curY, curX, curY, cx2, cy2, nx, ny);
+              curX = nx;
+              curY = ny;
+            } else if (sop === OPS.curveTo3 || sop === 17) {
+              const cx1 = coords[cIdx++];
+              const cy1 = coords[cIdx++];
+              const nx = coords[cIdx++];
+              const ny = coords[cIdx++];
+              pushCubicBezier(ctm, curX, curY, cx1, cy1, nx, ny, nx, ny);
+              curX = nx;
+              curY = ny;
             } else if (sop === OPS.closePath || sop === 18) {
               pushSegment(ctm, curX, curY, startX, startY);
               flushActivePath(true);
@@ -370,17 +461,23 @@ async function extractPdfVectorSegments(
               curY = ny;
               activePathPts.push(toNormPoint(ctm, curX, curY));
             } else if (drawOp === 2) {
-              // curveTo: skip control points, track endpoint
-              k += 4;
-              curX = buf[k++];
-              curY = buf[k++];
-              activePathPts.push(toNormPoint(ctm, curX, curY));
+              const cx1 = buf[k++];
+              const cy1 = buf[k++];
+              const cx2 = buf[k++];
+              const cy2 = buf[k++];
+              const nx = buf[k++];
+              const ny = buf[k++];
+              pushCubicBezier(ctm, curX, curY, cx1, cy1, cx2, cy2, nx, ny);
+              curX = nx;
+              curY = ny;
             } else if (drawOp === 3) {
-              // quadraticCurveTo
-              k += 2;
-              curX = buf[k++];
-              curY = buf[k++];
-              activePathPts.push(toNormPoint(ctm, curX, curY));
+              const cx1 = buf[k++];
+              const cy1 = buf[k++];
+              const nx = buf[k++];
+              const ny = buf[k++];
+              pushQuadraticBezier(ctm, curX, curY, cx1, cy1, nx, ny);
+              curX = nx;
+              curY = ny;
             } else if (drawOp === 4) {
               pushSegment(ctm, curX, curY, startX, startY);
               flushActivePath(true);

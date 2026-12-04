@@ -47,10 +47,17 @@ export interface CadArcElbowHit {
   radiusIso: number;
   radiusMm?: number;
   heelRadiusMm?: number;
+  throatRadiusMm?: number;
   arcLengthMm?: number;
   heelArcLengthMm?: number;
+  inferredWidthIso?: number;
+  inferredWidthMm?: number;
+  centerPoint?: NormalizedPoint;
+  heelRole?: 'CONCENTRIC_PAIR' | 'OUTER_HEEL_ARC' | 'INNER_THROAT_ARC' | 'SINGLE_ARC';
   concentricMate?: CadCurvePrimitive;
   centerlineSamples?: NormalizedPoint[];
+  heelSamples?: NormalizedPoint[];
+  throatSamples?: NormalizedPoint[];
   midPoint: NormalizedPoint;
   startPoint: NormalizedPoint;
   endPoint: NormalizedPoint;
@@ -67,9 +74,17 @@ export interface CadViewportElbowHighlight {
   startPoint: NormalizedPoint;
   endPoint: NormalizedPoint;
   arcSamples: NormalizedPoint[];
+  heelSamples?: NormalizedPoint[];
+  throatSamples?: NormalizedPoint[];
+  heelCorner?: NormalizedPoint;
+  throatCorner?: NormalizedPoint;
+  centerPoint?: NormalizedPoint;
   radiusIso?: number;
   radiusMm?: number;
   heelRadiusMm?: number;
+  throatRadiusMm?: number;
+  inferredWidthIso?: number;
+  inferredWidthMm?: number;
   arcLengthMm?: number;
   heelArcLengthMm?: number;
   layerIndex?: number;
@@ -259,7 +274,7 @@ function findConcentricArcMate(
   let mateIdx = -1;
   let mateR = rIso;
   let bestMateDiff = Infinity;
-  const centerTol = Math.max(0.0024, rIso * 0.16);
+  const centerTol = Math.max(0.0024, rIso * 0.2);
 
   for (let j = 0; j < curvePrimitives.length; j++) {
     if (j === cIdx) continue;
@@ -276,7 +291,7 @@ function findConcentricArcMate(
     if (mCenterDist > centerTol) continue;
     const mRIso = (m.rx * aspect + m.ry) * 0.5;
     const dr = Math.abs(mRIso - rIso);
-    if (dr < 0.00018 || dr > 0.068) continue;
+    if (dr < 0.00018 || dr > 0.16) continue;
     const mSweepDeg = Math.round(
       (resolveMinorCadArcAngles(m.startAngle, m.endAngle).sweepRad * 180) / Math.PI
     );
@@ -316,6 +331,424 @@ function isAngleInArcSector(angle: number, startAngle: number, sweepRad: number,
   return false;
 }
 
+function makeOffsetArcPrimitive(
+  base: CadCurvePrimitive,
+  targetRadiusIso: number,
+  aspect: number,
+  startWorldAngle: number,
+  endWorldAngle: number
+): CadCurvePrimitive {
+  return {
+    kind: 'ARC',
+    cx: base.cx,
+    cy: base.cy,
+    rx: Math.max(1e-5, targetRadiusIso / aspect),
+    ry: Math.max(1e-5, targetRadiusIso),
+    startAngle: startWorldAngle,
+    endAngle: endWorldAngle,
+    layerIndex: base.layerIndex,
+  };
+}
+
+/**
+ * Fits a CAD `ARC` primitive to an ordered chain of 4+ vertices from tessellated polylines or PDF Bezier curves.
+ * Returns `null` if the chain deviates beyond strict circular tolerances (e.g. a square or beveled miter).
+ */
+export function fitCircularArcFromSamples(
+  samples: NormalizedPoint[],
+  aspectRatio: number,
+  layerIndex?: number
+): {
+  curve: CadCurvePrimitive;
+  radiusIso: number;
+  sweepDeg: number;
+  maxResidualIso: number;
+} | null {
+  if (!samples || samples.length < 4) return null;
+  const aspect = Math.max(0.1, aspectRatio || 1);
+  const pFirst = samples[0];
+  const pMid = samples[Math.floor(samples.length / 2)];
+  const pLast = samples[samples.length - 1];
+
+  const sol = solveCircularArcFromThreePoints(pFirst, pMid, pLast, aspect);
+  if (sol.isCollinear) return null;
+  if (sol.radiusIso < 0.00045 || sol.radiusIso > 0.35) return null;
+  if (sol.sweepDeg < 12 || sol.sweepDeg > 155) return null;
+
+  const cx = sol.centerNorm.x;
+  const cy = sol.centerNorm.y;
+  const maxAllowedErr = Math.max(0.00065, sol.radiusIso * 0.065);
+  let maxResidualIso = 0;
+  let polyLen = 0;
+
+  for (let i = 0; i < samples.length; i++) {
+    const pt = samples[i];
+    const r = isotropicDistance(pt, sol.centerNorm, aspect);
+    const err = Math.abs(r - sol.radiusIso);
+    if (err > maxAllowedErr) return null;
+    if (err > maxResidualIso) maxResidualIso = err;
+    if (i > 0) {
+      const chord = isotropicDistance(samples[i - 1], pt, aspect);
+      if (chord > sol.radiusIso * 1.15) return null;
+      polyLen += chord;
+    }
+  }
+
+  if (
+    sol.arcLengthIso > 1e-6 &&
+    (polyLen < sol.arcLengthIso * 0.85 || polyLen > sol.arcLengthIso * 1.14)
+  ) {
+    return null;
+  }
+
+  const worldAngle = (p: NormalizedPoint) =>
+    Math.atan2(-(p.y - cy), (p.x - cx) * aspect);
+  const w1 = worldAngle(pFirst);
+  const wMid = worldAngle(pMid);
+  const w3 = worldAngle(pLast);
+  const norm = (a: number) => ((a % TWO_PI) + TWO_PI) % TWO_PI;
+  const ccwTotal = norm(w3 - w1);
+  const ccwMid = norm(wMid - w1);
+  const isCcw = ccwMid <= ccwTotal;
+  const startAngle = isCcw ? w1 : w3;
+  const endAngle = isCcw ? w3 : w1;
+
+  const curve: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx,
+    cy,
+    rx: sol.radiusIso / aspect,
+    ry: sol.radiusIso,
+    startAngle,
+    endAngle,
+    layerIndex,
+  };
+
+  return {
+    curve,
+    radiusIso: sol.radiusIso,
+    sweepDeg: Math.round(sol.sweepDeg),
+    maxResidualIso,
+  };
+}
+
+/**
+ * When a CAD or PDF curved arc has no explicit concentric arc mate (e.g. curved outer heel with
+ * mitered/straight throat, or inner throat arc with opposite straight wall), inspects nearby
+ * tangent walls/endpoints to determine whether the arc is the outer Heel or inner Throat and its duct width.
+ */
+function inferOppositeWallForSingleArc(
+  c: CadCurvePrimitive,
+  rIso: number,
+  startWorldAngle: number,
+  endWorldAngle: number,
+  vectorSegments: PdfVectorSegment[] | undefined,
+  aspect: number,
+  hidden?: ReadonlySet<number>
+): { role: 'OUTER_HEEL_ARC' | 'INNER_THROAT_ARC'; widthIso: number } | null {
+  if (!vectorSegments || vectorSegments.length === 0) return null;
+
+  const probeAngles = [startWorldAngle, endWorldAngle];
+  const minW = 0.0014;
+  const maxW = 0.078;
+  const cxIso = c.cx * aspect;
+  const cyIso = c.cy;
+
+  let innerSum = 0;
+  let innerCount = 0;
+  let outerSum = 0;
+  let outerCount = 0;
+
+  for (const ang of probeAngles) {
+    // World Y-up angle -> screen-Y-down isotropic unit radial (nx, ny) & tangent (tx, ty)
+    const nx = Math.cos(ang);
+    const ny = -Math.sin(ang);
+    const tx = -Math.sin(ang);
+    const ty = -Math.cos(ang);
+    const pxIso = cxIso + nx * rIso;
+    const pyIso = cyIso + ny * rIso;
+
+    let bestIn: number | null = null;
+    let bestOut: number | null = null;
+
+    for (let i = 0; i < vectorSegments.length; i++) {
+      const s = vectorSegments[i];
+      if (hidden && s.layerIndex !== undefined && hidden.has(s.layerIndex)) continue;
+      if (
+        c.layerIndex !== undefined &&
+        s.layerIndex !== undefined &&
+        c.layerIndex !== s.layerIndex
+      ) {
+        continue;
+      }
+
+      const sx1 = s.p1.x * aspect;
+      const sy1 = s.p1.y;
+      const sx2 = s.p2.x * aspect;
+      const sy2 = s.p2.y;
+      const sdx = sx2 - sx1;
+      const sdy = sy2 - sy1;
+      const sLen = Math.hypot(sdx, sdy);
+      if (sLen < 0.002) continue;
+
+      const midSegDist = Math.hypot((sx1 + sx2) * 0.5 - pxIso, (sy1 + sy2) * 0.5 - pyIso);
+      if (midSegDist > maxW + sLen * 0.65) continue;
+
+      const dirDot = Math.abs((sdx / sLen) * tx + (sdy / sLen) * ty);
+      if (dirDot < 0.92) continue;
+
+      // Project probe point onto segment infinite line to get signed radial offset & along-wall distance
+      const ux = sdx / sLen;
+      const uy = sdy / sLen;
+      const along1 = (sx1 - pxIso) * ux + (sy1 - pyIso) * uy;
+      const along2 = (sx2 - pxIso) * ux + (sy2 - pyIso) * uy;
+      const minAlong = Math.min(along1, along2);
+      const maxAlong = Math.max(along1, along2);
+      if (minAlong > 0.015 || maxAlong < -0.015) continue;
+
+      // Signed radial distance from probe point along outward normal n:
+      // Pick closest point on segment near t_closest
+      const tProj = Math.max(0, Math.min(1, ((pxIso - sx1) * ux + (pyIso - sy1) * uy) / sLen));
+      const clx = sx1 + tProj * sdx;
+      const cly = sy1 + tProj * sdy;
+      const radialSigned = (clx - pxIso) * nx + (cly - pyIso) * ny;
+      const perpTol = Math.abs((clx - pxIso) * tx + (cly - pyIso) * ty);
+      if (perpTol > Math.max(0.014, rIso * 0.45)) continue;
+
+      const absRad = Math.abs(radialSigned);
+      if (absRad < minW || absRad > maxW) continue;
+
+      if (radialSigned < 0 && absRad < rIso * 0.96) {
+        if (bestIn === null || absRad < bestIn) bestIn = absRad;
+      } else if (radialSigned > 0) {
+        if (bestOut === null || absRad < bestOut) bestOut = absRad;
+      }
+    }
+
+    if (bestIn !== null) {
+      innerSum += bestIn;
+      innerCount++;
+    }
+    if (bestOut !== null) {
+      outerSum += bestOut;
+      outerCount++;
+    }
+  }
+
+  if (innerCount === 2 && innerCount > outerCount) {
+    return { role: 'OUTER_HEEL_ARC', widthIso: innerSum / innerCount };
+  }
+  if (outerCount === 2 && outerCount > innerCount) {
+    return { role: 'INNER_THROAT_ARC', widthIso: outerSum / outerCount };
+  }
+  if (innerCount >= 1 && outerCount === 0) {
+    return { role: 'OUTER_HEEL_ARC', widthIso: innerSum / innerCount };
+  }
+  if (outerCount >= 1 && innerCount === 0) {
+    return { role: 'INNER_THROAT_ARC', widthIso: outerSum / outerCount };
+  }
+  return null;
+}
+
+function buildResolvedArcElbowHit(input: {
+  curve: CadCurvePrimitive;
+  curveIdx: number;
+  allCurves: CadCurvePrimitive[];
+  vectorSegments?: PdfVectorSegment[];
+  aspect: number;
+  mmPerHeight: number | null;
+  hiddenLayerIndices?: ReadonlySet<number>;
+  ductWidthMm?: number;
+  radiusRef?: DuctElbowRadiusRef;
+  distIso: number;
+  snapPointOverride?: NormalizedPoint;
+}): CadArcElbowHit & { mateIdx?: number; rInIso: number; rOutIso: number; startAngle: number; sweepRad: number } {
+  const {
+    curve: c,
+    curveIdx,
+    allCurves,
+    vectorSegments,
+    aspect,
+    mmPerHeight,
+    hiddenLayerIndices,
+    ductWidthMm,
+    radiusRef,
+    distIso,
+    snapPointOverride,
+  } = input;
+
+  const rIso = (c.rx * aspect + c.ry) * 0.5;
+  const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
+  const sweepRad = resolvedArc.sweepRad;
+  const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
+  const mateMatch = findConcentricArcMate(c, curveIdx, rIso, sweepDeg, allCurves, aspect);
+  const concentricMate = mateMatch?.mate;
+
+  let resolvedCenterlineRIso = rIso;
+  let resolvedHeelRIso: number | undefined;
+  let resolvedThroatRIso: number | undefined;
+  let inferredWidthIso: number | undefined;
+  let heelRole: CadArcElbowHit['heelRole'] = 'SINGLE_ARC';
+  let clCx = c.cx;
+  let clCy = c.cy;
+
+  if (mateMatch && concentricMate) {
+    const rInner = Math.min(rIso, mateMatch.mateRIso);
+    const rOuter = Math.max(rIso, mateMatch.mateRIso);
+    clCx = (c.cx + concentricMate.cx) * 0.5;
+    clCy = (c.cy + concentricMate.cy) * 0.5;
+    resolvedCenterlineRIso = (rInner + rOuter) * 0.5;
+    resolvedHeelRIso = rOuter;
+    resolvedThroatRIso = rInner;
+    inferredWidthIso = rOuter - rInner;
+    heelRole = 'CONCENTRIC_PAIR';
+  } else {
+    const opp = inferOppositeWallForSingleArc(
+      c,
+      rIso,
+      resolvedArc.startAngle,
+      resolvedArc.endAngle,
+      vectorSegments,
+      aspect,
+      hiddenLayerIndices
+    );
+    if (opp) {
+      inferredWidthIso = opp.widthIso;
+      if (opp.role === 'OUTER_HEEL_ARC') {
+        heelRole = 'OUTER_HEEL_ARC';
+        resolvedHeelRIso = rIso;
+        resolvedThroatRIso = Math.max(0.00025, rIso - opp.widthIso);
+        resolvedCenterlineRIso = (resolvedHeelRIso + resolvedThroatRIso) * 0.5;
+      } else {
+        heelRole = 'INNER_THROAT_ARC';
+        resolvedThroatRIso = rIso;
+        resolvedHeelRIso = rIso + opp.widthIso;
+        resolvedCenterlineRIso = rIso + opp.widthIso * 0.5;
+      }
+    } else if (ductWidthMm && ductWidthMm > 0 && mmPerHeight && mmPerHeight > 0) {
+      const wIso = ductWidthMm / mmPerHeight;
+      if (radiusRef === 'HEEL') {
+        heelRole = 'OUTER_HEEL_ARC';
+        resolvedHeelRIso = rIso;
+        resolvedThroatRIso = Math.max(0.00025, rIso - wIso);
+        resolvedCenterlineRIso = (resolvedHeelRIso + resolvedThroatRIso) * 0.5;
+      } else {
+        resolvedCenterlineRIso = rIso;
+        resolvedHeelRIso = rIso + wIso * 0.5;
+        resolvedThroatRIso = Math.max(0.00025, rIso - wIso * 0.5);
+      }
+    }
+  }
+
+  const baseClCurve: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: clCx,
+    cy: clCy,
+    rx: resolvedCenterlineRIso / aspect,
+    ry: resolvedCenterlineRIso,
+    startAngle: resolvedArc.startAngle,
+    endAngle: resolvedArc.endAngle,
+    layerIndex: c.layerIndex,
+  };
+  const clSampled = sampleCadArcPoints(baseClCurve, 12);
+
+  const heelSamples =
+    resolvedHeelRIso !== undefined
+      ? sampleCadArcPoints(
+          makeOffsetArcPrimitive(
+            baseClCurve,
+            resolvedHeelRIso,
+            aspect,
+            resolvedArc.startAngle,
+            resolvedArc.endAngle
+          ),
+          12
+        ).samples
+      : undefined;
+
+  const throatSamples =
+    resolvedThroatRIso !== undefined
+      ? sampleCadArcPoints(
+          makeOffsetArcPrimitive(
+            baseClCurve,
+            resolvedThroatRIso,
+            aspect,
+            resolvedArc.startAngle,
+            resolvedArc.endAngle
+          ),
+          12
+        ).samples
+      : undefined;
+
+  const inferredWidthMm =
+    inferredWidthIso && mmPerHeight && mmPerHeight > 0
+      ? Math.round((inferredWidthIso * mmPerHeight) / 25) * 25
+      : undefined;
+  const effectiveWMm = inferredWidthMm ?? ductWidthMm;
+
+  let radiusMm: number | undefined;
+  let heelRadiusMm: number | undefined;
+  let throatRadiusMm: number | undefined;
+
+  if (mmPerHeight && mmPerHeight > 0) {
+    if (heelRole === 'CONCENTRIC_PAIR' || heelRole === 'OUTER_HEEL_ARC' || heelRole === 'INNER_THROAT_ARC') {
+      radiusMm = Math.round(resolvedCenterlineRIso * mmPerHeight);
+      if (resolvedHeelRIso !== undefined) heelRadiusMm = Math.round(resolvedHeelRIso * mmPerHeight);
+      if (resolvedThroatRIso !== undefined) throatRadiusMm = Math.round(resolvedThroatRIso * mmPerHeight);
+    } else {
+      const rawMm = Math.round(rIso * mmPerHeight);
+      if (radiusRef === 'HEEL' && effectiveWMm && effectiveWMm > 0) {
+        heelRadiusMm = rawMm;
+        radiusMm = heelToCenterlineRadiusMm(rawMm, effectiveWMm);
+        throatRadiusMm = Math.max(10, Math.round(heelRadiusMm - effectiveWMm));
+      } else {
+        radiusMm = rawMm;
+        if (effectiveWMm && effectiveWMm > 0) {
+          heelRadiusMm = centerlineToHeelRadiusMm(rawMm, effectiveWMm);
+          throatRadiusMm = Math.max(10, Math.round(rawMm - effectiveWMm * 0.5));
+        }
+      }
+    }
+  }
+
+  const arcLengthMm = computeElbowArcLengthMm(radiusMm, sweepDeg);
+  const heelArcLengthMm = computeElbowArcLengthMm(heelRadiusMm, sweepDeg);
+
+  return {
+    curve: c,
+    sweepDeg,
+    radiusIso: resolvedCenterlineRIso,
+    radiusMm,
+    heelRadiusMm,
+    throatRadiusMm,
+    arcLengthMm,
+    heelArcLengthMm,
+    inferredWidthIso,
+    inferredWidthMm,
+    centerPoint: { x: clCx, y: clCy },
+    heelRole,
+    concentricMate,
+    centerlineSamples:
+      heelRole !== 'SINGLE_ARC' ? clSampled.samples : undefined,
+    heelSamples,
+    throatSamples,
+    midPoint: clSampled.midPoint,
+    startPoint: clSampled.startPoint,
+    endPoint: clSampled.endPoint,
+    arcSamples: clSampled.samples,
+    snapPoint:
+      heelRole !== 'SINGLE_ARC'
+        ? clSampled.midPoint
+        : (snapPointOverride ?? clSampled.midPoint),
+    distIso,
+    mateIdx: mateMatch?.mateIdx,
+    rInIso: resolvedThroatRIso ?? resolvedCenterlineRIso,
+    rOutIso: resolvedHeelRIso ?? resolvedCenterlineRIso,
+    startAngle: resolvedArc.startAngle,
+    sweepRad,
+  };
+}
+
 export function findNearestCadArcElbow(
   pt: NormalizedPoint,
   curvePrimitives: CadCurvePrimitive[] | undefined,
@@ -326,9 +759,10 @@ export function findNearestCadArcElbow(
     maxDistIso?: number;
     ductWidthMm?: number;
     radiusRef?: DuctElbowRadiusRef;
+    vectorSegments?: PdfVectorSegment[];
+    fallbackElbows?: CadViewportElbowHighlight[];
   }
 ): CadArcElbowHit | null {
-  if (!curvePrimitives || curvePrimitives.length === 0) return null;
   const aspect = Math.max(0.1, options.aspectRatio || 1);
   const maxDist = options.maxDistIso ?? 0.025;
   const hidden = options.hiddenLayerIndices;
@@ -339,151 +773,161 @@ export function findNearestCadArcElbow(
   let best: CadArcElbowHit | null = null;
   let bestDist = maxDist;
 
-  for (let i = 0; i < curvePrimitives.length; i++) {
-    const c = curvePrimitives[i];
-    if (c.kind !== 'ARC') continue;
-    if (hidden && c.layerIndex !== undefined && hidden.has(c.layerIndex)) continue;
+  if (curvePrimitives && curvePrimitives.length > 0) {
+    for (let i = 0; i < curvePrimitives.length; i++) {
+      const c = curvePrimitives[i];
+      if (c.kind !== 'ARC') continue;
+      if (hidden && c.layerIndex !== undefined && hidden.has(c.layerIndex)) continue;
 
-    const rIso = (c.rx * aspect + c.ry) * 0.5;
-    if (rIso < 0.00045 || rIso > 0.18) continue;
+      const rIso = (c.rx * aspect + c.ry) * 0.5;
+      if (rIso < 0.00045 || rIso > 0.35) continue;
 
-    const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
-    const sweepRadPre = resolvedArc.sweepRad;
-    const sweepDeg = Math.round((sweepRadPre * 180) / Math.PI);
-    if (sweepDeg < 12 || sweepDeg > 150) continue;
+      const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
+      const sweepRadPre = resolvedArc.sweepRad;
+      const sweepDeg = Math.round((sweepRadPre * 180) / Math.PI);
+      if (sweepDeg < 12 || sweepDeg > 150) continue;
 
-    // Allow tangent-apex overshoot for sharper miter-to-arc bends up to 110 deg
-    const secApexMult =
-      sweepDeg <= 105 ? 1 / Math.max(0.45, Math.cos(sweepRadPre * 0.5)) : 1.05;
-    const boundIso = rIso * secApexMult + bestDist + 0.015;
-    if (Math.abs(c.cy - pt.y) > boundIso) continue;
-    const dxCenterIso = (pt.x - c.cx) * aspect;
-    if (Math.abs(dxCenterIso) > boundIso) continue;
-    const dyCenterIso = pt.y - c.cy;
-    const centerDist = Math.hypot(dxCenterIso, dyCenterIso);
-    if (centerDist > boundIso) continue;
+      const mateMatch = findConcentricArcMate(c, i, rIso, sweepDeg, curvePrimitives, aspect);
+      const maxPairR = mateMatch ? Math.max(rIso, mateMatch.mateRIso) : rIso;
 
-    const { midPoint, samples } = sampleCadArcPoints(c, 12);
+      // Allow tangent-apex overshoot for sharper miter-to-arc bends up to 110 deg & wide heel walls
+      const secApexMult =
+        sweepDeg <= 105 ? 1 / Math.max(0.45, Math.cos(sweepRadPre * 0.5)) : 1.05;
+      const boundIso = maxPairR * secApexMult + bestDist + 0.045;
+      if (Math.abs(c.cy - pt.y) > boundIso) continue;
+      const dxCenterIso = (pt.x - c.cx) * aspect;
+      if (Math.abs(dxCenterIso) > boundIso) continue;
+      const dyCenterIso = pt.y - c.cy;
+      const centerDist = Math.hypot(dxCenterIso, dyCenterIso);
+      if (centerDist > boundIso) continue;
 
-    let closestPt = midPoint;
-    let minD = isotropicDistance(pt, midPoint, aspect);
-    for (let s = 0; s < samples.length; s++) {
-      const d = isotropicDistance(pt, samples[s], aspect);
-      if (d < minD) {
-        minD = d;
-        closestPt = samples[s];
-      }
-    }
+      const { midPoint, samples } = sampleCadArcPoints(c, 12);
 
-    // Continuous radial-sector projection handles short-sweep (15°/22.5°/30°/40°/60°) arcs effortlessly
-    const ptAngleWorld = Math.atan2(-(pt.y - c.cy), (pt.x - c.cx) * aspect);
-    if (isAngleInArcSector(ptAngleWorld, resolvedArc.startAngle, sweepRadPre, 0.14)) {
-      const radialD = Math.abs(centerDist - rIso);
-      if (radialD < minD) {
-        minD = radialD;
-      }
-    }
-
-    // Check exterior tangent intersection apex (very common click target on 15°/30°/40°/60° elbows)
-    if (sweepDeg >= 12 && sweepDeg <= 115) {
-      const midAng = resolvedArc.startAngle + sweepRadPre * 0.5;
-      const apexDistFromCenter = rIso / Math.max(0.45, Math.cos(sweepRadPre * 0.5));
-      const tanApex: NormalizedPoint = {
-        x: Math.max(0, Math.min(1, c.cx + Math.cos(midAng) * (apexDistFromCenter / aspect))),
-        y: Math.max(0, Math.min(1, c.cy - Math.sin(midAng) * apexDistFromCenter)),
-      };
-      const apexD = isotropicDistance(pt, tanApex, aspect);
-      if (apexD <= maxDist * 0.85 && apexD * 0.88 < minD) {
-        minD = apexD * 0.88;
-      }
-    }
-
-    let effectiveDist = Math.min(minD, centerDist < rIso * 1.35 ? minD * 0.72 : minD);
-
-    // Pre-check concentric mate if pt might lie inside double-wall throat-to-heel band
-    const mateMatch = findConcentricArcMate(c, i, rIso, sweepDeg, curvePrimitives, aspect);
-    if (mateMatch && isAngleInArcSector(ptAngleWorld, resolvedArc.startAngle, sweepRadPre, 0.16)) {
-      const rIn = Math.min(rIso, mateMatch.mateRIso);
-      const rOut = Math.max(rIso, mateMatch.mateRIso);
-      const bandPad = Math.max(0.0025, bestDist * 0.45);
-      if (centerDist >= rIn - bandPad && centerDist <= rOut + bandPad) {
-        const rMid = (rIn + rOut) * 0.5;
-        const centerBandD = Math.abs(centerDist - rMid) * 0.55;
-        effectiveDist = Math.min(effectiveDist, centerBandD);
-      }
-    }
-
-    if (effectiveDist < bestDist) {
-      bestDist = effectiveDist;
-
-      const concentricMate = mateMatch?.mate;
-      const mateR = mateMatch?.mateRIso ?? rIso;
-
-      let resolvedCenterlineRIso = rIso;
-      let resolvedHeelRIso: number | undefined;
-      let centerlineSamples: NormalizedPoint[] | undefined;
-
-      if (concentricMate) {
-        const rInner = Math.min(rIso, mateR);
-        const rOuter = Math.max(rIso, mateR);
-        resolvedCenterlineRIso = (rInner + rOuter) * 0.5;
-        resolvedHeelRIso = rOuter;
-        const avgCurve: CadCurvePrimitive = {
-          kind: 'ARC',
-          cx: (c.cx + concentricMate.cx) * 0.5,
-          cy: (c.cy + concentricMate.cy) * 0.5,
-          rx: resolvedCenterlineRIso / aspect,
-          ry: resolvedCenterlineRIso,
-          startAngle: resolvedArc.startAngle,
-          endAngle: resolvedArc.endAngle,
-          layerIndex: c.layerIndex,
-        };
-        const clSampled = sampleCadArcPoints(avgCurve, 12);
-        centerlineSamples = clSampled.samples;
-      }
-
-      let radiusMm: number | undefined;
-      let heelRadiusMm: number | undefined;
-
-      if (mmPerHeight && mmPerHeight > 0) {
-        if (concentricMate && resolvedHeelRIso !== undefined) {
-          radiusMm = Math.round(resolvedCenterlineRIso * mmPerHeight);
-          heelRadiusMm = Math.round(resolvedHeelRIso * mmPerHeight);
-        } else {
-          const rawMm = Math.round(rIso * mmPerHeight);
-          if (options.radiusRef === 'HEEL' && options.ductWidthMm && options.ductWidthMm > 0) {
-            heelRadiusMm = rawMm;
-            radiusMm = heelToCenterlineRadiusMm(rawMm, options.ductWidthMm);
-          } else {
-            radiusMm = rawMm;
-            heelRadiusMm = options.ductWidthMm && options.ductWidthMm > 0
-              ? centerlineToHeelRadiusMm(rawMm, options.ductWidthMm)
-              : undefined;
-          }
+      let closestPt = midPoint;
+      let minD = isotropicDistance(pt, midPoint, aspect);
+      for (let s = 0; s < samples.length; s++) {
+        const d = isotropicDistance(pt, samples[s], aspect);
+        if (d < minD) {
+          minD = d;
+          closestPt = samples[s];
         }
       }
 
-      const arcLengthMm = computeElbowArcLengthMm(radiusMm, sweepDeg);
-      const heelArcLengthMm = computeElbowArcLengthMm(heelRadiusMm, sweepDeg);
+      const ptAngleWorld = Math.atan2(-(pt.y - c.cy), (pt.x - c.cx) * aspect);
+      if (isAngleInArcSector(ptAngleWorld, resolvedArc.startAngle, sweepRadPre, 0.14)) {
+        const radialD = Math.abs(centerDist - rIso);
+        if (radialD < minD) {
+          minD = radialD;
+        }
+      }
 
-      const resolvedSamples = centerlineSamples ?? samples;
-      best = {
-        curve: c,
-        sweepDeg,
-        radiusIso: resolvedCenterlineRIso,
-        radiusMm,
-        heelRadiusMm,
-        arcLengthMm,
-        heelArcLengthMm,
-        concentricMate,
-        centerlineSamples,
-        midPoint: resolvedSamples[Math.floor(resolvedSamples.length / 2)],
-        startPoint: resolvedSamples[0],
-        endPoint: resolvedSamples[resolvedSamples.length - 1],
-        arcSamples: resolvedSamples,
-        snapPoint: centerlineSamples ? resolvedSamples[Math.floor(resolvedSamples.length / 2)] : closestPt,
-        distIso: effectiveDist,
-      };
+      if (sweepDeg >= 12 && sweepDeg <= 115) {
+        const midAng = resolvedArc.startAngle + sweepRadPre * 0.5;
+        const apexDistFromCenter = rIso / Math.max(0.45, Math.cos(sweepRadPre * 0.5));
+        const tanApex: NormalizedPoint = {
+          x: Math.max(0, Math.min(1, c.cx + Math.cos(midAng) * (apexDistFromCenter / aspect))),
+          y: Math.max(0, Math.min(1, c.cy - Math.sin(midAng) * apexDistFromCenter)),
+        };
+        const apexD = isotropicDistance(pt, tanApex, aspect);
+        if (apexD <= maxDist * 0.85 && apexD * 0.88 < minD) {
+          minD = apexD * 0.88;
+        }
+      }
+
+      let effectiveDist = Math.min(minD, centerDist < rIso * 1.35 ? minD * 0.72 : minD);
+
+      if (mateMatch && isAngleInArcSector(ptAngleWorld, resolvedArc.startAngle, sweepRadPre, 0.16)) {
+        const rIn = Math.min(rIso, mateMatch.mateRIso);
+        const rOut = Math.max(rIso, mateMatch.mateRIso);
+        const rMid = (rIn + rOut) * 0.5;
+        const bandPad = Math.max(0.003, maxDist * 0.65);
+        if (centerDist >= rIn - bandPad && centerDist <= rOut + bandPad) {
+          // Hovering on outer heel arc, inner throat arc, or centerline must always capture cleanly even on wide ducts
+          const minFeatureD = Math.min(
+            Math.abs(centerDist - rOut),
+            Math.abs(centerDist - rIn),
+            Math.abs(centerDist - rMid)
+          );
+          const bandD =
+            centerDist >= rIn && centerDist <= rOut
+              ? Math.min(minFeatureD * 0.65, maxDist * 0.62)
+              : minFeatureD * 0.78;
+          effectiveDist = Math.min(effectiveDist, bandD);
+        }
+      }
+
+      if (effectiveDist < bestDist) {
+        const resolved = buildResolvedArcElbowHit({
+          curve: c,
+          curveIdx: i,
+          allCurves: curvePrimitives,
+          vectorSegments: options.vectorSegments,
+          aspect,
+          mmPerHeight,
+          hiddenLayerIndices: hidden,
+          ductWidthMm: options.ductWidthMm,
+          radiusRef: options.radiusRef,
+          distIso: effectiveDist,
+          snapPointOverride: closestPt,
+        });
+
+        // Re-check band distance if unpaired opposite wall revealed outer heel or inner throat radius
+        if (!mateMatch && resolved.inferredWidthIso && isAngleInArcSector(ptAngleWorld, resolvedArc.startAngle, sweepRadPre, 0.16)) {
+          const bandPad = Math.max(0.003, maxDist * 0.65);
+          if (centerDist >= resolved.rInIso - bandPad && centerDist <= resolved.rOutIso + bandPad) {
+            const minFeatureD = Math.min(
+              Math.abs(centerDist - resolved.rOutIso),
+              Math.abs(centerDist - resolved.rInIso),
+              Math.abs(centerDist - resolved.radiusIso)
+            );
+            const bandD =
+              centerDist >= resolved.rInIso && centerDist <= resolved.rOutIso
+                ? Math.min(minFeatureD * 0.65, maxDist * 0.62)
+                : minFeatureD * 0.78;
+            effectiveDist = Math.min(effectiveDist, bandD);
+            resolved.distIso = effectiveDist;
+          }
+        }
+
+        if (effectiveDist < bestDist) {
+          bestDist = effectiveDist;
+          best = resolved;
+        }
+      }
+    }
+  }
+
+  // Fallback to pre-scanned viewport elbows (includes fitted tessellated & PDF Bezier curved elbows)
+  if (!best && options.fallbackElbows && options.fallbackElbows.length > 0) {
+    const vpHit = findNearestCadElbowFromHighlights(pt, options.fallbackElbows, aspect, bestDist);
+    if (vpHit?.kind === 'ARC' && vpHit.arcHit) {
+      best = vpHit.arcHit;
+    }
+  }
+
+  // On-demand local vector segment curve fitting when no curvePrimitives matched (e.g. draft analysis / refine / PDFs)
+  if (!best && options.vectorSegments && options.vectorSegments.length >= 4) {
+    const roi = Math.max(0.09, maxDist * 3.5);
+    const localElbows = scanCadElbowsInViewport({
+      vectorSegments: options.vectorSegments,
+      hiddenLayerIndices: hidden,
+      aspectRatio: aspect,
+      calibration: options.calibration,
+      ductWidthMm: options.ductWidthMm,
+      radiusRef: options.radiusRef,
+      boundsNorm: {
+        minX: pt.x - roi,
+        maxX: pt.x + roi,
+        minY: pt.y - roi,
+        maxY: pt.y + roi,
+      },
+      maxCount: 24,
+    }).filter((e) => e.kind === 'ARC' && Boolean(e.arcHit));
+    if (localElbows.length > 0) {
+      const vpHit = findNearestCadElbowFromHighlights(pt, localElbows, aspect, bestDist);
+      if (vpHit?.arcHit) {
+        best = vpHit.arcHit;
+      }
     }
   }
 
@@ -492,7 +936,7 @@ export function findNearestCadArcElbow(
 
 /**
  * Scans visible CAD `ARC` primitives AND mitered/tessellated vector bends (especially 30°, 40°, 45°, 60°, 90°)
- * so the Duct Tool can prominently highlight detected elbows across the viewport and snap cleanly onto them.
+ * so the Duct Tool can prominently highlight detected elbows across the viewport, expose Heel Lines, and snap cleanly onto them.
  */
 export function scanCadElbowsInViewport(input: {
   curvePrimitives?: CadCurvePrimitive[];
@@ -538,7 +982,7 @@ export function scanCadElbowsInViewport(input: {
   const seenArcIdx = new Set<number>();
   const seenArcKeys = new Set<string>();
 
-  // 1. Collect deduplicated CAD ARC elbows (concentric pairs merged to single centerline)
+  // 1. Collect deduplicated CAD ARC elbows (concentric pairs merged to single centerline + heel/throat lines)
   for (let i = 0; i < curvePrimitives.length && results.length < maxCount; i++) {
     if (seenArcIdx.has(i)) continue;
     const c = curvePrimitives[i];
@@ -547,102 +991,59 @@ export function scanCadElbowsInViewport(input: {
       continue;
     }
     const rIso = (c.rx * aspect + c.ry) * 0.5;
-    if (rIso < 0.00045 || rIso > 0.18) continue;
+    if (rIso < 0.00045 || rIso > 0.35) continue;
     const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
-    const sweepRad = resolvedArc.sweepRad;
-    const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
+    const sweepDeg = Math.round((resolvedArc.sweepRad * 180) / Math.PI);
     if (sweepDeg < 12 || sweepDeg > 150) continue;
 
-    const mateMatch = findConcentricArcMate(c, i, rIso, sweepDeg, curvePrimitives, aspect);
-    if (mateMatch) seenArcIdx.add(mateMatch.mateIdx);
+    const arcHit = buildResolvedArcElbowHit({
+      curve: c,
+      curveIdx: i,
+      allCurves: curvePrimitives,
+      vectorSegments,
+      aspect,
+      mmPerHeight,
+      hiddenLayerIndices,
+      ductWidthMm,
+      radiusRef,
+      distIso: 0,
+    });
+    if (arcHit.mateIdx !== undefined && arcHit.mateIdx >= 0) {
+      seenArcIdx.add(arcHit.mateIdx);
+    }
     seenArcIdx.add(i);
 
-    const arcKey = buildCadArcCanonicalKey(c, mateMatch?.mate, sweepDeg, aspect);
+    const arcKey = buildCadArcCanonicalKey(c, arcHit.concentricMate, sweepDeg, aspect);
     if (seenArcKeys.has(arcKey)) continue;
     seenArcKeys.add(arcKey);
 
-    const resolvedCenterlineRIso = mateMatch
-      ? (rIso + mateMatch.mateRIso) * 0.5
-      : rIso;
-    const resolvedHeelRIso = mateMatch
-      ? Math.max(rIso, mateMatch.mateRIso)
-      : undefined;
-
-    const clCurve: CadCurvePrimitive = mateMatch
-      ? {
-          kind: 'ARC',
-          cx: (c.cx + mateMatch.mate.cx) * 0.5,
-          cy: (c.cy + mateMatch.mate.cy) * 0.5,
-          rx: resolvedCenterlineRIso / aspect,
-          ry: resolvedCenterlineRIso,
-          startAngle: resolvedArc.startAngle,
-          endAngle: resolvedArc.endAngle,
-          layerIndex: c.layerIndex,
-        }
-      : {
-          ...c,
-          startAngle: resolvedArc.startAngle,
-          endAngle: resolvedArc.endAngle,
-        };
-
-    const sampled = sampleCadArcPoints(clCurve, 12);
-    if (!inBounds(sampled.midPoint) && !inBounds(sampled.startPoint) && !inBounds(sampled.endPoint)) {
+    if (
+      !inBounds(arcHit.midPoint) &&
+      !inBounds(arcHit.startPoint) &&
+      !inBounds(arcHit.endPoint)
+    ) {
       continue;
     }
-
-    let radiusMm: number | undefined;
-    let heelRadiusMm: number | undefined;
-    if (mmPerHeight && mmPerHeight > 0) {
-      if (mateMatch && resolvedHeelRIso !== undefined) {
-        radiusMm = Math.round(resolvedCenterlineRIso * mmPerHeight);
-        heelRadiusMm = Math.round(resolvedHeelRIso * mmPerHeight);
-      } else {
-        const rawMm = Math.round(rIso * mmPerHeight);
-        if (radiusRef === 'HEEL' && ductWidthMm && ductWidthMm > 0) {
-          heelRadiusMm = rawMm;
-          radiusMm = heelToCenterlineRadiusMm(rawMm, ductWidthMm);
-        } else {
-          radiusMm = rawMm;
-          heelRadiusMm = ductWidthMm && ductWidthMm > 0
-            ? centerlineToHeelRadiusMm(rawMm, ductWidthMm)
-            : undefined;
-        }
-      }
-    }
-    const arcLengthMm = computeElbowArcLengthMm(radiusMm, sweepDeg);
-    const heelArcLengthMm = computeElbowArcLengthMm(heelRadiusMm, sweepDeg);
-
-    const arcHit: CadArcElbowHit = {
-      curve: c,
-      sweepDeg,
-      radiusIso: resolvedCenterlineRIso,
-      radiusMm,
-      heelRadiusMm,
-      arcLengthMm,
-      heelArcLengthMm,
-      concentricMate: mateMatch?.mate,
-      centerlineSamples: mateMatch ? sampled.samples : undefined,
-      midPoint: sampled.midPoint,
-      startPoint: sampled.startPoint,
-      endPoint: sampled.endPoint,
-      arcSamples: sampled.samples,
-      snapPoint: sampled.midPoint,
-      distIso: 0,
-    };
 
     results.push({
       id: `cad-arc-${i}`,
       kind: 'ARC',
-      sweepDeg,
-      snapPoint: sampled.midPoint,
-      startPoint: sampled.startPoint,
-      endPoint: sampled.endPoint,
-      arcSamples: sampled.samples,
-      radiusIso: resolvedCenterlineRIso,
-      radiusMm,
-      heelRadiusMm,
-      arcLengthMm,
-      heelArcLengthMm,
+      sweepDeg: arcHit.sweepDeg,
+      snapPoint: arcHit.snapPoint,
+      startPoint: arcHit.startPoint,
+      endPoint: arcHit.endPoint,
+      arcSamples: arcHit.arcSamples,
+      heelSamples: arcHit.heelSamples,
+      throatSamples: arcHit.throatSamples,
+      centerPoint: arcHit.centerPoint,
+      radiusIso: arcHit.radiusIso,
+      radiusMm: arcHit.radiusMm,
+      heelRadiusMm: arcHit.heelRadiusMm,
+      throatRadiusMm: arcHit.throatRadiusMm,
+      inferredWidthIso: arcHit.inferredWidthIso,
+      inferredWidthMm: arcHit.inferredWidthMm,
+      arcLengthMm: arcHit.arcLengthMm,
+      heelArcLengthMm: arcHit.heelArcLengthMm,
       layerIndex: c.layerIndex,
       arcHit,
     });
@@ -677,7 +1078,7 @@ export function scanCadElbowsInViewport(input: {
         }
       }
       const len = isotropicDistance(s.p1, s.p2, aspect);
-      if (len < 0.0011) continue;
+      if (len < 0.00065) continue;
       localSegs.push(s);
     }
 
@@ -830,7 +1231,7 @@ export function scanCadElbowsInViewport(input: {
       }
 
       const minLeg = Math.min(d0.len, d1.len);
-      if (minLeg < 0.0012) continue;
+      if (minLeg < 0.00065) continue;
       if (!inBounds(grp.pt, 0.02)) continue;
       const dot = Math.max(-1, Math.min(1, d0.ux * d1.ux + d0.uy * d1.uy));
       const defDeg = (Math.acos(-dot) * 180) / Math.PI;
@@ -880,6 +1281,7 @@ export function scanCadElbowsInViewport(input: {
     }
 
     const miterCands: MiterCandidate[] = [];
+    const tessArcPrimitives: CadCurvePrimitive[] = [];
     const consumedRawMiter = new Set<number>();
 
     const makeArmStub = (origin: NormalizedPoint, ux: number, uy: number, legLen: number): NormalizedPoint => {
@@ -1018,6 +1420,43 @@ export function scanCadElbowsInViewport(input: {
           (Math.max(nFirst.defDeg, nLast.defDeg) <= 78 &&
             firstSharedArm.len <= Math.max(effLen1, effLen2) * 1.15);
 
+        // Try fitting a circular arc to multi-chord tessellated bends (PDF Bezier or exploded DWG polylines)
+        if (chainNodes.length >= 4 && sumTurn >= 12 && sumTurn <= 155) {
+          const combinedDeg = Math.round(
+            (Math.acos(Math.max(-1, Math.min(1, -(outer1.ux * outer2.ux + outer1.uy * outer2.uy)))) *
+              180) /
+              Math.PI
+          );
+          const arcPts = chainNodes.map((idx) => rawMiterNodes[idx].pt);
+          if (outer2.len < 0.012 && effLen2 > outer2.len * 1.45) {
+            arcPts.push(outer2.farPt);
+          }
+          const fitted = fitCircularArcFromSamples(arcPts, aspect, nFirst.layerIndex);
+          if (fitted) {
+            for (const idx of chainNodes) consumedRawMiter.add(idx);
+            const curveWithTangentSweep: CadCurvePrimitive =
+              combinedDeg >= 12 &&
+              combinedDeg <= 150 &&
+              Math.abs(combinedDeg - fitted.sweepDeg) <= 10
+                ? (() => {
+                    const extraHalfRad =
+                      (((combinedDeg - fitted.sweepDeg) * Math.PI) / 180) * 0.5;
+                    const resA = resolveMinorCadArcAngles(
+                      fitted.curve.startAngle,
+                      fitted.curve.endAngle
+                    );
+                    return {
+                      ...fitted.curve,
+                      startAngle: resA.startAngle - extraHalfRad,
+                      endAngle: resA.endAngle + extraHalfRad,
+                    };
+                  })()
+                : fitted.curve;
+            tessArcPrimitives.push(curveWithTangentSweep);
+            continue;
+          }
+        }
+
         if (minOuter >= 0.0045 && sumTurn >= 12 && sumTurn <= 155 && isTwoNodeValid) {
           for (const idx of chainNodes) consumedRawMiter.add(idx);
           const combinedDeg = Math.round(
@@ -1083,7 +1522,67 @@ export function scanCadElbowsInViewport(input: {
       });
     }
 
-    // Group opposite-wall miter pairs (supports wide double walls when bisectors align) & exclude reducer cheeks
+    // Emit fitted tessellated curved elbows (paired concentric inner+outer arcs OR single curved arc + inferred opposite wall)
+    if (tessArcPrimitives.length > 0) {
+      const usedTessIdx = new Set<number>();
+      for (let ti = 0; ti < tessArcPrimitives.length && results.length < maxCount; ti++) {
+        if (usedTessIdx.has(ti)) continue;
+        const tc = tessArcPrimitives[ti];
+        const tHit = buildResolvedArcElbowHit({
+          curve: tc,
+          curveIdx: ti,
+          allCurves: tessArcPrimitives,
+          vectorSegments: localSegs,
+          aspect,
+          mmPerHeight,
+          hiddenLayerIndices,
+          ductWidthMm,
+          radiusRef,
+          distIso: 0,
+        });
+        if (tHit.mateIdx !== undefined && tHit.mateIdx >= 0) {
+          usedTessIdx.add(tHit.mateIdx);
+        }
+        usedTessIdx.add(ti);
+
+        const tessKey = buildCadArcCanonicalKey(tc, tHit.concentricMate, tHit.sweepDeg, aspect);
+        if (seenArcKeys.has(tessKey)) continue;
+        seenArcKeys.add(tessKey);
+
+        if (
+          !inBounds(tHit.midPoint) &&
+          !inBounds(tHit.startPoint) &&
+          !inBounds(tHit.endPoint)
+        ) {
+          continue;
+        }
+
+        results.push({
+          id: `cad-tess-arc-${ti}`,
+          kind: 'ARC',
+          sweepDeg: tHit.sweepDeg,
+          snapPoint: tHit.snapPoint,
+          startPoint: tHit.startPoint,
+          endPoint: tHit.endPoint,
+          arcSamples: tHit.arcSamples,
+          heelSamples: tHit.heelSamples,
+          throatSamples: tHit.throatSamples,
+          centerPoint: tHit.centerPoint,
+          radiusIso: tHit.radiusIso,
+          radiusMm: tHit.radiusMm,
+          heelRadiusMm: tHit.heelRadiusMm,
+          throatRadiusMm: tHit.throatRadiusMm,
+          inferredWidthIso: tHit.inferredWidthIso,
+          inferredWidthMm: tHit.inferredWidthMm,
+          arcLengthMm: tHit.arcLengthMm,
+          heelArcLengthMm: tHit.heelArcLengthMm,
+          layerIndex: tc.layerIndex,
+          arcHit: tHit,
+        });
+      }
+    }
+
+    // Group opposite-wall miter pairs (supports wide double walls when bisectors align) & identify Heel vs Throat corners
     const usedMiter = new Set<number>();
     for (let i = 0; i < miterCands.length && results.length < maxCount; i++) {
       if (usedMiter.has(i)) continue;
@@ -1099,7 +1598,7 @@ export function scanCadElbowsInViewport(input: {
           continue;
         }
         const dist = isotropicDistance(a.pt, b.pt, aspect);
-        if (dist > 0.085) continue;
+        if (dist > 0.16) continue;
 
         const degDiff = Math.abs(a.sweepDeg - b.sweepDeg);
         const sameHalfSpace = a.avgDirX * b.avgDirX + a.avgDirY * b.avgDirY;
@@ -1114,9 +1613,21 @@ export function scanCadElbowsInViewport(input: {
           usedMiter.add(j);
           break;
         }
+        const abDx = (a.pt.x - b.pt.x) * aspect;
+        const abDy = a.pt.y - b.pt.y;
+        const bisLen = Math.hypot(a.avgDirX + b.avgDirX, a.avgDirY + b.avgDirY) || 1;
+        const bisAlign =
+          dist > 1e-6
+            ? Math.abs(
+                (abDx * ((a.avgDirX + b.avgDirX) / bisLen) +
+                  abDy * ((a.avgDirY + b.avgDirY) / bisLen)) /
+                  dist
+              )
+            : 1;
         const canPairDoubleWall =
           (dist <= 0.048 && degDiff <= 16 && sameHalfSpace >= 0.45) ||
-          (dist <= 0.085 && degDiff <= 14 && sameHalfSpace >= 0.72);
+          (dist <= 0.085 && degDiff <= 14 && sameHalfSpace >= 0.72) ||
+          (dist <= 0.16 && degDiff <= 8 && sameHalfSpace >= 0.88 && bisAlign >= 0.8);
         if (canPairDoubleWall && dist < partnerDist) {
           partnerDist = dist;
           partnerIdx = j;
@@ -1145,6 +1656,25 @@ export function scanCadElbowsInViewport(input: {
           y: (a.armEnd.y + b.armEnd.y) * 0.5,
         };
         const avgDeg = Math.round((a.sweepDeg + b.sweepDeg) * 0.5);
+
+        // Identify Heel (outer) vs Throat (inner) using the inward corner bisector
+        const bisX = a.avgDirX + b.avgDirX;
+        const bisY = a.avgDirY + b.avgDirY;
+        const bisLen = Math.hypot(bisX, bisY) || 1;
+        const abX = (a.pt.x - b.pt.x) * aspect;
+        const abY = a.pt.y - b.pt.y;
+        const aIsHeel = (abX * bisX + abY * bisY) / bisLen <= 0;
+        const heelCand = aIsHeel ? a : b;
+        const throatCand = aIsHeel ? b : a;
+
+        const cornerDistIso = isotropicDistance(heelCand.pt, throatCand.pt, aspect);
+        const halfRad = ((avgDeg * Math.PI) / 180) * 0.5;
+        const inferredWidthIso = cornerDistIso * Math.max(0.25, Math.cos(halfRad));
+        const inferredWidthMm =
+          mmPerHeight && mmPerHeight > 0 && inferredWidthIso > 0.0005
+            ? Math.round((inferredWidthIso * mmPerHeight) / 25) * 25
+            : undefined;
+
         results.push({
           id: `cad-miter-${i}-${partnerIdx}`,
           kind: 'MITER',
@@ -1152,7 +1682,13 @@ export function scanCadElbowsInViewport(input: {
           snapPoint: centerPt,
           startPoint: armStart,
           endPoint: armEnd,
-          arcSamples: a.chainSamples ?? b.chainSamples ?? [armStart, centerPt, armEnd],
+          arcSamples: [armStart, centerPt, armEnd],
+          heelSamples: heelCand.chainSamples ?? [heelCand.armStart, heelCand.pt, heelCand.armEnd],
+          throatSamples: throatCand.chainSamples ?? [throatCand.armStart, throatCand.pt, throatCand.armEnd],
+          heelCorner: heelCand.pt,
+          throatCorner: throatCand.pt,
+          inferredWidthIso,
+          inferredWidthMm,
           layerIndex: a.layerIndex,
         });
       } else if (!hasDuctNamedLayer || a.layerIndex !== undefined) {
@@ -1186,13 +1722,71 @@ export function findNearestCadElbowFromHighlights(
   const aspect = Math.max(0.1, aspectRatio || 1);
   let best: CadViewportElbowHighlight | null = null;
   let bestD = maxDistIso;
+
+  const minPolylineDist = (samples: NormalizedPoint[] | undefined): number => {
+    if (!samples || samples.length === 0) return Infinity;
+    let m = Infinity;
+    for (let s = 0; s < samples.length; s++) {
+      const d = isotropicDistance(pt, samples[s], aspect);
+      if (d < m) m = d;
+      if (s > 0) {
+        // Segment distance check improves wide-chord mitered heel/throat line hover accuracy
+        const x1 = samples[s - 1].x * aspect;
+        const y1 = samples[s - 1].y;
+        const x2 = samples[s].x * aspect;
+        const y2 = samples[s].y;
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const l2 = dx * dx + dy * dy;
+        if (l2 > 1e-10) {
+          const t = Math.max(0, Math.min(1, ((pt.x * aspect - x1) * dx + (pt.y - y1) * dy) / l2));
+          const sd = Math.hypot(pt.x * aspect - (x1 + t * dx), pt.y - (y1 + t * dy));
+          if (sd < m) m = sd;
+        }
+      }
+    }
+    return m;
+  };
+
   for (let i = 0; i < elbows.length; i++) {
     const e = elbows[i];
-    let minD = isotropicDistance(pt, e.snapPoint, aspect);
-    for (let s = 0; s < e.arcSamples.length; s++) {
-      const d = isotropicDistance(pt, e.arcSamples[s], aspect);
-      if (d < minD) minD = d;
+    let minD = Math.min(
+      isotropicDistance(pt, e.snapPoint, aspect),
+      minPolylineDist(e.arcSamples),
+      minPolylineDist(e.heelSamples),
+      minPolylineDist(e.throatSamples)
+    );
+
+    if (e.kind === 'ARC' && e.centerPoint && e.radiusIso && e.radiusIso > 0) {
+      const halfW = (e.inferredWidthIso ?? 0) * 0.5;
+      const rIn = Math.max(0.0002, e.radiusIso - halfW);
+      const rOut = e.radiusIso + halfW;
+      const cd = isotropicDistance(pt, e.centerPoint, aspect);
+      const bandPad = Math.max(0.003, maxDistIso * 0.65);
+      if (cd >= rIn - bandPad && cd <= rOut + bandPad) {
+        const hitArc = e.arcHit;
+        const resolved = hitArc
+          ? resolveMinorCadArcAngles(hitArc.curve.startAngle, hitArc.curve.endAngle)
+          : null;
+        const ptAngle = Math.atan2(
+          -(pt.y - e.centerPoint.y),
+          (pt.x - e.centerPoint.x) * aspect
+        );
+        if (!resolved || isAngleInArcSector(ptAngle, resolved.startAngle, resolved.sweepRad, 0.16)) {
+          const minFeature = Math.min(
+            Math.abs(cd - rOut),
+            Math.abs(cd - rIn),
+            Math.abs(cd - e.radiusIso)
+          );
+          const bandD =
+            cd >= rIn && cd <= rOut
+              ? Math.min(minFeature * 0.65, maxDistIso * 0.62)
+              : minFeature * 0.78;
+          if (bandD < minD) minD = bandD;
+        }
+      }
     }
+
     if (minD < bestD) {
       bestD = minD;
       best = e;
@@ -1413,12 +2007,13 @@ export function analyzeDuctDraftPath(input: {
           }
         : null
     );
-    if (probePt && curvePrimitives.length > 0) {
+    if (probePt && (curvePrimitives.length > 0 || segments.length >= 4)) {
       const preHit = findNearestCadArcElbow(probePt, curvePrimitives, {
         aspectRatio: aspect,
         calibration,
         hiddenLayerIndices,
         maxDistIso: 0.04,
+        vectorSegments: segments,
       });
       if (preHit) {
         seenCadArcKeys.add(
@@ -1434,7 +2029,7 @@ export function analyzeDuctDraftPath(input: {
       // If a manual override already owns this ELBOW_ARC/elbow vertex near a CAD arc, mark that arc used
       if (
         manual.fittingType === 'ELBOW_ARC' &&
-        curvePrimitives.length > 0
+        (curvePrimitives.length > 0 || segments.length >= 4)
       ) {
         const probePt =
           manual.vertexIndex > 0 && curveBySeg.get(manual.vertexIndex - 1)?.apex
@@ -1445,6 +2040,7 @@ export function analyzeDuctDraftPath(input: {
           calibration,
           hiddenLayerIndices,
           maxDistIso: 0.04,
+          vectorSegments: segments,
         });
         if (mHit) {
           seenCadArcKeys.add(
@@ -1519,6 +2115,7 @@ export function analyzeDuctDraftPath(input: {
         maxDistIso: 0.032,
         ductWidthMm: preEffectiveW,
         radiusRef: manualMeta?.elbowRadiusMode,
+        vectorSegments: segments,
       });
       if (arcHit) {
         const arcKey = buildCadArcCanonicalKey(
@@ -2629,12 +3226,12 @@ export function refineDuctRunWithCadGeometry(input: {
     const touchesArcCurve =
       inCurve?.kind === 'ELBOW_ARC' || outCurve?.kind === 'ELBOW_ARC';
 
-    // Convert corner bends near a CAD ARC elbow (that aren't already an explicit ELBOW_ARC curve) into a full curved arc
+    // Convert corner bends near a CAD/PDF ARC elbow (that aren't already an explicit ELBOW_ARC curve) into a full curved arc
     if (
       i > 0 &&
       i < points.length - 1 &&
       !touchesArcCurve &&
-      curvePrimitives.length > 0
+      (curvePrimitives.length > 0 || segments.length >= 4)
     ) {
       const arcHit = findNearestCadArcElbow(rawPt, curvePrimitives, {
         aspectRatio: aspect,
@@ -2643,7 +3240,12 @@ export function refineDuctRunWithCadGeometry(input: {
         maxDistIso: 0.028,
         ductWidthMm: workingWidthMm,
         radiusRef,
+        vectorSegments: segments,
       });
+      if (arcHit && !inferredWidthMm && arcHit.inferredWidthMm) {
+        inferredWidthMm = arcHit.inferredWidthMm;
+        if (!workingWidthMm) workingWidthMm = arcHit.inferredWidthMm;
+      }
       if (arcHit && arcHit.arcSamples.length >= 2) {
         const prevAnchor = outPts[outPts.length - 1] ?? points[i - 1];
         const dStart = isotropicDistance(prevAnchor, arcHit.startPoint, aspect);

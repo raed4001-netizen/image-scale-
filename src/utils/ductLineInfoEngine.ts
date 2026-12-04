@@ -350,6 +350,7 @@ export function resolveDuctLineInfo(
     corridorGuide?.widthNormIso ??
     centerlineHit?.widthNormIso ??
     giantDuctHit?.widthNormIso ??
+    arcElbowHit?.inferredWidthIso ??
     0;
 
   if (
@@ -559,6 +560,7 @@ export function resolveDuctLineInfo(
     corridorGuide?.widthNormIso ??
     centerlineHit?.widthNormIso ??
     giantDuctHit?.widthNormIso ??
+    arcElbowHit?.inferredWidthIso ??
     0;
   let wallWidthMm: number | undefined;
   if (mmPerHeight && mmPerHeight > 0 && widthNormIso > 0) {
@@ -845,7 +847,8 @@ export function resolveDuctLineInfo(
   const fittingParts: string[] = [];
   if (arcElbowHit) {
     const rTag = arcElbowHit.radiusMm ? ` R${arcElbowHit.radiusMm}` : '';
-    fittingParts.push(`${t.ductArcDetectedTag} ${Math.round(arcElbowHit.sweepDeg)}°${rTag}`);
+    const rhTag = arcElbowHit.heelRadiusMm ? ` RH${arcElbowHit.heelRadiusMm}` : '';
+    fittingParts.push(`${t.ductArcDetectedTag} ${Math.round(arcElbowHit.sweepDeg)}°${rTag}${rhTag}`);
   }
   if (stopInfo.label) {
     fittingParts.push(stopInfo.label);

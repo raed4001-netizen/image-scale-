@@ -10,6 +10,7 @@ import {
   computeTurnAngleSignedDeg,
   findNearestCadArcElbow,
   findNearestCadElbowFromHighlights,
+  fitCircularArcFromSamples,
   getDuctFittingEventShortLabel,
   heelToCenterlineRadiusMm,
   refineDuctRunWithCadGeometry,
@@ -17,6 +18,7 @@ import {
   solveArcApexFromRadius,
   summarizeDuctVertexEvents,
 } from './smartDuctPathEngine';
+import { tessellateCubicBezierNorm } from './geometry';
 import {
   CadCurvePrimitive,
   CadLayerInfo,
@@ -1004,9 +1006,171 @@ describe('smartDuctPathEngine', () => {
     const maxEndX = Math.max(...unequalTrace.points.map((p) => p.x));
     assert.ok(maxEndX > 0.35, `Expected traceGiantDuctLine to continue down 45° leg beyond x=0.35, got maxEndX=${maxEndX}`);
   });
+
+  it('detects wide-duct concentric heel hover, heelSamples, throatSamples, and inferred width', () => {
+    // 1000mm wide duct (cal 10m full height -> 0.1 iso = 1000mm): inner throat r=0.02 (200mm), outer heel r=0.12 (1200mm), centerline r=0.07 (700mm)
+    const wideCurves: CadCurvePrimitive[] = [
+      { kind: 'ARC', cx: 0.2, cy: 0.3, rx: 0.02, ry: 0.02, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.2, cy: 0.3, rx: 0.12, ry: 0.12, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+    ];
+    // Hover directly on the OUTER HEEL ARC at 45° (centerdist = 0.12 -> 0.05 away from centerline r=0.07 > maxDist 0.016!)
+    const heelProbe = {
+      x: 0.2 + Math.cos(Math.PI / 4) * 0.12,
+      y: 0.3 - Math.sin(Math.PI / 4) * 0.12,
+    };
+    const hit = findNearestCadArcElbow(heelProbe, wideCurves, {
+      aspectRatio: 1,
+      calibration: cal,
+      maxDistIso: 0.016,
+    });
+    assert.ok(hit, 'Expected hovering directly on wide outer heel arc to detect the elbow');
+    assert.equal(hit.sweepDeg, 90);
+    assert.equal(hit.radiusMm, 700);
+    assert.equal(hit.heelRadiusMm, 1200);
+    assert.equal(hit.throatRadiusMm, 200);
+    assert.equal(hit.inferredWidthMm, 1000);
+    assert.ok(hit.heelSamples && hit.heelSamples.length >= 10);
+    assert.ok(hit.throatSamples && hit.throatSamples.length >= 10);
+
+    // Viewport highlights must also match when hovering right on the heel line
+    const highlights = scanCadElbowsInViewport({
+      curvePrimitives: wideCurves,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    assert.equal(highlights.length, 1);
+    const vpHeelHit = findNearestCadElbowFromHighlights(heelProbe, highlights, 1, 0.016);
+    assert.ok(vpHeelHit);
+    assert.equal(vpHeelHit.heelRadiusMm, 1200);
+  });
+
+  it('fits PDF Bezier / tessellated circular curved elbows with radius and heel line detection without curvePrimitives', () => {
+    // Construct double-wall 90° curved elbow purely from tessellated Bezier/polyline chords (no curvePrimitives)
+    // Center at (0.3, 0.4), inner r=0.03 (300mm), outer heel r=0.07 (700mm) -> CL r=0.05 (500mm), W=400mm
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 40 },
+    ];
+    const segs: PdfVectorSegment[] = [];
+    // Straight incoming tangent legs along x < 0.3 and outgoing legs downward y > 0.4
+    segs.push({ p1: { x: 0.12, y: 0.33 }, p2: { x: 0.3, y: 0.33 }, lengthNorm: 0.18, layerIndex: 1 });
+    segs.push({ p1: { x: 0.12, y: 0.37 }, p2: { x: 0.3, y: 0.37 }, lengthNorm: 0.18, layerIndex: 1 });
+    segs.push({ p1: { x: 0.33, y: 0.4 }, p2: { x: 0.33, y: 0.56 }, lengthNorm: 0.16, layerIndex: 1 });
+    segs.push({ p1: { x: 0.37, y: 0.4 }, p2: { x: 0.37, y: 0.56 }, lengthNorm: 0.16, layerIndex: 1 });
+
+    // Approximate quarter-circle Bezier curves on PDF from top (90° = pi/2 world) to right (0° world)
+    const k = 0.5522847498;
+    const makeQuarterArcChords = (r: number) => {
+      const p0 = { x: 0.3, y: 0.4 - r };
+      const p1 = { x: 0.3 + r * k, y: 0.4 - r };
+      const p2 = { x: 0.3 + r, y: 0.4 - r * k };
+      const p3 = { x: 0.3 + r, y: 0.4 };
+      const pts = tessellateCubicBezierNorm(p0, p1, p2, p3);
+      assert.ok(pts.length >= 6, 'Expected cubic Bezier quarter-arc to tessellate into >= 6 vertices');
+      for (let s = 1; s < pts.length; s++) {
+        segs.push({
+          p1: pts[s - 1],
+          p2: pts[s],
+          lengthNorm: Math.hypot(pts[s].x - pts[s - 1].x, pts[s].y - pts[s - 1].y),
+          layerIndex: 1,
+        });
+      }
+      const fit = fitCircularArcFromSamples(pts, 1, 1);
+      assert.ok(fit, `Expected Bezier tessellation at r=${r} to fit a circular arc cleanly`);
+      return pts;
+    };
+
+    const innerPts = makeQuarterArcChords(0.03);
+    const outerPts = makeQuarterArcChords(0.07);
+
+    const highlights = scanCadElbowsInViewport({
+      curvePrimitives: [],
+      vectorSegments: segs,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    const arcHighlight = highlights.find((h) => h.kind === 'ARC');
+    assert.ok(arcHighlight, 'Expected scanCadElbowsInViewport to promote tessellated PDF Bezier elbow to kind=ARC');
+    assert.ok(Math.abs(arcHighlight.sweepDeg - 90) <= 3);
+    assert.ok(Math.abs((arcHighlight.radiusMm ?? 0) - 500) <= 25, `Expected CL radius ~500mm, got ${arcHighlight.radiusMm}`);
+    assert.ok(Math.abs((arcHighlight.heelRadiusMm ?? 0) - 700) <= 25, `Expected Heel radius ~700mm, got ${arcHighlight.heelRadiusMm}`);
+    assert.ok(Math.abs((arcHighlight.inferredWidthMm ?? 0) - 400) <= 25, `Expected inferred W ~400mm, got ${arcHighlight.inferredWidthMm}`);
+    assert.ok(arcHighlight.heelSamples && arcHighlight.heelSamples.length >= 6);
+    assert.ok(arcHighlight.throatSamples && arcHighlight.throatSamples.length >= 6);
+
+    // Direct findNearestCadArcElbow with empty curvePrimitives hovering near the outer heel chord
+    const heelMid = outerPts[Math.floor(outerPts.length / 2)];
+    const innerMid = innerPts[Math.floor(innerPts.length / 2)];
+    assert.ok(heelMid && innerMid);
+    const directHit = findNearestCadArcElbow(heelMid, [], {
+      aspectRatio: 1,
+      calibration: cal,
+      maxDistIso: 0.018,
+      vectorSegments: segs,
+    });
+    assert.ok(directHit, 'Expected findNearestCadArcElbow to detect PDF/tessellated elbow when hovering outer heel arc');
+    assert.ok(Math.abs((directHit.heelRadiusMm ?? 0) - 700) <= 25);
+  });
+
+  it('infers outer heel role vs centerline for an unpaired outer heel arc paired with straight inner walls and identifies miter heel corners', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 10 },
+    ];
+    // Single curved outer HEEL arc at center (0.4, 0.5), r=0.07 (700mm), from 0 to pi/2 (right to top)
+    // Inner duct wall sits 0.04 (400mm) INSIDE the arc along both tangent exits -> CL R = 500mm, RH = 700mm
+    const heelOnlyCurve: CadCurvePrimitive[] = [
+      { kind: 'ARC', cx: 0.4, cy: 0.5, rx: 0.07, ry: 0.07, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+    ];
+    const throatWalls: PdfVectorSegment[] = [
+      // Outer tangent extensions
+      { p1: { x: 0.25, y: 0.43 }, p2: { x: 0.4, y: 0.43 }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.47, y: 0.5 }, p2: { x: 0.47, y: 0.65 }, lengthNorm: 0.15, layerIndex: 1 },
+      // Inner sharp throat walls inset by W=0.04
+      { p1: { x: 0.25, y: 0.47 }, p2: { x: 0.43, y: 0.47 }, lengthNorm: 0.18, layerIndex: 1 },
+      { p1: { x: 0.43, y: 0.47 }, p2: { x: 0.43, y: 0.65 }, lengthNorm: 0.18, layerIndex: 1 },
+    ];
+
+    const heelMid = {
+      x: 0.4 + Math.cos(Math.PI / 4) * 0.07,
+      y: 0.5 - Math.sin(Math.PI / 4) * 0.07,
+    };
+    const hit = findNearestCadArcElbow(heelMid, heelOnlyCurve, {
+      aspectRatio: 1,
+      calibration: cal,
+      maxDistIso: 0.018,
+      vectorSegments: throatWalls,
+    });
+    assert.ok(hit);
+    assert.equal(hit.heelRole, 'OUTER_HEEL_ARC');
+    assert.equal(hit.heelRadiusMm, 700);
+    assert.equal(hit.radiusMm, 500);
+    assert.equal(hit.inferredWidthMm, 400);
+    assert.ok(hit.heelSamples && hit.throatSamples);
+
+    // Paired 90° mitered elbow: outer heel corner (0.65, 0.2) vs inner throat corner (0.60, 0.25), W=500mm
+    const miterSegs: PdfVectorSegment[] = [
+      { p1: { x: 0.45, y: 0.2 }, p2: { x: 0.65, y: 0.2 }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.65, y: 0.2 }, p2: { x: 0.65, y: 0.4 }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.45, y: 0.25 }, p2: { x: 0.60, y: 0.25 }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.60, y: 0.25 }, p2: { x: 0.60, y: 0.4 }, lengthNorm: 0.15, layerIndex: 1 },
+    ];
+    const miterScan = scanCadElbowsInViewport({
+      vectorSegments: miterSegs,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    assert.equal(miterScan.length, 1);
+    const m = miterScan[0];
+    assert.equal(m.kind, 'MITER');
+    assert.equal(m.sweepDeg, 90);
+    assert.ok(m.heelCorner && Math.hypot(m.heelCorner.x - 0.65, m.heelCorner.y - 0.2) < 1e-4, 'Expected outer corner (0.65,0.2) as heelCorner');
+    assert.ok(m.throatCorner && Math.hypot(m.throatCorner.x - 0.60, m.throatCorner.y - 0.25) < 1e-4, 'Expected inner corner (0.60,0.25) as throatCorner');
+    assert.equal(m.inferredWidthMm, 500);
+
+    // Hovering right on the mitered heel corner must select this elbow
+    const hoveredMiterHeel = findNearestCadElbowFromHighlights({ x: 0.651, y: 0.201 }, miterScan, 1, 0.015);
+    assert.ok(hoveredMiterHeel);
+    assert.equal(hoveredMiterHeel.id, m.id);
+  });
 });
-
-
-
-
-

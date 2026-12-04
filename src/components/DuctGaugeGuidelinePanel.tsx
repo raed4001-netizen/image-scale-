@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Calculator,
   Layers,
@@ -42,6 +42,8 @@ interface DuctGaugeGuidelinePanelProps {
   sheetWidthM: number;
   sheetLengthM: number;
   isWideView?: boolean;
+  requestedSubTab?: GuidelineSubTabId | null;
+  onConsumedRequestedSubTab?: () => void;
   onUpdateGuideline: (cfg: DuctGaugeGuidelineConfig) => void;
   onUpdateSheetSize: (widthM: number, lengthM: number) => void;
 }
@@ -52,15 +54,29 @@ export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = (
   sheetWidthM,
   sheetLengthM,
   isWideView = false,
+  requestedSubTab = null,
+  onConsumedRequestedSubTab,
   onUpdateGuideline,
   onUpdateSheetSize,
 }) => {
   const t = TRANSLATIONS[language];
   const isRtl = language === 'ar';
-  const [subTab, setSubTab] = useState<GuidelineSubTabId>('RULES');
+  const [subTab, setSubTab] = useState<GuidelineSubTabId>(requestedSubTab ?? 'RULES');
   const [newRuleMaxM, setNewRuleMaxM] = useState<string>('0.85');
   const [newRuleGauge, setNewRuleGauge] = useState<SmacnaGaugeCode>('22 Ga');
   const subTabRefs = useRef<Partial<Record<GuidelineSubTabId, HTMLButtonElement | null>>>({});
+
+  useEffect(() => {
+    if (!requestedSubTab) return;
+    setSubTab(requestedSubTab);
+    requestAnimationFrame(() => {
+      subTabRefs.current[requestedSubTab]?.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+      });
+    });
+    onConsumedRequestedSubTab?.();
+  }, [requestedSubTab, onConsumedRequestedSubTab]);
 
   const sheetAreaSqM = computeSheetAreaSqM(sheetWidthM, sheetLengthM);
   const brackets = useMemo(() => computeGuidelineRangeBrackets(guideline), [guideline]);

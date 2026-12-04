@@ -1659,4 +1659,65 @@ export function resolveMinorCadArcAngles(
   };
 }
 
+export function tessellateCubicBezierNorm(
+  p0: NormalizedPoint,
+  p1: NormalizedPoint,
+  p2: NormalizedPoint,
+  p3: NormalizedPoint
+): NormalizedPoint[] {
+  const polyLen =
+    Math.hypot(p1.x - p0.x, p1.y - p0.y) +
+    Math.hypot(p2.x - p1.x, p2.y - p1.y) +
+    Math.hypot(p3.x - p2.x, p3.y - p2.y);
+  if (!Number.isFinite(polyLen) || polyLen < 1e-6) return [p0, p3];
+  const chordLen = Math.hypot(p3.x - p0.x, p3.y - p0.y);
+  const flatness = polyLen - chordLen;
+  if (polyLen < 0.0022 || (flatness < 0.00018 && chordLen < 0.005)) {
+    return [p0, p3];
+  }
+  const steps = Math.max(4, Math.min(12, Math.round(polyLen / 0.0032) + 3));
+  const out: NormalizedPoint[] = [p0];
+  for (let s = 1; s < steps; s++) {
+    const t = s / steps;
+    const mt = 1 - t;
+    const mt2 = mt * mt;
+    const t2 = t * t;
+    const a = mt2 * mt;
+    const b = 3 * mt2 * t;
+    const c = 3 * mt * t2;
+    const d = t2 * t;
+    out.push({
+      x: a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+      y: a * p0.y + b * p1.y + c * p2.y + d * p3.y,
+    });
+  }
+  out.push(p3);
+  return out;
+}
 
+export function tessellateQuadraticBezierNorm(
+  p0: NormalizedPoint,
+  p1: NormalizedPoint,
+  p2: NormalizedPoint
+): NormalizedPoint[] {
+  const polyLen =
+    Math.hypot(p1.x - p0.x, p1.y - p0.y) + Math.hypot(p2.x - p1.x, p2.y - p1.y);
+  if (!Number.isFinite(polyLen) || polyLen < 1e-6) return [p0, p2];
+  const chordLen = Math.hypot(p2.x - p0.x, p2.y - p0.y);
+  const flatness = polyLen - chordLen;
+  if (polyLen < 0.0022 || (flatness < 0.00018 && chordLen < 0.005)) {
+    return [p0, p2];
+  }
+  const steps = Math.max(4, Math.min(12, Math.round(polyLen / 0.0032) + 3));
+  const out: NormalizedPoint[] = [p0];
+  for (let s = 1; s < steps; s++) {
+    const t = s / steps;
+    const mt = 1 - t;
+    out.push({
+      x: mt * mt * p0.x + 2 * mt * t * p1.x + t * t * p2.x,
+      y: mt * mt * p0.y + 2 * mt * t * p1.y + t * t * p2.y,
+    });
+  }
+  out.push(p2);
+  return out;
+}

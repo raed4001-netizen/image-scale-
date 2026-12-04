@@ -1,8 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calculator,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   ClipboardCopy,
   Clock,
@@ -55,6 +58,7 @@ import {
   HvacSystemCategory,
   MeasurementItem,
   MeasurementUnit,
+  NormalizedPoint,
   PageCalibration,
   PdfVectorSegment,
   Project,
@@ -101,7 +105,14 @@ import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
 } from './DuctMainLineExpandedEditor';
-import { getNextTabId } from '../utils/settingsTabsConfig';
+import { getNextTabId, GuidelineSubTabId } from '../utils/settingsTabsConfig';
+import {
+  countFittingsByNavCategory,
+  DuctFittingNavCategory,
+  extractDrawnRunFittingNavItems,
+  filterFittingOrderRows,
+  stepCycleIndex,
+} from '../utils/ductFittingsNavEngine';
 
 export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER' | 'CUT_LIST' | 'GUIDELINE';
 
@@ -140,6 +151,16 @@ interface DuctOrderDrawerProps {
   onClearSystemIsolation: () => void;
   activeFittingGroupKey: string | null;
   onToggleFittingGroupHighlight: (group: DuctFittingGroupRow | null) => void;
+  focusedFittingItemId?: string | null;
+  onFocusFittingOnCanvas?: (
+    payload: { group: DuctFittingGroupRow; item: DetectedDuctFitting } | null
+  ) => void;
+  onFocusDrawnFittingOnCanvas?: (
+    item: MeasurementItem,
+    point: NormalizedPoint,
+    vertexIndex?: number,
+    segmentIndex?: number
+  ) => void;
   isSymbolMatchMode: boolean;
   onToggleSymbolMatchMode: () => void;
   symbolMatchResult: SymbolMatchResult | null;
@@ -240,6 +261,9 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   onClearSystemIsolation,
   activeFittingGroupKey,
   onToggleFittingGroupHighlight,
+  focusedFittingItemId = null,
+  onFocusFittingOnCanvas,
+  onFocusDrawnFittingOnCanvas,
   isSymbolMatchMode,
   onToggleSymbolMatchMode,
   symbolMatchResult,
@@ -330,6 +354,12 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   const [orderJointingKgStr, setOrderJointingKgStr] = useState<string>('0');
   const [isWideView, setIsWideView] = useState<boolean>(false);
   const [cadToolsCollapsed, setCadToolsCollapsed] = useState<boolean>(false);
+  const [fittingCategory, setFittingCategory] = useState<DuctFittingNavCategory>('ALL');
+  const [fittingSearchQuery, setFittingSearchQuery] = useState<string>('');
+  const [expandedFittingRowKeys, setExpandedFittingRowKeys] = useState<Record<string, boolean>>({});
+  const [focusedDrawnFittingId, setFocusedDrawnFittingId] = useState<string | null>(null);
+  const [requestedGuidelineSubTab, setRequestedGuidelineSubTab] =
+    useState<GuidelineSubTabId | null>(null);
 
   const orderJointingKg =
     Number.isFinite(Number(orderJointingKgStr)) && Number(orderJointingKgStr) > 0
@@ -1131,180 +1161,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
         )}
 
-        {/* Rapid Bulk Double-Wall Scan, Box Scan, AI Snap & Symbol Count Bar (shown in Layers/Fittings or when toggled) */}
-        {(activeTab === 'LAYERS' || activeTab === 'FITTINGS' || !cadToolsCollapsed) && (
-        <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/90 px-3 py-2 sm:px-4 sm:py-2.5">
-          {(onToggleBoxScanMode || onFastScanLayerRuns || onToggleZoneNetworkMode) && (
-            <div className="flex flex-wrap items-center gap-1.5">
-              {onFastScanLayerRuns && (
-                <button
-                  type="button"
-                  data-testid="duct-fast-scan-layers-btn"
-                  disabled={selectedIndicesArr.length === 0}
-                  onClick={() =>
-                    onFastScanLayerRuns(
-                      selectedIndicesArr,
-                      wallMode,
-                      wastePercent,
-                      stickLengthMeters
-                    )
-                  }
-                  className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-2.5 py-1 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 whitespace-nowrap sm:min-h-[36px] sm:py-1.5"
-                >
-                  <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{t.ductFastScanAllLayersBtn}</span>
-                </button>
-              )}
-              {onToggleBoxScanMode && (
-                <button
-                  type="button"
-                  data-testid="duct-box-scan-btn"
-                  aria-pressed={isBoxScanMode}
-                  onClick={onToggleBoxScanMode}
-                  className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:py-1.5 ${
-                    isBoxScanMode
-                      ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
-                      : 'border-[#38BDF8]/50 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20'
-                  }`}
-                >
-                  <Scan className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{isBoxScanMode ? t.ductBoxScanExitBtn : t.ductBoxScanBtn}</span>
-                </button>
-              )}
-              {onToggleZoneNetworkMode && (
-                <button
-                  type="button"
-                  data-testid="duct-zone-network-btn"
-                  aria-pressed={isZoneNetworkMode}
-                  onClick={onToggleZoneNetworkMode}
-                  className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:py-1.5 ${
-                    isZoneNetworkMode
-                      ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
-                      : 'border-[#A78BFA]/50 bg-[#A78BFA]/12 text-[#C4B5FD] hover:bg-[#A78BFA]/22'
-                  }`}
-                >
-                  <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>{isZoneNetworkMode ? t.ductBoxScanExitBtn : t.ductZoneNetworkBtn}</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          <div className="flex items-center gap-2">
-            {onAiSnapDucts && (
-              <button
-                type="button"
-                data-testid="duct-ai-snap-btn"
-                disabled={isAiDuctScanning}
-                onClick={onAiSnapDucts}
-                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/15 px-2.5 py-1 text-xs font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap sm:min-h-[34px]"
-              >
-                {isAiDuctScanning ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-                ) : (
-                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
-                )}
-                <span>{isAiDuctScanning ? t.aiSnapDuctsScanning : t.aiSnapDuctsBtn}</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-testid="duct-count-similar-btn"
-              aria-pressed={isSymbolMatchMode}
-              onClick={onToggleSymbolMatchMode}
-              className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[34px] ${
-                isSymbolMatchMode
-                  ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
-                  : 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399] hover:bg-[#34D399]/20'
-              }`}
-            >
-              <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                {isSymbolMatchMode ? t.ductCountSimilarActive : t.ductCountSimilarBtn}
-              </span>
-            </button>
-          </div>
-
-          {latestScanSummaryText && (
-            <p data-testid="duct-scan-summary-text" className="text-[11px] leading-snug text-[#38BDF8]">
-              {latestScanSummaryText}
-            </p>
-          )}
-          {aiDuctError && (
-            <p data-testid="duct-ai-error" className="text-[11px] leading-snug text-[#FB7185]">
-              {t.aiErrorPrefix}: {aiDuctError}
-            </p>
-          )}
-          {aiDuctSummary && !aiDuctError && (
-            <p className="text-[11px] leading-snug text-[#34D399]">{aiDuctSummary}</p>
-          )}
-        </div>
-        )}
-
-        {/* HVAC System Quick-Filter + System Isolation Strip */}
-        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-[#243040] bg-[#0B0F14]/60 px-4 py-2 sm:flex-wrap">
-          <button
-            type="button"
-            data-testid="duct-sys-filter-all"
-            aria-pressed={systemFilter === 'ALL'}
-            onClick={() => onChangeSystemFilter('ALL')}
-            className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-              systemFilter === 'ALL'
-                ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
-                : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            {t.ductSystemAll}
-          </button>
-          {availableSystems.map((sys) => {
-            const active = systemFilter === sys;
-            const accent = SYSTEM_ACCENTS[sys];
-            return (
-              <button
-                key={sys}
-                type="button"
-                data-testid={`duct-sys-filter-${sys.toLowerCase()}`}
-                aria-pressed={active}
-                onClick={() => onChangeSystemFilter(active ? 'ALL' : sys)}
-                className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-[#1B2430] text-[#F1F5F9]'
-                    : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
-                }`}
-                style={active ? { borderColor: accent, color: accent } : undefined}
-              >
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ backgroundColor: accent }}
-                  aria-hidden="true"
-                />
-                <span>{t.ductSystems[sys]}</span>
-              </button>
-            );
-          })}
-
-          {(systemFilter !== 'ALL' || isSystemIsolated) && (
-            <button
-              type="button"
-              data-testid="duct-isolate-system-btn"
-              onClick={() => {
-                if (isSystemIsolated) onClearSystemIsolation();
-                else if (systemFilter !== 'ALL') onIsolateSystem(systemFilter);
-              }}
-              className={`ms-auto flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                isSystemIsolated
-                  ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
-                  : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF]'
-              }`}
-            >
-              <Focus className="h-3 w-3" aria-hidden="true" />
-              <span>{isSystemIsolated ? t.ductShowAllSystemsBtn : t.ductIsolateSystemBtn}</span>
-            </button>
-          )}
-        </div>
-
-        {/* 6 Organized Navigable Tabs (3x2 on Mobile/Compact, 6-up Row on Wide) */}
+        {/* 6 Organized Navigable Tabs — Always Anchored Directly Under Drawer Header */}
         <div
           role="tablist"
           aria-label={t.ductOrderTitle}
@@ -1425,6 +1282,181 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
             );
           })}
         </div>
+
+        {/* Rapid Bulk Double-Wall Scan, Box Scan, AI Snap & Symbol Count Bar (shown in Layers/Fittings or when toggled) */}
+        {(activeTab === 'LAYERS' || activeTab === 'FITTINGS' || !cadToolsCollapsed) && (
+        <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/90 px-3 py-2 sm:px-4 sm:py-2.5">
+          {(onToggleBoxScanMode || onFastScanLayerRuns || onToggleZoneNetworkMode) && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onFastScanLayerRuns && (
+                <button
+                  type="button"
+                  data-testid="duct-fast-scan-layers-btn"
+                  disabled={selectedIndicesArr.length === 0}
+                  onClick={() =>
+                    onFastScanLayerRuns(
+                      selectedIndicesArr,
+                      wallMode,
+                      wastePercent,
+                      stickLengthMeters
+                    )
+                  }
+                  className="flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#F59E0B] px-2.5 py-1 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 whitespace-nowrap sm:min-h-[36px] sm:py-1.5"
+                >
+                  <Zap className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.ductFastScanAllLayersBtn}</span>
+                </button>
+              )}
+              {onToggleBoxScanMode && (
+                <button
+                  type="button"
+                  data-testid="duct-box-scan-btn"
+                  aria-pressed={isBoxScanMode}
+                  onClick={onToggleBoxScanMode}
+                  className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:py-1.5 ${
+                    isBoxScanMode
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                      : 'border-[#38BDF8]/50 bg-[#38BDF8]/10 text-[#38BDF8] hover:bg-[#38BDF8]/20'
+                  }`}
+                >
+                  <Scan className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{isBoxScanMode ? t.ductBoxScanExitBtn : t.ductBoxScanBtn}</span>
+                </button>
+              )}
+              {onToggleZoneNetworkMode && (
+                <button
+                  type="button"
+                  data-testid="duct-zone-network-btn"
+                  aria-pressed={isZoneNetworkMode}
+                  onClick={onToggleZoneNetworkMode}
+                  className={`flex min-h-[38px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] sm:py-1.5 ${
+                    isZoneNetworkMode
+                      ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
+                      : 'border-[#A78BFA]/50 bg-[#A78BFA]/12 text-[#C4B5FD] hover:bg-[#A78BFA]/22'
+                  }`}
+                >
+                  <GitBranch className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{isZoneNetworkMode ? t.ductBoxScanExitBtn : t.ductZoneNetworkBtn}</span>
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex items-center gap-2">
+            {onAiSnapDucts && (
+              <button
+                type="button"
+                data-testid="duct-ai-snap-btn"
+                disabled={isAiDuctScanning}
+                onClick={onAiSnapDucts}
+                className="flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border border-[#A78BFA]/50 bg-[#A78BFA]/15 px-2.5 py-1 text-xs font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap sm:min-h-[34px]"
+              >
+                {isAiDuctScanning ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                )}
+                <span>{isAiDuctScanning ? t.aiSnapDuctsScanning : t.aiSnapDuctsBtn}</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="duct-count-similar-btn"
+              aria-pressed={isSymbolMatchMode}
+              onClick={onToggleSymbolMatchMode}
+              className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[34px] ${
+                isSymbolMatchMode
+                  ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                  : 'border-[#34D399]/50 bg-[#34D399]/10 text-[#34D399] hover:bg-[#34D399]/20'
+              }`}
+            >
+              <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span>
+                {isSymbolMatchMode ? t.ductCountSimilarActive : t.ductCountSimilarBtn}
+              </span>
+            </button>
+          </div>
+
+          {latestScanSummaryText && (
+            <p data-testid="duct-scan-summary-text" className="text-[11px] leading-snug text-[#38BDF8]">
+              {latestScanSummaryText}
+            </p>
+          )}
+          {aiDuctError && (
+            <p data-testid="duct-ai-error" className="text-[11px] leading-snug text-[#FB7185]">
+              {t.aiErrorPrefix}: {aiDuctError}
+            </p>
+          )}
+          {aiDuctSummary && !aiDuctError && (
+            <p className="text-[11px] leading-snug text-[#34D399]">{aiDuctSummary}</p>
+          )}
+        </div>
+        )}
+
+        {/* HVAC System Quick-Filter + System Isolation Strip */}
+        {activeTab !== 'GUIDELINE' && (
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-b border-[#243040] bg-[#0B0F14]/60 px-4 py-2 sm:flex-wrap">
+          <button
+            type="button"
+            data-testid="duct-sys-filter-all"
+            aria-pressed={systemFilter === 'ALL'}
+            onClick={() => onChangeSystemFilter('ALL')}
+            className={`shrink-0 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+              systemFilter === 'ALL'
+                ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
+                : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            {t.ductSystemAll}
+          </button>
+          {availableSystems.map((sys) => {
+            const active = systemFilter === sys;
+            const accent = SYSTEM_ACCENTS[sys];
+            return (
+              <button
+                key={sys}
+                type="button"
+                data-testid={`duct-sys-filter-${sys.toLowerCase()}`}
+                aria-pressed={active}
+                onClick={() => onChangeSystemFilter(active ? 'ALL' : sys)}
+                className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-[#1B2430] text-[#F1F5F9]'
+                    : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+                style={active ? { borderColor: accent, color: accent } : undefined}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: accent }}
+                  aria-hidden="true"
+                />
+                <span>{t.ductSystems[sys]}</span>
+              </button>
+            );
+          })}
+
+          {(systemFilter !== 'ALL' || isSystemIsolated) && (
+            <button
+              type="button"
+              data-testid="duct-isolate-system-btn"
+              onClick={() => {
+                if (isSystemIsolated) onClearSystemIsolation();
+                else if (systemFilter !== 'ALL') onIsolateSystem(systemFilter);
+              }}
+              className={`ms-auto flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                isSystemIsolated
+                  ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
+                  : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF]'
+              }`}
+            >
+              <Focus className="h-3 w-3" aria-hidden="true" />
+              <span>{isSystemIsolated ? t.ductShowAllSystemsBtn : t.ductIsolateSystemBtn}</span>
+            </button>
+          )}
+        </div>
+        )}
 
         {/* TAB 1: BY LAYER (Estimator Controls + Search + Duct Layers List) */}
         {activeTab === 'LAYERS' && (
@@ -1973,170 +2005,562 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           </div>
         )}
 
-        {/* TAB 3: AUTOMATIC & DRAWN FITTINGS + MANUAL QUANTITY OVERRIDES */}
-        {activeTab === 'FITTINGS' && (
-          <div
-            data-testid="duct-fittings-panel"
-            className="flex-1 divide-y divide-[#243040]/70 overflow-y-auto"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0F14]/80 px-4 py-2">
-              <span className="text-[11px] text-[#94A3B8]">
-                {t.ductTotalFittingsLabel}:{' '}
-                <strong className="font-mono-tabular text-[#34D399]">
-                  {totalFittingsDisplay}
-                </strong>
-              </span>
-              <div className="flex items-center gap-1.5">
-                {hasFittingOverrides && (
-                  <button
-                    type="button"
-                    data-testid="duct-reset-fittings-btn"
-                    onClick={() => setFittingQtyOverrides({})}
-                    className="flex items-center gap-1 rounded-md border border-[#243040] bg-[#131A22] px-2 py-1 text-[11px] font-medium text-[#94A3B8] hover:text-[#F1F5F9]"
-                  >
-                    <RotateCcw className="h-3 w-3" aria-hidden="true" />
-                    <span>{t.ductResetOverridesBtn}</span>
-                  </button>
-                )}
-                {onAiScanFittings && (
-                  <button
-                    type="button"
-                    data-testid="duct-ai-scan-fittings-btn"
-                    disabled={isAiScanningFittings}
-                    onClick={onAiScanFittings}
-                    className="flex items-center gap-1 rounded-md border border-[#A78BFA]/55 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {isAiScanningFittings ? (
-                      <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-                    ) : (
-                      <Sparkles className="h-3 w-3" aria-hidden="true" />
-                    )}
-                    <span>
-                      {isAiScanningFittings ? t.aiScanFittingsRunning : t.aiScanFittingsBtn}
-                    </span>
-                  </button>
-                )}
-              </div>
-            </div>
+        {/* TAB 3: AUTOMATIC & DRAWN FITTINGS + INTERACTIVE FITTING NAVIGATOR */}
+        {activeTab === 'FITTINGS' && (() => {
+          const fittingCatCounts = countFittingsByNavCategory(procurementOrder.mergedFittingRows);
+          const filteredOrderRows = filterFittingOrderRows(
+            procurementOrder.mergedFittingRows,
+            fittingCategory,
+            fittingSearchQuery,
+            (sys) => t.ductSystems[sys]
+          );
+          const drawnNavItems = extractDrawnRunFittingNavItems({
+            measurements: drawnDuctMeasurements,
+            systemFilter,
+            category: fittingCategory,
+            query: fittingSearchQuery,
+            language,
+            dimUnit: ductDimUnit,
+          });
+          const catOptions: Array<{ id: DuctFittingNavCategory; label: string }> = [
+            { id: 'ALL', label: t.fittingsCatAll },
+            { id: 'ELBOW', label: t.fittingsCatElbow },
+            { id: 'OFFSET_REDUCER', label: t.fittingsCatOffsetReducer },
+            { id: 'TEE_BRANCH', label: t.fittingsCatTeeBranch },
+            { id: 'DAMPER_TERM', label: t.fittingsCatDamperTerm },
+            { id: 'CAP_SYMBOL', label: t.fittingsCatCapSymbol },
+          ];
+          const activeCadGrp = activeFittingGroupKey
+            ? fittingGroupMap.get(activeFittingGroupKey) ?? null
+            : null;
+          const activeCadItems = activeCadGrp?.items ?? [];
+          const activeCadIdx =
+            activeCadGrp && focusedFittingItemId
+              ? activeCadItems.findIndex((x) => x.id === focusedFittingItemId)
+              : activeCadItems.length > 0
+                ? 0
+                : -1;
+          const activeDrawnIdx = focusedDrawnFittingId
+            ? drawnNavItems.findIndex((x) => x.id === focusedDrawnFittingId)
+            : -1;
 
-            {symbolMatchResult && (
-              <div className="flex items-center justify-between gap-2 bg-[#00E5FF]/10 px-4 py-2 text-[11px] text-[#00E5FF]">
-                <span className="truncate font-semibold">
-                  {t.ductSymbolMatchFoundNotice(
-                    symbolMatchResult.matches.length,
-                    symbolMatchResult.signatureLabel
-                  )}
+          const stepCadItem = (delta: 1 | -1) => {
+            if (!activeCadGrp || activeCadItems.length === 0) return;
+            const nextIdx = stepCycleIndex(activeCadIdx, activeCadItems.length, delta);
+            const nextItem = activeCadItems[nextIdx];
+            if (!nextItem) return;
+            if (onFocusFittingOnCanvas) {
+              onFocusFittingOnCanvas({ group: activeCadGrp, item: nextItem });
+            } else {
+              onToggleFittingGroupHighlight(activeCadGrp);
+            }
+          };
+
+          const stepDrawnItem = (delta: 1 | -1) => {
+            if (drawnNavItems.length === 0) return;
+            const nextIdx = stepCycleIndex(activeDrawnIdx, drawnNavItems.length, delta);
+            const nextItem = drawnNavItems[nextIdx];
+            if (!nextItem) return;
+            setFocusedDrawnFittingId(nextItem.id);
+            onFocusDrawnFittingOnCanvas?.(
+              nextItem.measurementItem,
+              nextItem.point,
+              nextItem.vertexIndex,
+              nextItem.segmentIndex
+            );
+          };
+
+          return (
+            <div
+              data-testid="duct-fittings-panel"
+              className="flex min-h-0 flex-1 flex-col overflow-y-auto"
+            >
+              {/* Top Fittings Summary & Actions */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] bg-[#0B0F14]/80 px-4 py-2">
+                <span className="text-[11px] text-[#94A3B8]">
+                  {t.ductTotalFittingsLabel}:{' '}
+                  <strong className="font-mono-tabular text-[#34D399]">
+                    {totalFittingsDisplay}
+                  </strong>
                 </span>
-                <button
-                  type="button"
-                  onClick={onClearSymbolMatch}
-                  className="shrink-0 rounded border border-[#00E5FF]/40 px-1.5 py-0.5 text-[10px] hover:bg-[#00E5FF]/20"
-                >
-                  {t.cancel}
-                </button>
-              </div>
-            )}
-
-            {procurementOrder.mergedFittingRows.length === 0 ? (
-              <div className="space-y-2 p-6 text-center text-xs text-[#94A3B8]">
-                <p>{t.ductNoFittingsNotice}</p>
-                <p className="text-[11px] text-[#64748B]">{t.ductSymbolMatchPrompt}</p>
-              </div>
-            ) : (
-              procurementOrder.mergedFittingRows.map((row, idx) => {
-                const sourceGrp = row.sourceGroupKey
-                  ? fittingGroupMap.get(row.sourceGroupKey)
-                  : undefined;
-                const isActive = sourceGrp ? activeFittingGroupKey === sourceGrp.key : false;
-                const sysColor = SYSTEM_ACCENTS[row.system];
-                return (
-                  <div
-                    key={row.key}
-                    data-testid={`duct-fitting-row-${row.kind.toLowerCase()}`}
-                    className={`flex items-center justify-between gap-2 px-4 py-2.5 transition-colors ${
-                      isActive ? 'bg-[#1B2430]' : 'hover:bg-[#1B2430]/50'
-                    }`}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="duct-fittings-open-calc-btn"
+                    onClick={() => {
+                      setRequestedGuidelineSubTab('CALCULATOR');
+                      setActiveTab('GUIDELINE');
+                      setCadToolsCollapsed(true);
+                    }}
+                    className="flex items-center gap-1 rounded-md border border-[#38BDF8]/45 bg-[#38BDF8]/10 px-2 py-1 text-[11px] font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/20 whitespace-nowrap"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="h-2 w-2 shrink-0 rounded-full"
-                          style={{ backgroundColor: sysColor }}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate text-xs font-semibold text-[#F1F5F9]">
-                          {row.label}
-                        </span>
-                        {row.isOverridden && (
-                          <span className="rounded bg-[#F59E0B]/15 px-1 py-0.2 text-[9px] font-semibold text-[#F59E0B]">
-                            *
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[#94A3B8]">
-                        <span style={{ color: sysColor }}>{t.ductSystems[row.system]}</span>
-                        {row.drawnCount > 0 && (
-                          <span className="font-mono-tabular text-[#00E5FF]">
-                            +{row.drawnCount} {t.ductIncludeDrawnLabel}
-                          </span>
-                        )}
-                        {row.sizeBreakdown && (
-                          <span className="truncate font-mono-tabular text-[#64748B]">
-                            {row.sizeBreakdown}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        data-testid={`duct-fitting-minus-${row.kind.toLowerCase()}`}
-                        aria-label={`- ${row.label}`}
-                        onClick={() => adjustFittingQty(row.key, row.finalCount, -1)}
-                        className="flex h-8 w-8 items-center justify-center rounded-md border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#F59E0B] hover:text-[#F59E0B]"
-                      >
-                        <Minus className="h-3 w-3" />
-                      </button>
-                      <span
-                        data-testid={`duct-fitting-count-${row.kind.toLowerCase()}`}
-                        className="font-mono-tabular min-w-[36px] rounded-md border border-[#243040] bg-[#0B0F14] px-1.5 py-1 text-center text-xs font-bold text-[#34D399]"
-                      >
-                        ×{row.finalCount}
+                    <Calculator className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.fittingsOpenCalcBtn}</span>
+                  </button>
+                  {hasFittingOverrides && (
+                    <button
+                      type="button"
+                      data-testid="duct-reset-fittings-btn"
+                      onClick={() => setFittingQtyOverrides({})}
+                      className="flex items-center gap-1 rounded-md border border-[#243040] bg-[#131A22] px-2 py-1 text-[11px] font-medium text-[#94A3B8] hover:text-[#F1F5F9]"
+                    >
+                      <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                      <span>{t.ductResetOverridesBtn}</span>
+                    </button>
+                  )}
+                  {onAiScanFittings && (
+                    <button
+                      type="button"
+                      data-testid="duct-ai-scan-fittings-btn"
+                      disabled={isAiScanningFittings}
+                      onClick={onAiScanFittings}
+                      className="flex items-center gap-1 rounded-md border border-[#A78BFA]/55 bg-[#A78BFA]/15 px-2.5 py-1 text-[11px] font-semibold text-[#C4B5FD] transition-colors hover:bg-[#A78BFA]/25 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isAiScanningFittings ? (
+                        <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Sparkles className="h-3 w-3" aria-hidden="true" />
+                      )}
+                      <span>
+                        {isAiScanningFittings ? t.aiScanFittingsRunning : t.aiScanFittingsBtn}
                       </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Search + Category Filter Strip */}
+              <div className="space-y-2 border-b border-[#243040] bg-[#0B0F14]/55 px-4 py-2.5">
+                <div className="relative flex items-center">
+                  <Search
+                    className="pointer-events-none absolute start-2.5 h-3.5 w-3.5 text-[#64748B]"
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    data-testid="duct-fittings-search"
+                    value={fittingSearchQuery}
+                    onChange={(e) => setFittingSearchQuery(e.target.value)}
+                    placeholder={t.fittingsNavSearchPlaceholder}
+                    aria-label={t.fittingsNavSearchPlaceholder}
+                    className="min-h-[34px] w-full rounded-md border border-[#243040] bg-[#131A22] ps-8 pe-8 py-1 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#34D399]"
+                  />
+                  {fittingSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setFittingSearchQuery('')}
+                      aria-label={t.fittingsClearFocusBtn}
+                      className="absolute end-1.5 flex h-6 w-6 items-center justify-center rounded text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1 pb-0.5">
+                  {catOptions.map((cat) => {
+                    const active = fittingCategory === cat.id;
+                    const cCount = fittingCatCounts[cat.id].qtyTotal;
+                    return (
                       <button
+                        key={cat.id}
                         type="button"
-                        data-testid={`duct-fitting-plus-${row.kind.toLowerCase()}`}
-                        aria-label={`+ ${row.label}`}
-                        onClick={() => adjustFittingQty(row.key, row.finalCount, 1)}
-                        className="flex h-8 w-8 items-center justify-center rounded-md border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#34D399] hover:text-[#34D399]"
+                        data-testid={`duct-fittings-cat-${cat.id.toLowerCase()}`}
+                        aria-pressed={active}
+                        onClick={() => setFittingCategory(cat.id)}
+                        className={`flex shrink-0 items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          active
+                            ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
+                            : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
                       >
-                        <Plus className="h-3 w-3" />
+                        <span>{cat.label}</span>
+                        {cCount > 0 && (
+                          <span className="font-mono-tabular text-[10px] opacity-80">
+                            {cCount}
+                          </span>
+                        )}
                       </button>
-                      {sourceGrp && (
-                        <button
-                          type="button"
-                          data-testid={`duct-highlight-fitting-${idx}`}
-                          aria-pressed={isActive}
-                          onClick={() => onToggleFittingGroupHighlight(isActive ? null : sourceGrp)}
-                          title={t.ductHighlightOnCanvasBtn}
-                          aria-label={`${t.ductHighlightOnCanvasBtn} ${row.label}`}
-                          className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
-                            isActive
-                              ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
-                              : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]'
-                          }`}
-                        >
-                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Active CAD Group Focus Stepper (Prev / Next Fitting on Canvas) */}
+              {activeCadGrp && activeCadItems.length > 0 && (
+                <div
+                  data-testid="duct-fitting-focus-bar"
+                  className="flex items-center justify-between gap-2 border-b border-[#00E5FF]/30 bg-[#00E5FF]/8 px-4 py-2"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2 text-[11px] font-semibold text-[#00E5FF]">
+                      <Crosshair className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{activeCadGrp.label}</span>
+                    </div>
+                    <div className="font-mono-tabular mt-0.5 flex items-center gap-1.5 text-[10.5px] text-[#CBD5E1]">
+                      <span data-testid="duct-fitting-focus-counter">
+                        #{activeCadIdx >= 0 ? activeCadIdx + 1 : 1} / {activeCadItems.length}
+                      </span>
+                      {activeCadIdx >= 0 && activeCadItems[activeCadIdx]?.sizeTag && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{activeCadItems[activeCadIdx].sizeTag}</span>
+                        </>
+                      )}
+                      {activeCadIdx >= 0 && activeCadItems[activeCadIdx]?.angleDeg && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>{activeCadItems[activeCadIdx].angleDeg}°</span>
+                        </>
                       )}
                     </div>
                   </div>
-                );
-              })
-            )}
-          </div>
-        )}
+                  <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      data-testid="duct-fitting-focus-prev"
+                      onClick={() => stepCadItem(-1)}
+                      className="flex h-7 items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] px-2 text-[11px] font-semibold text-[#F1F5F9] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
+                      <span>{t.fittingsPrevBtn}</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="duct-fitting-focus-next"
+                      onClick={() => stepCadItem(1)}
+                      className="flex h-7 items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] px-2 text-[11px] font-semibold text-[#F1F5F9] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                    >
+                      <span>{t.fittingsNextBtn}</span>
+                      <ChevronRight className="h-3.5 w-3.5 rtl:rotate-180" aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="duct-fitting-focus-clear"
+                      onClick={() => {
+                        onToggleFittingGroupHighlight(null);
+                        onFocusFittingOnCanvas?.(null);
+                      }}
+                      className="flex h-7 items-center rounded border border-[#243040] bg-[#131A22] px-2 text-[11px] text-[#94A3B8] hover:text-[#FB7185]"
+                    >
+                      {t.fittingsClearFocusBtn}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {symbolMatchResult && (
+                <div className="flex items-center justify-between gap-2 border-b border-[#00E5FF]/25 bg-[#00E5FF]/10 px-4 py-2 text-[11px] text-[#00E5FF]">
+                  <span className="truncate font-semibold">
+                    {t.ductSymbolMatchFoundNotice(
+                      symbolMatchResult.matches.length,
+                      symbolMatchResult.signatureLabel
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onClearSymbolMatch}
+                    className="shrink-0 rounded border border-[#00E5FF]/40 px-1.5 py-0.5 text-[10px] hover:bg-[#00E5FF]/20"
+                  >
+                    {t.cancel}
+                  </button>
+                </div>
+              )}
+
+              {/* Section 1: CAD & Order Fittings */}
+              {filteredOrderRows.length > 0 && (
+                <div className="divide-y divide-[#243040]/70">
+                  <div className="flex items-center justify-between bg-[#0B0F14]/45 px-4 py-1.5 text-[11px] font-semibold text-[#94A3B8]">
+                    <span>{t.fittingsCadGroupsHeading}</span>
+                    <span className="font-mono-tabular">{filteredOrderRows.length}</span>
+                  </div>
+                  {filteredOrderRows.map((row, idx) => {
+                    const sourceGrp = row.sourceGroupKey
+                      ? fittingGroupMap.get(row.sourceGroupKey)
+                      : undefined;
+                    const isActive = sourceGrp ? activeFittingGroupKey === sourceGrp.key : false;
+                    const isExpanded = Boolean(expandedFittingRowKeys[row.key]);
+                    const sysColor = SYSTEM_ACCENTS[row.system];
+                    return (
+                      <div
+                        key={row.key}
+                        data-testid={`duct-fitting-row-${row.kind.toLowerCase()}`}
+                        className={`transition-colors ${isActive ? 'bg-[#1B2430]/75' : 'hover:bg-[#1B2430]/35'}`}
+                      >
+                        <div className="flex items-center justify-between gap-2 px-4 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className="h-2 w-2 shrink-0 rounded-full"
+                                style={{ backgroundColor: sysColor }}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate text-xs font-semibold text-[#F1F5F9]">
+                                {row.label}
+                              </span>
+                              {row.isOverridden && (
+                                <span className="font-mono-tabular text-[10px] font-bold text-[#F59E0B]">
+                                  *
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[#94A3B8]">
+                              <span style={{ color: sysColor }}>{t.ductSystems[row.system]}</span>
+                              {row.drawnCount > 0 && (
+                                <span className="font-mono-tabular text-[#00E5FF]">
+                                  +{row.drawnCount} {t.ductIncludeDrawnLabel}
+                                </span>
+                              )}
+                              {row.sizeBreakdown && (
+                                <span className="truncate font-mono-tabular text-[#64748B]">
+                                  {row.sizeBreakdown}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              data-testid={`duct-fitting-minus-${row.kind.toLowerCase()}`}
+                              aria-label={`- ${row.label}`}
+                              onClick={() => adjustFittingQty(row.key, row.finalCount, -1)}
+                              className="flex h-8 w-8 items-center justify-center rounded-md border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#F59E0B] hover:text-[#F59E0B]"
+                            >
+                              <Minus className="h-3 w-3" />
+                            </button>
+                            <span
+                              data-testid={`duct-fitting-count-${row.kind.toLowerCase()}`}
+                              className="font-mono-tabular min-w-[36px] rounded-md border border-[#243040] bg-[#0B0F14] px-1.5 py-1 text-center text-xs font-bold text-[#34D399]"
+                            >
+                              ×{row.finalCount}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`duct-fitting-plus-${row.kind.toLowerCase()}`}
+                              aria-label={`+ ${row.label}`}
+                              onClick={() => adjustFittingQty(row.key, row.finalCount, 1)}
+                              className="flex h-8 w-8 items-center justify-center rounded-md border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#34D399] hover:text-[#34D399]"
+                            >
+                              <Plus className="h-3 w-3" />
+                            </button>
+                            {sourceGrp && (
+                              <>
+                                <button
+                                  type="button"
+                                  data-testid={`duct-highlight-fitting-${idx}`}
+                                  aria-pressed={isActive}
+                                  onClick={() => {
+                                    if (isActive) {
+                                      onToggleFittingGroupHighlight(null);
+                                      onFocusFittingOnCanvas?.(null);
+                                    } else {
+                                      onToggleFittingGroupHighlight(sourceGrp);
+                                      const firstItem = sourceGrp.items[0];
+                                      if (firstItem && onFocusFittingOnCanvas) {
+                                        onFocusFittingOnCanvas({ group: sourceGrp, item: firstItem });
+                                      }
+                                    }
+                                  }}
+                                  title={t.ductHighlightOnCanvasBtn}
+                                  aria-label={`${t.ductHighlightOnCanvasBtn} ${row.label}`}
+                                  className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
+                                    isActive
+                                      ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                                      : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                                  }`}
+                                >
+                                  <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                                </button>
+                                {sourceGrp.items.length > 0 && (
+                                  <button
+                                    type="button"
+                                    data-testid={`duct-expand-fitting-${idx}`}
+                                    aria-expanded={isExpanded}
+                                    onClick={() =>
+                                      setExpandedFittingRowKeys((prev) => ({
+                                        ...prev,
+                                        [row.key]: !prev[row.key],
+                                      }))
+                                    }
+                                    title={t.fittingsExpandInstances}
+                                    aria-label={`${t.fittingsExpandInstances} ${row.label}`}
+                                    className={`flex h-8 items-center gap-0.5 rounded-md border px-1.5 text-[10.5px] font-semibold transition-colors ${
+                                      isExpanded
+                                        ? 'border-[#34D399] bg-[#34D399]/15 text-[#34D399]'
+                                        : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                                    }`}
+                                  >
+                                    {isExpanded ? (
+                                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                                    )}
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Expandable per-fitting jump buttons */}
+                        {isExpanded && sourceGrp && sourceGrp.items.length > 0 && (
+                          <div className="flex flex-wrap gap-1 border-t border-[#243040]/50 bg-[#0B0F14]/70 px-4 py-2">
+                            {sourceGrp.items.slice(0, 60).map((fitItem, fitIdx) => {
+                              const isFocusedItem =
+                                isActive && focusedFittingItemId === fitItem.id;
+                              return (
+                                <button
+                                  key={fitItem.id}
+                                  type="button"
+                                  data-testid={`duct-fitting-instance-${idx}-${fitIdx}`}
+                                  onClick={() => {
+                                    onToggleFittingGroupHighlight(sourceGrp);
+                                    onFocusFittingOnCanvas?.({ group: sourceGrp, item: fitItem });
+                                  }}
+                                  className={`font-mono-tabular flex items-center gap-1 rounded border px-2 py-1 text-[10.5px] font-semibold transition-colors ${
+                                    isFocusedItem
+                                      ? 'border-[#F59E0B] bg-[#F59E0B]/20 text-[#F59E0B]'
+                                      : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                                  }`}
+                                >
+                                  <span>#{fitIdx + 1}</span>
+                                  {fitItem.sizeTag && (
+                                    <span className="text-[9.5px] opacity-80">
+                                      {fitItem.sizeTag}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Section 2: Drawn Run Fittings Jump List */}
+              {drawnNavItems.length > 0 && (
+                <div
+                  data-testid="duct-drawn-fittings-section"
+                  className="divide-y divide-[#243040]/70 border-t border-[#243040]"
+                >
+                  <div className="flex items-center justify-between bg-[#0B0F14]/55 px-4 py-2">
+                    <span className="text-[11px] font-semibold text-[#CBD5E1]">
+                      {t.fittingsDrawnHeading}{' '}
+                      <span className="font-mono-tabular text-[#00E5FF]">
+                        ({drawnNavItems.length})
+                      </span>
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        data-testid="duct-drawn-fitting-prev"
+                        onClick={() => stepDrawnItem(-1)}
+                        className="flex h-6 items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] px-1.5 text-[10.5px] font-semibold text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                      >
+                        <ChevronLeft className="h-3 w-3 rtl:rotate-180" aria-hidden="true" />
+                        <span>{t.fittingsPrevBtn}</span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="duct-drawn-fitting-next"
+                        onClick={() => stepDrawnItem(1)}
+                        className="flex h-6 items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] px-1.5 text-[10.5px] font-semibold text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF]"
+                      >
+                        <span>{t.fittingsNextBtn}</span>
+                        <ChevronRight className="h-3 w-3 rtl:rotate-180" aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
+                  {drawnNavItems.map((dItem) => {
+                    const isFocused = focusedDrawnFittingId === dItem.id;
+                    const sysColor = SYSTEM_ACCENTS[dItem.system];
+                    return (
+                      <div
+                        key={dItem.id}
+                        data-testid={`duct-drawn-fitting-${dItem.id}`}
+                        className={`flex items-center justify-between gap-2 px-4 py-2 transition-colors ${
+                          isFocused ? 'bg-[#1B2430]' : 'hover:bg-[#1B2430]/40'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: sysColor }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate text-xs font-semibold text-[#F1F5F9]">
+                              {dItem.title}
+                            </span>
+                            {dItem.sizeText && (
+                              <span
+                                dir="ltr"
+                                className="font-mono-tabular shrink-0 text-[10.5px] text-[#38BDF8]"
+                              >
+                                {dItem.sizeText}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[#94A3B8]">
+                            <span className="truncate text-[#CBD5E1]">{dItem.runLabel}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-tabular truncate">{dItem.detail}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFocusedDrawnFittingId(dItem.id);
+                            onFocusDrawnFittingOnCanvas?.(
+                              dItem.measurementItem,
+                              dItem.point,
+                              dItem.vertexIndex,
+                              dItem.segmentIndex
+                            );
+                          }}
+                          className={`flex h-7 shrink-0 items-center gap-1 rounded border px-2 text-[10.5px] font-semibold transition-colors ${
+                            isFocused
+                              ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                              : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                          }`}
+                        >
+                          <Crosshair className="h-3 w-3" aria-hidden="true" />
+                          <span>{t.fittingsJumpToBtn}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Empty state when neither CAD groups nor drawn fittings match */}
+              {filteredOrderRows.length === 0 && drawnNavItems.length === 0 && (
+                <div className="space-y-2 p-6 text-center text-xs text-[#94A3B8]">
+                  <p>{t.ductNoFittingsNotice}</p>
+                  {(fittingCategory !== 'ALL' || fittingSearchQuery) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFittingCategory('ALL');
+                        setFittingSearchQuery('');
+                      }}
+                      className="rounded-md border border-[#243040] bg-[#131A22] px-3 py-1.5 text-[11px] font-semibold text-[#34D399] hover:border-[#34D399]"
+                    >
+                      {t.fittingsCatAll}
+                    </button>
+                  )}
+                  {!fittingSearchQuery && fittingCategory === 'ALL' && (
+                    <p className="text-[11px] text-[#64748B]">{t.ductSymbolMatchPrompt}</p>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* TAB 4: UNIFIED PURCHASE ORDER (GI Sheets by Gauge + Drawn Runs + Consumables + Custom Items) */}
         {activeTab === 'ORDER' && (
@@ -3358,6 +3782,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               sheetWidthM={activeSheetW}
               sheetLengthM={activeSheetL}
               isWideView={isWideView}
+              requestedSubTab={requestedGuidelineSubTab}
+              onConsumedRequestedSubTab={() => setRequestedGuidelineSubTab(null)}
               onUpdateGuideline={updateGuideline}
               onUpdateSheetSize={updateSheetSize}
             />

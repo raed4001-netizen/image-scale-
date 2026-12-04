@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   CornerUpRight,
   Cpu,
@@ -46,6 +48,7 @@ import {
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
 import { DuctSegmentFittingFields } from './DuctSegmentFittingFields';
+import { stepCycleIndex } from '../utils/ductFittingsNavEngine';
 
 const SYSTEM_OPTIONS: readonly HvacSystemCategory[] = [
   'SUPPLY',
@@ -1010,33 +1013,73 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
       )}
 
       {/* TAB 3: Linked Points, Elbows, Offsets & Connections inside Main Line */}
-      {editorTab === 'POINTS' && (
+      {editorTab === 'POINTS' && (() => {
+        const jumpablePoints = ductDetails.pointEvents.filter((ev) => ev.fittingType !== 'NONE');
+        const activePool = jumpablePoints.length > 0 ? jumpablePoints : ductDetails.pointEvents;
+        const stepPointFitting = (delta: 1 | -1) => {
+          if (activePool.length === 0) return;
+          const curVertex =
+            expandedPointKey && expandedPointKey.startsWith(`${item.id}:`)
+              ? Number(expandedPointKey.slice(item.id.length + 1))
+              : -1;
+          const curIdx = activePool.findIndex((ev) => ev.vertexIndex === curVertex);
+          const nextIdx = stepCycleIndex(curIdx, activePool.length, delta);
+          const target = activePool[nextIdx];
+          if (!target) return;
+          setExpandedPointKey(`${item.id}:${target.vertexIndex}`);
+          onLocatePoint?.(item, target.vertexIndex);
+        };
+        return (
       <div className="space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] font-semibold text-[#CBD5E1]">
             {t.quantitiesPointsFittingsTitle} ({ductDetails.pointEvents.length})
           </span>
-          {onUpdateDuctMeasurement && item.points.length >= 2 && (
-            <button
-              type="button"
-              data-testid={`${testIdPrefix}-add-point-${item.id}`}
-              onClick={() => {
-                const targetSegIdx = Math.max(0, item.points.length - 2);
-                const added = addMidpointVertexToDuctMeasurement(item, targetSegIdx, opts);
-                onUpdateDuctMeasurement(item.id, {
-                  points: added.points,
-                  ductMeta: added.ductMeta,
-                  label: added.label,
-                  pushUndo: true,
-                });
-                setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
-              }}
-              className="flex min-h-[38px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 whitespace-nowrap sm:min-h-0 sm:px-2 sm:text-[10.5px]"
-            >
-              <Plus className="h-3 w-3" aria-hidden="true" />
-              <span>{t.quantitiesAddPointBtn.replace(/^\+\s*/, '')}</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-1">
+            {activePool.length > 1 && (
+              <>
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-point-prev-${item.id}`}
+                  onClick={() => stepPointFitting(-1)}
+                  className="flex min-h-[34px] items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10.5px] font-semibold text-[#CBD5E1] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-0"
+                >
+                  <ChevronLeft className="h-3 w-3 rtl:rotate-180" aria-hidden="true" />
+                  <span>{t.fittingsPrevBtn}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid={`${testIdPrefix}-point-next-${item.id}`}
+                  onClick={() => stepPointFitting(1)}
+                  className="flex min-h-[34px] items-center gap-0.5 rounded border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[10.5px] font-semibold text-[#CBD5E1] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-0"
+                >
+                  <span>{t.fittingsNextBtn}</span>
+                  <ChevronRight className="h-3 w-3 rtl:rotate-180" aria-hidden="true" />
+                </button>
+              </>
+            )}
+            {onUpdateDuctMeasurement && item.points.length >= 2 && (
+              <button
+                type="button"
+                data-testid={`${testIdPrefix}-add-point-${item.id}`}
+                onClick={() => {
+                  const targetSegIdx = Math.max(0, item.points.length - 2);
+                  const added = addMidpointVertexToDuctMeasurement(item, targetSegIdx, opts);
+                  onUpdateDuctMeasurement(item.id, {
+                    points: added.points,
+                    ductMeta: added.ductMeta,
+                    label: added.label,
+                    pushUndo: true,
+                  });
+                  setExpandedPointKey(`${item.id}:${added.newVertexIndex}`);
+                }}
+                className="flex min-h-[38px] items-center gap-1 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2.5 py-0.5 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/22 whitespace-nowrap sm:min-h-0 sm:px-2 sm:text-[10.5px]"
+              >
+                <Plus className="h-3 w-3" aria-hidden="true" />
+                <span>{t.quantitiesAddPointBtn.replace(/^\+\s*/, '')}</span>
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Quick-Add Linked Point + Fitting Bar */}
@@ -1740,7 +1783,8 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
           })}
         </div>
       </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

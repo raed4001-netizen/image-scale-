@@ -123,6 +123,7 @@ interface SmartDuctRunHudProps {
   events: DuctVertexEvent[];
   onUpdateVertexEvent: (vertexIndex: number, patch: Partial<DuctVertexEvent>) => void;
   hoveredArcLabel: string | null;
+  hoveredElbowKind?: 'ARC' | 'MITER' | null;
   isAiReading: boolean;
   aiReadError: string | null;
   aiReadSummary: string | null;
@@ -320,6 +321,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   events,
   onUpdateVertexEvent,
   hoveredArcLabel,
+  hoveredElbowKind = null,
   isAiReading,
   aiReadError,
   aiReadSummary,
@@ -678,9 +680,17 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                       ductLineInfo.detectedFittingsSummary ??
                         ductLineInfo.stopLabel ??
                         (ductLineInfo.arcElbow
-                          ? `${ductLineInfo.arcElbow.sweepDeg}°${
-                              ductLineInfo.arcElbow.radiusMm ? ` · R${ductLineInfo.arcElbow.radiusMm}` : ''
-                            }`
+                          ? [
+                              `${ductLineInfo.arcElbow.sweepDeg}°`,
+                              ductLineInfo.arcElbow.radiusMm
+                                ? `R${ductLineInfo.arcElbow.radiusMm}`
+                                : null,
+                              ductLineInfo.arcElbow.heelRadiusMm
+                                ? `RH${ductLineInfo.arcElbow.heelRadiusMm}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
                           : null),
                       ductLineInfo.nearbySymbolSummary,
                     ]
@@ -1428,7 +1438,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         >
           <CornerUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span className="truncate">
-            {t.ductArcDetectedTag}: {hoveredArcLabel}
+            {hoveredElbowKind === 'MITER' ? t.ductMiterDetectedTag : t.ductArcDetectedTag}: {hoveredArcLabel}
           </span>
         </div>
       )}

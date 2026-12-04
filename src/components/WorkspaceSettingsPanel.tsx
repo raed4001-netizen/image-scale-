@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Compass,
@@ -36,12 +36,16 @@ import {
 } from '../utils/smacnaGaugeGuideline';
 import { SHOP_WIDTH_GUIDELINE_CONFIG } from '../utils/ductAreaWeightFormulas';
 import {
+  WORKSPACE_SETTINGS_SECTIONS_BY_TAB,
   WORKSPACE_SETTINGS_TAB_ORDER,
   WorkspaceSettingsTabId,
+  buildTabSettingsResetPatch,
   buildWorkspaceSettingsResetPatch,
   countModifiedSettingsByTab,
   filterSettingsCatalog,
   getNextTabId,
+  resolveActiveSectionFromOffsets,
+  sumModifiedSettings,
 } from '../utils/settingsTabsConfig';
 import {
   DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG,
@@ -105,17 +109,17 @@ const SwitchRow: React.FC<SwitchRowProps> = ({
     aria-checked={checked}
     data-testid={testId}
     onClick={onToggle}
-    className="flex min-h-[52px] w-full items-center justify-between gap-3 px-3.5 py-2.5 text-start transition-colors hover:bg-[#1B2430]/45"
+    className="flex min-h-[54px] w-full items-center justify-between gap-4 px-5 py-3 text-start transition-colors hover:bg-[#131A22]/85"
   >
     <div className="min-w-0 flex-1">
       <div className="text-xs font-semibold text-[#F1F5F9]">{title}</div>
-      <div className="mt-0.5 text-[11px] leading-snug text-[#94A3B8]">{description}</div>
+      <div className="mt-0.5 text-[11px] leading-relaxed text-[#94A3B8]">{description}</div>
     </div>
     <span
       aria-hidden="true"
       className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors ${
         checked
-          ? 'border-[#00E5FF] bg-[#00E5FF]/25'
+          ? 'border-[#00E5FF] bg-[#00E5FF]/22'
           : 'border-[#334155] bg-[#0B0F14]'
       }`}
     >
@@ -128,6 +132,29 @@ const SwitchRow: React.FC<SwitchRowProps> = ({
       />
     </span>
   </button>
+);
+
+const SectionHeader: React.FC<{
+  title: string;
+  contextKicker?: string | null;
+  rightMeta?: React.ReactNode;
+  icon?: React.ReactNode;
+}> = ({ title, contextKicker, rightMeta, icon }) => (
+  <div className="flex items-center justify-between gap-3 border-b border-[#1E293B] bg-[#111821] px-5 py-2.5">
+    <div className="flex min-w-0 items-center gap-2">
+      {icon}
+      <h3 className="truncate text-xs font-semibold text-[#E2E8F0]">{title}</h3>
+      {contextKicker && (
+        <>
+          <span className="text-[#475569]" aria-hidden="true">
+            ·
+          </span>
+          <span className="truncate text-[11px] text-[#94A3B8]">{contextKicker}</span>
+        </>
+      )}
+    </div>
+    {rightMeta && <div className="shrink-0">{rightMeta}</div>}
+  </div>
 );
 
 export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
@@ -150,7 +177,12 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   const isRtl = language === 'ar';
   const [searchQuery, setSearchQuery] = useState('');
   const [resetFeedback, setResetFeedback] = useState(false);
+  const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const tabButtonRefs = useRef<Partial<Record<WorkspaceSettingsTabId, HTMLButtonElement | null>>>({});
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const programmaticScrollLockUntilRef = useRef<number>(0);
 
   const snapEnabled = preferences.snapEnabled ?? true;
   const geometrySnapEnabled = preferences.geometrySnapEnabled ?? false;
@@ -196,6 +228,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
     () => countModifiedSettingsByTab(preferences, DEFAULT_SHEET_WIDTH_M, DEFAULT_SHEET_LENGTH_M),
     [preferences]
   );
+  const totalModified = useMemo(() => sumModifiedSettings(modifiedCounts), [modifiedCounts]);
 
   const searchMatches = useMemo(
     () => filterSettingsCatalog(searchQuery, language),
@@ -204,25 +237,55 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   const isSearching = searchQuery.trim().length > 0;
   const matchedIds = useMemo(() => new Set(searchMatches.map((m) => m.id)), [searchMatches]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (searchQuery.trim().length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          setSearchQuery('');
+          searchInputRef.current?.focus();
+        } else {
+          e.preventDefault();
+          e.stopPropagation();
+          onClose();
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, searchQuery, onClose]);
+
   if (!isOpen) return null;
 
   const tabs: {
     id: WorkspaceSettingsTabId;
     label: string;
-    icon: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
-    accent: string;
+    icon: React.ComponentType<{ className?: string }>;
   }[] = [
-    { id: 'DISPLAY', label: t.settingsTabDisplay, icon: Eye, accent: '#00E5FF' },
-    { id: 'SNAP_DRAW', label: t.settingsTabSnapDraw, icon: Compass, accent: '#34D399' },
-    { id: 'HVAC_STANDARDS', label: t.settingsTabHvac, icon: Wind, accent: '#F59E0B' },
-    { id: 'GENERAL', label: t.settingsTabGeneral, icon: Globe, accent: '#A78BFA' },
+    { id: 'DISPLAY', label: t.settingsTabDisplay, icon: Eye },
+    { id: 'SNAP_DRAW', label: t.settingsTabSnapDraw, icon: Compass },
+    { id: 'HVAC_STANDARDS', label: t.settingsTabHvac, icon: Wind },
+    { id: 'GENERAL', label: t.settingsTabGeneral, icon: Globe },
   ];
+
+  const getTabLabel = (id: WorkspaceSettingsTabId) =>
+    tabs.find((item) => item.id === id)?.label ?? '';
+
+  const selectTab = (next: WorkspaceSettingsTabId) => {
+    setActiveSectionId(null);
+    onChangeTab(next);
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+  };
 
   const handleTabKeyDown = (e: React.KeyboardEvent, tabId: WorkspaceSettingsTabId) => {
     const next = getNextTabId(WORKSPACE_SETTINGS_TAB_ORDER, tabId, e.key, isRtl);
     if (!next) return;
     e.preventDefault();
-    onChangeTab(next);
+    selectTab(next);
     tabButtonRefs.current[next]?.focus();
   };
 
@@ -231,17 +294,182 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
     return settingIds.some((id) => matchedIds.has(id));
   };
 
-  const renderSheetAppearanceBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupSheetAppearance}
-        </h3>
-      </div>
+  const handleContentScroll = () => {
+    if (isSearching || !scrollContainerRef.current) return;
+    if (Date.now() < programmaticScrollLockUntilRef.current) return;
+    const container = scrollContainerRef.current;
+    const anchors = WORKSPACE_SETTINGS_SECTIONS_BY_TAB[activeTab];
+    const offsets = anchors
+      .map((sec) => {
+        const el = sectionRefs.current[sec.id];
+        if (!el) return null;
+        return {
+          id: sec.id,
+          offsetTop: el.offsetTop - container.offsetTop,
+        };
+      })
+      .filter((x): x is { id: string; offsetTop: number } => x !== null);
+    const isAtBottom =
+      container.scrollTop + container.clientHeight >= container.scrollHeight - 6;
+    const resolved = resolveActiveSectionFromOffsets(
+      offsets,
+      container.scrollTop,
+      32,
+      isAtBottom
+    );
+    if (resolved && resolved !== activeSectionId) {
+      setActiveSectionId(resolved);
+    }
+  };
 
-      <div className="divide-y divide-[#243040]/70">
+  const handleJumpToSection = (secId: string) => {
+    setActiveSectionId(secId);
+    const container = scrollContainerRef.current;
+    const target = sectionRefs.current[secId];
+    if (!container || !target) return;
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    programmaticScrollLockUntilRef.current = Date.now() + (reduceMotion ? 50 : 600);
+    container.scrollTo({
+      top: Math.max(0, target.offsetTop - container.offsetTop),
+      behavior: reduceMotion ? 'auto' : 'smooth',
+    });
+  };
+
+  const handleResetAllDefaults = () => {
+    onUpdatePreferences(
+      buildWorkspaceSettingsResetPatch(DEFAULT_SHEET_WIDTH_M, DEFAULT_SHEET_LENGTH_M)
+    );
+    onChangeClearanceLaserMode('AUTO_PAIR');
+    setResetFeedback(true);
+    setTimeout(() => setResetFeedback(false), 2400);
+  };
+
+  const handleResetActiveTab = () => {
+    const patch = buildTabSettingsResetPatch(
+      activeTab,
+      DEFAULT_SHEET_WIDTH_M,
+      DEFAULT_SHEET_LENGTH_M
+    );
+    onUpdatePreferences(patch);
+    if (activeTab === 'SNAP_DRAW') {
+      onChangeClearanceLaserMode('AUTO_PAIR');
+    }
+    setResetFeedback(true);
+    setTimeout(() => setResetFeedback(false), 2400);
+  };
+
+  const renderLiveStylePreview = () => {
+    const bg = cadDarkMode ? '#090D12' : '#F8FAFC';
+    const gridInk = cadDarkMode ? '#1E293B' : '#CBD5E1';
+    const wallInk = cadDarkMode ? '#CBD5E1' : '#334155';
+    const textInk = cadDarkMode ? '#E2E8F0' : '#0F172A';
+    const visibleStroke =
+      preferredStrokeColor === '#F8FAFC' && !cadDarkMode ? '#0284C7' : preferredStrokeColor;
+
+    return (
+      <div
+        data-testid="settings-live-preview"
+        className="overflow-hidden rounded-lg border border-[#243040]"
+      >
+        <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3 py-1.5 text-[11px] text-[#94A3B8]">
+          <span>{t.settingsLivePreviewLabel}</span>
+          <span dir="ltr" className="font-mono-tabular text-[#CBD5E1]">
+            {cadDarkMode ? t.themeDarkBlueprint : t.themeLightPaper} · {cadLineWeight.toFixed(1)}x ·{' '}
+            {preferredStrokeWidth.toFixed(1)}px
+          </span>
+        </div>
+        <div
+          className="relative h-12 w-full transition-colors"
+          style={{ backgroundColor: bg }}
+        >
+          <svg
+            viewBox="0 0 400 48"
+            preserveAspectRatio="none"
+            className="h-full w-full"
+            aria-hidden="true"
+          >
+            {/* Reference architectural walls scaled by cadLineWeight */}
+            <line x1="16" y1="36" x2="384" y2="36" stroke={gridInk} strokeWidth={1} />
+            <line
+              x1="28"
+              y1="10"
+              x2="132"
+              y2="10"
+              stroke={wallInk}
+              strokeWidth={cadLineWeight * 1.1}
+            />
+            <line
+              x1="28"
+              y1="10"
+              x2="28"
+              y2="34"
+              stroke={wallInk}
+              strokeWidth={cadLineWeight * 1.1}
+            />
+            {/* User measurement line styled by preferredStrokeColor & preferredStrokeWidth */}
+            <line
+              x1="64"
+              y1="24"
+              x2="332"
+              y2="24"
+              stroke={visibleStroke}
+              strokeWidth={preferredStrokeWidth}
+              strokeLinecap="round"
+            />
+            <circle cx="64" cy="24" r="3" fill={visibleStroke} />
+            <circle cx="332" cy="24" r="3" fill={visibleStroke} />
+            <rect
+              x="166"
+              y="13"
+              width="68"
+              height="18"
+              rx="4"
+              fill={cadDarkMode ? '#0F172A' : '#FFFFFF'}
+              stroke={visibleStroke}
+              strokeWidth="1"
+            />
+            <text
+              x="200"
+              y="25"
+              textAnchor="middle"
+              fontSize="10"
+              fontFamily="monospace"
+              fontWeight="700"
+              fill={textInk}
+            >
+              4.25 m
+            </text>
+          </svg>
+        </div>
+      </div>
+    );
+  };
+
+  const renderSheetAppearanceBlock = () => (
+    <section
+      ref={(el) => {
+        sectionRefs.current['sheet-appearance'] = el;
+      }}
+      data-settings-section="sheet-appearance"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupSheetAppearance}
+        contextKicker={isSearching ? getTabLabel('DISPLAY') : null}
+        rightMeta={
+          <span dir="ltr" className="font-mono-tabular text-[11px] text-[#94A3B8]">
+            {cadDarkMode ? 'Dark CAD' : 'Paper'} · {cadLineWeight.toFixed(1)}x
+          </span>
+        }
+      />
+
+      <div className="divide-y divide-[#1E293B]">
+        {!isSearching && <div className="px-5 py-3">{renderLiveStylePreview()}</div>}
+
         {(!isSearching || matchedIds.has('sheetTheme')) && (
-          <div className="space-y-2 p-3.5">
+          <div className="space-y-3 px-5 py-3.5">
             <div>
               <div className="text-xs font-semibold text-[#F1F5F9]">{t.sheetThemeLabel}</div>
               <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.settingsDescSheetTheme}</div>
@@ -252,9 +480,9 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                 data-testid="theme-light-btn"
                 aria-pressed={!cadDarkMode}
                 onClick={() => onUpdatePreferences({ darkBlueprint: false })}
-                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                   !cadDarkMode
-                    ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                    ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                 }`}
               >
@@ -266,9 +494,9 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                 data-testid="theme-dark-btn"
                 aria-pressed={cadDarkMode}
                 onClick={() => onUpdatePreferences({ darkBlueprint: true })}
-                className={`flex min-h-[44px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                className={`flex min-h-[42px] items-center justify-center gap-2 rounded-lg border px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                   cadDarkMode
-                    ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                    ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                 }`}
               >
@@ -280,7 +508,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
         )}
 
         {(!isSearching || matchedIds.has('cadLineWeight')) && (
-          <div className="space-y-2 p-3.5">
+          <div className="space-y-3 px-5 py-3.5">
             <div>
               <div className="text-xs font-semibold text-[#F1F5F9]">{t.cadCrispnessLabel}</div>
               <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.settingsDescCadWeight}</div>
@@ -301,9 +529,9 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                     data-testid={`line-weight-${val}`}
                     aria-pressed={active}
                     onClick={() => onUpdatePreferences({ cadLineWeight: val })}
-                    className={`font-mono-tabular min-h-[42px] rounded-lg border px-2 text-xs font-bold transition-colors ${
+                    className={`font-mono-tabular min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       active
-                        ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
                         : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                     }`}
                   >
@@ -319,13 +547,18 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderOverlaysBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupOverlays}
-        </h3>
-      </div>
-      <div className="divide-y divide-[#243040]/70">
+    <section
+      ref={(el) => {
+        sectionRefs.current['overlays'] = el;
+      }}
+      data-settings-section="overlays"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupOverlays}
+        contextKicker={isSearching ? getTabLabel('DISPLAY') : null}
+      />
+      <div className="divide-y divide-[#1E293B]">
         {(!isSearching || matchedIds.has('showMeasurementLabels')) && (
           <SwitchRow
             id="settings-switch-labels"
@@ -361,33 +594,49 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderLineStyleBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupLineStyle}
-        </h3>
-        <Palette className="h-3.5 w-3.5 text-[#94A3B8]" aria-hidden="true" />
-      </div>
-      <div className="space-y-3 p-3.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+    <section
+      ref={(el) => {
+        sectionRefs.current['line-style'] = el;
+      }}
+      data-settings-section="line-style"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupLineStyle}
+        contextKicker={isSearching ? getTabLabel('DISPLAY') : null}
+        icon={<Palette className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />}
+      />
+      <div className="space-y-4 px-5 py-3.5">
+        {isSearching && !matchedIds.has('sheetTheme') && !matchedIds.has('cadLineWeight') && renderLiveStylePreview()}
+
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs font-medium text-[#CBD5E1]">{t.lineColorLabel}</span>
           <div className="flex flex-wrap items-center gap-2">
             {LINE_COLOR_PALETTE.map((hex) => {
               const active = preferredStrokeColor === hex;
+              const isLightSwatch = hex === '#F8FAFC';
               return (
                 <button
                   key={hex}
                   type="button"
                   onClick={() => onUpdatePreferences({ preferredStrokeColor: hex })}
                   aria-label={t.colorNames[hex] ?? hex}
+                  title={t.colorNames[hex] ?? hex}
                   aria-pressed={active}
-                  className={`h-8 w-8 rounded-full border transition-transform sm:h-7 sm:w-7 ${
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-transform ${
                     active
-                      ? 'scale-110 border-white ring-2 ring-white/40'
+                      ? 'scale-105 border-white ring-2 ring-[#00E5FF]/50'
                       : 'border-[#243040] hover:scale-105'
                   }`}
                   style={{ backgroundColor: hex }}
-                />
+                >
+                  {active && (
+                    <Check
+                      className={`h-3.5 w-3.5 ${isLightSwatch ? 'text-[#0B0F14]' : 'text-[#0B0F14]'}`}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
               );
             })}
           </div>
@@ -405,13 +654,18 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                   type="button"
                   aria-pressed={active}
                   onClick={() => onUpdatePreferences({ preferredStrokeWidth: wVal })}
-                  className={`min-h-[42px] rounded-lg border px-2 text-xs font-semibold transition-colors ${
+                  className={`flex min-h-[40px] items-center justify-center gap-2 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                     active
-                      ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
                       : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                   }`}
                 >
-                  {wLabel}
+                  <span
+                    aria-hidden="true"
+                    className="inline-block w-4 rounded-full bg-current"
+                    style={{ height: `${wVal}px` }}
+                  />
+                  <span>{wLabel}</span>
                 </button>
               );
             })}
@@ -422,14 +676,19 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderPrecisionSnapBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupPrecisionSnap}
-        </h3>
-        <Magnet className="h-3.5 w-3.5 text-[#34D399]" aria-hidden="true" />
-      </div>
-      <div className="divide-y divide-[#243040]/70">
+    <section
+      ref={(el) => {
+        sectionRefs.current['precision-snap'] = el;
+      }}
+      data-settings-section="precision-snap"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupPrecisionSnap}
+        contextKicker={isSearching ? getTabLabel('SNAP_DRAW') : null}
+        icon={<Magnet className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />}
+      />
+      <div className="divide-y divide-[#1E293B]">
         {(!isSearching || matchedIds.has('snapEnabled')) && (
           <SwitchRow
             id="settings-switch-snap"
@@ -461,7 +720,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
           />
         )}
         {(!isSearching || matchedIds.has('commonAngleSnap')) && (
-          <div className="divide-y divide-[#243040]/50">
+          <div className="divide-y divide-[#1E293B]">
             <SwitchRow
               id="settings-switch-common-angle"
               testId="settings-toggle-common-angle-snap"
@@ -473,11 +732,11 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
               }
             />
             <div
-              className={`space-y-3 px-3.5 py-3 transition-opacity ${
+              className={`grid grid-cols-1 gap-4 px-5 py-3.5 transition-opacity sm:grid-cols-2 ${
                 commonAngleSnapEnabled ? 'opacity-100' : 'opacity-45'
               }`}
             >
-              <div className="space-y-1.5">
+              <div className="space-y-2 rounded-lg border border-[#1E293B] bg-[#131A22]/70 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="settings-angle-threshold-90"
@@ -488,7 +747,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                   <span
                     data-testid="angle-threshold-90-value"
                     dir="ltr"
-                    className="font-mono-tabular rounded border border-[#38BDF8]/40 bg-[#38BDF8]/10 px-1.5 py-0.5 text-[11px] font-bold text-[#38BDF8]"
+                    className="font-mono-tabular text-xs font-bold text-[#00E5FF]"
                   >
                     {angleSnapThreshold90Deg > 0
                       ? `±${angleSnapThreshold90Deg}°`
@@ -513,7 +772,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                         ),
                       })
                     }
-                    className="h-1.5 flex-1 cursor-pointer accent-[#38BDF8] disabled:cursor-not-allowed"
+                    className="h-1.5 flex-1 cursor-pointer accent-[#00E5FF] disabled:cursor-not-allowed"
                   />
                   <div className="flex items-center gap-1">
                     <button
@@ -532,7 +791,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                           ),
                         })
                       }
-                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#131A22] text-xs font-bold text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-[#38BDF8] disabled:opacity-40"
+                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-xs font-bold text-[#CBD5E1] hover:border-[#00E5FF]/60 hover:text-[#00E5FF] disabled:opacity-40"
                     >
                       −
                     </button>
@@ -552,7 +811,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                           ),
                         })
                       }
-                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#131A22] text-xs font-bold text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-[#38BDF8] disabled:opacity-40"
+                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-xs font-bold text-[#CBD5E1] hover:border-[#00E5FF]/60 hover:text-[#00E5FF] disabled:opacity-40"
                     >
                       +
                     </button>
@@ -560,7 +819,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-2 rounded-lg border border-[#1E293B] bg-[#131A22]/70 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <label
                     htmlFor="settings-angle-threshold-45"
@@ -571,7 +830,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                   <span
                     data-testid="angle-threshold-45-value"
                     dir="ltr"
-                    className="font-mono-tabular rounded border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-1.5 py-0.5 text-[11px] font-bold text-[#F59E0B]"
+                    className="font-mono-tabular text-xs font-bold text-[#00E5FF]"
                   >
                     {angleSnapThreshold45Deg > 0
                       ? `±${angleSnapThreshold45Deg}°`
@@ -596,7 +855,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                         ),
                       })
                     }
-                    className="h-1.5 flex-1 cursor-pointer accent-[#F59E0B] disabled:cursor-not-allowed"
+                    className="h-1.5 flex-1 cursor-pointer accent-[#00E5FF] disabled:cursor-not-allowed"
                   />
                   <div className="flex items-center gap-1">
                     <button
@@ -615,7 +874,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                           ),
                         })
                       }
-                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#131A22] text-xs font-bold text-[#CBD5E1] hover:border-[#F59E0B]/60 hover:text-[#F59E0B] disabled:opacity-40"
+                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-xs font-bold text-[#CBD5E1] hover:border-[#00E5FF]/60 hover:text-[#00E5FF] disabled:opacity-40"
                     >
                       −
                     </button>
@@ -635,7 +894,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                           ),
                         })
                       }
-                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#131A22] text-xs font-bold text-[#CBD5E1] hover:border-[#F59E0B]/60 hover:text-[#F59E0B] disabled:opacity-40"
+                      className="flex h-7 w-7 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-xs font-bold text-[#CBD5E1] hover:border-[#00E5FF]/60 hover:text-[#00E5FF] disabled:opacity-40"
                     >
                       +
                     </button>
@@ -650,13 +909,18 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderDrawingFlowBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupDrawingFlow}
-        </h3>
-      </div>
-      <div className="divide-y divide-[#243040]/70">
+    <section
+      ref={(el) => {
+        sectionRefs.current['drawing-flow'] = el;
+      }}
+      data-settings-section="drawing-flow"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupDrawingFlow}
+        contextKicker={isSearching ? getTabLabel('SNAP_DRAW') : null}
+      />
+      <div className="divide-y divide-[#1E293B]">
         {(!isSearching || matchedIds.has('chainMode')) && (
           <SwitchRow
             id="settings-switch-chain"
@@ -682,20 +946,25 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderToolDefaultsBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupToolDefaults}
-        </h3>
-      </div>
-      <div className="divide-y divide-[#243040]/70">
+    <section
+      ref={(el) => {
+        sectionRefs.current['tool-defaults'] = el;
+      }}
+      data-settings-section="tool-defaults"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupToolDefaults}
+        contextKicker={isSearching ? getTabLabel('SNAP_DRAW') : null}
+      />
+      <div className="divide-y divide-[#1E293B]">
         {(!isSearching || matchedIds.has('ductSnapMode')) && (
-          <div className="space-y-2 p-3.5">
+          <div className="space-y-2.5 px-5 py-3.5">
             <div>
               <div className="text-xs font-semibold text-[#F1F5F9]">{t.ductSnapModeLabel}</div>
               <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.settingsDescDuctSnapMode}</div>
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               {(
                 [
                   { id: 'STRAIGHT', label: t.ductSnapStraight },
@@ -713,7 +982,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                     onClick={() => onUpdatePreferences({ ductSnapMode: opt.id })}
                     className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       active
-                        ? 'border-[#F59E0B] bg-[#F59E0B]/15 text-[#F59E0B]'
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
                         : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                     }`}
                   >
@@ -726,14 +995,14 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
         )}
 
         {(!isSearching || matchedIds.has('clearanceLaserMode')) && (
-          <div className="space-y-2 p-3.5">
+          <div className="space-y-2.5 px-5 py-3.5">
             <div>
               <div className="text-xs font-semibold text-[#F1F5F9]">
                 {language === 'ar' ? 'وضع ليزر الخلوص' : 'Clearance Laser Mode'}
               </div>
               <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.settingsDescClearanceMode}</div>
             </div>
-            <div className="grid grid-cols-3 gap-1.5">
+            <div className="grid grid-cols-3 gap-2">
               {(
                 [
                   { id: 'AUTO_PAIR', label: t.clearanceModeAuto },
@@ -750,7 +1019,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                     onClick={() => onChangeClearanceLaserMode(opt.id)}
                     className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       active
-                        ? 'border-[#22D3EE] bg-[#22D3EE]/15 text-[#22D3EE]'
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
                         : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                     }`}
                   >
@@ -766,21 +1035,33 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderDuctSpecsBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupDuctSpecs}
-        </h3>
-        <SlidersHorizontal className="h-3.5 w-3.5 text-[#F59E0B]" aria-hidden="true" />
-      </div>
-      <div className="divide-y divide-[#243040]/70">
+    <section
+      ref={(el) => {
+        sectionRefs.current['duct-specs'] = el;
+      }}
+      data-settings-section="duct-specs"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupDuctSpecs}
+        contextKicker={isSearching ? getTabLabel('HVAC_STANDARDS') : null}
+        rightMeta={
+          <span className="font-mono-tabular text-[11px] font-semibold text-[#00E5FF]">
+            {activeGuideline.rules.length} {language === 'ar' ? 'نطاقات' : 'tiers'} · {ductDimUnit}
+          </span>
+        }
+      />
+      <div className="divide-y divide-[#1E293B]">
         {(!isSearching || matchedIds.has('ductDimensionUnit')) && (
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
             <div className="min-w-0 flex-1">
               <div className="text-xs font-semibold text-[#F1F5F9]">{t.ductDimUnitLabel}</div>
               <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.settingsDescDuctDimUnit}</div>
             </div>
-            <div className="flex items-center rounded-lg border border-[#243040] bg-[#131A22] p-1" dir="ltr">
+            <div
+              className="flex items-center rounded-lg border border-[#243040] bg-[#131A22] p-1"
+              dir="ltr"
+            >
               {(['mm', 'cm'] as const).map((unitOpt) => {
                 const active = ductDimUnit === unitOpt;
                 return (
@@ -790,9 +1071,9 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                     data-testid={`settings-duct-unit-${unitOpt}`}
                     aria-pressed={active}
                     onClick={() => onUpdatePreferences({ ductDimensionUnit: unitOpt })}
-                    className={`font-mono-tabular min-h-[36px] rounded-md px-3.5 text-xs font-bold transition-colors ${
+                    className={`font-mono-tabular min-h-[34px] rounded-md px-3.5 text-xs font-bold transition-colors ${
                       active
-                        ? 'bg-[#F59E0B] text-[#0B0F14]'
+                        ? 'bg-[#00E5FF] text-[#0B0F14]'
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                     }`}
                   >
@@ -805,66 +1086,54 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
         )}
 
         {(!isSearching || matchedIds.has('ductGaugeGuideline')) && (
-          <div className="space-y-2.5 p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <div className="text-xs font-semibold text-[#F1F5F9]">{t.ductGuidelineTitle}</div>
-                <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.ductGuidelineSubtitle}</div>
-              </div>
-              <span className="font-mono-tabular text-[11px] font-semibold text-[#38BDF8]">
-                {activeGuideline.rules.length} {language === 'ar' ? 'نطاقات' : 'tiers'}
-              </span>
+          <div className="space-y-3 px-5 py-3.5">
+            <div>
+              <div className="text-xs font-semibold text-[#F1F5F9]">{t.ductGuidelineTitle}</div>
+              <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.ductGuidelineSubtitle}</div>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-              <button
-                type="button"
-                aria-pressed={activePreset === 'SMACNA'}
-                onClick={() => onUpdatePreferences({ ductGaugeGuideline: DEFAULT_SMACNA_GUIDELINE })}
-                className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  activePreset === 'SMACNA'
-                    ? 'border-[#38BDF8] bg-[#38BDF8]/18 text-[#38BDF8]'
-                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#38BDF8]/60'
-                }`}
-              >
-                {t.ductGuidelinePresetSmacna}
-              </button>
-              <button
-                type="button"
-                aria-pressed={activePreset === 'METRIC'}
-                onClick={() => onUpdatePreferences({ ductGaugeGuideline: METRIC_05_TO_125_GUIDELINE })}
-                className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  activePreset === 'METRIC'
-                    ? 'border-[#00E5FF] bg-[#00E5FF]/18 text-[#00E5FF]'
-                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/60'
-                }`}
-              >
-                {t.ductGuidelinePresetMetric}
-              </button>
-              <button
-                type="button"
-                aria-pressed={activePreset === 'HEAVY'}
-                onClick={() => onUpdatePreferences({ ductGaugeGuideline: HEAVY_05_TO_125_GUIDELINE })}
-                className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  activePreset === 'HEAVY'
-                    ? 'border-[#F59E0B] bg-[#F59E0B]/18 text-[#F59E0B]'
-                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#F59E0B]/60'
-                }`}
-              >
-                {t.ductGuidelinePresetHeavy}
-              </button>
-              <button
-                type="button"
-                aria-pressed={activePreset === 'SHOP_WIDTH'}
-                onClick={() => onUpdatePreferences({ ductGaugeGuideline: SHOP_WIDTH_GUIDELINE_CONFIG })}
-                className={`min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
-                  activePreset === 'SHOP_WIDTH'
-                    ? 'border-[#34D399] bg-[#34D399]/18 text-[#34D399]'
-                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#34D399]/60'
-                }`}
-              >
-                {t.ductGuidelinePresetShopWidth}
-              </button>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+              {(
+                [
+                  {
+                    key: 'SMACNA',
+                    label: t.ductGuidelinePresetSmacna,
+                    cfg: DEFAULT_SMACNA_GUIDELINE,
+                  },
+                  {
+                    key: 'METRIC',
+                    label: t.ductGuidelinePresetMetric,
+                    cfg: METRIC_05_TO_125_GUIDELINE,
+                  },
+                  {
+                    key: 'HEAVY',
+                    label: t.ductGuidelinePresetHeavy,
+                    cfg: HEAVY_05_TO_125_GUIDELINE,
+                  },
+                  {
+                    key: 'SHOP_WIDTH',
+                    label: t.ductGuidelinePresetShopWidth,
+                    cfg: SHOP_WIDTH_GUIDELINE_CONFIG,
+                  },
+                ] as const
+              ).map((item) => {
+                const active = activePreset === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdatePreferences({ ductGaugeGuideline: item.cfg })}
+                    className={`min-h-[40px] rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
+                        : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/50'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
             </div>
 
             {onOpenDuctGuideline && (
@@ -875,7 +1144,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                   onClose();
                   onOpenDuctGuideline();
                 }}
-                className="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-lg border border-[#38BDF8]/50 bg-[#38BDF8]/10 px-3 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/20"
+                className="flex min-h-[40px] w-full items-center justify-center gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-3 text-xs font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]/70 hover:bg-[#00E5FF]/10"
               >
                 <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{t.settingsOpenFullGuidelineBtn}</span>
@@ -888,17 +1157,25 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderSheetSizeBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupSheetDimensions}
-        </h3>
-        <span dir="ltr" className="font-mono-tabular text-[11px] font-bold text-[#38BDF8]">
-          {sheetAreaSqM.toFixed(2)} m² / {language === 'ar' ? 'لوح' : 'sheet'}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 gap-3 p-3.5 sm:grid-cols-2">
-        <div className="space-y-1.5">
+    <section
+      ref={(el) => {
+        sectionRefs.current['sheet-size'] = el;
+      }}
+      data-settings-section="sheet-size"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupSheetDimensions}
+        contextKicker={isSearching ? getTabLabel('HVAC_STANDARDS') : null}
+        rightMeta={
+          <span dir="ltr" className="font-mono-tabular text-[11px] font-bold text-[#00E5FF]">
+            {activeSheetW.toFixed(2)}×{activeSheetL.toFixed(2)}m · {sheetAreaSqM.toFixed(2)} m² /{' '}
+            {language === 'ar' ? 'لوح' : 'sheet'}
+          </span>
+        }
+      />
+      <div className="grid grid-cols-1 gap-4 px-5 py-3.5 sm:grid-cols-2">
+        <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="settings-sheet-width-input"
@@ -920,18 +1197,22 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                   onUpdatePreferences({ ductSheetWidthM: v });
                 }
               }}
-              className="font-mono-tabular min-h-[38px] w-20 rounded-md border border-[#243040] bg-[#131A22] px-2 text-end text-xs font-bold text-[#F1F5F9] outline-none focus:border-[#38BDF8]"
+              className="font-mono-tabular min-h-[36px] w-20 rounded-md border border-[#243040] bg-[#131A22] px-2 text-end text-xs font-bold text-[#F1F5F9] outline-none focus:border-[#00E5FF]"
             />
           </div>
-          <div className="flex flex-wrap gap-1" dir="ltr">
+          <div
+            data-testid="settings-sheet-width-presets"
+            className="grid grid-cols-5 gap-1"
+            dir="ltr"
+          >
             {[0.5, 0.75, 1.0, 1.22, 1.25].map((w) => (
               <button
                 key={w}
                 type="button"
                 onClick={() => onUpdatePreferences({ ductSheetWidthM: w })}
-                className={`font-mono-tabular min-h-[32px] rounded border px-2 text-[11px] font-semibold transition-colors ${
+                className={`font-mono-tabular min-h-[34px] rounded border px-1 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
                   Math.abs(activeSheetW - w) < 0.005
-                    ? 'border-[#38BDF8] bg-[#38BDF8] text-[#0B0F14]'
+                    ? 'border-[#00E5FF] bg-[#00E5FF] text-[#0B0F14]'
                     : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                 }`}
               >
@@ -941,7 +1222,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
           </div>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
             <label
               htmlFor="settings-sheet-length-input"
@@ -963,18 +1244,18 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                   onUpdatePreferences({ ductSheetLengthM: v });
                 }
               }}
-              className="font-mono-tabular min-h-[38px] w-20 rounded-md border border-[#243040] bg-[#131A22] px-2 text-end text-xs font-bold text-[#F1F5F9] outline-none focus:border-[#38BDF8]"
+              className="font-mono-tabular min-h-[36px] w-20 rounded-md border border-[#243040] bg-[#131A22] px-2 text-end text-xs font-bold text-[#F1F5F9] outline-none focus:border-[#00E5FF]"
             />
           </div>
-          <div className="flex flex-wrap gap-1" dir="ltr">
+          <div className="grid grid-cols-4 gap-1" dir="ltr">
             {[2.0, 2.44, 2.5, 3.0].map((l) => (
               <button
                 key={l}
                 type="button"
                 onClick={() => onUpdatePreferences({ ductSheetLengthM: l })}
-                className={`font-mono-tabular min-h-[32px] rounded border px-2 text-[11px] font-semibold transition-colors ${
+                className={`font-mono-tabular min-h-[34px] rounded border px-1 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
                   Math.abs(activeSheetL - l) < 0.005
-                    ? 'border-[#38BDF8] bg-[#38BDF8] text-[#0B0F14]'
+                    ? 'border-[#00E5FF] bg-[#00E5FF] text-[#0B0F14]'
                     : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                 }`}
               >
@@ -988,15 +1269,20 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderLocaleUnitsBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupLocaleUnits}
-        </h3>
-      </div>
-      <div className="divide-y divide-[#243040]/70">
+    <section
+      ref={(el) => {
+        sectionRefs.current['locale-units'] = el;
+      }}
+      data-settings-section="locale-units"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupLocaleUnits}
+        contextKicker={isSearching ? getTabLabel('GENERAL') : null}
+      />
+      <div className="divide-y divide-[#1E293B]">
         {(!isSearching || matchedIds.has('language')) && (
-          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
             <div>
               <div className="text-xs font-semibold text-[#F1F5F9]">
                 {language === 'ar' ? 'لغة التطبيق' : 'Interface Language'}
@@ -1015,7 +1301,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                 onClick={() => {
                   if (language !== 'en') onToggleLanguage();
                 }}
-                className={`min-h-[36px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                   language === 'en'
                     ? 'bg-[#00E5FF] text-[#0B0F14]'
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1030,7 +1316,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                 onClick={() => {
                   if (language !== 'ar') onToggleLanguage();
                 }}
-                className={`min-h-[36px] rounded-md px-3 text-xs font-semibold transition-colors ${
+                className={`min-h-[34px] rounded-md px-3 text-xs font-semibold transition-colors whitespace-nowrap ${
                   language === 'ar'
                     ? 'bg-[#00E5FF] text-[#0B0F14]'
                     : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -1043,7 +1329,7 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
         )}
 
         {(!isSearching || matchedIds.has('defaultUnit')) && (
-          <div className="space-y-2 p-3.5">
+          <div className="space-y-2.5 px-5 py-3.5">
             <div className="text-xs font-semibold text-[#F1F5F9]">{t.defaultUnitLabel}</div>
             <div className="grid grid-cols-5 gap-1.5" dir="ltr">
               {UNITS.map((u) => {
@@ -1055,9 +1341,9 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                     data-testid={`settings-unit-${u}`}
                     aria-pressed={active}
                     onClick={() => onChangeUnit(u)}
-                    className={`font-mono-tabular min-h-[40px] rounded-lg border px-2 text-xs font-bold transition-colors ${
+                    className={`font-mono-tabular min-h-[40px] rounded-lg border px-2 text-xs font-bold transition-colors whitespace-nowrap ${
                       active
-                        ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
                         : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                     }`}
                   >
@@ -1073,13 +1359,18 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderCalibrationScopeBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="flex items-center justify-between border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupCalibrationScope}
-        </h3>
-        <Layers className="h-3.5 w-3.5 text-[#FFB300]" aria-hidden="true" />
-      </div>
+    <section
+      ref={(el) => {
+        sectionRefs.current['calibration-scope'] = el;
+      }}
+      data-settings-section="calibration-scope"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupCalibrationScope}
+        contextKicker={isSearching ? getTabLabel('GENERAL') : null}
+        icon={<Layers className="h-3.5 w-3.5 text-[#00E5FF]" aria-hidden="true" />}
+      />
       <SwitchRow
         id="settings-switch-apply-all-pages"
         testId="settings-toggle-apply-all-pages"
@@ -1092,52 +1383,54 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   );
 
   const renderActionsResetBlock = () => (
-    <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-      <div className="border-b border-[#243040] bg-[#131A22] px-3.5 py-2">
-        <h3 className="text-[11px] font-bold uppercase tracking-wide text-[#94A3B8]">
-          {t.settingsGroupActionsReset}
-        </h3>
-      </div>
-      <div className="flex flex-col gap-2 p-3.5 sm:flex-row sm:items-center">
+    <section
+      ref={(el) => {
+        sectionRefs.current['actions-reset'] = el;
+      }}
+      data-settings-section="actions-reset"
+      className="border-b border-[#243040] last:border-b-0"
+    >
+      <SectionHeader
+        title={t.settingsGroupActionsReset}
+        contextKicker={isSearching ? getTabLabel('GENERAL') : null}
+      />
+      <div className="flex flex-wrap gap-2.5 px-5 py-3.5">
         <button
           type="button"
           onClick={() => {
             onClose();
             onOpenShortcuts();
           }}
-          className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-3 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF]"
+          className="flex min-h-[42px] min-w-[200px] flex-1 items-center justify-center gap-2 rounded-lg border border-[#243040] bg-[#131A22] px-3 text-xs font-semibold text-[#F1F5F9] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap"
         >
           <HelpCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-          <span>{t.settingsOpenShortcutsBtn}</span>
+          <span className="truncate">{t.settingsOpenShortcutsBtn}</span>
         </button>
         <button
           type="button"
           data-testid="settings-reset-defaults-btn"
-          onClick={() => {
-            onUpdatePreferences(
-              buildWorkspaceSettingsResetPatch(DEFAULT_SHEET_WIDTH_M, DEFAULT_SHEET_LENGTH_M)
-            );
-            onChangeClearanceLaserMode('AUTO_PAIR');
-            setResetFeedback(true);
-            setTimeout(() => setResetFeedback(false), 2600);
-          }}
-          className="flex min-h-[42px] flex-1 items-center justify-center gap-2 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-3 text-xs font-semibold text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/20"
+          onClick={handleResetAllDefaults}
+          className="flex min-h-[42px] min-w-[200px] flex-1 items-center justify-center gap-2 rounded-lg border border-[#F59E0B]/45 bg-[#F59E0B]/10 px-3 text-xs font-semibold text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/20 whitespace-nowrap"
         >
           {resetFeedback ? (
             <Check className="h-4 w-4 shrink-0 text-[#34D399]" aria-hidden="true" />
           ) : (
             <RotateCcw className="h-4 w-4 shrink-0" aria-hidden="true" />
           )}
-          <span>{resetFeedback ? t.settingsResetDoneNotice : t.settingsResetDefaultsBtn}</span>
+          <span className="truncate">
+            {resetFeedback ? t.settingsResetDoneNotice : t.settingsResetDefaultsBtn}
+          </span>
         </button>
       </div>
     </section>
   );
 
+  const activeTabModCount = modifiedCounts[activeTab];
+
   return (
     <div
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 sm:items-center sm:p-4"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 sm:items-center sm:p-4"
       onClick={onClose}
     >
       <div
@@ -1146,166 +1439,283 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
         aria-label={t.settingsPanelTitle}
         data-testid="display-settings-popover"
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[88dvh] max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[#243040] bg-[#131A22] shadow-2xl sm:h-[620px] sm:max-h-[86vh] sm:max-w-3xl sm:rounded-2xl"
+        className="flex h-[90dvh] max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-[#243040] bg-[#131A22] shadow-2xl sm:h-[min(680px,86vh)] sm:max-w-4xl sm:rounded-2xl"
       >
         {/* Mobile grab affordance */}
-        <div className="flex justify-center pt-1.5 sm:hidden" aria-hidden="true">
+        <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
           <div className="h-1 w-10 rounded-full bg-[#334155]" />
         </div>
 
-        {/* Header + Quick Search */}
-        <div className="space-y-2.5 border-b border-[#243040] px-4 py-3">
+        {/* Modal Top Header + Global Search */}
+        <div className="flex flex-col gap-3 border-b border-[#243040] px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
               <SlidersHorizontal className="h-4 w-4 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-              <h2 className="truncate text-sm font-bold text-[#F1F5F9]">{t.settingsPanelTitle}</h2>
+              <div className="min-w-0">
+                <h2 className="truncate text-sm font-bold text-[#F1F5F9]">{t.settingsPanelTitle}</h2>
+                <p className="text-[11px] text-[#94A3B8]">
+                  {totalModified > 0
+                    ? t.settingsCustomizedCount(totalModified)
+                    : t.settingsAllDefaultLabel}
+                </p>
+              </div>
             </div>
             <button
               type="button"
-              data-testid="settings-close-btn"
               onClick={onClose}
               aria-label={t.cancel}
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-[32px] sm:min-w-[32px]"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:hidden"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
-          <div className="relative flex items-center">
-            <Search
-              className="pointer-events-none absolute start-3 h-3.5 w-3.5 text-[#64748B]"
-              aria-hidden="true"
-            />
-            <input
-              type="text"
-              data-testid="settings-search-input"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={t.settingsSearchPlaceholder}
-              aria-label={t.settingsSearchPlaceholder}
-              className="min-h-[40px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] ps-9 pe-9 py-1.5 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px] sm:text-xs"
-            />
-            {isSearching && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label={t.settingsClearSearchBtn}
-                className="absolute end-1.5 flex h-7 w-7 items-center justify-center rounded text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Body: Organized Tab Navigation Rail + Scrollable Content */}
-        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
-          {/* Tab Rail (Horizontal single-line strip on mobile, vertical sidebar on desktop) */}
-          {!isSearching && (
-            <div
-              role="tablist"
-              aria-label={t.settingsPanelTitle}
-              className="no-scrollbar flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[#243040] bg-[#0B0F14]/80 px-2.5 py-2 sm:w-52 sm:flex-col sm:items-stretch sm:gap-1 sm:overflow-y-auto sm:border-b-0 sm:border-e sm:p-2.5"
-            >
-              {tabs.map((tab) => {
-                const Icon = tab.icon;
-                const active = activeTab === tab.id;
-                const modCount = modifiedCounts[tab.id];
-                return (
-                  <button
-                    key={tab.id}
-                    ref={(el) => {
-                      tabButtonRefs.current[tab.id] = el;
-                    }}
-                    type="button"
-                    role="tab"
-                    data-testid={`settings-tab-${tab.id.toLowerCase()}`}
-                    aria-selected={active}
-                    tabIndex={active ? 0 : -1}
-                    onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
-                    onClick={() => onChangeTab(tab.id)}
-                    className={`flex min-h-[42px] shrink-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[40px] ${
-                      active
-                        ? 'border-[#243040] bg-[#1B2430] text-[#F1F5F9]'
-                        : 'border-transparent text-[#94A3B8] hover:bg-[#131A22] hover:text-[#F1F5F9]'
-                    }`}
-                    style={
-                      active
-                        ? {
-                            borderColor: `${tab.accent}55`,
-                          }
-                        : undefined
-                    }
-                  >
-                    <span className="flex items-center gap-2">
-                      <Icon
-                        className="h-4 w-4 shrink-0"
-                        style={{ color: active ? tab.accent : '#64748B' }}
-                        aria-hidden="true"
-                      />
-                      <span>{tab.label}</span>
-                    </span>
-                    {modCount > 0 && (
-                      <span
-                        className="font-mono-tabular text-[11px] font-bold"
-                        style={{ color: tab.accent }}
-                      >
-                        {modCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Tab Panel Content / Filtered Search Results */}
-          <div
-            role="tabpanel"
-            aria-label={tabs.find((x) => x.id === activeTab)?.label ?? t.settingsPanelTitle}
-            className="min-h-0 flex-1 space-y-3.5 overflow-y-auto p-3.5 sm:p-4"
-          >
-            {isSearching && searchMatches.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[#243040] bg-[#0B0F14]/50 p-8 text-center">
-                <p className="text-xs font-medium text-[#94A3B8]">{t.settingsNoMatches}</p>
+          <div className="flex flex-1 items-center gap-2 sm:max-w-md">
+            <div className="relative flex flex-1 items-center">
+              <Search
+                className="pointer-events-none absolute start-3 h-3.5 w-3.5 text-[#64748B]"
+                aria-hidden="true"
+              />
+              <input
+                ref={searchInputRef}
+                type="text"
+                data-testid="settings-search-input"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t.settingsSearchPlaceholder}
+                aria-label={t.settingsSearchPlaceholder}
+                className="min-h-[40px] w-full rounded-lg border border-[#243040] bg-[#0B0F14] ps-9 pe-9 py-1.5 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[36px] sm:text-xs"
+              />
+              {isSearching && (
                 <button
                   type="button"
                   onClick={() => setSearchQuery('')}
-                  className="rounded-lg border border-[#243040] bg-[#1B2430] px-3 py-1.5 text-xs font-semibold text-[#00E5FF] hover:border-[#00E5FF]"
+                  aria-label={t.settingsClearSearchBtn}
+                  className="absolute end-1.5 flex h-7 w-7 items-center justify-center rounded text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              data-testid="settings-close-btn"
+              onClick={onClose}
+              aria-label={t.cancel}
+              className="hidden min-h-[36px] min-w-[36px] items-center justify-center rounded-lg text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:flex"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Main Workspace Split: Left Navigation Rail + Right Scrollable Settings */}
+        <div className="flex min-h-0 flex-1 flex-col sm:flex-row">
+          {/* Sidebar Rail (desktop vertical + utility footer, mobile horizontal scrollable tabs) */}
+          {!isSearching && (
+            <div className="flex shrink-0 flex-col border-b border-[#243040] bg-[#0F141B] sm:w-60 sm:border-b-0 sm:border-e">
+              <div
+                role="tablist"
+                aria-label={t.settingsPanelTitle}
+                className="no-scrollbar flex items-center gap-1 overflow-x-auto px-3 py-2 sm:flex-1 sm:flex-col sm:items-stretch sm:gap-1 sm:overflow-y-auto sm:p-3"
+              >
+                {tabs.map((tab) => {
+                  const Icon = tab.icon;
+                  const active = activeTab === tab.id;
+                  const modCount = modifiedCounts[tab.id];
+                  return (
+                    <button
+                      key={tab.id}
+                      ref={(el) => {
+                        tabButtonRefs.current[tab.id] = el;
+                      }}
+                      type="button"
+                      role="tab"
+                      data-testid={`settings-tab-${tab.id.toLowerCase()}`}
+                      aria-selected={active}
+                      tabIndex={active ? 0 : -1}
+                      onKeyDown={(e) => handleTabKeyDown(e, tab.id)}
+                      onClick={() => selectTab(tab.id)}
+                      className={`flex min-h-[42px] shrink-0 items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                        active
+                          ? 'border-[#00E5FF]/55 bg-[#1B2430] text-[#F1F5F9]'
+                          : 'border-transparent text-[#94A3B8] hover:bg-[#131A22] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <Icon
+                          className={`h-4 w-4 shrink-0 ${
+                            active ? 'text-[#00E5FF]' : 'text-[#64748B]'
+                          }`}
+                          aria-hidden="true"
+                        />
+                        <span>{tab.label}</span>
+                      </span>
+                      {modCount > 0 && (
+                        <span className="font-mono-tabular text-[11px] font-bold text-[#00E5FF]">
+                          {modCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Persistent Desktop Rail Footer for Shortcuts & Reset */}
+              <div className="hidden border-t border-[#243040] p-3 sm:flex sm:flex-col sm:gap-1.5">
+                <button
+                  type="button"
+                  data-testid="settings-sidebar-shortcuts-btn"
+                  onClick={() => {
+                    onClose();
+                    onOpenShortcuts();
+                  }}
+                  className="flex min-h-[36px] items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-[#CBD5E1] transition-colors hover:bg-[#1B2430] hover:text-[#00E5FF] whitespace-nowrap"
+                >
+                  <HelpCircle className="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                  <span className="truncate">{t.settingsOpenShortcutsBtn}</span>
+                </button>
+                {totalModified > 0 && (
+                  <button
+                    type="button"
+                    data-testid="settings-sidebar-reset-btn"
+                    onClick={handleResetAllDefaults}
+                    className="flex min-h-[36px] items-center gap-2 rounded-lg px-2.5 text-xs font-medium text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/10 whitespace-nowrap"
+                  >
+                    {resetFeedback ? (
+                      <Check className="h-3.5 w-3.5 shrink-0 text-[#34D399]" aria-hidden="true" />
+                    ) : (
+                      <RotateCcw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    )}
+                    <span className="truncate">
+                      {resetFeedback ? t.settingsResetDoneNotice : t.settingsResetDefaultsBtn}
+                    </span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Right Pane: Sticky Sub-Header (Section Anchors or Search Count) + Scrollable Content */}
+          <div
+            role="tabpanel"
+            aria-label={tabs.find((x) => x.id === activeTab)?.label ?? t.settingsPanelTitle}
+            className="flex min-h-0 flex-1 flex-col bg-[#0B0F14]"
+          >
+            {isSearching ? (
+              <div
+                data-testid="settings-search-count"
+                className="flex items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22]/85 px-5 py-2.5"
+              >
+                <span className="font-mono-tabular text-xs font-semibold text-[#00E5FF]">
+                  {t.settingsSearchMatchCount(searchMatches.length)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="text-xs font-medium text-[#94A3B8] hover:text-[#F1F5F9]"
                 >
                   {t.settingsClearSearchBtn}
                 </button>
               </div>
             ) : (
-              <>
-                {showBlock('DISPLAY', ['sheetTheme', 'cadLineWeight']) && renderSheetAppearanceBlock()}
-                {showBlock('DISPLAY', [
-                  'showMeasurementLabels',
-                  'showSegmentLengths',
-                  'highlightLayerShapes',
-                ]) && renderOverlaysBlock()}
-                {showBlock('DISPLAY', ['preferredStrokeStyle']) && renderLineStyleBlock()}
+              (() => {
+                const anchors = WORKSPACE_SETTINGS_SECTIONS_BY_TAB[activeTab];
+                return (
+                  <div className="flex items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22]/80 px-4 sm:px-5">
+                    <nav
+                      aria-label={language === 'ar' ? 'انتقال سريع للأقسام' : 'Quick section jump'}
+                      className="no-scrollbar flex items-center gap-1 overflow-x-auto"
+                    >
+                      {anchors.map((sec, sIdx) => {
+                        const isSecActive =
+                          activeSectionId === sec.id ||
+                          (activeSectionId === null && sIdx === 0);
+                        return (
+                          <button
+                            key={sec.id}
+                            type="button"
+                            data-testid={`settings-anchor-${sec.id}`}
+                            aria-current={isSecActive ? 'location' : undefined}
+                            onClick={() => handleJumpToSection(sec.id)}
+                            className={`shrink-0 border-b-2 px-2.5 py-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                              isSecActive
+                                ? 'border-[#00E5FF] text-[#00E5FF]'
+                                : 'border-transparent text-[#94A3B8] hover:text-[#F1F5F9]'
+                            }`}
+                          >
+                            {language === 'ar' ? sec.titleAr : sec.titleEn}
+                          </button>
+                        );
+                      })}
+                    </nav>
 
-                {showBlock('SNAP_DRAW', [
-                  'snapEnabled',
-                  'geometrySnapEnabled',
-                  'orthoEnabled',
-                  'commonAngleSnap',
-                ]) && renderPrecisionSnapBlock()}
-                {showBlock('SNAP_DRAW', ['chainMode', 'hoverMeasureEnabled']) &&
-                  renderDrawingFlowBlock()}
-                {showBlock('SNAP_DRAW', ['ductSnapMode', 'clearanceLaserMode']) &&
-                  renderToolDefaultsBlock()}
-
-                {showBlock('HVAC_STANDARDS', ['ductDimensionUnit', 'ductGaugeGuideline']) &&
-                  renderDuctSpecsBlock()}
-                {showBlock('HVAC_STANDARDS', ['ductSheetSize']) && renderSheetSizeBlock()}
-
-                {showBlock('GENERAL', ['language', 'defaultUnit']) && renderLocaleUnitsBlock()}
-                {showBlock('GENERAL', ['applyScaleToAllPages']) && renderCalibrationScopeBlock()}
-                {showBlock('GENERAL', ['workspaceActions']) && renderActionsResetBlock()}
-              </>
+                    {activeTabModCount > 0 && (
+                      <button
+                        type="button"
+                        data-testid="settings-reset-tab-btn"
+                        onClick={handleResetActiveTab}
+                        className="flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1 text-[11px] font-medium text-[#94A3B8] transition-colors hover:bg-[#1B2430] hover:text-[#00E5FF] whitespace-nowrap"
+                      >
+                        <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                        <span>{t.settingsResetTabBtn}</span>
+                      </button>
+                    )}
+                  </div>
+                );
+              })()
             )}
+
+            <div
+              ref={scrollContainerRef}
+              onScroll={handleContentScroll}
+              className="relative min-h-0 flex-1 overflow-y-auto pb-6"
+            >
+              {isSearching && searchMatches.length === 0 ? (
+                <div className="m-5 flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-[#243040] bg-[#131A22]/50 p-10 text-center">
+                  <p className="text-xs font-medium text-[#94A3B8]">{t.settingsNoMatches}</p>
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="rounded-lg border border-[#243040] bg-[#1B2430] px-3.5 py-1.5 text-xs font-semibold text-[#00E5FF] hover:border-[#00E5FF]"
+                  >
+                    {t.settingsClearSearchBtn}
+                  </button>
+                </div>
+              ) : (
+                <>
+                  {showBlock('DISPLAY', ['sheetTheme', 'cadLineWeight']) &&
+                    renderSheetAppearanceBlock()}
+                  {showBlock('DISPLAY', [
+                    'showMeasurementLabels',
+                    'showSegmentLengths',
+                    'highlightLayerShapes',
+                  ]) && renderOverlaysBlock()}
+                  {showBlock('DISPLAY', ['preferredStrokeStyle']) && renderLineStyleBlock()}
+
+                  {showBlock('SNAP_DRAW', [
+                    'snapEnabled',
+                    'geometrySnapEnabled',
+                    'orthoEnabled',
+                    'commonAngleSnap',
+                  ]) && renderPrecisionSnapBlock()}
+                  {showBlock('SNAP_DRAW', ['chainMode', 'hoverMeasureEnabled']) &&
+                    renderDrawingFlowBlock()}
+                  {showBlock('SNAP_DRAW', ['ductSnapMode', 'clearanceLaserMode']) &&
+                    renderToolDefaultsBlock()}
+
+                  {showBlock('HVAC_STANDARDS', ['ductDimensionUnit', 'ductGaugeGuideline']) &&
+                    renderDuctSpecsBlock()}
+                  {showBlock('HVAC_STANDARDS', ['ductSheetSize']) && renderSheetSizeBlock()}
+
+                  {showBlock('GENERAL', ['language', 'defaultUnit']) && renderLocaleUnitsBlock()}
+                  {showBlock('GENERAL', ['applyScaleToAllPages']) &&
+                    renderCalibrationScopeBlock()}
+                  {showBlock('GENERAL', ['workspaceActions']) && renderActionsResetBlock()}
+                </>
+              )}
+            </div>
           </div>
         </div>
       </div>

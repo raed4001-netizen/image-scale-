@@ -461,6 +461,7 @@ export interface TranslationDict {
   ductNotesPlaceholder: string;
   ductVertexEventsTitle: string;
   ductArcDetectedTag: string;
+  ductMiterDetectedTag: string;
   ductBranchSizeLabel: string;
   ductAngleDegLabel: string;
   ductRadiusMmLabel: string;
@@ -917,6 +918,11 @@ export interface TranslationDict {
   settingsOpenShortcutsBtn: string;
   settingsResetDefaultsBtn: string;
   settingsResetDoneNotice: string;
+  settingsResetTabBtn: string;
+  settingsSearchMatchCount: (count: number) => string;
+  settingsCustomizedCount: (count: number) => string;
+  settingsAllDefaultLabel: string;
+  settingsLivePreviewLabel: string;
   guidelineSubTabRules: string;
   guidelineSubTabWeights: string;
   guidelineSubTabCalculator: string;
@@ -940,6 +946,23 @@ export interface TranslationDict {
   quantitiesJumpHintText: string;
   quantitiesJumpSegmentTitle: string;
   quantitiesJumpPointTitle: string;
+  fittingsNavSearchPlaceholder: string;
+  fittingsCatAll: string;
+  fittingsCatElbow: string;
+  fittingsCatOffsetReducer: string;
+  fittingsCatTeeBranch: string;
+  fittingsCatDamperTerm: string;
+  fittingsCatCapSymbol: string;
+  fittingsPrevBtn: string;
+  fittingsNextBtn: string;
+  fittingsClearFocusBtn: string;
+  fittingsOpenCalcBtn: string;
+  fittingsCadGroupsHeading: string;
+  fittingsDrawnHeading: string;
+  fittingsExpandInstances: string;
+  fittingsJumpToBtn: string;
+  fittingsPrevRunPointBtn: string;
+  fittingsNextRunPointBtn: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1468,6 +1491,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductNotesPlaceholder: 'Notes (specs, insulation, damper, offset...)',
     ductVertexEventsTitle: 'Corners, Arcs, Offsets & Connections',
     ductArcDetectedTag: 'CAD Arc Elbow',
+    ductMiterDetectedTag: 'CAD Miter Elbow',
     ductBranchSizeLabel: 'Branch Size',
     ductAngleDegLabel: 'Angle (°)',
     ductRadiusMmLabel: 'Radius R (mm)',
@@ -1965,6 +1989,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     settingsOpenShortcutsBtn: 'View Keyboard Shortcuts',
     settingsResetDefaultsBtn: 'Reset Display & Snap Defaults',
     settingsResetDoneNotice: 'Display & drawing settings restored to defaults.',
+    settingsResetTabBtn: 'Reset Tab',
+    settingsSearchMatchCount: (count) => `${count} ${count === 1 ? 'setting matches' : 'settings match'}`,
+    settingsCustomizedCount: (count) => `${count} customized`,
+    settingsAllDefaultLabel: 'Standard presets active',
+    settingsLivePreviewLabel: 'Live Canvas Preview',
     guidelineSubTabRules: 'Gauge Rules',
     guidelineSubTabWeights: 'Sheet & Weights',
     guidelineSubTabCalculator: 'Calculator',
@@ -1988,6 +2017,23 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesJumpHintText: 'Click any line or piece to jump on drawing',
     quantitiesJumpSegmentTitle: 'Jump to segment on drawing',
     quantitiesJumpPointTitle: 'Jump to point on drawing',
+    fittingsNavSearchPlaceholder: 'Search fittings, sizes, or runs...',
+    fittingsCatAll: 'All',
+    fittingsCatElbow: 'Elbows',
+    fittingsCatOffsetReducer: 'Reducers & Offsets',
+    fittingsCatTeeBranch: 'Tees & Branches',
+    fittingsCatDamperTerm: 'Dampers & Terms',
+    fittingsCatCapSymbol: 'Caps & Symbols',
+    fittingsPrevBtn: 'Prev',
+    fittingsNextBtn: 'Next',
+    fittingsClearFocusBtn: 'Clear',
+    fittingsOpenCalcBtn: 'Area & Weight Calc',
+    fittingsCadGroupsHeading: 'Detected & Order Fittings',
+    fittingsDrawnHeading: 'Drawn Run Fittings',
+    fittingsExpandInstances: 'Items',
+    fittingsJumpToBtn: 'Locate',
+    fittingsPrevRunPointBtn: 'Prev Fitting',
+    fittingsNextRunPointBtn: 'Next Fitting',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2517,6 +2563,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductNotesPlaceholder: 'ملاحظات (عزل، دنبر، أوفست، تفاصيل...)',
     ductVertexEventsTitle: 'الأكواع والآرك والأوفست والكونيكشن',
     ductArcDetectedTag: 'كوع آرك CAD',
+    ductMiterDetectedTag: 'كوع زاوية CAD',
     ductBranchSizeLabel: 'مقاس الكونيكشن',
     ductAngleDegLabel: 'الزاوية (°)',
     ductRadiusMmLabel: 'نصف القطر R (mm)',
@@ -3015,6 +3062,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     settingsOpenShortcutsBtn: 'عرض اختصارات لوحة المفاتيح',
     settingsResetDefaultsBtn: 'استعادة افتراضيات العرض والالتقاط',
     settingsResetDoneNotice: 'تمت استعادة إعدادات العرض والرسم للافتراضي.',
+    settingsResetTabBtn: 'استعادة التبويب',
+    settingsSearchMatchCount: (count) => `${count} إعداد مطابق`,
+    settingsCustomizedCount: (count) => `${count} مخصص`,
+    settingsAllDefaultLabel: 'الإعدادات الافتراضية مفعّلة',
+    settingsLivePreviewLabel: 'معاينة مباشرة على المخطط',
     guidelineSubTabRules: 'قواعد الجيج',
     guidelineSubTabWeights: 'الألواح والأوزان',
     guidelineSubTabCalculator: 'الحاسبة',
@@ -3038,5 +3090,22 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesJumpHintText: 'انقر على أي صف أو قطعة للانتقال إليها على المخطط',
     quantitiesJumpSegmentTitle: 'انتقال للمقطع على المخطط',
     quantitiesJumpPointTitle: 'انتقال للنقطة على المخطط',
+    fittingsNavSearchPlaceholder: 'ابحث في القطع أو المقاسات أو الخطوط...',
+    fittingsCatAll: 'الكل',
+    fittingsCatElbow: 'أكواع',
+    fittingsCatOffsetReducer: 'نقّاصات وأوفست',
+    fittingsCatTeeBranch: 'تفريعات Tee',
+    fittingsCatDamperTerm: 'دنابر ومخارج',
+    fittingsCatCapSymbol: 'أغطية ورموز',
+    fittingsPrevBtn: 'السابق',
+    fittingsNextBtn: 'التالي',
+    fittingsClearFocusBtn: 'إلغاء',
+    fittingsOpenCalcBtn: 'حاسبة المساحة والوزن',
+    fittingsCadGroupsHeading: 'القطع المكتشفة والطلبية',
+    fittingsDrawnHeading: 'قطع المسارات المرسومة',
+    fittingsExpandInstances: 'العناصر',
+    fittingsJumpToBtn: 'تركيز',
+    fittingsPrevRunPointBtn: 'القطعة السابقة',
+    fittingsNextRunPointBtn: 'القطعة التالية',
   },
 };

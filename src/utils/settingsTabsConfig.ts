@@ -374,3 +374,164 @@ export function buildWorkspaceSettingsResetPatch(
 export function formatDefaultUnitLabel(unit: MeasurementUnit): string {
   return unit;
 }
+
+export interface WorkspaceSettingSectionAnchor {
+  id: string;
+  titleEn: string;
+  titleAr: string;
+  settingIds: readonly string[];
+}
+
+export const WORKSPACE_SETTINGS_SECTIONS_BY_TAB: Record<
+  WorkspaceSettingsTabId,
+  readonly WorkspaceSettingSectionAnchor[]
+> = {
+  DISPLAY: [
+    {
+      id: 'sheet-appearance',
+      titleEn: 'Sheet Theme',
+      titleAr: 'خلفية المخطط',
+      settingIds: ['sheetTheme', 'cadLineWeight'],
+    },
+    {
+      id: 'overlays',
+      titleEn: 'Canvas Overlays',
+      titleAr: 'التسميات والطبقات',
+      settingIds: ['showMeasurementLabels', 'showSegmentLengths', 'highlightLayerShapes'],
+    },
+    {
+      id: 'line-style',
+      titleEn: 'Line Style',
+      titleAr: 'نمط الخط',
+      settingIds: ['preferredStrokeStyle'],
+    },
+  ],
+  SNAP_DRAW: [
+    {
+      id: 'precision-snap',
+      titleEn: 'Magnetic & Angle Snap',
+      titleAr: 'الالتقاط والزوايا',
+      settingIds: ['snapEnabled', 'geometrySnapEnabled', 'orthoEnabled', 'commonAngleSnap'],
+    },
+    {
+      id: 'drawing-flow',
+      titleEn: 'Drawing Flow',
+      titleAr: 'تدفق الرسم',
+      settingIds: ['chainMode', 'hoverMeasureEnabled'],
+    },
+    {
+      id: 'tool-defaults',
+      titleEn: 'Tool Defaults',
+      titleAr: 'إعدادات الأدوات',
+      settingIds: ['ductSnapMode', 'clearanceLaserMode'],
+    },
+  ],
+  HVAC_STANDARDS: [
+    {
+      id: 'duct-specs',
+      titleEn: 'Duct Units & Gauge',
+      titleAr: 'وحدات الدكت والجيج',
+      settingIds: ['ductDimensionUnit', 'ductGaugeGuideline'],
+    },
+    {
+      id: 'sheet-size',
+      titleEn: 'GI Sheet Dimensions',
+      titleAr: 'مقاس لوح الصاج',
+      settingIds: ['ductSheetSize'],
+    },
+  ],
+  GENERAL: [
+    {
+      id: 'locale-units',
+      titleEn: 'Language & Units',
+      titleAr: 'اللغة والوحدات',
+      settingIds: ['language', 'defaultUnit'],
+    },
+    {
+      id: 'calibration-scope',
+      titleEn: 'PDF Calibration',
+      titleAr: 'نطاق المعايرة',
+      settingIds: ['applyScaleToAllPages'],
+    },
+    {
+      id: 'actions-reset',
+      titleEn: 'Shortcuts & Reset',
+      titleAr: 'الاختصارات والاستعادة',
+      settingIds: ['workspaceActions'],
+    },
+  ],
+};
+
+export interface SectionOffsetItem {
+  id: string;
+  offsetTop: number;
+}
+
+export function resolveActiveSectionFromOffsets(
+  sections: readonly SectionOffsetItem[],
+  scrollTop: number,
+  thresholdPx = 28,
+  isAtBottom = false
+): string | null {
+  if (sections.length === 0) return null;
+  if (isAtBottom) return sections[sections.length - 1].id;
+  const probe = Math.max(0, scrollTop + thresholdPx);
+  let active = sections[0].id;
+  for (const sec of sections) {
+    if (sec.offsetTop <= probe) {
+      active = sec.id;
+    } else {
+      break;
+    }
+  }
+  return active;
+}
+
+export function buildTabSettingsResetPatch(
+  tabId: WorkspaceSettingsTabId,
+  defaultSheetW: number,
+  defaultSheetL: number
+): Partial<UserPreferences> {
+  if (tabId === 'DISPLAY') {
+    return {
+      darkBlueprint: false,
+      cadLineWeight: 1.0,
+      showMeasurementLabels: true,
+      showSegmentLengths: true,
+      highlightLayerShapes: true,
+      preferredStrokeColor: '#00E5FF',
+      preferredStrokeWidth: 2.2,
+    };
+  }
+  if (tabId === 'SNAP_DRAW') {
+    return {
+      snapEnabled: true,
+      geometrySnapEnabled: false,
+      orthoEnabled: false,
+      commonAngleSnapEnabled: true,
+      angleSnapThreshold45Deg: DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG,
+      angleSnapThreshold90Deg: DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG,
+      chainMode: false,
+      hoverMeasureEnabled: true,
+      ductSnapMode: 'STRAIGHT',
+      clearanceLaserMode: 'AUTO_PAIR',
+    };
+  }
+  if (tabId === 'HVAC_STANDARDS') {
+    return {
+      ductDimensionUnit: 'mm',
+      ductGaugeGuideline: undefined,
+      ductSheetWidthM: defaultSheetW,
+      ductSheetLengthM: defaultSheetL,
+    };
+  }
+  return {
+    applyScaleToAllPages: true,
+  };
+}
+
+export function sumModifiedSettings(counts: Record<WorkspaceSettingsTabId, number>): number {
+  return WORKSPACE_SETTINGS_TAB_ORDER.reduce((acc, tab) => acc + (counts[tab] ?? 0), 0);
+}
+
+
