@@ -16,6 +16,11 @@ import {
 import type { DwgScene } from './dwgEngine';
 import { computeNormalizedFocusBounds } from './cadGeometry';
 import { SpatialGridIndex } from './spatialIndex';
+import {
+  DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG,
+  DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG,
+  clampCommonAngleThresholdDeg,
+} from './snapEngine';
 
 const SCENE_CACHE_SCHEMA_VERSION = 5;
 
@@ -176,6 +181,9 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   defaultUnit: 'cm',
   snapEnabled: true,
   orthoEnabled: false,
+  commonAngleSnapEnabled: true,
+  angleSnapThreshold45Deg: DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG,
+  angleSnapThreshold90Deg: DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG,
   chainMode: false,
   showSegmentLengths: true,
   hoverMeasureEnabled: true,
@@ -191,7 +199,18 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
 export async function getPreferences(): Promise<UserPreferences> {
   const db = await getDb();
   const prefs = await db.get('preferences', 'user-prefs');
-  return { ...DEFAULT_PREFERENCES, ...(prefs ?? {}) };
+  const merged = { ...DEFAULT_PREFERENCES, ...(prefs ?? {}) };
+  return {
+    ...merged,
+    angleSnapThreshold45Deg: clampCommonAngleThresholdDeg(
+      merged.angleSnapThreshold45Deg,
+      DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG
+    ),
+    angleSnapThreshold90Deg: clampCommonAngleThresholdDeg(
+      merged.angleSnapThreshold90Deg,
+      DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG
+    ),
+  };
 }
 
 export async function savePreferences(prefs: UserPreferences): Promise<void> {

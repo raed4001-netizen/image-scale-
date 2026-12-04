@@ -1,5 +1,13 @@
-import React, { useMemo, useState } from 'react';
-import { Plus, RotateCcw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import {
+  Calculator,
+  Layers,
+  Plus,
+  RotateCcw,
+  SlidersHorizontal,
+  TableProperties,
+  Trash2,
+} from 'lucide-react';
 import {
   AppLanguage,
   DuctGaugeGuidelineConfig,
@@ -21,6 +29,11 @@ import {
   upsertGuidelineRule,
 } from '../utils/smacnaGaugeGuideline';
 import { SHOP_WIDTH_GUIDELINE_CONFIG } from '../utils/ductAreaWeightFormulas';
+import {
+  GUIDELINE_SUBTAB_ORDER,
+  GuidelineSubTabId,
+  getNextTabId,
+} from '../utils/settingsTabsConfig';
 import { DuctFittingCalculatorSection } from './DuctFittingCalculatorSection';
 
 interface DuctGaugeGuidelinePanelProps {
@@ -43,8 +56,11 @@ export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = (
   onUpdateSheetSize,
 }) => {
   const t = TRANSLATIONS[language];
+  const isRtl = language === 'ar';
+  const [subTab, setSubTab] = useState<GuidelineSubTabId>('RULES');
   const [newRuleMaxM, setNewRuleMaxM] = useState<string>('0.85');
   const [newRuleGauge, setNewRuleGauge] = useState<SmacnaGaugeCode>('22 Ga');
+  const subTabRefs = useRef<Partial<Record<GuidelineSubTabId, HTMLButtonElement | null>>>({});
 
   const sheetAreaSqM = computeSheetAreaSqM(sheetWidthM, sheetLengthM);
   const brackets = useMemo(() => computeGuidelineRangeBrackets(guideline), [guideline]);
@@ -60,94 +76,156 @@ export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = (
     return 'CUSTOM';
   }, [guideline]);
 
+  const subTabs: {
+    id: GuidelineSubTabId;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accent: string;
+  }[] = [
+    { id: 'RULES', label: t.guidelineSubTabRules, icon: SlidersHorizontal, accent: '#38BDF8' },
+    { id: 'SHEET_WEIGHTS', label: t.guidelineSubTabWeights, icon: TableProperties, accent: '#34D399' },
+    { id: 'CALCULATOR', label: t.guidelineSubTabCalculator, icon: Calculator, accent: '#00E5FF' },
+  ];
+
+  const handleSubTabKeyDown = (e: React.KeyboardEvent, id: GuidelineSubTabId) => {
+    const next = getNextTabId(GUIDELINE_SUBTAB_ORDER, id, e.key, isRtl);
+    if (!next) return;
+    e.preventDefault();
+    setSubTab(next);
+    subTabRefs.current[next]?.focus();
+  };
+
   return (
-    <div
-      data-testid="duct-guideline-panel"
-      className={`space-y-4 text-xs ${isWideView ? 'grid grid-cols-1 gap-4 space-y-0 lg:grid-cols-12' : ''}`}
-    >
-      {/* Left / Main Column: Presets, Size Range Rules Table, Sheet Dimensions */}
-      <div className={isWideView ? 'space-y-4 lg:col-span-7' : 'space-y-3.5'}>
-        {/* Header & Presets Bar */}
-        <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3.5 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
-              <div className="min-w-0">
-                <h3 className="truncate text-xs font-bold text-[#F1F5F9]">
-                  {t.ductGuidelineTitle}
-                </h3>
-                <p className="text-[10.5px] text-[#94A3B8]">{t.ductGuidelineSubtitle}</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              data-testid="duct-guideline-reset"
-              onClick={() => {
-                onUpdateGuideline(DEFAULT_SMACNA_GUIDELINE);
-                onUpdateSheetSize(DEFAULT_SHEET_WIDTH_M, DEFAULT_SHEET_LENGTH_M);
-              }}
-              className="flex shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-[10.5px] font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8] hover:text-[#38BDF8]"
-            >
-              <RotateCcw className="h-3 w-3" aria-hidden="true" />
-              <span>{t.ductGuidelineResetBtn}</span>
-            </button>
+    <div data-testid="duct-guideline-panel" className="space-y-3 text-xs">
+      {/* Crisp Sub-Navigation Tabs + Context Summary */}
+      <div className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/90">
+        <div
+          role="tablist"
+          aria-label={t.ductGuidelineTitle}
+          className="no-scrollbar flex items-center gap-1 overflow-x-auto border-b border-[#243040] bg-[#131A22] px-2 pt-1.5"
+        >
+          {subTabs.map((item) => {
+            const Icon = item.icon;
+            const active = subTab === item.id;
+            return (
+              <button
+                key={item.id}
+                ref={(el) => {
+                  subTabRefs.current[item.id] = el;
+                }}
+                type="button"
+                role="tab"
+                data-testid={`duct-guideline-subtab-${item.id.toLowerCase()}`}
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                onKeyDown={(e) => handleSubTabKeyDown(e, item.id)}
+                onClick={() => setSubTab(item.id)}
+                className={`flex min-h-[40px] shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[36px] ${
+                  active
+                    ? 'text-[#F1F5F9]'
+                    : 'border-transparent text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+                style={active ? { borderColor: item.accent, color: item.accent } : undefined}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11px] text-[#94A3B8]">
+          <div className="flex items-center gap-2 font-mono-tabular" dir="ltr">
+            <Layers className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
+            <span className="font-semibold text-[#F1F5F9]">
+              {sheetWidthM.toFixed(2)}×{sheetLengthM.toFixed(2)}m
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="text-[#34D399]">{sheetAreaSqM.toFixed(2)} m²</span>
+            <span aria-hidden="true">·</span>
+            <span>{brackets.length} tiers</span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-2.5">
-            <button
-              type="button"
-              data-testid="duct-guideline-preset-smacna"
-              aria-pressed={activePreset === 'SMACNA'}
-              onClick={() => onUpdateGuideline(DEFAULT_SMACNA_GUIDELINE)}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activePreset === 'SMACNA'
-                  ? 'border-[#38BDF8] bg-[#38BDF8]/18 text-[#38BDF8]'
-                  : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#38BDF8]/60'
-              }`}
-            >
-              {t.ductGuidelinePresetSmacna}
-            </button>
-            <button
-              type="button"
-              data-testid="duct-guideline-preset-metric"
-              aria-pressed={activePreset === 'METRIC'}
-              onClick={() => onUpdateGuideline(METRIC_05_TO_125_GUIDELINE)}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activePreset === 'METRIC'
-                  ? 'border-[#00E5FF] bg-[#00E5FF]/18 text-[#00E5FF]'
-                  : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/60'
-              }`}
-            >
-              {t.ductGuidelinePresetMetric}
-            </button>
-            <button
-              type="button"
-              data-testid="duct-guideline-preset-heavy"
-              aria-pressed={activePreset === 'HEAVY'}
-              onClick={() => onUpdateGuideline(HEAVY_05_TO_125_GUIDELINE)}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activePreset === 'HEAVY'
-                  ? 'border-[#F59E0B] bg-[#F59E0B]/18 text-[#F59E0B]'
-                  : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#F59E0B]/60'
-              }`}
-            >
-              {t.ductGuidelinePresetHeavy}
-            </button>
-            <button
-              type="button"
-              data-testid="duct-guideline-preset-shop"
-              aria-pressed={activePreset === 'SHOP_WIDTH'}
-              onClick={() => onUpdateGuideline(SHOP_WIDTH_GUIDELINE_CONFIG)}
-              className={`rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
-                activePreset === 'SHOP_WIDTH'
-                  ? 'border-[#34D399] bg-[#34D399]/18 text-[#34D399]'
-                  : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#34D399]/60'
-              }`}
-            >
-              {t.ductGuidelinePresetShopWidth}
-            </button>
-          </div>
-        </section>
+          <button
+            type="button"
+            data-testid="duct-guideline-reset"
+            onClick={() => {
+              onUpdateGuideline(DEFAULT_SMACNA_GUIDELINE);
+              onUpdateSheetSize(DEFAULT_SHEET_WIDTH_M, DEFAULT_SHEET_LENGTH_M);
+            }}
+            className="flex shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#131A22] px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#38BDF8] hover:text-[#38BDF8]"
+          >
+            <RotateCcw className="h-3 w-3" aria-hidden="true" />
+            <span>{t.ductGuidelineResetBtn}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* SUB-TAB 1: Presets & Size-to-Gauge Rules */}
+      {subTab === 'RULES' && (
+        <div className="space-y-3">
+          {/* Header & Presets Bar */}
+          <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
+            <div className="border-b border-[#243040] bg-[#131A22] px-3.5 py-2.5">
+              <h3 className="truncate text-xs font-bold text-[#F1F5F9]">{t.ductGuidelineTitle}</h3>
+              <p className="mt-0.5 text-[11px] text-[#94A3B8]">{t.ductGuidelineSubtitle}</p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 px-3.5 py-2.5 sm:flex sm:flex-wrap sm:items-center">
+              <button
+                type="button"
+                data-testid="duct-guideline-preset-smacna"
+                aria-pressed={activePreset === 'SMACNA'}
+                onClick={() => onUpdateGuideline(DEFAULT_SMACNA_GUIDELINE)}
+                className={`min-h-[38px] rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+                  activePreset === 'SMACNA'
+                    ? 'border-[#38BDF8] bg-[#38BDF8]/18 text-[#38BDF8]'
+                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#38BDF8]/60'
+                }`}
+              >
+                {t.ductGuidelinePresetSmacna}
+              </button>
+              <button
+                type="button"
+                data-testid="duct-guideline-preset-metric"
+                aria-pressed={activePreset === 'METRIC'}
+                onClick={() => onUpdateGuideline(METRIC_05_TO_125_GUIDELINE)}
+                className={`min-h-[38px] rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+                  activePreset === 'METRIC'
+                    ? 'border-[#00E5FF] bg-[#00E5FF]/18 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/60'
+                }`}
+              >
+                {t.ductGuidelinePresetMetric}
+              </button>
+              <button
+                type="button"
+                data-testid="duct-guideline-preset-heavy"
+                aria-pressed={activePreset === 'HEAVY'}
+                onClick={() => onUpdateGuideline(HEAVY_05_TO_125_GUIDELINE)}
+                className={`min-h-[38px] rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+                  activePreset === 'HEAVY'
+                    ? 'border-[#F59E0B] bg-[#F59E0B]/18 text-[#F59E0B]'
+                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#F59E0B]/60'
+                }`}
+              >
+                {t.ductGuidelinePresetHeavy}
+              </button>
+              <button
+                type="button"
+                data-testid="duct-guideline-preset-shop"
+                aria-pressed={activePreset === 'SHOP_WIDTH'}
+                onClick={() => onUpdateGuideline(SHOP_WIDTH_GUIDELINE_CONFIG)}
+                className={`min-h-[38px] rounded-md border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
+                  activePreset === 'SHOP_WIDTH'
+                    ? 'border-[#34D399] bg-[#34D399]/18 text-[#34D399]'
+                    : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#34D399]/60'
+                }`}
+              >
+                {t.ductGuidelinePresetShopWidth}
+              </button>
+            </div>
+          </section>
 
         {/* Structured Range-to-Gauge Table */}
         <section className="overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85">
@@ -314,9 +392,22 @@ export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = (
             </div>
           </div>
         </section>
+        </div>
+      )}
 
+      {/* SUB-TAB 2: GI Sheet Size & SMACNA Reference Weight Chart */}
+      {subTab === 'SHEET_WEIGHTS' && (
+        <div
+          className={
+            isWideView ? 'grid grid-cols-1 gap-4 lg:grid-cols-12' : 'space-y-3.5'
+          }
+        >
         {/* GI Sheet / Coil Width & Length */}
-        <section className="rounded-xl border border-[#243040] bg-[#0B0F14]/85 p-3">
+        <section
+          className={`rounded-xl border border-[#243040] bg-[#0B0F14]/85 p-3.5 ${
+            isWideView ? 'lg:col-span-5 lg:self-start' : ''
+          }`}
+        >
           <div className="mb-2 flex items-center justify-between gap-2">
             <span className="text-[11px] font-bold text-[#F1F5F9]">
               {t.ductGuidelineSheetWidthLabel} × {t.ductGuidelineSheetLengthLabel}
@@ -407,52 +498,58 @@ export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = (
           </div>
         </section>
 
-        <DuctFittingCalculatorSection language={language} />
-      </div>
+        {/* Right / Secondary Column: Full SMACNA ASTM A653 G90 Reference Weight Chart (26 Ga - 16 Ga) */}
+        <section
+          data-testid="duct-guideline-weight-chart"
+          className={`overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85 ${
+            isWideView ? 'lg:col-span-7 lg:self-start' : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3.5 py-2.5">
+            <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductGuidelineWeightChartBtn}</h3>
+            <span className="font-mono-tabular text-[10px] text-[#94A3B8]">ASTM A653 G90</span>
+          </div>
 
-      {/* Right / Secondary Column: Full SMACNA ASTM A653 G90 Reference Weight Chart (26 Ga - 16 Ga) */}
-      <section
-        data-testid="duct-guideline-weight-chart"
-        className={`overflow-hidden rounded-xl border border-[#243040] bg-[#0B0F14]/85 ${
-          isWideView ? 'lg:col-span-5 lg:self-start' : ''
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-[#243040] bg-[#131A22] px-3.5 py-2.5">
-          <h3 className="text-xs font-bold text-[#F1F5F9]">{t.ductGuidelineWeightChartBtn}</h3>
-          <span className="font-mono-tabular text-[10px] text-[#94A3B8]">ASTM A653 G90</span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-[10.5px]" dir="ltr">
-            <thead className="border-b border-[#243040] bg-[#131A22]/70 text-[#94A3B8]">
-              <tr>
-                <th className="px-2 py-2 text-start font-semibold whitespace-nowrap">Gauge</th>
-                <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">mm</th>
-                <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">in</th>
-                <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">kg/m²</th>
-                <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">lb/ft²</th>
-                <th className="px-2 py-2 text-end font-semibold whitespace-nowrap">kg/Sht</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#243040]/60 font-mono-tabular">
-              {SMACNA_GAUGE_LIST.map((g) => (
-                <tr key={g.gaugeLabel} className="hover:bg-[#1B2430]/40">
-                  <td className="px-2 py-2 font-bold text-[#38BDF8] whitespace-nowrap">{g.gaugeLabel}</td>
-                  <td className="px-1.5 py-2 text-end text-[#CBD5E1] whitespace-nowrap">{g.thicknessMm.toFixed(2)}</td>
-                  <td className="px-1.5 py-2 text-end text-[#94A3B8] whitespace-nowrap">{g.thicknessIn.toFixed(4)}</td>
-                  <td className="px-1.5 py-2 text-end font-semibold text-[#F59E0B] whitespace-nowrap">
-                    {g.kgPerSqM.toFixed(2)}
-                  </td>
-                  <td className="px-1.5 py-2 text-end text-[#94A3B8] whitespace-nowrap">{g.lbPerSqFt.toFixed(3)}</td>
-                  <td className="px-2 py-2 text-end font-bold text-[#34D399] whitespace-nowrap">
-                    {(g.kgPerSqM * sheetAreaSqM).toFixed(1)}
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-[10.5px]" dir="ltr">
+              <thead className="border-b border-[#243040] bg-[#131A22]/70 text-[#94A3B8]">
+                <tr>
+                  <th className="px-2 py-2 text-start font-semibold whitespace-nowrap">Gauge</th>
+                  <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">mm</th>
+                  <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">in</th>
+                  <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">kg/m²</th>
+                  <th className="px-1.5 py-2 text-end font-semibold whitespace-nowrap">lb/ft²</th>
+                  <th className="px-2 py-2 text-end font-semibold whitespace-nowrap">kg/Sht</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-[#243040]/60 font-mono-tabular">
+                {SMACNA_GAUGE_LIST.map((g) => (
+                  <tr key={g.gaugeLabel} className="hover:bg-[#1B2430]/40">
+                    <td className="px-2 py-2 font-bold text-[#38BDF8] whitespace-nowrap">{g.gaugeLabel}</td>
+                    <td className="px-1.5 py-2 text-end text-[#CBD5E1] whitespace-nowrap">{g.thicknessMm.toFixed(2)}</td>
+                    <td className="px-1.5 py-2 text-end text-[#94A3B8] whitespace-nowrap">{g.thicknessIn.toFixed(4)}</td>
+                    <td className="px-1.5 py-2 text-end font-semibold text-[#F59E0B] whitespace-nowrap">
+                      {g.kgPerSqM.toFixed(2)}
+                    </td>
+                    <td className="px-1.5 py-2 text-end text-[#94A3B8] whitespace-nowrap">{g.lbPerSqFt.toFixed(3)}</td>
+                    <td className="px-2 py-2 text-end font-bold text-[#34D399] whitespace-nowrap">
+                      {(g.kgPerSqM * sheetAreaSqM).toFixed(1)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
         </div>
-      </section>
+      )}
+
+      {/* SUB-TAB 3: Fitting Area & Weight Calculator */}
+      {subTab === 'CALCULATOR' && (
+        <div>
+          <DuctFittingCalculatorSection language={language} />
+        </div>
+      )}
     </div>
   );
 };

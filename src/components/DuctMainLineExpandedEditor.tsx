@@ -4,6 +4,7 @@ import {
   ChevronUp,
   CornerUpRight,
   Cpu,
+  Crosshair,
   ExternalLink,
   Plus,
   RotateCcw,
@@ -75,12 +76,17 @@ interface DuctMainLineExpandedEditorProps {
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segIdx: number) => void;
   onStartPickLeaderForSegment?: (item: MeasurementItem, segIdx: number) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onLocateRun?: (item: MeasurementItem) => void;
+  onLocateSegment?: (item: MeasurementItem, segIdx: number) => void;
+  onLocatePoint?: (item: MeasurementItem, vertexIndex: number) => void;
   onDeleteRun?: (id: string) => void;
   testIdPrefix?: string;
   initialFocusSegIdx?: number | null;
   initialFocusVertexIdx?: number | null;
   focusNonce?: number;
 }
+
+type DuctEditorSubTab = 'MAIN' | 'SEGMENTS' | 'POINTS';
 
 export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProps> = ({
   item,
@@ -94,6 +100,9 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
   onAutoFillDuctSegmentFromCad,
   onStartPickLeaderForSegment,
   onOpenEditDuctSpecs,
+  onLocateRun,
+  onLocateSegment,
+  onLocatePoint,
   onDeleteRun,
   testIdPrefix = 'quantity',
   initialFocusSegIdx,
@@ -101,6 +110,13 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
   focusNonce,
 }) => {
   const t = TRANSLATIONS[language];
+  const [editorTab, setEditorTab] = useState<DuctEditorSubTab>(() =>
+    initialFocusVertexIdx !== null && initialFocusVertexIdx !== undefined
+      ? 'POINTS'
+      : initialFocusSegIdx !== null && initialFocusSegIdx !== undefined
+        ? 'SEGMENTS'
+        : 'MAIN'
+  );
   const [expandedSegKey, setExpandedSegKey] = useState<string | null>(
     initialFocusSegIdx !== null && initialFocusSegIdx !== undefined
       ? `${item.id}:${initialFocusSegIdx}`
@@ -114,12 +130,14 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
 
   React.useEffect(() => {
     if (initialFocusSegIdx !== null && initialFocusSegIdx !== undefined) {
+      setEditorTab('SEGMENTS');
       setExpandedSegKey(`${item.id}:${initialFocusSegIdx}`);
     }
   }, [item.id, initialFocusSegIdx, focusNonce]);
 
   React.useEffect(() => {
     if (initialFocusVertexIdx !== null && initialFocusVertexIdx !== undefined) {
+      setEditorTab('POINTS');
       setExpandedPointKey(`${item.id}:${initialFocusVertexIdx}`);
     }
   }, [item.id, initialFocusVertexIdx, focusNonce]);
@@ -170,20 +188,39 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
     <div
       data-testid={`${testIdPrefix}-duct-details-${item.id}`}
       onClick={(e) => e.stopPropagation()}
-      className="w-full min-w-0 max-w-full space-y-2.5 overflow-hidden border-t border-[#243040] bg-[#0B0F14]/90 px-3 py-3 text-xs"
+      className="w-full min-w-0 max-w-full space-y-2.5 overflow-hidden border-t border-[#243040] bg-[#0B0F14]/95 px-3 py-3 text-xs"
     >
-      {/* Main Line Specs Header */}
+      {/* Top Action & Context Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] font-semibold text-[#F59E0B]">
-          {t.quantitiesMainLineBaseLabel}
-        </span>
-        <div className="flex items-center gap-1.5">
+        <div className="min-w-0">
+          <span className="block truncate text-[11.5px] font-semibold text-[#F59E0B]">
+            {ductDetails.mainLineDisplayName}
+          </span>
+          <span dir="ltr" className="font-mono-tabular block text-[10px] text-[#94A3B8]">
+            {ductDetails.sizeText}
+            {ductDetails.ductAreaText ? ` · ${ductDetails.ductAreaText}` : ''}
+            {ductDetails.totalWeightKg > 0 ? ` · ~${ductDetails.totalWeightKg.toFixed(1)} kg` : ''}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {onLocateRun && (
+            <button
+              type="button"
+              data-testid={`${testIdPrefix}-locate-run-${item.id}`}
+              onClick={() => onLocateRun(item)}
+              title={t.quantitiesLocateBtn}
+              className="flex min-h-[38px] items-center gap-1 rounded border border-[#00E5FF]/40 bg-[#00E5FF]/10 px-2.5 py-1 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/20 whitespace-nowrap sm:min-h-0 sm:px-2 sm:text-[10.5px]"
+            >
+              <Crosshair className="h-3 w-3" aria-hidden="true" />
+              <span>{t.quantitiesLocateBtn}</span>
+            </button>
+          )}
           {onOpenEditDuctSpecs && (
             <button
               type="button"
               data-testid={`${testIdPrefix}-open-plan-${item.id}`}
               onClick={() => onOpenEditDuctSpecs(item)}
-              className="flex min-h-[40px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-[11px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-0 sm:px-2 sm:text-[10.5px]"
+              className="flex min-h-[38px] items-center gap-1 rounded border border-[#243040] bg-[#131A22] px-2.5 py-1 text-[11px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF]/60 hover:text-[#00E5FF] whitespace-nowrap sm:min-h-0 sm:px-2 sm:text-[10.5px]"
             >
               <ExternalLink className="h-3 w-3" aria-hidden="true" />
               <span>{t.quantitiesOpenOnCanvasBtn}</span>
@@ -195,7 +232,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
               data-testid={`${testIdPrefix}-delete-run-${item.id}`}
               onClick={() => onDeleteRun(item.id)}
               aria-label={`${t.deleteMeasurement} ${ductDetails.mainLineDisplayName}`}
-              className="flex min-h-[40px] min-w-[40px] items-center justify-center gap-1 rounded border border-[#FB7185]/35 bg-[#FB7185]/10 px-2 py-1 text-[10.5px] font-medium text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 sm:min-h-0 sm:min-w-0"
+              className="flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded border border-[#FB7185]/35 bg-[#FB7185]/10 px-2 py-1 text-[10.5px] font-medium text-[#FB7185] transition-colors hover:bg-[#FB7185]/20 sm:min-h-0 sm:min-w-0"
             >
               <Trash2 className="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
             </button>
@@ -203,11 +240,62 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
         </div>
       </div>
 
+      {/* Organized 3-Tab Run Navigation */}
+      <div
+        role="tablist"
+        aria-label={t.quantitiesMainLineBaseLabel}
+        className="grid grid-cols-3 gap-1 rounded-lg border border-[#243040] bg-[#131A22] p-0.5 text-[11px]"
+      >
+        {(
+          [
+            {
+              id: 'MAIN' as const,
+              label: t.quantitiesTabMainLine,
+              count: null,
+            },
+            {
+              id: 'SEGMENTS' as const,
+              label: t.quantitiesTabSegments,
+              count: segCount,
+            },
+            {
+              id: 'POINTS' as const,
+              label: t.quantitiesTabPoints,
+              count: ductDetails.pointEvents.length,
+            },
+          ] as const
+        ).map((tab) => {
+          const active = editorTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              data-testid={`${testIdPrefix}-editor-tab-${tab.id.toLowerCase()}-${item.id}`}
+              onClick={() => setEditorTab(tab.id)}
+              className={`flex min-h-[36px] min-w-0 items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors sm:min-h-[28px] ${
+                active
+                  ? 'bg-[#1B2430] text-[#00E5FF]'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              <span className="truncate">{tab.label}</span>
+              {tab.count !== null && (
+                <span className="font-mono-tabular shrink-0 text-[10px] opacity-80">
+                  ({tab.count})
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
       {/* Fittings Tally Readout */}
       {tallyItems.length > 0 && (
         <div
           data-testid={`${testIdPrefix}-fittings-tally-${item.id}`}
-          className="font-mono-tabular flex flex-wrap items-center gap-x-2.5 gap-y-1 border-s-2 border-[#34D399]/70 bg-[#131A22]/70 px-2.5 py-1.5 text-[10.5px] text-[#6EE7B7]"
+          className="font-mono-tabular flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded border border-[#243040] bg-[#131A22]/70 px-2.5 py-1.5 text-[10.5px] text-[#6EE7B7]"
         >
           {tallyItems.map((entry, idx) => (
             <span key={idx} className="whitespace-nowrap">
@@ -217,8 +305,9 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
         </div>
       )}
 
-      {/* Main Line Name + System + Shape + Base Size + Elevation + CFM + Notes */}
-      <div className="min-w-0 space-y-1.5 rounded-lg border border-[#243040] bg-[#131A22]/85 p-2">
+      {/* TAB 1: Main Line Name + System + Shape + Base Size + Elevation + CFM + Notes */}
+      {editorTab === 'MAIN' && (
+      <div className="min-w-0 space-y-2 rounded-lg border border-[#243040] bg-[#131A22]/85 p-2.5">
         <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
           <label className="block min-w-0">
             <span className="mb-0.5 block text-[10px] text-[#94A3B8]">
@@ -479,9 +568,11 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
           className="min-h-[40px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[28px] sm:text-[11px]"
         />
       </div>
+      )}
 
-      {/* Linked Segments (S1..Sn) inside Main Line */}
-      {segCount > 0 && (
+      {/* TAB 2: Linked Segments (S1..Sn) inside Main Line */}
+      {editorTab === 'SEGMENTS' && (
+        segCount > 0 ? (
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold text-[#CBD5E1]">
@@ -523,66 +614,81 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
 
               return (
                 <div key={segIdx}>
-                  <button
-                    type="button"
-                    data-testid={`${testIdPrefix}-seg-toggle-${item.id}-${segIdx}`}
-                    aria-expanded={isSegOpen}
-                    onClick={() => setExpandedSegKey(isSegOpen ? null : segKey)}
-                    className="flex min-h-[42px] w-full items-center justify-between gap-2 px-2.5 py-1.5 text-start transition-colors hover:bg-[#1B2430]/60 sm:min-h-[34px]"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono-tabular shrink-0 text-[10.5px] font-bold text-[#F59E0B]">
-                          S{segIdx + 1}
-                        </span>
-                        <span dir="auto" className="truncate text-[11px] font-medium text-[#F1F5F9]">
-                          {segTitle}
-                        </span>
-                        {segDisp.isAutoName && (
-                          <span className="font-mono-tabular shrink-0 text-[9px] font-semibold text-[#38BDF8]">
-                            · {t.ductAutoTag}
+                  <div className="flex items-center gap-1 px-2 py-1 transition-colors hover:bg-[#1B2430]/50">
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-seg-toggle-${item.id}-${segIdx}`}
+                      aria-expanded={isSegOpen}
+                      onClick={() => setExpandedSegKey(isSegOpen ? null : segKey)}
+                      className="flex min-h-[42px] min-w-0 flex-1 items-center justify-between gap-2 py-0.5 text-start sm:min-h-[34px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono-tabular shrink-0 text-[10.5px] font-bold text-[#F59E0B]">
+                            S{segIdx + 1}
                           </span>
-                        )}
-                        <span className="shrink-0 text-[10px] text-[#64748B]">
-                          · {sourceText}
-                        </span>
-                      </div>
-                      <div
-                        dir="ltr"
-                        className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-[#94A3B8]"
-                      >
-                        <span className="text-[#CBD5E1]">{sec?.sizeText ?? ductDetails.sizeText}</span>
-                        {sec && sec.totalLengthMeters > 0 && (
-                          <span>· {sec.totalLengthMeters.toFixed(2)} m</span>
-                        )}
-                        {sec && sec.surfaceAreaSqM > 0 && (
-                          <span className="text-[#38BDF8]">· {sec.surfaceAreaSqM.toFixed(2)} m²</span>
-                        )}
-                        {sec && sec.gaugeLabel !== '—' && (
-                          <span className="text-[#34D399]">· {sec.gaugeLabel}</span>
-                        )}
-                      </div>
-                      {segDisp.displayInfo && (
-                        <div
-                          dir="auto"
-                          className={`font-mono-tabular mt-0.5 truncate text-[10px] ${
-                            segDisp.kind === 'REDUCER'
-                              ? 'text-[#7DD3FC]'
-                              : segDisp.kind === 'OFFSET'
-                                ? 'text-[#C4B5FD]'
-                                : 'text-[#94A3B8]'
-                          }`}
-                        >
-                          {segDisp.displayInfo}
+                          <span dir="auto" className="truncate text-[11px] font-medium text-[#F1F5F9]">
+                            {segTitle}
+                          </span>
+                          {segDisp.isAutoName && (
+                            <span className="font-mono-tabular shrink-0 text-[9px] font-semibold text-[#38BDF8]">
+                              · {t.ductAutoTag}
+                            </span>
+                          )}
+                          <span className="shrink-0 text-[10px] text-[#64748B]">
+                            · {sourceText}
+                          </span>
                         </div>
+                        <div
+                          dir="ltr"
+                          className="font-mono-tabular mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[10px] text-[#94A3B8]"
+                        >
+                          <span className="text-[#CBD5E1]">{sec?.sizeText ?? ductDetails.sizeText}</span>
+                          {sec && sec.totalLengthMeters > 0 && (
+                            <span>· {sec.totalLengthMeters.toFixed(2)} m</span>
+                          )}
+                          {sec && sec.surfaceAreaSqM > 0 && (
+                            <span className="text-[#38BDF8]">· {sec.surfaceAreaSqM.toFixed(2)} m²</span>
+                          )}
+                          {sec && sec.gaugeLabel !== '—' && (
+                            <span className="text-[#34D399]">· {sec.gaugeLabel}</span>
+                          )}
+                        </div>
+                        {segDisp.displayInfo && (
+                          <div
+                            dir="auto"
+                            className={`font-mono-tabular mt-0.5 truncate text-[10px] ${
+                              segDisp.kind === 'REDUCER'
+                                ? 'text-[#7DD3FC]'
+                                : segDisp.kind === 'OFFSET'
+                                  ? 'text-[#C4B5FD]'
+                                  : 'text-[#94A3B8]'
+                            }`}
+                          >
+                            {segDisp.displayInfo}
+                          </div>
+                        )}
+                      </div>
+                      {isSegOpen ? (
+                        <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
                       )}
-                    </div>
-                    {isSegOpen ? (
-                      <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#64748B]" aria-hidden="true" />
+                    </button>
+
+                    {onLocateSegment && (
+                      <button
+                        type="button"
+                        data-testid={`${testIdPrefix}-seg-locate-${item.id}-${segIdx}`}
+                        title={t.quantitiesJumpSegmentTitle}
+                        aria-label={`${t.quantitiesJumpSegmentTitle} S${segIdx + 1}`}
+                        onClick={() => onLocateSegment(item, segIdx)}
+                        className="flex min-h-[38px] min-w-[38px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-[28px] sm:min-w-[28px]"
+                      >
+                        <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
                     )}
-                  </button>
+                  </div>
 
                   {isSegOpen && onUpdateDuctMeasurement && (
                     <div
@@ -896,9 +1002,15 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
             })}
           </div>
         </div>
+        ) : (
+          <div className="rounded-lg border border-[#243040] bg-[#131A22]/70 p-3 text-center text-[11px] text-[#94A3B8]">
+            {t.quantitiesEmpty}
+          </div>
+        )
       )}
 
-      {/* Linked Points, Elbows, Offsets & Connections inside Main Line */}
+      {/* TAB 3: Linked Points, Elbows, Offsets & Connections inside Main Line */}
+      {editorTab === 'POINTS' && (
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold text-[#CBD5E1]">
@@ -1094,6 +1206,19 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                       <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                     )}
                   </button>
+
+                  {onLocatePoint && (
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-pt-locate-${item.id}-${ev.vertexIndex}`}
+                      title={t.quantitiesJumpPointTitle}
+                      aria-label={`${t.quantitiesJumpPointTitle} P${ev.vertexIndex + 1}`}
+                      onClick={() => onLocatePoint(item, ev.vertexIndex)}
+                      className="flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-[28px] sm:min-w-[28px]"
+                    >
+                      <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
 
                   {onUpdateDuctMeasurement && item.points.length > 2 && (
                     <button
@@ -1615,6 +1740,7 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
           })}
         </div>
       </div>
+      )}
     </div>
   );
 };

@@ -184,7 +184,13 @@ export interface TranslationDict {
   snapQuadrantTag: string;
   snapTangentTag: string;
   snapCenterlineTag: string;
+  snapCommonAngleTag: string;
   snapGeometryLabel: string;
+  commonAngleSnapLabel: string;
+  commonAngleSnapTitle: string;
+  angleSnapThreshold90Label: string;
+  angleSnapThreshold45Label: string;
+  angleSnapOffLabel: string;
   hoverMeasureLabel: string;
   lineStyleLabel: string;
   lineColorLabel: string;
@@ -872,6 +878,68 @@ export interface TranslationDict {
     | 'RADIUS_TEE',
     string
   >;
+  settingsPanelTitle: string;
+  settingsOpenBtnLabel: string;
+  settingsSearchPlaceholder: string;
+  settingsNoMatches: string;
+  settingsClearSearchBtn: string;
+  settingsTabDisplay: string;
+  settingsTabSnapDraw: string;
+  settingsTabHvac: string;
+  settingsTabGeneral: string;
+  settingsGroupSheetAppearance: string;
+  settingsGroupOverlays: string;
+  settingsGroupLineStyle: string;
+  settingsGroupPrecisionSnap: string;
+  settingsGroupDrawingFlow: string;
+  settingsGroupToolDefaults: string;
+  settingsGroupDuctSpecs: string;
+  settingsGroupSheetDimensions: string;
+  settingsGroupLocaleUnits: string;
+  settingsGroupCalibrationScope: string;
+  settingsGroupActionsReset: string;
+  settingsDescSheetTheme: string;
+  settingsDescCadWeight: string;
+  settingsDescLabels: string;
+  settingsDescSegmentEdges: string;
+  settingsDescHighlightShapes: string;
+  settingsDescSnapEnabled: string;
+  settingsDescGeometrySnap: string;
+  settingsDescOrtho: string;
+  settingsDescCommonAngleSnap: string;
+  settingsDescChainMode: string;
+  settingsDescHoverMeasure: string;
+  settingsDescDuctSnapMode: string;
+  settingsDescClearanceMode: string;
+  settingsDescDuctDimUnit: string;
+  settingsDescApplyAllPages: string;
+  settingsOpenFullGuidelineBtn: string;
+  settingsOpenShortcutsBtn: string;
+  settingsResetDefaultsBtn: string;
+  settingsResetDoneNotice: string;
+  guidelineSubTabRules: string;
+  guidelineSubTabWeights: string;
+  guidelineSubTabCalculator: string;
+  quantitiesSettingsBtn: string;
+  quantitiesSettingsTitle: string;
+  quantitiesSettingsSortLabel: string;
+  quantitiesSortDefault: string;
+  quantitiesSortLength: string;
+  quantitiesSortGiArea: string;
+  quantitiesSortWeight: string;
+  quantitiesSortName: string;
+  quantitiesShowBreakdownLabel: string;
+  quantitiesShowBreakdownOn: string;
+  quantitiesShowBreakdownOff: string;
+  quantitiesTabMainLine: string;
+  quantitiesTabSegments: string;
+  quantitiesTabPoints: string;
+  quantitiesStrokeWidthLabel: string;
+  quantitiesDoneEditingBtn: string;
+  quantitiesReturnToTableBtn: string;
+  quantitiesJumpHintText: string;
+  quantitiesJumpSegmentTitle: string;
+  quantitiesJumpPointTitle: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -1087,7 +1155,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     snapQuadrantTag: 'QUADRANT',
     snapTangentTag: 'TANGENT',
     snapCenterlineTag: 'CENTERLINE',
+    snapCommonAngleTag: 'ANGLE',
     snapGeometryLabel: 'Snap to Geometry',
+    commonAngleSnapLabel: 'Angles 45°/90°',
+    commonAngleSnapTitle: 'Snap to Common Angles',
+    angleSnapThreshold90Label: '90° Cardinal Sensitivity',
+    angleSnapThreshold45Label: '45° Diagonal Sensitivity',
+    angleSnapOffLabel: 'Off',
     hoverMeasureLabel: 'Hover Measure',
     lineStyleLabel: 'Line Style',
     lineColorLabel: 'Color',
@@ -1852,6 +1926,68 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       TEE: 'Tee',
       RADIUS_TEE: 'Radius tee',
     },
+    settingsPanelTitle: 'Workspace Settings',
+    settingsOpenBtnLabel: 'Settings',
+    settingsSearchPlaceholder: 'Search settings (e.g. snap, dark, gauge, mm)...',
+    settingsNoMatches: 'No settings match your search.',
+    settingsClearSearchBtn: 'Clear Search',
+    settingsTabDisplay: 'Display & CAD',
+    settingsTabSnapDraw: 'Snap & Draw',
+    settingsTabHvac: 'Duct & Sheet',
+    settingsTabGeneral: 'General & Units',
+    settingsGroupSheetAppearance: 'Sheet Theme & Crispness',
+    settingsGroupOverlays: 'Annotations & Overlays',
+    settingsGroupLineStyle: 'Default Line Appearance',
+    settingsGroupPrecisionSnap: 'Precision Snapping',
+    settingsGroupDrawingFlow: 'Drawing Workflow',
+    settingsGroupToolDefaults: 'Tool Defaults',
+    settingsGroupDuctSpecs: 'Duct Size & Gauge Standard',
+    settingsGroupSheetDimensions: 'GI Sheet / Coil Dimensions',
+    settingsGroupLocaleUnits: 'Language & Plan Units',
+    settingsGroupCalibrationScope: 'Multi-Page Calibration',
+    settingsGroupActionsReset: 'Shortcuts & Reset',
+    settingsDescSheetTheme: 'Switch between Crisp Paper and Dark CAD blueprint mode.',
+    settingsDescCadWeight: 'Enhance thin CAD/DWG vector lines for easier reading.',
+    settingsDescLabels: 'Display dimension pills and labels over drawn lines.',
+    settingsDescSegmentEdges: 'Show length on each individual segment of polylines and ducts.',
+    settingsDescHighlightShapes: 'Highlight CAD polylines and duct geometry under hover cursor.',
+    settingsDescSnapEnabled: 'Magnetic snapping to CAD endpoints, corners, and midpoints.',
+    settingsDescGeometrySnap: 'Snap directly onto CAD vector geometry, walls, and centerlines.',
+    settingsDescOrtho: 'Lock drawing movement strictly horizontal or vertical (90°).',
+    settingsDescCommonAngleSnap: 'Soft magnetic snap to 45° diagonals and 90° cardinals within your sensitivity thresholds.',
+    settingsDescChainMode: 'Automatically start the next line at the previous endpoint.',
+    settingsDescHoverMeasure: 'Preview line lengths and clearances live while aiming.',
+    settingsDescDuctSnapMode: 'Default automatic fitting behavior between drawn duct points.',
+    settingsDescClearanceMode: 'Laser clearance detection mode between duct face and walls.',
+    settingsDescDuctDimUnit: 'Preferred unit for typing duct width, height, and elevations.',
+    settingsDescApplyAllPages: 'Copy newly calibrated blueprint scale to all pages in PDF.',
+    settingsOpenFullGuidelineBtn: 'Open Gauge Rules & Fitting Calculator',
+    settingsOpenShortcutsBtn: 'View Keyboard Shortcuts',
+    settingsResetDefaultsBtn: 'Reset Display & Snap Defaults',
+    settingsResetDoneNotice: 'Display & drawing settings restored to defaults.',
+    guidelineSubTabRules: 'Gauge Rules',
+    guidelineSubTabWeights: 'Sheet & Weights',
+    guidelineSubTabCalculator: 'Calculator',
+    quantitiesSettingsBtn: 'Settings',
+    quantitiesSettingsTitle: 'Table Organization & Filters',
+    quantitiesSettingsSortLabel: 'Sort Rows',
+    quantitiesSortDefault: 'Order Drawn',
+    quantitiesSortLength: 'Length ↓',
+    quantitiesSortGiArea: 'GI Area ↓',
+    quantitiesSortWeight: 'Weight ↓',
+    quantitiesSortName: 'Name A–Z',
+    quantitiesShowBreakdownLabel: 'Row Detail',
+    quantitiesShowBreakdownOn: 'Detailed',
+    quantitiesShowBreakdownOff: 'Compact',
+    quantitiesTabMainLine: 'Line Info',
+    quantitiesTabSegments: 'Segments',
+    quantitiesTabPoints: 'Points & Fittings',
+    quantitiesStrokeWidthLabel: 'Line Thickness',
+    quantitiesDoneEditingBtn: 'Done',
+    quantitiesReturnToTableBtn: 'Back to Quantities',
+    quantitiesJumpHintText: 'Click any line or piece to jump on drawing',
+    quantitiesJumpSegmentTitle: 'Jump to segment on drawing',
+    quantitiesJumpPointTitle: 'Jump to point on drawing',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -2065,7 +2201,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     snapQuadrantTag: 'ربع المحيط',
     snapTangentTag: 'مماس',
     snapCenterlineTag: 'سنترلاين',
+    snapCommonAngleTag: 'زاوية',
     snapGeometryLabel: 'التقاط الهندسة',
+    commonAngleSnapLabel: 'زوايا 45°/90°',
+    commonAngleSnapTitle: 'الالتقاط بالزوايا الشائعة',
+    angleSnapThreshold90Label: 'حساسية زوايا 90° الأساسية',
+    angleSnapThreshold45Label: 'حساسية زوايا 45° القطرية',
+    angleSnapOffLabel: 'متوقف',
     hoverMeasureLabel: 'معاينة الخط',
     lineStyleLabel: 'نمط الخط',
     lineColorLabel: 'اللون',
@@ -2834,5 +2976,67 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       TEE: 'مشترك (Tee)',
       RADIUS_TEE: 'مشترك دائري (Radius tee)',
     },
+    settingsPanelTitle: 'إعدادات مساحة العمل',
+    settingsOpenBtnLabel: 'الإعدادات',
+    settingsSearchPlaceholder: 'ابحث في الإعدادات (مثال: التقاط، داكن، جيج، ملم)...',
+    settingsNoMatches: 'لا توجد إعدادات تطابق البحث.',
+    settingsClearSearchBtn: 'مسح البحث',
+    settingsTabDisplay: 'العرض و CAD',
+    settingsTabSnapDraw: 'الالتقاط والرسم',
+    settingsTabHvac: 'الدكت والصاج',
+    settingsTabGeneral: 'عام والوحدات',
+    settingsGroupSheetAppearance: 'خلفية المخطط والوضوح',
+    settingsGroupOverlays: 'التسميات والعناصر الإيضاحية',
+    settingsGroupLineStyle: 'النمط الافتراضي للخطوط',
+    settingsGroupPrecisionSnap: 'دقة الالتقاط المغناطيسي',
+    settingsGroupDrawingFlow: 'سلوك الرسم والقياس',
+    settingsGroupToolDefaults: 'افتراضيات الأدوات',
+    settingsGroupDuctSpecs: 'وحدة الدكت ومعيار الجيج',
+    settingsGroupSheetDimensions: 'أبعاد لوح الصاج GI',
+    settingsGroupLocaleUnits: 'اللغة ووحدات المخطط',
+    settingsGroupCalibrationScope: 'نطاق معايرة المقياس',
+    settingsGroupActionsReset: 'الاختصارات والاستعادة',
+    settingsDescSheetTheme: 'التبديل بين خلفية الورق الفاتحة ووضع المخطط الداكن Dark CAD.',
+    settingsDescCadWeight: 'تقوية سماكة خطوط DWG/CAD لتسهيل قراءتها على الشاشة.',
+    settingsDescLabels: 'إظهار أو إخفاء تسميات القياسات والأبعاد على المخطط.',
+    settingsDescSegmentEdges: 'عرض طول كل مقطع منفصل على المسارات المتعددة والدكت.',
+    settingsDescHighlightShapes: 'تمييز أشكال وخطوط الطبقات الهندسية تلقائياً عند التمرير.',
+    settingsDescSnapEnabled: 'الالتقاط المغناطيسي بنقاط النهاية والزوايا والمنتصف.',
+    settingsDescGeometrySnap: 'الالتقاط المباشر على خطوط وجدران ومراكز CAD.',
+    settingsDescOrtho: 'تقييد الرسم بالزاوية القائمة 90° أفقياً وعمودياً.',
+    settingsDescCommonAngleSnap: 'جذب مغناطيسي مرن للزوايا الشائعة 45° و 90° ضمن حدود الحساسية المحددة.',
+    settingsDescChainMode: 'بدء القياس الجديد تلقائياً من نقطة نهاية القياس السابق.',
+    settingsDescHoverMeasure: 'عرض القياس والخلوص مباشرة أثناء تحريك المؤشر.',
+    settingsDescDuctSnapMode: 'السلوك الافتراضي للتوصيل التلقائي أثناء رسم مسار الدكت.',
+    settingsDescClearanceMode: 'وضع قياس الخلوص بالليزر بين وجه الدكت والجدران.',
+    settingsDescDuctDimUnit: 'وحدة إدخال مقاسات العرض والارتفاع والمناسيب في أداة الدكت.',
+    settingsDescApplyAllPages: 'تطبيق المقياس المعايَر حديثاً على جميع صفحات ملف PDF.',
+    settingsOpenFullGuidelineBtn: 'فتح جدول الجيج وحاسبة القطع',
+    settingsOpenShortcutsBtn: 'عرض اختصارات لوحة المفاتيح',
+    settingsResetDefaultsBtn: 'استعادة افتراضيات العرض والالتقاط',
+    settingsResetDoneNotice: 'تمت استعادة إعدادات العرض والرسم للافتراضي.',
+    guidelineSubTabRules: 'قواعد الجيج',
+    guidelineSubTabWeights: 'الألواح والأوزان',
+    guidelineSubTabCalculator: 'الحاسبة',
+    quantitiesSettingsBtn: 'الإعدادات',
+    quantitiesSettingsTitle: 'تنظيم الجدول والتصفية',
+    quantitiesSettingsSortLabel: 'ترتيب الصفوف',
+    quantitiesSortDefault: 'ترتيب الرسم',
+    quantitiesSortLength: 'الطول ↓',
+    quantitiesSortGiArea: 'مساحة الصاج ↓',
+    quantitiesSortWeight: 'الوزن ↓',
+    quantitiesSortName: 'الاسم (أ–ي)',
+    quantitiesShowBreakdownLabel: 'عرض التفاصيل',
+    quantitiesShowBreakdownOn: 'مفصّل',
+    quantitiesShowBreakdownOff: 'مختصر',
+    quantitiesTabMainLine: 'الخط الرئيسي',
+    quantitiesTabSegments: 'المقاطع',
+    quantitiesTabPoints: 'النقاط والقطع',
+    quantitiesStrokeWidthLabel: 'سماكة الخط',
+    quantitiesDoneEditingBtn: 'تم',
+    quantitiesReturnToTableBtn: 'العودة للكميات',
+    quantitiesJumpHintText: 'انقر على أي صف أو قطعة للانتقال إليها على المخطط',
+    quantitiesJumpSegmentTitle: 'انتقال للمقطع على المخطط',
+    quantitiesJumpPointTitle: 'انتقال للنقطة على المخطط',
   },
 };

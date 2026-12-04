@@ -4632,7 +4632,9 @@ export function extractDwgSnapAndShapesPhase(
         }
       }
     } else if (prim.kind === 'ARC') {
-      const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
+      const TWO_PI = Math.PI * 2;
+      let span = ((prim.endAngle - prim.startAngle) % TWO_PI + TWO_PI) % TWO_PI;
+      if (span < 1e-4) span = TWO_PI;
       const stepAng = span / ARC_SNAP_STEPS;
       const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
       if (chordW * Math.max(invPbW, invPbH) >= MIN_SNAP_NORM) {
@@ -4745,7 +4747,9 @@ export function extractDwgSnapAndShapesPhase(
         prevY = ny;
       }
     } else if (prim.kind === 'ARC') {
-      const span = Math.max(1e-4, prim.endAngle - prim.startAngle);
+      const TWO_PI = Math.PI * 2;
+      let span = ((prim.endAngle - prim.startAngle) % TWO_PI + TWO_PI) % TWO_PI;
+      if (span < 1e-4) span = TWO_PI;
       const stepAng = span / ARC_SNAP_STEPS;
       const chordW = 2 * prim.r * Math.sin(stepAng * 0.5);
       if (chordW * Math.max(invPbW, invPbH) < MIN_SNAP_NORM) continue;

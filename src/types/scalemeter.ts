@@ -276,6 +276,9 @@ export interface UserPreferences {
   defaultUnit: MeasurementUnit;
   snapEnabled?: boolean;
   orthoEnabled?: boolean;
+  commonAngleSnapEnabled?: boolean;
+  angleSnapThreshold45Deg?: number;
+  angleSnapThreshold90Deg?: number;
   chainMode?: boolean;
   showSegmentLengths?: boolean;
   hoverMeasureEnabled?: boolean;
@@ -625,7 +628,8 @@ export type SnapKind =
   | 'TANGENT'
   | 'PERPENDICULAR'
   | 'EDGE'
-  | 'CENTERLINE';
+  | 'CENTERLINE'
+  | 'COMMON_ANGLE';
 
 export interface SnapResult {
   point: NormalizedPoint;
@@ -635,6 +639,9 @@ export interface SnapResult {
   stopBoundary?: DuctCorridorBoundary;
   snappedArcSamples?: NormalizedPoint[];
   snappedArcSweepDeg?: number;
+  commonAngleDeg?: number;
+  commonAngleIncrement?: '45' | '90';
+  commonAngleAnchor?: NormalizedPoint;
 }
 
 export interface AiSuggestedScale {
@@ -872,6 +879,7 @@ export interface DetectedDuctFitting {
   center: NormalizedPoint;
   radiusNorm: number;
   sizeTag?: string;
+  angleDeg?: number;
   source: 'CAD_BLOCK' | 'GEOMETRY_TOPOLOGY' | 'TEXT_TAG' | 'SYMBOL_MATCH' | 'AI_VISION';
   confidence: number;
   boundsNorm?: NormalizedRect;

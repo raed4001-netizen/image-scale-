@@ -1623,3 +1623,40 @@ export function computeMeasurementsTotals(
   };
 }
 
+/**
+ * Normalizes a CAD ARC primitive to its minor HVAC elbow sector (<= 180°).
+ * Clockwise or reversed DWG arcs (where CCW `(endAngle - startAngle)` wraps > π, e.g. 320° instead of 40°)
+ * are flipped to start at `endAngle` with minor `sweepRad = 2π - ccw`.
+ */
+export function resolveMinorCadArcAngles(
+  startAngle: number,
+  endAngle: number
+): { startAngle: number; endAngle: number; sweepRad: number; reversed: boolean } {
+  const TWO_PI = Math.PI * 2;
+  const ccw = ((endAngle - startAngle) % TWO_PI + TWO_PI) % TWO_PI;
+  if (ccw < 1e-4) {
+    return {
+      startAngle,
+      endAngle: startAngle + TWO_PI,
+      sweepRad: TWO_PI,
+      reversed: false,
+    };
+  }
+  if (ccw > Math.PI + 1e-4) {
+    const minor = TWO_PI - ccw;
+    return {
+      startAngle: endAngle,
+      endAngle: endAngle + minor,
+      sweepRad: minor,
+      reversed: true,
+    };
+  }
+  return {
+    startAngle,
+    endAngle: startAngle + ccw,
+    sweepRad: ccw,
+    reversed: false,
+  };
+}
+
+

@@ -6,6 +6,7 @@ import {
   SnapResult,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
+import { formatVisualPolarAngleDeg } from '../utils/snapEngine';
 
 interface MagnifierLoupeProps {
   visible: boolean;
@@ -207,7 +208,14 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
     ctx.lineTo(size, mid);
     ctx.stroke();
 
-    const reticleColor = snapInfo ? '#34D399' : accentColor;
+    const reticleColor =
+      snapInfo?.kind === 'COMMON_ANGLE'
+        ? snapInfo.commonAngleIncrement === '45'
+          ? '#F59E0B'
+          : '#38BDF8'
+        : snapInfo
+          ? '#34D399'
+          : accentColor;
     ctx.strokeStyle = reticleColor;
     ctx.lineWidth = 1.4 * dpr;
     ctx.beginPath();
@@ -300,6 +308,17 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
         ctx.beginPath();
         ctx.arc(mid, mid, Math.max(2, r * 0.3), 0, Math.PI * 2);
         ctx.fill();
+      } else if (snapInfo.kind === 'COMMON_ANGLE') {
+        const angRad = ((snapInfo.commonAngleDeg ?? 0) * Math.PI) / 180;
+        const dx = Math.cos(angRad) * r * 1.4;
+        const dy = Math.sin(angRad) * r * 1.4;
+        ctx.beginPath();
+        ctx.moveTo(mid - dx, mid - dy);
+        ctx.lineTo(mid + dx, mid + dy);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(mid, mid, r * 0.55, 0, Math.PI * 2);
+        ctx.stroke();
       } else {
         ctx.strokeRect(mid - r, mid - r, r * 2, r * 2);
       }
@@ -323,32 +342,47 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
   const snapTag = snapInfo
     ? snapInfo.snappedArcSweepDeg !== undefined
       ? `${t.ductArcDetectedTag} ${snapInfo.snappedArcSweepDeg}°`
-      : snapInfo.kind === 'CORNER'
-        ? t.snapCornerTag
-        : snapInfo.kind === 'INTERSECTION'
-          ? t.snapIntersectionTag
-          : snapInfo.kind === 'CENTER'
-            ? t.snapCenterTag
-            : snapInfo.kind === 'QUADRANT'
-              ? t.snapQuadrantTag
-              : snapInfo.kind === 'TANGENT'
-                ? t.snapTangentTag
-                : snapInfo.kind === 'MIDPOINT'
-                  ? t.snapMidpointTag
-                  : snapInfo.kind === 'PERPENDICULAR'
-                    ? t.snapPerpTag
-                    : snapInfo.kind === 'EDGE'
-                      ? t.snapEdgeTag
-                      : snapInfo.kind === 'CENTERLINE'
-                        ? t.snapCenterlineTag
-                        : t.snapVertexTag
+      : snapInfo.kind === 'COMMON_ANGLE'
+        ? `${t.snapCommonAngleTag} ${
+            snapInfo.commonAngleDeg !== undefined
+              ? `${formatVisualPolarAngleDeg(snapInfo.commonAngleDeg)}°`
+              : ''
+          }`.trim()
+        : snapInfo.kind === 'CORNER'
+          ? t.snapCornerTag
+          : snapInfo.kind === 'INTERSECTION'
+            ? t.snapIntersectionTag
+            : snapInfo.kind === 'CENTER'
+              ? t.snapCenterTag
+              : snapInfo.kind === 'QUADRANT'
+                ? t.snapQuadrantTag
+                : snapInfo.kind === 'TANGENT'
+                  ? t.snapTangentTag
+                  : snapInfo.kind === 'MIDPOINT'
+                    ? t.snapMidpointTag
+                    : snapInfo.kind === 'PERPENDICULAR'
+                      ? t.snapPerpTag
+                      : snapInfo.kind === 'EDGE'
+                        ? t.snapEdgeTag
+                        : snapInfo.kind === 'CENTERLINE'
+                          ? t.snapCenterlineTag
+                          : t.snapVertexTag
     : null;
+
+  const borderColor =
+    snapInfo?.kind === 'COMMON_ANGLE'
+      ? snapInfo.commonAngleIncrement === '45'
+        ? '#F59E0B'
+        : '#38BDF8'
+      : snapInfo
+        ? '#34D399'
+        : accentColor;
 
   const positionStyle: React.CSSProperties = docked
     ? {
         width: loupeSize,
         height: loupeSize,
-        border: `2px solid ${snapInfo ? '#34D399' : accentColor}`,
+        border: `2px solid ${borderColor}`,
         backgroundColor: '#0B0F14',
       }
     : {
@@ -356,7 +390,7 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
         height: loupeSize,
         left: clampedLeft,
         top: topPos,
-        border: `2px solid ${snapInfo ? '#34D399' : accentColor}`,
+        border: `2px solid ${borderColor}`,
         backgroundColor: '#0B0F14',
       };
 

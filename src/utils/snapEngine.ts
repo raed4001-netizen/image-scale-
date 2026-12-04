@@ -60,6 +60,197 @@ export function applyOrthoLock(
   };
 }
 
+export const DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG = 5;
+export const DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG = 4;
+export const MIN_COMMON_ANGLE_THRESHOLD_DEG = 0;
+export const MAX_COMMON_ANGLE_THRESHOLD_DEG = 15;
+
+export type CommonAngleIncrementKind = '90' | '45';
+
+export interface CommonAngleSnapOptions {
+  /** Angular sensitivity threshold in degrees around 90° cardinal angles (0°, 90°, 180°, 270°). Default 5°. */
+  threshold90Deg?: number;
+  /** Angular sensitivity threshold in degrees around 45° diagonal angles (45°, 135°, 225°, 315°). Default 4°. */
+  threshold45Deg?: number;
+  /** Optional sliding CAD edge segment to intersect along the snapped common-angle ray. */
+  edgeSegment?: { p1: NormalizedPoint; p2: NormalizedPoint };
+  /** Maximum isotropic distance from the ray-snapped point to accept the edge intersection (default 0.025). */
+  maxEdgeAlignIso?: number;
+}
+
+export interface CommonAngleSnapResult {
+  point: NormalizedPoint;
+  snapped: boolean;
+  /** Raw isotropic angle in canonical [0, 360) normalized canvas space, or null when degenerate. */
+  rawAngleDeg: number | null;
+  /** Exact snapped canonical angle in [0, 360) normalized canvas space, or null if outside thresholds. */
+  snappedAngleDeg: number | null;
+  incrementKind: CommonAngleIncrementKind | null;
+  /** Signed angular offset (raw - snapped) in degrees in [-180, 180). */
+  deltaDeg: number;
+}
+
+const CARDINAL_90_ANGLES_DEG: readonly number[] = [0, 90, 180, 270];
+const DIAGONAL_45_ANGLES_DEG: readonly number[] = [45, 135, 225, 315];
+
+export function clampCommonAngleThresholdDeg(
+  value: unknown,
+  fallback: number
+): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  const clamped = Math.max(
+    MIN_COMMON_ANGLE_THRESHOLD_DEG,
+    Math.min(MAX_COMMON_ANGLE_THRESHOLD_DEG, num)
+  );
+  return Math.round(clamped * 2) / 2;
+}
+
+/**
+ * Converts a canonical normalized-canvas angle (0° right, 90° down, 270° up) into
+ * standard visual counterclockwise screen degrees (0° right, 45° up-right, 90° up, etc.).
+ */
+export function formatVisualPolarAngleDeg(canvasAngleDeg: number): number {
+  const norm = ((Math.round(canvasAngleDeg) % 360) + 360) % 360;
+  if (norm === 0 || norm === 180) return norm;
+  return (360 - norm) % 360;
+}
+
+function normalizeAngleDeg360(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+function signedAngleDeltaDeg(rawDeg: number, targetDeg: number): number {
+  return ((((rawDeg - targetDeg) % 360) + 540) % 360) - 180;
+}
+
+/**
+ * Soft magnetic snap to common drawing angles (90° cardinal increments and 45° diagonal increments)
+ * governed by independent sensitivity thresholds. Unlike `applyOrthoLock`, angles outside both
+ * sensitivity thresholds remain completely free for smooth multi-angle drawing.
+ */
+export function applyCommonAngleSnap(
+  anchor: NormalizedPoint,
+  raw: NormalizedPoint,
+  aspectRatio: number,
+  options?: CommonAngleSnapOptions
+): CommonAngleSnapResult {
+  const safeAspect = Number.isFinite(aspectRatio) && aspectRatio > 1e-4 ? aspectRatio : 1;
+  const dxIso = (raw.x - anchor.x) * safeAspect;
+  const dyIso = raw.y - anchor.y;
+  const dist = Math.hypot(dxIso, dyIso);
+
+  if (!Number.isFinite(dist) || dist < 1e-6) {
+    return {
+      point: raw,
+      snapped: false,
+      rawAngleDeg: null,
+      snappedAngleDeg: null,
+      incrementKind: null,
+      deltaDeg: 0,
+    };
+  }
+
+  const threshold90 = clampCommonAngleThresholdDeg(
+    options?.threshold90Deg,
+    DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG
+  );
+  const threshold45 = clampCommonAngleThresholdDeg(
+    options?.threshold45Deg,
+    DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG
+  );
+
+  const rawAngleDeg = normalizeAngleDeg360((Math.atan2(dyIso, dxIso) * 180) / Math.PI);
+
+  let bestCandDeg: number | null = null;
+  let bestKind: CommonAngleIncrementKind | null = null;
+  let bestAbsDelta = Infinity;
+  let bestSignedDelta = 0;
+
+  if (threshold90 > 0) {
+    for (const cand of CARDINAL_90_ANGLES_DEG) {
+      const signedDelta = signedAngleDeltaDeg(rawAngleDeg, cand);
+      const absDelta = Math.abs(signedDelta);
+      if (absDelta <= threshold90 + 1e-9 && absDelta < bestAbsDelta) {
+        bestAbsDelta = absDelta;
+        bestSignedDelta = signedDelta;
+        bestCandDeg = cand;
+        bestKind = '90';
+      }
+    }
+  }
+
+  if (threshold45 > 0) {
+    for (const cand of DIAGONAL_45_ANGLES_DEG) {
+      const signedDelta = signedAngleDeltaDeg(rawAngleDeg, cand);
+      const absDelta = Math.abs(signedDelta);
+      if (absDelta <= threshold45 + 1e-9 && absDelta < bestAbsDelta - 1e-9) {
+        bestAbsDelta = absDelta;
+        bestSignedDelta = signedDelta;
+        bestCandDeg = cand;
+        bestKind = '45';
+      }
+    }
+  }
+
+  if (bestCandDeg === null || bestKind === null) {
+    return {
+      point: raw,
+      snapped: false,
+      rawAngleDeg,
+      snappedAngleDeg: null,
+      incrementKind: null,
+      deltaDeg: 0,
+    };
+  }
+
+  const snappedRad = (bestCandDeg * Math.PI) / 180;
+  const ux = Math.cos(snappedRad);
+  const uy = Math.sin(snappedRad);
+  let nextX = anchor.x + (ux * dist) / safeAspect;
+  let nextY = anchor.y + uy * dist;
+
+  // If cursor was sliding on a CAD edge, intersect the snapped polar ray with that edge when close
+  if (options?.edgeSegment) {
+    const { p1, p2 } = options.edgeSegment;
+    const axIso = anchor.x * safeAspect;
+    const ayIso = anchor.y;
+    const s1x = p1.x * safeAspect;
+    const s1y = p1.y;
+    const sx = (p2.x - p1.x) * safeAspect;
+    const sy = p2.y - p1.y;
+    const denom = ux * sy - uy * sx;
+    if (Math.abs(denom) > 1e-6) {
+      const qpx = s1x - axIso;
+      const qpy = s1y - ayIso;
+      const tRay = (qpx * sy - qpy * sx) / denom;
+      const uSeg = (qpx * uy - qpy * ux) / denom;
+      const maxAlign = options.maxEdgeAlignIso ?? 0.025;
+      if (tRay > 1e-5 && uSeg >= -1e-4 && uSeg <= 1 + 1e-4) {
+        const hitX = anchor.x + (ux * tRay) / safeAspect;
+        const hitY = anchor.y + uy * tRay;
+        const adjIso = Math.hypot((hitX - nextX) * safeAspect, hitY - nextY);
+        if (adjIso <= maxAlign) {
+          nextX = hitX;
+          nextY = hitY;
+        }
+      }
+    }
+  }
+
+  return {
+    point: {
+      x: Math.max(0, Math.min(1, nextX)),
+      y: Math.max(0, Math.min(1, nextY)),
+    },
+    snapped: true,
+    rawAngleDeg,
+    snappedAngleDeg: bestCandDeg,
+    incrementKind: bestKind,
+    deltaDeg: bestSignedDelta,
+  };
+}
+
 function closestPointOnSegment(
   px: number,
   py: number,

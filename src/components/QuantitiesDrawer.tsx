@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowUpDown,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -9,9 +11,10 @@ import {
   FileCode2,
   Maximize2,
   Minimize2,
-  Palette,
+  Pencil,
   Search,
   Share2,
+  SlidersHorizontal,
   TableProperties,
   Trash2,
   X,
@@ -39,10 +42,12 @@ import {
   updateDuctMeasurementMainLine,
 } from '../utils/quantitiesDuctSummary';
 import { DuctDimUnit } from '../utils/hvacFittingAutoNameInfo';
+import { groupQuantitiesRows, QuantitiesGroupMode } from '../utils/quantitiesGrouping';
 import {
-  groupQuantitiesRows,
-  QuantitiesGroupMode,
-} from '../utils/quantitiesGrouping';
+  FocusPointsTarget,
+  QuantitiesSortMode,
+  sortQuantitiesRows,
+} from '../utils/quantitiesFocusAndSort';
 import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
@@ -50,8 +55,9 @@ import {
 import { DuctRunCategoryBreakdown } from './DuctRunCategoryBreakdown';
 
 const QUICK_EDIT_COLORS = ['#00E5FF', '#34D399', '#F59E0B', '#FB7185', '#A78BFA', '#F1F5F9'] as const;
+const QUICK_EDIT_WIDTHS = [1.5, 2.5, 4] as const;
 
-export type { DuctMeasurementUpdatePayload };
+export type { DuctMeasurementUpdatePayload, FocusPointsTarget };
 
 interface QuantitiesDrawerProps {
   isOpen: boolean;
@@ -64,10 +70,11 @@ interface QuantitiesDrawerProps {
   calibrations: Record<number, PageCalibration | undefined>;
   displayUnit: MeasurementUnit;
   ductDimUnit?: DuctDimUnit;
+  onChangeDuctDimUnit?: (unit: DuctDimUnit) => void;
   gaugeGuideline?: DuctGaugeGuidelineConfig | null;
   selectedId: string | null;
   hoveredMeasurementId?: string | null;
-  onSelectMeasurement: (item: MeasurementItem) => void;
+  onSelectMeasurement: (item: MeasurementItem, focusTarget?: FocusPointsTarget) => void;
   onHoverMeasurement?: (id: string | null) => void;
   onUpdateLabel: (id: string, label: string) => void;
   onUpdateMeasurementStyle?: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
@@ -91,6 +98,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   calibrations,
   displayUnit,
   ductDimUnit: propDuctDimUnit,
+  onChangeDuctDimUnit,
   gaugeGuideline = null,
   selectedId,
   hoveredMeasurementId,
@@ -113,11 +121,14 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   const [typeFilter, setTypeFilter] = useState<QuantitiesTypeFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'EXPORTED'>('ALL');
   const [groupMode, setGroupMode] = useState<QuantitiesGroupMode>('NONE');
+  const [sortMode, setSortMode] = useState<QuantitiesSortMode>('DEFAULT');
+  const [showDetailedBreakdown, setShowDetailedBreakdown] = useState<boolean>(true);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [deselectedExportIds, setDeselectedExportIds] = useState<Set<string>>(new Set());
   const [showAllRows, setShowAllRows] = useState(false);
   const [expandedDuctIds, setExpandedDuctIds] = useState<Record<string, boolean>>({});
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [isWideView, setIsWideView] = useState(false);
-  const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
   const [editorFocusTarget, setEditorFocusTarget] = useState<{
     runId: string;
     segIdx?: number;
@@ -189,6 +200,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     });
   }, [typeAndSearchRows, statusFilter]);
 
+  const sortedFilteredRows = useMemo(
+    () => sortQuantitiesRows(filteredRows, sortMode, language),
+    [filteredRows, sortMode, language]
+  );
+
   const {
     rows,
     totalLength,
@@ -199,7 +215,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     totalDuctOffsetsCount,
     totalDuctElbowsCount,
     ductRunCount,
-  } = useMemo(() => summarizeQuantitiesTotalsFromRows(filteredRows), [filteredRows]);
+  } = useMemo(() => summarizeQuantitiesTotalsFromRows(sortedFilteredRows), [sortedFilteredRows]);
 
   const selectedExportIdSet = useMemo(() => {
     const set = new Set<string>();
@@ -221,10 +237,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     [rows, language, ductDimUnit]
   );
 
-  const visibleDuctRows = useMemo(
-    () => rows.filter((r) => Boolean(r.ductDetails)),
-    [rows]
-  );
+  const visibleDuctRows = useMemo(() => rows.filter((r) => Boolean(r.ductDetails)), [rows]);
   const areAllDuctsExpanded =
     visibleDuctRows.length > 0 && visibleDuctRows.every((r) => Boolean(expandedDuctIds[r.item.id]));
 
@@ -237,6 +250,13 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     () => groupQuantitiesRows(visibleRows, groupMode, language),
     [visibleRows, groupMode, language]
   );
+
+  const nonDefaultSettingsCount =
+    (groupMode !== 'NONE' ? 1 : 0) +
+    (sortMode !== 'DEFAULT' ? 1 : 0) +
+    (statusFilter !== 'ALL' ? 1 : 0) +
+    (!showDetailedBreakdown ? 1 : 0) +
+    (scope === 'ALL' && project.pageCount > 1 ? 1 : 0);
 
   if (!isOpen) return null;
 
@@ -390,14 +410,18 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     await shareOrDownloadFile(blob, filename, `${project.title} — ${t.quantitiesTitle}`);
   };
 
-  const jumpToDuctChildEditor = (runId: string, target: { segIdx?: number; vertexIndex?: number }) => {
-    setExpandedDuctIds((prev) => ({ ...prev, [runId]: true }));
+  const jumpToDuctChildAndPlan = (
+    item: MeasurementItem,
+    target: { segIdx?: number; vertexIndex?: number }
+  ) => {
+    setExpandedDuctIds((prev) => ({ ...prev, [item.id]: true }));
     setEditorFocusTarget({
-      runId,
+      runId: item.id,
       segIdx: target.segIdx,
       vertexIndex: target.vertexIndex,
       nonce: Date.now(),
     });
+    onSelectMeasurement(item, target);
   };
 
   const renderExpandedMainLinePanel = (row: QuantitiesComputedRow) => {
@@ -418,12 +442,130 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         onAutoFillDuctSegmentFromCad={onAutoFillDuctSegmentFromCad}
         onStartPickLeaderForSegment={onStartPickLeaderForSegment}
         onOpenEditDuctSpecs={onOpenEditDuctSpecs}
+        onLocateRun={(m) => onSelectMeasurement(m)}
+        onLocateSegment={(m, segIdx) => onSelectMeasurement(m, { segIdx })}
+        onLocatePoint={(m, vertexIndex) => onSelectMeasurement(m, { vertexIndex })}
+        onDeleteRun={(id) => onDeleteMeasurement(id)}
         initialFocusSegIdx={focusMatch?.segIdx}
         initialFocusVertexIdx={focusMatch?.vertexIndex}
         focusNonce={focusMatch?.nonce}
         testIdPrefix="quantity"
       />
     );
+  };
+
+  const renderStandardInlineEditor = (item: MeasurementItem) => {
+    const curWidth = item.strokeWidth ?? 2.2;
+    return (
+      <div
+        data-testid={`quantity-inline-edit-${item.id}`}
+        onClick={(e) => e.stopPropagation()}
+        className="space-y-2.5 border-t border-[#243040] bg-[#0B0F14]/95 px-3.5 py-3 text-xs"
+      >
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="block min-w-0 sm:col-span-2">
+            <span className="mb-1 block text-[10.5px] font-medium text-[#94A3B8]">
+              {t.labelInputTitle}
+            </span>
+            <input
+              type="text"
+              dir="auto"
+              autoFocus
+              data-testid={`quantity-inline-label-${item.id}`}
+              value={item.label}
+              placeholder={t.labelPlaceholder}
+              onChange={(e) => onUpdateLabel(item.id, e.target.value)}
+              className="min-h-[42px] w-full rounded-lg border border-[#243040] bg-[#131A22] px-3 py-1.5 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[34px] sm:text-xs"
+            />
+          </label>
+
+          {onUpdateMeasurementStyle && (
+            <>
+              <div>
+                <span className="mb-1 block text-[10.5px] font-medium text-[#94A3B8]">
+                  {t.quantitiesColorLabel}
+                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {QUICK_EDIT_COLORS.map((clr) => (
+                    <button
+                      key={clr}
+                      type="button"
+                      aria-label={clr}
+                      onClick={() => onUpdateMeasurementStyle(item.id, { color: clr })}
+                      className={`h-7 w-7 rounded-full border-2 transition-transform sm:h-6 sm:w-6 ${
+                        item.color === clr
+                          ? 'scale-110 border-white ring-2 ring-[#00E5FF]/50'
+                          : 'border-[#243040] hover:scale-105'
+                      }`}
+                      style={{ backgroundColor: clr }}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <span className="mb-1 block text-[10.5px] font-medium text-[#94A3B8]">
+                  {t.quantitiesStrokeWidthLabel}
+                </span>
+                <div className="flex items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] p-0.5 text-[11px]">
+                  {QUICK_EDIT_WIDTHS.map((wVal) => {
+                    const active = Math.abs(curWidth - wVal) < 0.45;
+                    return (
+                      <button
+                        key={wVal}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => onUpdateMeasurementStyle(item.id, { strokeWidth: wVal })}
+                        className={`font-mono-tabular min-h-[34px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors sm:min-h-[26px] ${
+                          active
+                            ? 'bg-[#1B2430] text-[#00E5FF]'
+                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {wVal}px
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="flex items-center justify-end gap-2 pt-0.5">
+          <button
+            type="button"
+            onClick={() => onSelectMeasurement(item)}
+            className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#243040] bg-[#131A22] px-3 py-1 text-xs font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-[30px]"
+          >
+            <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.quantitiesLocateBtn}</span>
+          </button>
+          <button
+            type="button"
+            data-testid={`quantity-inline-done-${item.id}`}
+            onClick={() => setEditingItemId(null)}
+            className="flex min-h-[38px] items-center gap-1 rounded-lg bg-[#00E5FF] px-3.5 py-1 text-xs font-semibold text-[#0B0F14] transition-colors hover:bg-[#33ECFF] sm:min-h-[30px]"
+          >
+            <Check className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.quantitiesDoneEditingBtn}</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const getDisplayTitle = (row: QuantitiesComputedRow) => {
+    const { item, ductDetails } = row;
+    if (item.ductMeta) {
+      return (
+        item.ductMeta.mainLineName?.trim() ||
+        ductDetails?.mainLineDisplayName ||
+        item.label.trim() ||
+        t.toolDuct
+      );
+    }
+    return item.label.trim() || (item.clearanceMeta ? t.typeNames.CLEARANCE : t.typeNames[item.type]);
   };
 
   return (
@@ -437,8 +579,9 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
 
       <aside
         aria-label={t.quantitiesTitle}
+        data-testid="quantities-drawer"
         className={`fixed inset-x-0 bottom-0 z-40 flex h-[92dvh] max-h-[92dvh] w-full shrink-0 flex-col overflow-hidden overscroll-y-contain rounded-t-2xl border-t border-[#243040] bg-[#131A22] shadow-2xl transition-[width,max-width] duration-200 sm:static sm:z-20 sm:h-full sm:max-h-none sm:rounded-none sm:border-t-0 sm:border-s sm:shadow-none ${
-          isWideView ? 'sm:w-[820px] sm:max-w-[820px]' : 'sm:w-[500px] sm:max-w-[500px]'
+          isWideView ? 'sm:w-[820px] sm:max-w-[820px]' : 'sm:w-[520px] sm:max-w-[520px]'
         }`}
       >
         {/* Mobile Grab Affordance */}
@@ -446,44 +589,50 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           <div className="h-1 w-10 rounded-full bg-[#334155]" />
         </div>
 
-        {/* Header */}
-        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-3.5 py-2 sm:py-3">
-          <div className="flex min-w-0 items-center gap-1.5">
+        {/* Clean Header */}
+        <div className="flex items-center justify-between gap-2 border-b border-[#243040] px-3.5 py-2 sm:py-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <TableProperties className="h-4 w-4 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-            <h2 className="whitespace-nowrap text-[13px] font-semibold text-[#F1F5F9]">
-              {t.quantitiesTitle}
-            </h2>
-            {rows.length > 0 && (
-              <span className="font-mono-tabular shrink-0 text-[11px] text-[#94A3B8]">
-                ({rows.length})
-              </span>
-            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                <h2 className="truncate text-[13px] font-semibold text-[#F1F5F9]">
+                  {t.quantitiesTitle}
+                </h2>
+                {rows.length > 0 && (
+                  <span className="font-mono-tabular shrink-0 text-[11px] text-[#94A3B8]">
+                    ({rows.length})
+                  </span>
+                )}
+              </div>
+              {rows.length > 0 && (
+                <p className="hidden truncate text-[10px] text-[#64748B] sm:block">
+                  {t.quantitiesJumpHintText}
+                </p>
+              )}
+            </div>
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {project.pageCount > 1 && (
-              <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[11px]">
-                <button
-                  type="button"
-                  onClick={() => setScope('PAGE')}
-                  className={`min-h-[36px] rounded px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-2 ${
-                    scope === 'PAGE' ? 'bg-[#1B2430] text-[#00E5FF]' : 'text-[#94A3B8]'
-                  }`}
-                >
-                  <span className="sm:hidden">{language === 'ar' ? 'الصفحة' : 'Page'}</span>
-                  <span className="hidden sm:inline">{t.quantitiesScopePage}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setScope('ALL')}
-                  className={`min-h-[36px] rounded px-2 py-1 font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:px-2 ${
-                    scope === 'ALL' ? 'bg-[#1B2430] text-[#00E5FF]' : 'text-[#94A3B8]'
-                  }`}
-                >
-                  <span className="sm:hidden">{language === 'ar' ? 'الكل' : 'All'}</span>
-                  <span className="hidden sm:inline">{t.quantitiesScopeAll}</span>
-                </button>
-              </div>
+            {allScopeRows.length > 0 && (
+              <button
+                type="button"
+                data-testid="quantities-settings-btn"
+                aria-expanded={isSettingsOpen}
+                onClick={() => setIsSettingsOpen((o) => !o)}
+                className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[30px] ${
+                  isSettingsOpen || nonDefaultSettingsCount > 0
+                    ? 'border-[#00E5FF]/60 bg-[#00E5FF]/12 text-[#00E5FF]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF]'
+                }`}
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.quantitiesSettingsBtn}</span>
+                {nonDefaultSettingsCount > 0 && (
+                  <span className="font-mono-tabular text-[10px] opacity-90">
+                    ({nonDefaultSettingsCount})
+                  </span>
+                )}
+              </button>
             )}
 
             <button
@@ -493,7 +642,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               title={isWideView ? t.quantitiesCompactViewBtn : t.quantitiesWideViewBtn}
               aria-label={isWideView ? t.quantitiesCompactViewBtn : t.quantitiesWideViewBtn}
               aria-pressed={isWideView}
-              className="hidden min-h-0 shrink-0 items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[10.5px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap sm:inline-flex"
+              className="hidden min-h-[30px] shrink-0 items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[10.5px] font-medium text-[#CBD5E1] transition-colors hover:border-[#00E5FF] hover:text-[#00E5FF] whitespace-nowrap sm:inline-flex"
             >
               {isWideView ? (
                 <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -515,19 +664,19 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               type="button"
               onClick={onClose}
               aria-label={t.cancel}
-              className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
+              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg p-1.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9] sm:min-h-0 sm:min-w-0"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Streamlined Search, Filter, Grouping & Selection Toolbar */}
+        {/* Streamlined Primary Bar + Collapsible Organized Table Settings Panel */}
         {allScopeRows.length > 0 && (
-          <div className="space-y-1.5 border-b border-[#243040] bg-[#0B0F14]/75 px-3 py-2">
-            {/* Bar 1: Search + Expand All */}
-            <div className="flex items-center gap-1.5">
-              <div className="relative min-w-0 flex-1">
+          <div className="space-y-2 border-b border-[#243040] bg-[#0B0F14]/80 px-3 py-2">
+            {/* Search + Type Filter + Expand All */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="relative min-w-[160px] flex-1">
                 <Search
                   className="pointer-events-none absolute start-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#64748B]"
                   aria-hidden="true"
@@ -539,238 +688,415 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={t.quantitiesSearchPlaceholder}
-                  className="min-h-[38px] w-full rounded-lg border border-[#243040] bg-[#131A22] pe-7 ps-8 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
+                  className="min-h-[38px] w-full rounded-lg border border-[#243040] bg-[#131A22] pe-7 ps-8 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[32px] sm:text-xs"
                 />
                 {searchQuery && (
                   <button
                     type="button"
                     onClick={() => setSearchQuery('')}
                     aria-label={t.cancel}
-                    className="absolute end-1.5 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded p-1 text-[#64748B] hover:text-[#F1F5F9] sm:h-auto sm:w-auto"
+                    className="absolute end-1.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-[#64748B] hover:text-[#F1F5F9]"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
                 )}
               </div>
 
+              {(hasAnyDuctRuns || hasAnyClearances) && (
+                <div className="flex items-center rounded-lg border border-[#243040] bg-[#131A22] p-0.5 text-[11px] sm:text-[10.5px]">
+                  {(
+                    [
+                      { id: 'ALL', label: t.quantitiesFilterAll },
+                      ...(hasAnyDuctRuns
+                        ? [{ id: 'DUCT' as const, label: t.quantitiesFilterDucts }]
+                        : []),
+                      ...(hasAnyClearances
+                        ? [{ id: 'CLEARANCE' as const, label: t.quantitiesFilterClearance }]
+                        : []),
+                      { id: 'OTHER', label: t.quantitiesFilterOther },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      data-testid={`quantities-filter-${f.id.toLowerCase()}`}
+                      aria-pressed={typeFilter === f.id}
+                      onClick={() => setTypeFilter(f.id)}
+                      className={`min-h-[34px] rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                        typeFilter === f.id
+                          ? 'bg-[#1B2430] text-[#00E5FF]'
+                          : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
               {visibleDuctRows.length > 0 && (
                 <button
                   type="button"
                   data-testid="quantities-expand-all-btn"
                   onClick={handleToggleExpandAllDucts}
-                  className="min-h-[38px] shrink-0 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1 text-[11px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-[30px] sm:px-2.5 sm:text-[10.5px]"
+                  className="min-h-[38px] shrink-0 rounded-lg border border-[#243040] bg-[#131A22] px-2.5 py-1 text-[11px] font-medium text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap sm:min-h-[32px] sm:text-[10.5px]"
                 >
-                  {areAllDuctsExpanded
-                    ? t.quantitiesCollapseAllBtn
-                    : t.quantitiesExpandAllBtn}
+                  {areAllDuctsExpanded ? t.quantitiesCollapseAllBtn : t.quantitiesExpandAllBtn}
                 </button>
               )}
             </div>
 
-            {/* Bar 2: Type Filter + Status Filter + Grouping */}
-            <div className="flex flex-wrap items-center justify-between gap-1.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(hasAnyDuctRuns || hasAnyClearances) && (
-                  <div className="flex items-center rounded-md border border-[#243040] bg-[#131A22] p-0.5 text-[11px] sm:text-[10.5px]">
-                    {(
-                      [
-                        { id: 'ALL', label: t.quantitiesFilterAll },
-                        ...(hasAnyDuctRuns ? [{ id: 'DUCT' as const, label: t.quantitiesFilterDucts }] : []),
-                        ...(hasAnyClearances
-                          ? [{ id: 'CLEARANCE' as const, label: t.quantitiesFilterClearance }]
-                          : []),
-                        { id: 'OTHER', label: t.quantitiesFilterOther },
-                      ] as const
-                    ).map((f) => (
-                      <button
-                        key={f.id}
-                        type="button"
-                        data-testid={`quantities-filter-${f.id.toLowerCase()}`}
-                        aria-pressed={typeFilter === f.id}
-                        onClick={() => setTypeFilter(f.id)}
-                        className={`min-h-[34px] rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] sm:px-2 ${
-                          typeFilter === f.id
-                            ? 'bg-[#1B2430] text-[#00E5FF]'
-                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-                        }`}
-                      >
-                        {f.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {hasAnyDuctRuns && (
-                  <div className="flex items-center rounded-md border border-[#243040] bg-[#131A22] p-0.5 text-[11px] sm:text-[10.5px]">
-                    {(
-                      [
-                        { id: 'ALL', label: t.ductExportStatusAll },
-                        { id: 'PENDING', label: t.ductExportStatusPending },
-                        { id: 'EXPORTED', label: t.ductExportStatusExported },
-                      ] as const
-                    ).map((st) => (
-                      <button
-                        key={st.id}
-                        type="button"
-                        data-testid={`quantities-status-filter-${st.id.toLowerCase()}`}
-                        aria-pressed={statusFilter === st.id}
-                        onClick={() => setStatusFilter(st.id)}
-                        className={`min-h-[34px] rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] sm:px-2 ${
-                          statusFilter === st.id
-                            ? st.id === 'EXPORTED'
-                              ? 'bg-[#34D399]/18 text-[#34D399]'
-                              : st.id === 'PENDING'
-                                ? 'bg-[#F59E0B]/18 text-[#F59E0B]'
-                                : 'bg-[#1B2430] text-[#00E5FF]'
-                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-                        }`}
-                      >
-                        {st.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Row Grouping Selector (Flat | System | Status) */}
+            {/* Organized Collapsible Table Settings Drawer */}
+            {isSettingsOpen && (
               <div
-                className="flex items-center rounded-md border border-[#243040] bg-[#131A22] p-0.5 text-[11px] sm:text-[10.5px]"
-                role="group"
-                aria-label={t.quantitiesGroupSystem}
+                data-testid="quantities-settings-panel"
+                className="max-h-[42dvh] space-y-2.5 overflow-y-auto rounded-xl border border-[#243040] bg-[#131A22] p-3 text-xs shadow-lg sm:max-h-none sm:overflow-visible"
               >
-                {(
-                  [
-                    { id: 'NONE' as const, label: t.quantitiesGroupFlat },
-                    { id: 'SYSTEM' as const, label: t.quantitiesGroupSystem },
-                    ...(hasAnyDuctRuns
-                      ? [{ id: 'STATUS' as const, label: t.quantitiesGroupStatus }]
-                      : []),
-                  ] as const
-                ).map((g) => (
-                  <button
-                    key={g.id}
-                    type="button"
-                    data-testid={`quantities-group-${g.id.toLowerCase()}`}
-                    aria-pressed={groupMode === g.id}
-                    onClick={() => setGroupMode(g.id)}
-                    className={`min-h-[34px] rounded px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] sm:px-2 ${
-                      groupMode === g.id
-                        ? 'bg-[#1B2430] text-[#00E5FF]'
-                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-                    }`}
-                  >
-                    {g.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Bar 3: Export Line Selection + Batch Done/Not Done + Clean Category Breakdown */}
-            {rows.length > 0 && (
-              <div
-                data-testid="quantities-export-selection-bar"
-                className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span
-                    data-testid="quantities-selected-count"
-                    className="font-mono-tabular font-semibold text-[#00E5FF]"
-                  >
-                    {t.ductExportSelectedCountLabel(selectedExportCount, rows.length)}
+                <div className="flex items-center justify-between border-b border-[#243040] pb-1.5">
+                  <span className="font-semibold text-[#F1F5F9]">
+                    {t.quantitiesSettingsTitle}
                   </span>
-                  <span className="text-[#334155]">|</span>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="quantities-select-all"
-                      onClick={handleSelectExportAll}
-                      className="font-medium text-[#CBD5E1] transition-colors hover:text-[#00E5FF] whitespace-nowrap"
-                    >
-                      {t.ductExportSelectAllBtn}
-                    </button>
-                    <span className="text-[#475569]">·</span>
-                    <button
-                      type="button"
-                      data-testid="quantities-select-none"
-                      onClick={handleSelectExportNone}
-                      className="font-medium text-[#CBD5E1] transition-colors hover:text-[#FB7185] whitespace-nowrap"
-                    >
-                      {t.ductExportSelectNoneBtn}
-                    </button>
-                    {hasAnyDuctRuns && (
-                      <>
-                        <span className="text-[#475569]">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGroupMode('NONE');
+                      setSortMode('DEFAULT');
+                      setStatusFilter('ALL');
+                      setShowDetailedBreakdown(true);
+                      setScope('PAGE');
+                    }}
+                    className="text-[10.5px] font-medium text-[#94A3B8] transition-colors hover:text-[#00E5FF]"
+                  >
+                    {t.ductSegResetBtn}
+                  </button>
+                </div>
+
+                {/* Group 1: Scope, Grouping & Sorting */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {project.pageCount > 1 && (
+                    <div>
+                      <span className="mb-1 block text-[10px] font-medium text-[#94A3B8]">
+                        {language === 'ar' ? 'نطاق الصفحات' : 'Page Scope'}
+                      </span>
+                      <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[11px]">
                         <button
                           type="button"
-                          data-testid="quantities-select-not-done"
-                          onClick={handleSelectExportNotDone}
-                          className="font-medium text-[#F59E0B] transition-colors hover:underline whitespace-nowrap"
+                          onClick={() => setScope('PAGE')}
+                          className={`min-h-[34px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                            scope === 'PAGE'
+                              ? 'bg-[#1B2430] text-[#00E5FF]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
                         >
-                          {t.ductExportSelectNotDoneBtn}
+                          {t.quantitiesScopePage}
                         </button>
-                        <span className="text-[#475569]">·</span>
                         <button
                           type="button"
-                          data-testid="quantities-select-done"
-                          onClick={handleSelectExportDone}
-                          className="font-medium text-[#34D399] transition-colors hover:underline whitespace-nowrap"
+                          onClick={() => setScope('ALL')}
+                          className={`min-h-[34px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                            scope === 'ALL'
+                              ? 'bg-[#1B2430] text-[#00E5FF]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
                         >
-                          {t.ductExportSelectDoneBtn}
+                          {t.quantitiesScopeAll}
                         </button>
-                      </>
-                    )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div>
+                    <span className="mb-1 block text-[10px] font-medium text-[#94A3B8]">
+                      {language === 'ar' ? 'تجميع الصفوف' : 'Group Rows'}
+                    </span>
+                    <div
+                      className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[11px]"
+                      role="group"
+                      aria-label={t.quantitiesGroupSystem}
+                    >
+                      {(
+                        [
+                          { id: 'NONE' as const, label: t.quantitiesGroupFlat },
+                          { id: 'SYSTEM' as const, label: t.quantitiesGroupSystem },
+                          ...(hasAnyDuctRuns
+                            ? [{ id: 'STATUS' as const, label: t.quantitiesGroupStatus }]
+                            : []),
+                        ] as const
+                      ).map((g) => (
+                        <button
+                          key={g.id}
+                          type="button"
+                          data-testid={`quantities-group-${g.id.toLowerCase()}`}
+                          aria-pressed={groupMode === g.id}
+                          onClick={() => setGroupMode(g.id)}
+                          className={`min-h-[34px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                            groupMode === g.id
+                              ? 'bg-[#1B2430] text-[#00E5FF]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {g.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className={project.pageCount > 1 ? 'sm:col-span-2' : ''}>
+                    <span className="mb-1 flex items-center gap-1 text-[10px] font-medium text-[#94A3B8]">
+                      <ArrowUpDown className="h-3 w-3" aria-hidden="true" />
+                      <span>{t.quantitiesSettingsSortLabel}</span>
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px]">
+                      {(
+                        [
+                          { id: 'DEFAULT' as const, label: t.quantitiesSortDefault },
+                          { id: 'LENGTH_DESC' as const, label: t.quantitiesSortLength },
+                          ...(hasAnyDuctRuns
+                            ? [
+                                { id: 'AREA_DESC' as const, label: t.quantitiesSortGiArea },
+                                { id: 'WEIGHT_DESC' as const, label: t.quantitiesSortWeight },
+                              ]
+                            : []),
+                          { id: 'NAME_ASC' as const, label: t.quantitiesSortName },
+                        ] as const
+                      ).map((s) => (
+                        <button
+                          key={s.id}
+                          type="button"
+                          data-testid={`quantities-sort-${s.id.toLowerCase()}`}
+                          aria-pressed={sortMode === s.id}
+                          onClick={() => setSortMode(s.id)}
+                          className={`min-h-[32px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                            sortMode === s.id
+                              ? 'bg-[#1B2430] text-[#00E5FF]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
 
-                {onUpdateDuctMeasurement && selectedDuctItems.length > 0 && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="quantities-bulk-mark-done"
-                      onClick={() => bulkSetSelectedDuctsDone(true)}
-                      className="rounded border border-[#34D399]/40 bg-[#34D399]/12 px-2 py-0.5 text-[10px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 whitespace-nowrap"
-                    >
-                      {t.ductMarkSelectedDoneBtn}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="quantities-bulk-mark-pending"
-                      onClick={() => bulkSetSelectedDuctsDone(false)}
-                      className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-2 py-0.5 text-[10px] font-semibold text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/22 whitespace-nowrap"
-                    >
-                      {t.ductMarkSelectedNotDoneBtn}
-                    </button>
+                {/* Group 2: Duct Status Filter + Detail Density + Dim Unit */}
+                <div className="grid grid-cols-1 gap-2 border-t border-[#243040]/70 pt-2 sm:grid-cols-3">
+                  {hasAnyDuctRuns && (
+                    <div>
+                      <span className="mb-1 block text-[10px] font-medium text-[#94A3B8]">
+                        {language === 'ar' ? 'حالة الإنجاز' : 'Status Filter'}
+                      </span>
+                      <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px]">
+                        {(
+                          [
+                            { id: 'ALL', label: t.ductExportStatusAll },
+                            { id: 'PENDING', label: t.ductExportStatusPending },
+                            { id: 'EXPORTED', label: t.ductExportStatusExported },
+                          ] as const
+                        ).map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            data-testid={`quantities-status-filter-${st.id.toLowerCase()}`}
+                            aria-pressed={statusFilter === st.id}
+                            onClick={() => setStatusFilter(st.id)}
+                            className={`min-h-[32px] flex-1 rounded-md px-1.5 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                              statusFilter === st.id
+                                ? st.id === 'EXPORTED'
+                                  ? 'bg-[#34D399]/18 text-[#34D399]'
+                                  : st.id === 'PENDING'
+                                    ? 'bg-[#F59E0B]/18 text-[#F59E0B]'
+                                    : 'bg-[#1B2430] text-[#00E5FF]'
+                                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                            }`}
+                          >
+                            {st.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {hasAnyDuctRuns && (
+                    <div>
+                      <span className="mb-1 block text-[10px] font-medium text-[#94A3B8]">
+                        {t.quantitiesShowBreakdownLabel}
+                      </span>
+                      <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px]">
+                        <button
+                          type="button"
+                          data-testid="quantities-detail-on"
+                          aria-pressed={showDetailedBreakdown}
+                          onClick={() => setShowDetailedBreakdown(true)}
+                          className={`min-h-[32px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                            showDetailedBreakdown
+                              ? 'bg-[#1B2430] text-[#00E5FF]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {t.quantitiesShowBreakdownOn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="quantities-detail-off"
+                          aria-pressed={!showDetailedBreakdown}
+                          onClick={() => setShowDetailedBreakdown(false)}
+                          className={`min-h-[32px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                            !showDetailedBreakdown
+                              ? 'bg-[#1B2430] text-[#00E5FF]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {t.quantitiesShowBreakdownOff}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {onChangeDuctDimUnit && hasAnyDuctRuns && (
+                    <div>
+                      <span className="mb-1 block text-[10px] font-medium text-[#94A3B8]">
+                        {t.ductDimUnitLabel}
+                      </span>
+                      <div className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[10.5px]">
+                        {(['mm', 'cm'] as const).map((u) => (
+                          <button
+                            key={u}
+                            type="button"
+                            aria-pressed={ductDimUnit === u}
+                            onClick={() => onChangeDuctDimUnit(u)}
+                            className={`font-mono-tabular min-h-[32px] flex-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                              ductDimUnit === u
+                                ? 'bg-[#1B2430] text-[#F59E0B]'
+                                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                            }`}
+                          >
+                            {u}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Group 3: Export Line Selection & Batch Done/Pending */}
+                {rows.length > 0 && (
+                  <div
+                    data-testid="quantities-export-selection-bar"
+                    className="flex flex-wrap items-center justify-between gap-2 border-t border-[#243040]/70 pt-2 text-[10.5px]"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        data-testid="quantities-selected-count"
+                        className="font-mono-tabular font-semibold text-[#00E5FF]"
+                      >
+                        {t.ductExportSelectedCountLabel(selectedExportCount, rows.length)}
+                      </span>
+                      <span className="text-[#334155]">|</span>
+                      <button
+                        type="button"
+                        data-testid="quantities-select-all"
+                        onClick={handleSelectExportAll}
+                        className="font-medium text-[#CBD5E1] transition-colors hover:text-[#00E5FF] whitespace-nowrap"
+                      >
+                        {t.ductExportSelectAllBtn}
+                      </button>
+                      <span className="text-[#475569]">·</span>
+                      <button
+                        type="button"
+                        data-testid="quantities-select-none"
+                        onClick={handleSelectExportNone}
+                        className="font-medium text-[#CBD5E1] transition-colors hover:text-[#FB7185] whitespace-nowrap"
+                      >
+                        {t.ductExportSelectNoneBtn}
+                      </button>
+                      {hasAnyDuctRuns && (
+                        <>
+                          <span className="text-[#475569]">·</span>
+                          <button
+                            type="button"
+                            data-testid="quantities-select-not-done"
+                            onClick={handleSelectExportNotDone}
+                            className="font-medium text-[#F59E0B] transition-colors hover:underline whitespace-nowrap"
+                          >
+                            {t.ductExportSelectNotDoneBtn}
+                          </button>
+                          <span className="text-[#475569]">·</span>
+                          <button
+                            type="button"
+                            data-testid="quantities-select-done"
+                            onClick={handleSelectExportDone}
+                            className="font-medium text-[#34D399] transition-colors hover:underline whitespace-nowrap"
+                          >
+                            {t.ductExportSelectDoneBtn}
+                          </button>
+                        </>
+                      )}
+                    </div>
+
+                    {onUpdateDuctMeasurement && selectedDuctItems.length > 0 && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="quantities-bulk-mark-done"
+                          onClick={() => bulkSetSelectedDuctsDone(true)}
+                          className="rounded border border-[#34D399]/40 bg-[#34D399]/12 px-2 py-0.5 text-[10px] font-semibold text-[#34D399] transition-colors hover:bg-[#34D399]/22 whitespace-nowrap"
+                        >
+                          {t.ductMarkSelectedDoneBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="quantities-bulk-mark-pending"
+                          onClick={() => bulkSetSelectedDuctsDone(false)}
+                          className="rounded border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-2 py-0.5 text-[10px] font-semibold text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/22 whitespace-nowrap"
+                        >
+                          {t.ductMarkSelectedNotDoneBtn}
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Unboxed Categorized Straight / Reducer / Offset / Elbow Summary Line */}
-            {ductRunCount > 0 && (
+            {/* Slim Unboxed Category & Selection Strip */}
+            {(ductRunCount > 0 || deselectedExportIds.size > 0) && (
               <div
                 data-testid="quantities-category-kpi-strip"
-                className="font-mono-tabular flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t border-[#243040]/50 pt-1 text-[10.5px] text-[#94A3B8]"
+                className="font-mono-tabular flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-[#94A3B8]"
               >
-                <span className="font-medium text-[#6EE7B7]">
-                  {t.quantitiesCatStraight}:{' '}
-                  <b dir="ltr">{breakdownSummary.totals.totalStraightLengthMeters.toFixed(2)}</b>{' '}
-                  {language === 'ar' ? 'م' : 'm'} ({breakdownSummary.totals.totalStraightCount})
-                </span>
-                <span className="text-[#475569]">·</span>
-                <span className="font-medium text-[#7DD3FC]">
-                  {t.quantitiesCatReducer}:{' '}
-                  <b dir="ltr">{breakdownSummary.totals.totalReducerCount}</b>
-                </span>
-                <span className="text-[#475569]">·</span>
-                <span className="font-medium text-[#C4B5FD]">
-                  {t.quantitiesCatOffset}:{' '}
-                  <b dir="ltr">{breakdownSummary.totals.totalOffsetCount}</b>
-                </span>
-                <span className="text-[#475569]">·</span>
-                <span className="font-medium text-[#FCD34D]">
-                  {t.quantitiesCatElbow}:{' '}
-                  <b dir="ltr">{breakdownSummary.totals.totalElbowCount}</b>
-                </span>
+                {ductRunCount > 0 ? (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="font-medium text-[#6EE7B7]">
+                      {t.quantitiesCatStraight}:{' '}
+                      <b dir="ltr">{breakdownSummary.totals.totalStraightLengthMeters.toFixed(2)}</b>{' '}
+                      {language === 'ar' ? 'م' : 'm'} ({breakdownSummary.totals.totalStraightCount})
+                    </span>
+                    <span className="text-[#334155]">·</span>
+                    <span className="font-medium text-[#7DD3FC]">
+                      {t.quantitiesCatReducer}:{' '}
+                      <b dir="ltr">{breakdownSummary.totals.totalReducerCount}</b>
+                    </span>
+                    <span className="text-[#334155]">·</span>
+                    <span className="font-medium text-[#C4B5FD]">
+                      {t.quantitiesCatOffset}:{' '}
+                      <b dir="ltr">{breakdownSummary.totals.totalOffsetCount}</b>
+                    </span>
+                    <span className="text-[#334155]">·</span>
+                    <span className="font-medium text-[#FCD34D]">
+                      {t.quantitiesCatElbow}:{' '}
+                      <b dir="ltr">{breakdownSummary.totals.totalElbowCount}</b>
+                    </span>
+                  </div>
+                ) : (
+                  <span />
+                )}
+
+                {deselectedExportIds.size > 0 && (
+                  <span className="text-[#00E5FF]">
+                    {t.ductExportSelectedCountLabel(selectedExportCount, rows.length)}
+                  </span>
+                )}
               </div>
             )}
           </div>
@@ -788,7 +1114,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
             </div>
           ) : (
             <>
-              {/* Mobile Card List (Zero horizontal clipping on narrow screens) */}
+              {/* Mobile Card List (Click card/line to jump straight to drawing; Pencil toggles clean editor) */}
               <div className="divide-y divide-[#243040]/70 sm:hidden">
                 {groupedSections.map((group) => (
                   <React.Fragment key={`m-grp-${group.key}`}>
@@ -831,198 +1157,217 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                       </div>
                     )}
                     {group.rows.map((row) => {
-                  const { item, primary, secondary, ductDetails } = row;
-                  const isSelected = item.id === selectedId;
-                  const isExpanded = Boolean(expandedDuctIds[item.id]);
-                  const isCheckedForExport = !deselectedExportIds.has(item.id);
-                  const isDuctDone = item.ductMeta?.exportStatus === 'EXPORTED';
-                  const segCount = Math.max(0, item.points.length - 1);
+                      const { item, primary, secondary, ductDetails } = row;
+                      const isSelected = item.id === selectedId;
+                      const isExpanded = Boolean(expandedDuctIds[item.id]);
+                      const isEditingStandard = editingItemId === item.id;
+                      const isCheckedForExport = !deselectedExportIds.has(item.id);
+                      const isDuctDone = item.ductMeta?.exportStatus === 'EXPORTED';
+                      const segCount = Math.max(0, item.points.length - 1);
+                      const displayTitle = getDisplayTitle(row);
 
-                  return (
-                    <div
-                      key={`m-${item.id}`}
-                      data-testid={`quantity-mobile-row-${item.id}`}
-                      className={`transition-colors ${
-                        isSelected
-                          ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
-                          : 'active:bg-[#1B2430]/60'
-                      } ${isCheckedForExport ? '' : 'opacity-55'}`}
-                    >
-                      <div
-                        onClick={() => onSelectMeasurement(item)}
-                        className="space-y-1.5 px-4 py-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
-                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                            <input
-                              type="checkbox"
-                              data-testid={`quantities-select-mobile-${item.id}`}
-                              checked={isCheckedForExport}
-                              onClick={(e) => e.stopPropagation()}
-                              onChange={() => toggleRowExportChecked(item.id)}
-                              aria-label={item.label || t.toolDuct}
-                              className="h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
-                            />
-                            <span
-                              className="text-xs font-semibold whitespace-nowrap shrink-0"
-                              style={{ color: item.color }}
-                            >
-                              {item.ductMeta
-                                ? t.toolDuct
-                                : item.clearanceMeta
-                                  ? t.typeNames.CLEARANCE
-                                  : t.typeNames[item.type]}
-                            </span>
-                            {item.ductMeta && onUpdateDuctMeasurement && (
-                              <button
-                                type="button"
-                                data-testid={`quantities-done-mobile-${item.id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  toggleDuctDoneStatus(item);
-                                }}
-                                className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${
-                                  isDuctDone
-                                    ? 'border-[#34D399]/50 bg-[#34D399]/18 text-[#34D399]'
-                                    : 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#F59E0B]'
-                                }`}
-                              >
-                                {isDuctDone ? (
-                                  <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                ) : (
-                                  <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-                                )}
-                                <span>
-                                  {isDuctDone
-                                    ? t.ductExportStatusDoneBadge
-                                    : t.ductExportStatusPendingBadge}
+                      return (
+                        <div
+                          key={`m-${item.id}`}
+                          data-testid={`quantity-mobile-row-${item.id}`}
+                          className={`transition-colors ${
+                            isSelected
+                              ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
+                              : 'active:bg-[#1B2430]/60'
+                          } ${isCheckedForExport ? '' : 'opacity-55'}`}
+                        >
+                          <div
+                            onClick={() => onSelectMeasurement(item)}
+                            className="cursor-pointer space-y-2 px-3.5 py-3"
+                          >
+                            {/* Top Row: Checkbox + Type + Status + Primary Value */}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                <input
+                                  type="checkbox"
+                                  data-testid={`quantities-select-mobile-${item.id}`}
+                                  checked={isCheckedForExport}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleRowExportChecked(item.id)}
+                                  aria-label={displayTitle}
+                                  className="h-4 w-4 shrink-0 cursor-pointer accent-[#00E5FF]"
+                                />
+                                <span
+                                  className="text-xs font-semibold whitespace-nowrap shrink-0"
+                                  style={{ color: item.color }}
+                                >
+                                  {item.ductMeta
+                                    ? t.toolDuct
+                                    : item.clearanceMeta
+                                      ? t.typeNames.CLEARANCE
+                                      : t.typeNames[item.type]}
                                 </span>
-                              </button>
-                            )}
-                            {scope === 'ALL' && project.pageCount > 1 && (
-                              <span className="font-mono-tabular shrink-0 text-[10px] text-[#64748B]">
-                                P{item.pageIndex + 1}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="ms-auto flex shrink-0 items-center gap-1.5">
-                            {item.type !== 'NOTE' && (
-                              <div className="font-mono-tabular text-end leading-tight" dir="ltr">
-                                <span className="text-xs font-bold text-[#F1F5F9] whitespace-nowrap">
-                                  {primary}
-                                </span>
-                                {ductDetails?.ductAreaText && (
-                                  <span className="ms-1.5 text-[11px] font-semibold text-[#38BDF8] whitespace-nowrap">
-                                    · {ductDetails.ductAreaText}
-                                  </span>
+                                {item.ductMeta && onUpdateDuctMeasurement && (
+                                  <button
+                                    type="button"
+                                    data-testid={`quantities-done-mobile-${item.id}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleDuctDoneStatus(item);
+                                    }}
+                                    className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${
+                                      isDuctDone
+                                        ? 'border-[#34D399]/50 bg-[#34D399]/18 text-[#34D399]'
+                                        : 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#F59E0B]'
+                                    }`}
+                                  >
+                                    {isDuctDone ? (
+                                      <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                    ) : (
+                                      <Clock className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                    )}
+                                    <span>
+                                      {isDuctDone
+                                        ? t.ductExportStatusDoneBadge
+                                        : t.ductExportStatusPendingBadge}
+                                    </span>
+                                  </button>
                                 )}
-                                {ductDetails && ductDetails.totalWeightKg > 0 && (
-                                  <span className="ms-1 text-[10.5px] font-semibold text-[#F59E0B] whitespace-nowrap">
-                                    · ~{ductDetails.totalWeightKg.toFixed(1)}kg
+                                {scope === 'ALL' && project.pageCount > 1 && (
+                                  <span className="font-mono-tabular shrink-0 text-[10px] text-[#64748B]">
+                                    P{item.pageIndex + 1}
                                   </span>
-                                )}
-                                {secondary !== '—' && (
-                                  <div className="text-[10px] text-[#94A3B8]">
-                                    {item.type === 'AREA'
-                                      ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
-                                      : secondary}
-                                  </div>
                                 )}
                               </div>
-                            )}
 
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onDeleteMeasurement(item.id);
-                              }}
-                              aria-label={t.deleteMeasurement}
-                              className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#FB7185]/10 hover:text-[#FB7185]"
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <div onClick={(e) => e.stopPropagation()} className="space-y-1.5">
-                          {item.ductMeta && onUpdateDuctMeasurement ? (
-                            <input
-                              type="text"
-                              dir="auto"
-                              aria-label={t.ductMainLineNameLabel}
-                              value={item.ductMeta.mainLineName ?? ''}
-                              placeholder={item.label || t.ductMainLineNamePlaceholder}
-                              onChange={(e) => {
-                                const next = updateDuctMeasurementMainLine(
-                                  item,
-                                  { mainLineName: e.target.value },
-                                  getMutationOpts(item)
-                                );
-                                onUpdateDuctMeasurement(item.id, next);
-                              }}
-                              className={`min-h-[42px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-sm font-semibold text-[#F1F5F9] outline-none focus:border-[#F59E0B] focus:bg-[#0B0F14] ${
-                                item.ductMeta.mainLineName ? 'placeholder-[#64748B]' : 'placeholder-[#CBD5E1]'
-                              }`}
-                            />
-                          ) : (
-                            <input
-                              type="text"
-                              dir="auto"
-                              aria-label={t.labelInputTitle}
-                              value={item.label}
-                              placeholder={t.labelPlaceholder}
-                              onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-                              className="min-h-[42px] w-full rounded-lg border border-[#243040]/80 bg-[#0B0F14]/70 px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] focus:bg-[#0B0F14]"
-                            />
-                          )}
-
-                          {ductDetails && (
-                            <div className="space-y-1.5">
-                              {breakdownSummary.byRunId[item.id] && (
-                                <DuctRunCategoryBreakdown
-                                  breakdown={breakdownSummary.byRunId[item.id]}
-                                  language={language}
-                                  onJumpToSegment={(segIdx) =>
-                                    jumpToDuctChildEditor(item.id, { segIdx })
-                                  }
-                                  onJumpToPoint={(vertexIndex) =>
-                                    jumpToDuctChildEditor(item.id, { vertexIndex })
-                                  }
-                                />
+                              {item.type !== 'NOTE' && (
+                                <div className="font-mono-tabular shrink-0 text-end leading-tight" dir="ltr">
+                                  <span className="text-xs font-bold text-[#F1F5F9] whitespace-nowrap">
+                                    {primary}
+                                  </span>
+                                  {ductDetails?.ductAreaText && (
+                                    <span className="ms-1.5 text-[11px] font-semibold text-[#38BDF8] whitespace-nowrap">
+                                      · {ductDetails.ductAreaText}
+                                    </span>
+                                  )}
+                                  {ductDetails && ductDetails.totalWeightKg > 0 && (
+                                    <span className="ms-1 text-[10.5px] font-semibold text-[#F59E0B] whitespace-nowrap">
+                                      · ~{ductDetails.totalWeightKg.toFixed(1)}kg
+                                    </span>
+                                  )}
+                                  {secondary !== '—' && (
+                                    <div className="text-[10px] text-[#94A3B8]">
+                                      {item.type === 'AREA'
+                                        ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
+                                        : secondary}
+                                    </div>
+                                  )}
+                                </div>
                               )}
-                              <div className="flex items-center justify-end">
+                            </div>
+
+                            {/* Line Title + Action Buttons (Title click jumps straight to drawing!) */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <span
+                                  dir="auto"
+                                  className="block truncate text-sm font-semibold text-[#F1F5F9]"
+                                >
+                                  {displayTitle}
+                                </span>
+                                {item.cadLayerName && !ductDetails && (
+                                  <span className="block truncate text-[10.5px] text-[#64748B]">
+                                    {item.cadLayerName}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div
+                                className="flex shrink-0 items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <button
                                   type="button"
-                                  data-testid={`quantity-expand-mobile-${item.id}`}
-                                  aria-expanded={isExpanded}
-                                  onClick={() => toggleDuctExpanded(item.id)}
-                                  className="flex min-h-[42px] shrink-0 items-center gap-1 rounded-md border border-[#243040] bg-[#0B0F14] px-3 py-1 text-xs font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]/60 whitespace-nowrap"
+                                  title={t.quantitiesLocateBtn}
+                                  aria-label={t.quantitiesLocateBtn}
+                                  onClick={() => onSelectMeasurement(item)}
+                                  className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] text-[#00E5FF]"
                                 >
-                                  <span>
-                                    {t.quantitiesExpandSummary(
-                                      item.points.length,
-                                      segCount,
-                                      ductDetails.fittingCounts.totalFittings
+                                  <Crosshair className="h-4 w-4" aria-hidden="true" />
+                                </button>
+
+                                {ductDetails ? (
+                                  <button
+                                    type="button"
+                                    data-testid={`quantity-expand-mobile-${item.id}`}
+                                    aria-expanded={isExpanded}
+                                    aria-label={t.quantitiesEditItemBtn}
+                                    onClick={() => toggleDuctExpanded(item.id)}
+                                    className={`flex min-h-[40px] items-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                                      isExpanded
+                                        ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                                        : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1]'
+                                    }`}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>
+                                      {t.quantitiesExpandSummary(
+                                        item.points.length,
+                                        segCount,
+                                        ductDetails.fittingCounts.totalFittings
+                                      )}
+                                    </span>
+                                    {isExpanded ? (
+                                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                                    ) : (
+                                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                                     )}
-                                  </span>
-                                  {isExpanded ? (
-                                    <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-                                  ) : (
-                                    <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-                                  )}
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    data-testid={`quantity-edit-mobile-${item.id}`}
+                                    aria-expanded={isEditingStandard}
+                                    aria-label={t.quantitiesEditItemBtn}
+                                    onClick={() =>
+                                      setEditingItemId(isEditingStandard ? null : item.id)
+                                    }
+                                    className={`flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg border transition-colors ${
+                                      isEditingStandard
+                                        ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                                        : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1]'
+                                    }`}
+                                  >
+                                    <Pencil className="h-4 w-4" aria-hidden="true" />
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => onDeleteMeasurement(item.id)}
+                                  aria-label={t.deleteMeasurement}
+                                  className="flex min-h-[40px] min-w-[40px] items-center justify-center rounded-lg text-[#64748B] transition-colors hover:bg-[#FB7185]/10 hover:text-[#FB7185]"
+                                >
+                                  <Trash2 className="h-4 w-4" aria-hidden="true" />
                                 </button>
                               </div>
                             </div>
-                          )}
-                        </div>
-                      </div>
 
-                      {ductDetails && isExpanded && renderExpandedMainLinePanel(row)}
-                    </div>
-                  );
-                })}
+                            {ductDetails && breakdownSummary.byRunId[item.id] && (
+                              <DuctRunCategoryBreakdown
+                                breakdown={breakdownSummary.byRunId[item.id]}
+                                language={language}
+                                compact={!showDetailedBreakdown}
+                                onJumpToSegment={(segIdx) =>
+                                  jumpToDuctChildAndPlan(item, { segIdx })
+                                }
+                                onJumpToPoint={(vertexIndex) =>
+                                  jumpToDuctChildAndPlan(item, { vertexIndex })
+                                }
+                              />
+                            )}
+                          </div>
+
+                          {ductDetails && isExpanded && renderExpandedMainLinePanel(row)}
+                          {!ductDetails && isEditingStandard && renderStandardInlineEditor(item)}
+                        </div>
+                      );
+                    })}
                   </React.Fragment>
                 ))}
               </div>
@@ -1031,11 +1376,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
               <table className="hidden w-full table-fixed border-collapse text-xs sm:table">
                 <colgroup>
                   <col className="w-[34px]" />
-                  <col className="w-[74px]" />
+                  <col className="w-[82px]" />
                   <col />
-                  {isWideView && <col className="w-[330px]" />}
+                  {isWideView && <col className="w-[310px]" />}
                   <col className="w-[116px]" />
-                  <col className="w-[68px]" />
+                  <col className="w-[92px]" />
                 </colgroup>
                 <thead className="sticky top-0 z-10 border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
                   <tr>
@@ -1066,7 +1411,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                       </th>
                     )}
                     <th className="px-2 py-2 text-end font-medium">{t.quantitiesColPrimary}</th>
-                    <th className="w-[68px] px-1.5 py-2" />
+                    <th className="w-[92px] px-1.5 py-2" />
                   </tr>
                 </thead>
                 <tbody
@@ -1121,329 +1466,315 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                         </tr>
                       )}
                       {group.rows.map((row) => {
-                    const { item, primary, secondary, ductDetails } = row;
-                    const isSelected = item.id === selectedId;
-                    const isHovered = item.id === hoveredMeasurementId;
-                    const isExpanded = Boolean(expandedDuctIds[item.id]);
-                    const isStyleEditing = editingStyleId === item.id;
-                    const isCheckedForExport = !deselectedExportIds.has(item.id);
-                    const isDuctDone = item.ductMeta?.exportStatus === 'EXPORTED';
-                    const segCount = Math.max(0, item.points.length - 1);
-                    const runBd = breakdownSummary.byRunId[item.id];
+                        const { item, primary, secondary, ductDetails } = row;
+                        const isSelected = item.id === selectedId;
+                        const isHovered = item.id === hoveredMeasurementId;
+                        const isExpanded = Boolean(expandedDuctIds[item.id]);
+                        const isEditingStandard = editingItemId === item.id;
+                        const isCheckedForExport = !deselectedExportIds.has(item.id);
+                        const isDuctDone = item.ductMeta?.exportStatus === 'EXPORTED';
+                        const segCount = Math.max(0, item.points.length - 1);
+                        const runBd = breakdownSummary.byRunId[item.id];
+                        const displayTitle = getDisplayTitle(row);
 
-                    return (
-                      <React.Fragment key={item.id}>
-                        <tr
-                          data-testid={`quantity-row-${item.id}`}
-                          onClick={() => onSelectMeasurement(item)}
-                          onMouseEnter={() => onHoverMeasurement?.(item.id)}
-                          className={`cursor-pointer transition-colors ${
-                            isSelected
-                              ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
-                              : isHovered
-                                ? 'bg-[#00E5FF]/12 ring-1 ring-inset ring-[#00E5FF]/35'
-                                : 'hover:bg-[#1B2430]/50'
-                          } ${isCheckedForExport ? '' : 'opacity-50'}`}
-                        >
-                          <td
-                            className="px-2 py-2.5 text-center align-top"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <input
-                              type="checkbox"
-                              data-testid={`quantities-select-${item.id}`}
-                              checked={isCheckedForExport}
-                              onChange={() => toggleRowExportChecked(item.id)}
-                              aria-label={item.label || t.toolDuct}
-                              className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-[#00E5FF]"
-                            />
-                          </td>
-                          <td className="px-2 py-2.5 align-top whitespace-nowrap">
-                            <span className="font-semibold" style={{ color: item.color }}>
-                              {item.ductMeta
-                                ? t.toolDuct
-                                : item.clearanceMeta
-                                  ? t.typeNames.CLEARANCE
-                                  : t.typeNames[item.type]}
-                            </span>
-                            {item.ductMeta && onUpdateDuctMeasurement && (
-                              <div className="mt-1" onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  type="button"
-                                  data-testid={`quantities-done-toggle-${item.id}`}
-                                  onClick={() => toggleDuctDoneStatus(item)}
-                                  className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 text-[9.5px] font-bold transition-colors ${
-                                    isDuctDone
-                                      ? 'border-[#34D399]/50 bg-[#34D399]/18 text-[#34D399]'
-                                      : 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#F59E0B]'
-                                  }`}
-                                >
-                                  {isDuctDone ? (
-                                    <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
-                                  ) : (
-                                    <Clock className="h-2.5 w-2.5" aria-hidden="true" />
-                                  )}
-                                  <span>
-                                    {isDuctDone
-                                      ? t.ductExportStatusDoneBadge
-                                      : t.ductExportStatusPendingBadge}
-                                  </span>
-                                </button>
-                              </div>
-                            )}
-                            {scope === 'ALL' && project.pageCount > 1 && (
-                              <div className="font-mono-tabular text-[10px] text-[#64748B]">
-                                P{item.pageIndex + 1}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-2 py-2 align-top" onClick={(e) => e.stopPropagation()}>
-                            {item.ductMeta && onUpdateDuctMeasurement ? (
-                              <input
-                                type="text"
-                                dir="auto"
-                                aria-label={t.ductMainLineNameLabel}
-                                value={item.ductMeta.mainLineName ?? ''}
-                                placeholder={item.label || t.ductMainLineNamePlaceholder}
-                                onChange={(e) => {
-                                  const next = updateDuctMeasurementMainLine(
-                                    item,
-                                    { mainLineName: e.target.value },
-                                    getMutationOpts(item)
-                                  );
-                                  onUpdateDuctMeasurement(item.id, next);
-                                }}
-                                className={`min-h-[28px] w-full min-w-[110px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold text-[#F1F5F9] outline-none focus:border-[#243040] focus:bg-[#0B0F14] ${
-                                  item.ductMeta.mainLineName
-                                    ? 'placeholder-[#64748B]'
-                                    : 'placeholder-[#CBD5E1]'
-                                }`}
-                              />
-                            ) : (
-                              <div className="space-y-1">
+                        return (
+                          <React.Fragment key={item.id}>
+                            <tr
+                              data-testid={`quantity-row-${item.id}`}
+                              onClick={() => onSelectMeasurement(item)}
+                              onMouseEnter={() => onHoverMeasurement?.(item.id)}
+                              className={`group cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-[#1B2430] ring-1 ring-inset ring-[#00E5FF]/60'
+                                  : isHovered
+                                    ? 'bg-[#00E5FF]/10 ring-1 ring-inset ring-[#00E5FF]/35'
+                                    : 'hover:bg-[#1B2430]/60'
+                              } ${isCheckedForExport ? '' : 'opacity-50'}`}
+                            >
+                              <td
+                                className="px-2 py-2.5 text-center align-top"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <input
-                                  type="text"
-                                  dir="auto"
-                                  aria-label={t.labelInputTitle}
-                                  value={item.label}
-                                  placeholder={t.labelPlaceholder}
-                                  onChange={(e) => onUpdateLabel(item.id, e.target.value)}
-                                  className="min-h-[28px] w-full min-w-[90px] rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#243040] focus:bg-[#0B0F14]"
+                                  type="checkbox"
+                                  data-testid={`quantities-select-${item.id}`}
+                                  checked={isCheckedForExport}
+                                  onChange={() => toggleRowExportChecked(item.id)}
+                                  aria-label={displayTitle}
+                                  className="mt-0.5 h-3.5 w-3.5 cursor-pointer accent-[#00E5FF]"
                                 />
-                                {isStyleEditing && onUpdateMeasurementStyle && (
-                                  <div className="flex flex-wrap items-center gap-1 px-1.5 pb-1">
-                                    <span className="text-[10px] text-[#94A3B8]">
-                                      {t.quantitiesColorLabel}:
-                                    </span>
-                                    {QUICK_EDIT_COLORS.map((clr) => (
-                                      <button
-                                        key={clr}
-                                        type="button"
-                                        aria-label={clr}
-                                        onClick={() =>
-                                          onUpdateMeasurementStyle(item.id, { color: clr })
-                                        }
-                                        className={`h-4 w-4 rounded-full border transition-transform ${
-                                          item.color === clr
-                                            ? 'scale-110 border-white'
-                                            : 'border-[#243040]'
-                                        }`}
-                                        style={{ backgroundColor: clr }}
-                                      />
-                                    ))}
+                              </td>
+
+                              <td className="px-2 py-2.5 align-top whitespace-nowrap">
+                                <span className="font-semibold" style={{ color: item.color }}>
+                                  {item.ductMeta
+                                    ? t.toolDuct
+                                    : item.clearanceMeta
+                                      ? t.typeNames.CLEARANCE
+                                      : t.typeNames[item.type]}
+                                </span>
+                                {item.ductMeta && onUpdateDuctMeasurement && (
+                                  <div className="mt-1" onClick={(e) => e.stopPropagation()}>
+                                    <button
+                                      type="button"
+                                      data-testid={`quantities-done-toggle-${item.id}`}
+                                      onClick={() => toggleDuctDoneStatus(item)}
+                                      className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 text-[9.5px] font-bold transition-colors ${
+                                        isDuctDone
+                                          ? 'border-[#34D399]/50 bg-[#34D399]/18 text-[#34D399]'
+                                          : 'border-[#F59E0B]/45 bg-[#F59E0B]/15 text-[#F59E0B]'
+                                      }`}
+                                    >
+                                      {isDuctDone ? (
+                                        <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
+                                      ) : (
+                                        <Clock className="h-2.5 w-2.5" aria-hidden="true" />
+                                      )}
+                                      <span>
+                                        {isDuctDone
+                                          ? t.ductExportStatusDoneBadge
+                                          : t.ductExportStatusPendingBadge}
+                                      </span>
+                                    </button>
                                   </div>
                                 )}
-                              </div>
-                            )}
+                                {scope === 'ALL' && project.pageCount > 1 && (
+                                  <div className="font-mono-tabular text-[10px] text-[#64748B]">
+                                    P{item.pageIndex + 1}
+                                  </div>
+                                )}
+                              </td>
 
-                            {ductDetails && !isWideView && (
-                              <div className="mt-0.5 px-1.5">
-                                <button
-                                  type="button"
-                                  data-testid={`quantity-expand-${item.id}`}
-                                  aria-expanded={isExpanded}
-                                  onClick={() => toggleDuctExpanded(item.id)}
-                                  className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
-                                >
-                                  <span>
-                                    {t.quantitiesExpandSummary(
-                                      item.points.length,
-                                      segCount,
-                                      ductDetails.fittingCounts.totalFittings
-                                    )}
-                                  </span>
-                                  {isExpanded ? (
-                                    <ChevronUp className="h-3 w-3" aria-hidden="true" />
-                                  ) : (
-                                    <ChevronDown className="h-3 w-3" aria-hidden="true" />
-                                  )}
-                                </button>
-                              </div>
-                            )}
-                          </td>
-
-                          {isWideView && (
-                            <td className="px-2 py-2 align-top" onClick={(e) => e.stopPropagation()}>
-                              {ductDetails && runBd ? (
-                                <div className="space-y-1">
-                                  <DuctRunCategoryBreakdown
-                                    breakdown={runBd}
-                                    language={language}
-                                    onJumpToSegment={(segIdx) =>
-                                      jumpToDuctChildEditor(item.id, { segIdx })
-                                    }
-                                    onJumpToPoint={(vertexIndex) =>
-                                      jumpToDuctChildEditor(item.id, { vertexIndex })
-                                    }
-                                  />
-                                  <button
-                                    type="button"
-                                    data-testid={`quantity-expand-${item.id}`}
-                                    aria-expanded={isExpanded}
-                                    onClick={() => toggleDuctExpanded(item.id)}
-                                    className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
-                                  >
-                                    <span>
-                                      {t.quantitiesExpandSummary(
-                                        item.points.length,
-                                        segCount,
-                                        ductDetails.fittingCounts.totalFittings
-                                      )}
+                              {/* Clickable Label & Expand Summary (No stopPropagation on label!) */}
+                              <td className="px-2 py-2.5 align-top">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      dir="auto"
+                                      className="truncate font-semibold text-[#F1F5F9] transition-colors group-hover:text-[#00E5FF]"
+                                    >
+                                      {displayTitle}
                                     </span>
-                                    {isExpanded ? (
-                                      <ChevronUp className="h-3 w-3" aria-hidden="true" />
-                                    ) : (
-                                      <ChevronDown className="h-3 w-3" aria-hidden="true" />
-                                    )}
-                                  </button>
+                                  </div>
+                                  {item.cadLayerName && !ductDetails && (
+                                    <div className="truncate text-[10px] text-[#64748B]">
+                                      {item.cadLayerName}
+                                    </div>
+                                  )}
+                                  {ductDetails && !isWideView && (
+                                    <div
+                                      className="pt-0.5"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <button
+                                        type="button"
+                                        data-testid={`quantity-expand-${item.id}`}
+                                        aria-expanded={isExpanded}
+                                        onClick={() => toggleDuctExpanded(item.id)}
+                                        className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
+                                      >
+                                        <span>
+                                          {t.quantitiesExpandSummary(
+                                            item.points.length,
+                                            segCount,
+                                            ductDetails.fittingCounts.totalFittings
+                                          )}
+                                        </span>
+                                        {isExpanded ? (
+                                          <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                        ) : (
+                                          <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                        )}
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
-                              ) : (
-                                <span className="text-[11px] text-[#64748B]">
-                                  {item.cadLayerName || '—'}
-                                </span>
-                              )}
-                            </td>
-                          )}
+                              </td>
 
-                          <td
-                            dir="auto"
-                            className={`font-mono-tabular overflow-hidden px-2 py-2.5 text-end align-top ${
-                              item.type === 'NOTE' ? '' : 'whitespace-nowrap'
-                            }`}
-                          >
-                            <div
-                              className={`font-semibold text-[#F1F5F9] ${
-                                item.type === 'NOTE' ? 'truncate text-[11px] text-[#94A3B8]' : ''
-                              }`}
-                            >
-                              {item.type === 'NOTE' ? '—' : primary}
-                            </div>
-                            {ductDetails?.ductAreaText && (
-                              <div className="text-[10.5px] font-semibold text-[#38BDF8]">
-                                {ductDetails.ductAreaText}
-                              </div>
-                            )}
-                            {ductDetails && ductDetails.totalWeightKg > 0 && (
-                              <div className="text-[10px] font-semibold text-[#F59E0B]">
-                                ~{ductDetails.totalWeightKg.toFixed(1)} kg
-                              </div>
-                            )}
-                            {secondary !== '—' && (
-                              <div className="text-[10px] text-[#94A3B8]">
-                                {item.type === 'AREA'
-                                  ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
-                                  : secondary}
-                              </div>
-                            )}
-                          </td>
-                          <td
-                            className="px-1.5 py-2 align-top text-end"
-                            onClick={(e) => e.stopPropagation()}
-                          >
-                            <div className="flex items-center justify-end gap-0.5">
-                              {!item.ductMeta && onUpdateMeasurementStyle ? (
-                                <button
-                                  type="button"
-                                  data-testid={`quantity-style-${item.id}`}
-                                  title={t.quantitiesColorLabel}
-                                  aria-label={t.quantitiesColorLabel}
-                                  onClick={() =>
-                                    setEditingStyleId(isStyleEditing ? null : item.id)
-                                  }
-                                  className={`flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 transition-colors ${
-                                    isStyleEditing
-                                      ? 'text-[#00E5FF]'
-                                      : 'text-[#64748B] hover:text-[#00E5FF]'
+                              {isWideView && (
+                                <td className="px-2 py-2 align-top">
+                                  {ductDetails && runBd ? (
+                                    <div className="space-y-1">
+                                      <DuctRunCategoryBreakdown
+                                        breakdown={runBd}
+                                        language={language}
+                                        compact={!showDetailedBreakdown}
+                                        onJumpToSegment={(segIdx) =>
+                                          jumpToDuctChildAndPlan(item, { segIdx })
+                                        }
+                                        onJumpToPoint={(vertexIndex) =>
+                                          jumpToDuctChildAndPlan(item, { vertexIndex })
+                                        }
+                                      />
+                                      <button
+                                        type="button"
+                                        data-testid={`quantity-expand-${item.id}`}
+                                        aria-expanded={isExpanded}
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          toggleDuctExpanded(item.id);
+                                        }}
+                                        className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
+                                      >
+                                        <span>
+                                          {t.quantitiesExpandSummary(
+                                            item.points.length,
+                                            segCount,
+                                            ductDetails.fittingCounts.totalFittings
+                                          )}
+                                        </span>
+                                        {isExpanded ? (
+                                          <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                        ) : (
+                                          <ChevronDown className="h-3 w-3" aria-hidden="true" />
+                                        )}
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[11px] text-[#64748B]">
+                                      {item.cadLayerName || '—'}
+                                    </span>
+                                  )}
+                                </td>
+                              )}
+
+                              <td
+                                dir="auto"
+                                className={`font-mono-tabular overflow-hidden px-2 py-2.5 text-end align-top ${
+                                  item.type === 'NOTE' ? '' : 'whitespace-nowrap'
+                                }`}
+                              >
+                                <div
+                                  className={`font-semibold text-[#F1F5F9] ${
+                                    item.type === 'NOTE' ? 'truncate text-[11px] text-[#94A3B8]' : ''
                                   }`}
                                 >
-                                  <Palette className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  title={t.quantitiesLocateBtn}
-                                  aria-label={t.quantitiesLocateBtn}
-                                  onClick={() => onSelectMeasurement(item)}
-                                  className="flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#00E5FF]"
-                                >
-                                  <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onDeleteMeasurement(item.id)}
-                                aria-label={t.deleteMeasurement}
-                                className="flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:text-[#FB7185]"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-
-                        {ductDetails && !isWideView && (
-                          <tr
-                            className={
-                              isSelected ? 'bg-[#1B2430]/75' : 'bg-[#0E141B]/45'
-                            }
-                            onMouseEnter={() => onHoverMeasurement?.(item.id)}
-                          >
-                            <td colSpan={5} className="px-3 pb-2.5 pt-0">
-                              {runBd ? (
-                                <DuctRunCategoryBreakdown
-                                  breakdown={runBd}
-                                  language={language}
-                                  onJumpToSegment={(segIdx) =>
-                                    jumpToDuctChildEditor(item.id, { segIdx })
-                                  }
-                                  onJumpToPoint={(vertexIndex) =>
-                                    jumpToDuctChildEditor(item.id, { vertexIndex })
-                                  }
-                                />
-                              ) : (
-                                ductDetails.ductSummaryLine && (
-                                  <div
-                                    dir={language === 'ar' ? 'rtl' : 'ltr'}
-                                    className="font-mono-tabular text-[10.5px] text-[#F59E0B]"
-                                  >
-                                    {ductDetails.ductSummaryLine}
+                                  {item.type === 'NOTE' ? '—' : primary}
+                                </div>
+                                {ductDetails?.ductAreaText && (
+                                  <div className="text-[10.5px] font-semibold text-[#38BDF8]">
+                                    {ductDetails.ductAreaText}
                                   </div>
-                                )
-                              )}
-                            </td>
-                          </tr>
-                        )}
+                                )}
+                                {ductDetails && ductDetails.totalWeightKg > 0 && (
+                                  <div className="text-[10px] font-semibold text-[#F59E0B]">
+                                    ~{ductDetails.totalWeightKg.toFixed(1)} kg
+                                  </div>
+                                )}
+                                {secondary !== '—' && (
+                                  <div className="text-[10px] text-[#94A3B8]">
+                                    {item.type === 'AREA'
+                                      ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
+                                      : secondary}
+                                  </div>
+                                )}
+                              </td>
 
-                        {ductDetails && isExpanded && (
-                          <tr>
-                            <td colSpan={isWideView ? 6 : 5} className="p-0">
-                              {renderExpandedMainLinePanel(row)}
-                            </td>
-                          </tr>
-                        )}
-                      </React.Fragment>
-                    );
-                  })}
+                              <td
+                                className="px-1.5 py-2 align-top text-end"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="flex items-center justify-end gap-0.5">
+                                  <button
+                                    type="button"
+                                    data-testid={`quantity-locate-${item.id}`}
+                                    title={t.quantitiesLocateBtn}
+                                    aria-label={t.quantitiesLocateBtn}
+                                    onClick={() => onSelectMeasurement(item)}
+                                    className="flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:bg-[#0B0F14] hover:text-[#00E5FF]"
+                                  >
+                                    <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    data-testid={
+                                      ductDetails
+                                        ? `quantity-edit-${item.id}`
+                                        : `quantity-style-${item.id}`
+                                    }
+                                    title={t.quantitiesEditItemBtn}
+                                    aria-label={t.quantitiesEditItemBtn}
+                                    aria-expanded={ductDetails ? isExpanded : isEditingStandard}
+                                    onClick={() => {
+                                      if (ductDetails) toggleDuctExpanded(item.id);
+                                      else
+                                        setEditingItemId(isEditingStandard ? null : item.id);
+                                    }}
+                                    className={`flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 transition-colors ${
+                                      (ductDetails ? isExpanded : isEditingStandard)
+                                        ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
+                                        : 'text-[#64748B] hover:bg-[#0B0F14] hover:text-[#00E5FF]'
+                                    }`}
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteMeasurement(item.id)}
+                                    aria-label={t.deleteMeasurement}
+                                    className="flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 text-[#64748B] transition-colors hover:bg-[#FB7185]/10 hover:text-[#FB7185]"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+
+                            {ductDetails && !isWideView && (
+                              <tr
+                                onClick={() => onSelectMeasurement(item)}
+                                onMouseEnter={() => onHoverMeasurement?.(item.id)}
+                                className={`cursor-pointer ${
+                                  isSelected ? 'bg-[#1B2430]/75' : 'bg-[#0E141B]/45'
+                                }`}
+                              >
+                                <td colSpan={5} className="px-3 pb-2.5 pt-0">
+                                  {runBd ? (
+                                    <DuctRunCategoryBreakdown
+                                      breakdown={runBd}
+                                      language={language}
+                                      compact={!showDetailedBreakdown}
+                                      onJumpToSegment={(segIdx) =>
+                                        jumpToDuctChildAndPlan(item, { segIdx })
+                                      }
+                                      onJumpToPoint={(vertexIndex) =>
+                                        jumpToDuctChildAndPlan(item, { vertexIndex })
+                                      }
+                                    />
+                                  ) : (
+                                    ductDetails.ductSummaryLine && (
+                                      <div
+                                        dir={language === 'ar' ? 'rtl' : 'ltr'}
+                                        className="font-mono-tabular text-[10.5px] text-[#F59E0B]"
+                                      >
+                                        {ductDetails.ductSummaryLine}
+                                      </div>
+                                    )
+                                  )}
+                                </td>
+                              </tr>
+                            )}
+
+                            {ductDetails && isExpanded && (
+                              <tr>
+                                <td colSpan={isWideView ? 6 : 5} className="p-0">
+                                  {renderExpandedMainLinePanel(row)}
+                                </td>
+                              </tr>
+                            )}
+
+                            {!ductDetails && isEditingStandard && (
+                              <tr>
+                                <td colSpan={isWideView ? 6 : 5} className="p-0">
+                                  {renderStandardInlineEditor(item)}
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </React.Fragment>
                   ))}
                 </tbody>
@@ -1467,8 +1798,8 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           )}
         </div>
 
-        {/* Totals & CSV Footer */}
-        <div className="space-y-2 border-t border-[#243040] bg-[#0B0F14] px-3 py-2.5 pb-safe sm:space-y-3 sm:p-4">
+        {/* Totals & Export Footer */}
+        <div className="space-y-2 border-t border-[#243040] bg-[#0B0F14] px-3 py-2.5 pb-safe sm:space-y-2.5 sm:p-3.5">
           <div className="grid grid-cols-2 gap-2.5 text-xs sm:gap-3">
             <div>
               <span className="block text-[10.5px] text-[#94A3B8] sm:text-[11px]">
@@ -1495,7 +1826,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
           </div>
 
           {ductRunCount > 0 && (
-            <div className="grid grid-cols-3 gap-2 border-t border-[#243040] pt-2 text-xs sm:gap-3 sm:pt-2.5">
+            <div className="grid grid-cols-3 gap-2 border-t border-[#243040] pt-2 text-xs sm:gap-3">
               <div>
                 <span className="block truncate text-[10.5px] text-[#94A3B8] sm:text-[11px]">
                   {t.quantitiesTotalGiArea}
@@ -1533,7 +1864,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   className="font-mono-tabular text-xs font-semibold text-[#F59E0B]"
                 >
                   {totalDuctFittingsCount}{' '}
-                  <span className="text-[10.5px] font-normal text-[#94A3B8]">
+                  <span className="text-[10px] font-normal text-[#94A3B8]">
                     ({totalDuctElbowsCount} {language === 'ar' ? 'كوع' : 'elbow'} ·{' '}
                     {totalDuctOffsetsCount} {language === 'ar' ? 'أوفست' : 'offset'})
                   </span>

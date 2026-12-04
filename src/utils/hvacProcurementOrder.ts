@@ -30,6 +30,7 @@ import {
 import {
   computeDuctRunLengthAndGiArea,
   getDuctFittingEventShortLabel,
+  resolveCanonicalOrExactElbowDeg,
   summarizeDuctVertexEvents,
 } from './smartDuctPathEngine';
 import {
@@ -675,9 +676,28 @@ export function computeDuctProcurementOrder(
       autoCount: number;
       drawnCount: number;
       sizes: Set<string>;
+      angleCounts: Map<number, number>;
       sourceGroupKey?: string;
     }
   >();
+
+  const isOrderElbowKind = (k: OrderFittingKind) =>
+    k === 'ELBOW_90' || k === 'ELBOW_60' || k === 'ELBOW_45' || k === 'ELBOW_30' || k === 'ELBOW_ARC';
+
+  const nominalOrderDeg = (k: OrderFittingKind): number | null => {
+    switch (k) {
+      case 'ELBOW_30':
+        return 30;
+      case 'ELBOW_45':
+        return 45;
+      case 'ELBOW_60':
+        return 60;
+      case 'ELBOW_90':
+        return 90;
+      default:
+        return null;
+    }
+  };
 
   if (includeCadLayersInOrder) {
     for (const grp of fittingGroups) {
@@ -692,6 +712,7 @@ export function computeDuctProcurementOrder(
           autoCount: 0,
           drawnCount: 0,
           sizes: new Set(),
+          angleCounts: new Map(),
           sourceGroupKey: grp.key,
         };
         mergedMap.set(key, entry);
@@ -700,6 +721,14 @@ export function computeDuctProcurementOrder(
       if (grp.sizeBreakdown) {
         for (const s of grp.sizeBreakdown.split(',').map((x) => x.trim()).filter(Boolean)) {
           entry.sizes.add(s);
+        }
+      }
+      if (isOrderElbowKind(grp.kind)) {
+        for (const item of grp.items ?? []) {
+          if (item.angleDeg !== undefined) {
+            const deg = resolveCanonicalOrExactElbowDeg(grp.kind as DuctVertexFittingType, item.angleDeg);
+            entry.angleCounts.set(deg, (entry.angleCounts.get(deg) ?? 0) + 1);
+          }
         }
       }
     }
@@ -720,10 +749,15 @@ export function computeDuctProcurementOrder(
           autoCount: 0,
           drawnCount: 0,
           sizes: new Set(),
+          angleCounts: new Map(),
         };
         mergedMap.set(key, entry);
       }
       entry.drawnCount += 1;
+      if (isOrderElbowKind(kind) && ev.angleDeg !== undefined) {
+        const deg = resolveCanonicalOrExactElbowDeg(ev.fittingType, ev.angleDeg);
+        entry.angleCounts.set(deg, (entry.angleCounts.get(deg) ?? 0) + 1);
+      }
       const sizeDetail =
         ev.connectionSize ||
         (kind === 'ELBOW_ARC'
@@ -758,6 +792,22 @@ export function computeDuctProcurementOrder(
       ? Math.max(0, Math.round(fittingQtyOverrides[entry.key]))
       : baseCount;
     totalFittings += finalCount;
+    const sizeList = Array.from(entry.sizes).slice(0, 4);
+    const nom = nominalOrderDeg(entry.kind);
+    const hasCustomDeg =
+      entry.angleCounts.size > 0 &&
+      (nom === null
+        ? Array.from(entry.angleCounts.keys()).some((d) => d !== 90)
+        : Array.from(entry.angleCounts.keys()).some((d) => d !== nom));
+    if (hasCustomDeg) {
+      const degTags = Array.from(entry.angleCounts.entries())
+        .sort((a, b) => b[0] - a[0])
+        .map(([d, cnt]) => `${d}°×${cnt}`)
+        .join(' · ');
+      if (degTags && !sizeList.some((s) => s.includes('°'))) {
+        sizeList.push(degTags);
+      }
+    }
     mergedFittingRows.push({
       key: entry.key,
       kind: entry.kind,
@@ -767,7 +817,7 @@ export function computeDuctProcurementOrder(
       drawnCount: entry.drawnCount,
       finalCount,
       isOverridden: hasOverride && finalCount !== baseCount,
-      sizeBreakdown: Array.from(entry.sizes).slice(0, 4).join(', '),
+      sizeBreakdown: sizeList.join(', '),
       sourceGroupKey: entry.sourceGroupKey,
     });
   }

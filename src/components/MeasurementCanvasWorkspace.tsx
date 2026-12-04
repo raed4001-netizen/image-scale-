@@ -134,12 +134,17 @@ import {
   solveCircularArcFromThreePoints,
 } from '../utils/geometry';
 import {
+  applyCommonAngleSnap,
   applyOrthoLock,
+  clampCommonAngleThresholdDeg,
+  DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG,
+  DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG,
   findClosestPdfHint,
   findHoveredVectorSegment,
   findHoveredVectorShape,
   findLayerAtCanvasPoint,
   findMagneticSnap,
+  formatVisualPolarAngleDeg,
   HoveredVectorShapeHit,
   HVAC_POLAR_ANGLES_DEG,
 } from '../utils/snapEngine';
@@ -298,11 +303,17 @@ import {
 } from '../utils/storage';
 import { buildExportFile, ExportOptions, triggerBlobDownload } from '../utils/exportEngine';
 import { CalibrationModal } from './CalibrationModal';
-import { DuctOrderDrawer } from './DuctOrderDrawer';
+import { DuctDrawerTab, DuctOrderDrawer } from './DuctOrderDrawer';
 import { ExportModal } from './ExportModal';
 import { MagnifierLoupe } from './MagnifierLoupe';
 import { QuickScaleBar } from './QuickScaleBar';
-import { DuctMeasurementUpdatePayload, QuantitiesDrawer } from './QuantitiesDrawer';
+import { DuctMeasurementUpdatePayload, FocusPointsTarget, QuantitiesDrawer } from './QuantitiesDrawer';
+import { WorkspaceSettingsPanel } from './WorkspaceSettingsPanel';
+import { WorkspaceSettingsTabId } from '../utils/settingsTabsConfig';
+import {
+  computeCanvasFocusTransform,
+  getMeasurementFocusPoints,
+} from '../utils/quantitiesFocusAndSort';
 import {
   updateDuctMeasurementMainLine,
   updateDuctMeasurementSegment,
@@ -508,6 +519,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const ductSnapMode: DuctSnapMode = preferences.ductSnapMode ?? 'STRAIGHT';
   const ductDimUnit: 'mm' | 'cm' = preferences.ductDimensionUnit ?? 'mm';
   const orthoEnabled = preferences.orthoEnabled ?? false;
+  const commonAngleSnapEnabled = preferences.commonAngleSnapEnabled ?? true;
+  const angleSnapThreshold90Deg = clampCommonAngleThresholdDeg(
+    preferences.angleSnapThreshold90Deg,
+    DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG
+  );
+  const angleSnapThreshold45Deg = clampCommonAngleThresholdDeg(
+    preferences.angleSnapThreshold45Deg,
+    DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG
+  );
   const chainMode = preferences.chainMode ?? false;
   const showSegmentLengths = preferences.showSegmentLengths ?? true;
   const showMeasurementLabels = preferences.showMeasurementLabels ?? true;
@@ -532,6 +552,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [isPageNavOpen, setIsPageNavOpen] = useState(false);
   const [isZoomPresetsOpen, setIsZoomPresetsOpen] = useState(false);
   const [isDisplayMenuOpen, setIsDisplayMenuOpen] = useState(false);
+  const [settingsActiveTab, setSettingsActiveTab] = useState<WorkspaceSettingsTabId>('DISPLAY');
   const [isLoadingDoc, setIsLoadingDoc] = useState(true);
   const [docLoadProgress, setDocLoadProgress] = useState<EngineLoadProgress | null>(null);
   const [cadIndexProgress, setCadIndexProgress] = useState<EngineLoadProgress | null>(null);
@@ -645,6 +666,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [isQuantitiesOpen, setIsQuantitiesOpen] = useState(false);
   const [isLayersOpen, setIsLayersOpen] = useState(false);
   const [isDuctOrderOpen, setIsDuctOrderOpen] = useState(false);
+  const [requestedDuctTab, setRequestedDuctTab] = useState<DuctDrawerTab | null>(null);
   const [hiddenLayerIndices, setHiddenLayerIndices] = useState<Set<number>>(() => new Set());
   const [isolatedLayerIndex, setIsolatedLayerIndex] = useState<number | null>(null);
   const isolatedSnapshotRef = useRef<number[] | null>(null);
@@ -654,6 +676,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [drawerHoveredMeasurementId, setDrawerHoveredMeasurementId] = useState<string | null>(null);
   const [canvasHoveredMeasurementId, setCanvasHoveredMeasurementId] = useState<string | null>(null);
   const activeHoveredMeasurementId = drawerHoveredMeasurementId ?? canvasHoveredMeasurementId;
+  const [canReturnToQuantities, setCanReturnToQuantities] = useState(false);
+  const [jumpBeacon, setJumpBeacon] = useState<{
+    pageIndex: number;
+    points: NormalizedPoint[];
+    centerXNorm: number;
+    centerYNorm: number;
+    nonce: number;
+  } | null>(null);
+  const pendingFocusRef = useRef<{
+    item: MeasurementItem;
+    focusTarget?: FocusPointsTarget;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!jumpBeacon) return;
+    const timer = setTimeout(() => setJumpBeacon(null), 2400);
+    return () => clearTimeout(timer);
+  }, [jumpBeacon]);
   const layerSpotlightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const spotlightBuffersRef = useRef<{
     layerIndex: number;
@@ -2650,17 +2690,43 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           working = snap.point;
         }
         if ((allowOrtho || policy.useOrtho) && anchor) {
-          if (
-            !snap ||
-            (snap.kind !== 'VERTEX' &&
-              snap.kind !== 'INTERSECTION' &&
-              snap.kind !== 'CORNER' &&
-              snap.kind !== 'CENTER' &&
-              snap.kind !== 'QUADRANT' &&
-              snap.kind !== 'TANGENT' &&
-              snap.kind !== 'CENTERLINE')
-          ) {
+          const hasCadGeomSnap =
+            snap &&
+            (snap.kind === 'VERTEX' ||
+              snap.kind === 'INTERSECTION' ||
+              snap.kind === 'CORNER' ||
+              snap.kind === 'CENTER' ||
+              snap.kind === 'QUADRANT' ||
+              snap.kind === 'TANGENT' ||
+              snap.kind === 'CENTERLINE' ||
+              (!shiftHeld &&
+                (snap.kind === 'EDGE' ||
+                  snap.kind === 'MIDPOINT' ||
+                  snap.kind === 'PERPENDICULAR')));
+          if (!hasCadGeomSnap) {
             working = applyOrthoLock(anchor, working, aspect, HVAC_POLAR_ANGLES_DEG);
+          }
+        } else if (
+          commonAngleSnapEnabled &&
+          anchor &&
+          (!snap || snap.kind === 'EDGE')
+        ) {
+          const commonRes = applyCommonAngleSnap(anchor, rawNorm, aspect, {
+            threshold90Deg: angleSnapThreshold90Deg,
+            threshold45Deg: angleSnapThreshold45Deg,
+            edgeSegment: snap?.snappedSegment,
+            maxEdgeAlignIso: Math.max(0.022, 20 / Math.max(1, pageH)),
+          });
+          if (commonRes.snapped && commonRes.snappedAngleDeg !== null) {
+            working = commonRes.point;
+            snap = {
+              point: commonRes.point,
+              kind: 'COMMON_ANGLE',
+              commonAngleDeg: commonRes.snappedAngleDeg,
+              commonAngleIncrement: commonRes.incrementKind ?? undefined,
+              commonAngleAnchor: anchor,
+              ...(snap?.snappedSegment ? { snappedSegment: snap.snappedSegment } : {}),
+            };
           }
         }
         return { point: working, snap };
@@ -2706,6 +2772,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ) {
           working = applyOrthoLock(anchor, working, aspect);
         }
+      } else if (
+        commonAngleSnapEnabled &&
+        anchor &&
+        activeTool !== 'CLEARANCE' &&
+        activeTool !== 'PAN' &&
+        (!snap || snap.kind === 'EDGE')
+      ) {
+        const commonRes = applyCommonAngleSnap(anchor, rawNorm, aspect, {
+          threshold90Deg: angleSnapThreshold90Deg,
+          threshold45Deg: angleSnapThreshold45Deg,
+          edgeSegment: snap?.snappedSegment,
+          maxEdgeAlignIso: Math.max(0.022, 20 / Math.max(1, pageH)),
+        });
+        if (commonRes.snapped && commonRes.snappedAngleDeg !== null) {
+          working = commonRes.point;
+          snap = {
+            point: commonRes.point,
+            kind: 'COMMON_ANGLE',
+            commonAngleDeg: commonRes.snappedAngleDeg,
+            commonAngleIncrement: commonRes.incrementKind ?? undefined,
+            commonAngleAnchor: anchor,
+            ...(snap?.snappedSegment ? { snappedSegment: snap.snappedSegment } : {}),
+          };
+        }
       }
 
       return { point: working, snap };
@@ -2717,6 +2807,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ductPlacementMode,
       shiftHeld,
       orthoEnabled,
+      commonAngleSnapEnabled,
+      angleSnapThreshold90Deg,
+      angleSnapThreshold45Deg,
       currentPageMeasurements,
       currentCalibration,
       zoom,
@@ -6276,30 +6369,49 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const focusMeasurementOnCanvas = useCallback(
-    (item: MeasurementItem) => {
-      if (!renderedPage) return;
-      const b = getMeasurementNormBounds(item.points);
-      if (!b) return;
-      const cx = (b.minX + b.maxX) * 0.5 * renderedPage.width;
-      const cy = (b.minY + b.maxY) * 0.5 * renderedPage.height;
-      const spanW = Math.max(0.002, b.maxX - b.minX) * renderedPage.width;
-      const spanH = Math.max(0.002, b.maxY - b.minY) * renderedPage.height;
-      const curZoom = liveTransformRef.current.zoom;
-      let targetZoom = curZoom;
-      if (spanW * curZoom < 72 && spanH * curZoom < 72) {
-        const fitW = (viewportSize.width * 0.28) / spanW;
-        const fitH = (viewportSize.height * 0.28) / spanH;
-        targetZoom = Math.max(
-          curZoom,
-          Math.min(maxZoomScale * 0.6, Math.max(minZoomScale, Math.min(fitW, fitH)))
-        );
+    (item: MeasurementItem, focusTarget?: FocusPointsTarget) => {
+      if (!renderedPage || item.pageIndex !== currentPageIndex) {
+        pendingFocusRef.current = { item, focusTarget };
+        return;
       }
-      const nextPanX = viewportSize.width * 0.5 - cx * targetZoom;
-      const nextPanY = viewportSize.height * 0.5 - cy * targetZoom;
-      commitViewportTransform(targetZoom, nextPanX, nextPanY, false);
+      const focusPts = getMeasurementFocusPoints(item, focusTarget);
+      const res = computeCanvasFocusTransform({
+        points: focusPts,
+        pageWidthPx: renderedPage.width,
+        pageHeightPx: renderedPage.height,
+        viewportWidth: viewportSize.width,
+        viewportHeight: viewportSize.height,
+        currentZoom: liveTransformRef.current.zoom,
+        minZoom: minZoomScale,
+        maxZoom: maxZoomScale,
+      });
+      if (!res) return;
+      commitViewportTransform(res.zoom, res.panX, res.panY, false);
+      setJumpBeacon({
+        pageIndex: item.pageIndex,
+        points: focusPts,
+        centerXNorm: res.centerXNorm,
+        centerYNorm: res.centerYNorm,
+        nonce: Date.now(),
+      });
     },
-    [renderedPage, viewportSize.width, viewportSize.height, minZoomScale, maxZoomScale, commitViewportTransform]
+    [
+      renderedPage,
+      currentPageIndex,
+      viewportSize.width,
+      viewportSize.height,
+      minZoomScale,
+      maxZoomScale,
+      commitViewportTransform,
+    ]
   );
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending || !renderedPage || pending.item.pageIndex !== currentPageIndex) return;
+    pendingFocusRef.current = null;
+    focusMeasurementOnCanvas(pending.item, pending.focusTarget);
+  }, [renderedPage, currentPageIndex, focusMeasurementOnCanvas]);
 
   const commitNote = useCallback(
     (pt: NormalizedPoint) => {
@@ -6723,7 +6835,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const snappedMiterElbow =
       !arcElbowHit &&
       crosshairCadElbow?.kind === 'MITER' &&
-      (ductSnapMode === 'CAD' || ductPlacementMode === 'ELBOW_ARC')
+      (ductSnapMode === 'CAD' ||
+        ductPlacementMode === 'ELBOW_ARC' ||
+        Math.abs(crosshairCadElbow.sweepDeg - 90) > 4)
         ? crosshairCadElbow
         : null;
 
@@ -9399,7 +9513,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         const miterSnapPt =
           !arcHit &&
           vpElbowHit?.kind === 'MITER' &&
-          (ductSnapMode === 'CAD' || ductPlacementMode === 'ELBOW_ARC')
+          (ductSnapMode === 'CAD' ||
+            ductPlacementMode === 'ELBOW_ARC' ||
+            Math.abs(vpElbowHit.sweepDeg - 90) > 4)
             ? vpElbowHit.snapPoint
             : null;
         const { point: snappedPt, snap } = resolveSmartPoint(
@@ -12805,6 +12921,53 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             strokeWidth={2 * inv}
           />
         )}
+        {snap.kind === 'COMMON_ANGLE' && (() => {
+          const isDiag45 = snap.commonAngleIncrement === '45';
+          const angleAccent = isDiag45 ? '#F59E0B' : '#38BDF8';
+          const visDeg =
+            snap.commonAngleDeg !== undefined
+              ? formatVisualPolarAngleDeg(snap.commonAngleDeg)
+              : null;
+          const ax = snap.commonAngleAnchor ? snap.commonAngleAnchor.x * W : x;
+          const ay = snap.commonAngleAnchor ? snap.commonAngleAnchor.y * H : y;
+          const dx = x - ax;
+          const dy = y - ay;
+          const rayLen = Math.hypot(dx, dy);
+          const extX = rayLen > 1e-3 ? x + (dx / rayLen) * (54 * inv) : x;
+          const extY = rayLen > 1e-3 ? y + (dy / rayLen) * (54 * inv) : y;
+          const badgeY = Math.max(24 * inv, Math.min(H - 24 * inv, y - 22 * inv));
+          const badgeX = Math.max(36 * inv, Math.min(W - 36 * inv, x + 24 * inv));
+          return (
+            <g
+              data-testid="common-angle-snap-guide"
+              data-common-angle-deg={visDeg ?? ''}
+              data-common-angle-increment={snap.commonAngleIncrement ?? ''}
+            >
+              {rayLen > 2 && (
+                <line
+                  x1={ax}
+                  y1={ay}
+                  x2={extX}
+                  y2={extY}
+                  stroke={angleAccent}
+                  strokeOpacity={0.78}
+                  strokeWidth={1.6 * inv}
+                  strokeDasharray={`${5 * inv} ${3.5 * inv}`}
+                />
+              )}
+              <polygon
+                points={`${x},${y - r * 0.95} ${x + r * 0.95},${y} ${x},${y + r * 0.95} ${x - r * 0.95},${y}`}
+                fill={angleAccent}
+                fillOpacity={0.18}
+                stroke={angleAccent}
+                strokeWidth={2 * inv}
+              />
+              <circle cx={x} cy={y} r={2.8 * inv} fill={angleAccent} />
+              {visDeg !== null &&
+                renderCalloutSvg(badgeX, badgeY, [`${visDeg}°`], angleAccent, true, 0.88)}
+            </g>
+          );
+        })()}
       </g>
     );
   };
@@ -13322,6 +13485,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
           <button
             type="button"
+            data-testid="workspace-settings-btn"
+            onClick={() => {
+              setIsZoomPresetsOpen(false);
+              setIsDisplayMenuOpen((o) => !o);
+            }}
+            title={t.settingsPanelTitle}
+            aria-label={t.settingsPanelTitle}
+            aria-expanded={isDisplayMenuOpen}
+            className={`hidden items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap sm:flex ${
+              isDisplayMenuOpen
+                ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                : 'border-[#243040] bg-[#1B2430] text-[#CBD5E1] hover:border-[#00E5FF]/60 hover:text-[#F1F5F9]'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="hidden xl:inline">{t.settingsOpenBtnLabel}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setIsCommandsOpen((o) => !o)}
             title={t.commandsBtn}
             aria-label={t.commandsBtn}
@@ -13506,6 +13689,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
               <button
                 type="button"
+                data-testid="mobile-workspace-settings-btn"
+                onClick={() => {
+                  setIsMobileMoreOpen(false);
+                  setIsDisplayMenuOpen(true);
+                }}
+                className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#00E5FF]/10 px-2.5 text-xs font-semibold text-[#00E5FF]"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.settingsOpenBtnLabel}</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => {
                   setIsMobileMoreOpen(false);
                   onToggleLanguage();
@@ -13663,6 +13859,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           data-cad-ready={renderedPage?.cadReady ? 'true' : 'false'}
           data-vector-count={renderedPage?.vectorSegments.length ?? 0}
           data-snap-kind={snapInfo?.kind ?? ''}
+          data-common-angle-deg={
+            snapInfo?.kind === 'COMMON_ANGLE' && snapInfo.commonAngleDeg !== undefined
+              ? formatVisualPolarAngleDeg(snapInfo.commonAngleDeg)
+              : ''
+          }
           data-geometry-snap={geometrySnapEnabled ? 'true' : 'false'}
           data-hd-tile={visibleHdTiles.length > 0 ? 'active' : 'idle'}
           data-hd-tile-count={visibleHdTiles.length}
@@ -16137,9 +16338,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     const W = renderedPage.width;
                     const H = renderedPage.height;
                     const maxLabels = viewportSize.width < 640 ? 10 : 26;
+                    const prioritizedLabelIds = new Set(
+                      [...viewportCadElbows]
+                        .sort((a, b) => {
+                          const aCustom = Math.abs(a.sweepDeg - 90) > 4 ? 1 : 0;
+                          const bCustom = Math.abs(b.sweepDeg - 90) > 4 ? 1 : 0;
+                          if (aCustom !== bCustom) return bCustom - aCustom;
+                          if (a.kind !== b.kind) return a.kind === 'ARC' ? -1 : 1;
+                          return 0;
+                        })
+                        .slice(0, maxLabels)
+                        .map((e) => e.id)
+                    );
                     return (
                       <g data-testid="cad-viewport-elbows-overlay" className="pointer-events-none">
-                        {viewportCadElbows.map((elb, elbIdx) => {
+                        {viewportCadElbows.map((elb) => {
                           const isHovered =
                             hoveredCadElbow?.hit.id === elb.id ||
                             (elb.kind === 'ARC' &&
@@ -16190,7 +16403,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                 strokeOpacity={0.85}
                                 strokeWidth={1.4 * inv}
                               />
-                              {elbIdx < maxLabels && (
+                              {prioritizedLabelIds.has(elb.id) && (
                                 <g transform={`translate(${sx}, ${sy - 12 * inv})`}>
                                   <rect
                                     x={-13 * inv}
@@ -17018,6 +17231,50 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       {renderSnapGlyphSvg(loupeSnapInfo, renderedPage.width, renderedPage.height)}
                     </>
                   )}
+
+                {/* Animated Target Beacon when Jumping from Quantities Table */}
+                {jumpBeacon && jumpBeacon.pageIndex === currentPageIndex && (
+                  <g
+                    key={`jb-${jumpBeacon.nonce}`}
+                    data-testid="canvas-jump-beacon"
+                    className="pointer-events-none"
+                  >
+                    {jumpBeacon.points.length >= 2 && (
+                      <polyline
+                        points={jumpBeacon.points
+                          .map((p) => `${p.x * renderedPage.width},${p.y * renderedPage.height}`)
+                          .join(' ')}
+                        fill="none"
+                        stroke="#00E5FF"
+                        strokeWidth={9 * inv}
+                        strokeOpacity={0.42}
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    )}
+                    <circle
+                      cx={jumpBeacon.centerXNorm * renderedPage.width}
+                      cy={jumpBeacon.centerYNorm * renderedPage.height}
+                      r={18 * inv}
+                      fill="#00E5FF"
+                      fillOpacity={0.16}
+                      stroke="#00E5FF"
+                      strokeWidth={2 * inv}
+                      className="animate-ping"
+                      style={{
+                        transformOrigin: `${jumpBeacon.centerXNorm * renderedPage.width}px ${jumpBeacon.centerYNorm * renderedPage.height}px`,
+                      }}
+                    />
+                    <circle
+                      cx={jumpBeacon.centerXNorm * renderedPage.width}
+                      cy={jumpBeacon.centerYNorm * renderedPage.height}
+                      r={11 * inv}
+                      fill="none"
+                      stroke="#F59E0B"
+                      strokeWidth={2.2 * inv}
+                    />
+                  </g>
+                )}
               </svg>
               </div>
             </>
@@ -17902,6 +18159,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 type="button"
                 data-testid="display-settings-btn"
                 onClick={() => {
+                  setSettingsActiveTab('DISPLAY');
                   setIsDisplayMenuOpen((o) => !o);
                   setIsZoomPresetsOpen(false);
                 }}
@@ -18016,98 +18274,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               )}
             </div>
 
-            {isDisplayMenuOpen && (
-              <div
-                role="dialog"
-                aria-label={t.displaySettingsTitle}
-                data-testid="display-settings-popover"
-                className="w-60 max-w-[82vw] space-y-3 rounded-xl border border-[#243040] bg-[#131A22] p-3 shadow-2xl sm:bg-[#131A22]/98 sm:backdrop-blur-sm"
-              >
-                <div className="flex items-center justify-between border-b border-[#243040] pb-1.5">
-                  <span className="text-xs font-semibold text-[#F1F5F9]">
-                    {t.displaySettingsTitle}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label={t.cancel}
-                    onClick={() => setIsDisplayMenuOpen(false)}
-                    className="rounded p-0.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[#94A3B8]">
-                    {t.sheetThemeLabel}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="theme-light-btn"
-                      aria-pressed={!cadDarkMode}
-                      onClick={() => onUpdatePreferences({ darkBlueprint: false })}
-                      className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors sm:min-h-[36px] ${
-                        !cadDarkMode
-                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
-                      }`}
-                    >
-                      <Sun className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{t.themeLightPaper}</span>
-                    </button>
-                    <button
-                      type="button"
-                      data-testid="theme-dark-btn"
-                      aria-pressed={cadDarkMode}
-                      onClick={() => onUpdatePreferences({ darkBlueprint: true })}
-                      className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium transition-colors sm:min-h-[36px] ${
-                        cadDarkMode
-                          ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
-                      }`}
-                    >
-                      <Moon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{t.themeDarkBlueprint}</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="text-[11px] font-medium text-[#94A3B8]">
-                    {t.cadCrispnessLabel}
-                  </div>
-                  <div className="grid grid-cols-3 gap-1.5" dir="ltr">
-                    {(
-                      [
-                        { val: 1.0, label: t.crispStandard },
-                        { val: 1.5, label: t.crispMedium },
-                        { val: 2.0, label: t.crispBold },
-                      ] as const
-                    ).map(({ val, label }) => {
-                      const active = Math.abs(cadLineWeight - val) < 0.1;
-                      return (
-                        <button
-                          key={val}
-                          type="button"
-                          data-testid={`line-weight-${val}`}
-                          aria-pressed={active}
-                          onClick={() => onUpdatePreferences({ cadLineWeight: val })}
-                          className={`font-mono-tabular min-h-[38px] rounded-lg border px-1.5 text-[11px] font-semibold transition-colors sm:min-h-[34px] ${
-                            active
-                              ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
-                              : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </div>
-            )}
-
             {isZoomPresetsOpen && (
               <div
                 role="menu"
@@ -18199,6 +18365,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 displayUnit={displayUnit}
                 language={language}
               />
+            </div>
+          )}
+
+          {/* One-Tap Return to Quantities Table after Mobile Jump */}
+          {!isQuantitiesOpen && canReturnToQuantities && (
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="pointer-events-auto absolute top-14 end-3 z-25 flex items-center gap-1 sm:hidden"
+            >
+              <button
+                type="button"
+                data-testid="return-to-quantities-btn"
+                onClick={() => {
+                  setIsQuantitiesOpen(true);
+                  setCanReturnToQuantities(false);
+                }}
+                className="flex min-h-[38px] items-center gap-1.5 rounded-lg border border-[#00E5FF]/55 bg-[#131A22]/95 px-3 py-1.5 text-xs font-semibold text-[#00E5FF] shadow-xl backdrop-blur-sm"
+              >
+                <TableProperties className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.quantitiesReturnToTableBtn}</span>
+              </button>
             </div>
           )}
 
@@ -19676,6 +19863,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onUpdateSheetSize={(w, l) =>
               onUpdatePreferences({ ductSheetWidthM: w, ductSheetLengthM: l })
             }
+            requestedTab={requestedDuctTab}
+            onConsumedRequestedTab={() => setRequestedDuctTab(null)}
             onClose={() => {
               setHoveredLayerIndex(null);
               setIsDuctOrderOpen(false);
@@ -19696,19 +19885,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             calibrations={calibrations}
             displayUnit={displayUnit}
             ductDimUnit={ductDimUnit}
+            onChangeDuctDimUnit={(unit) => onUpdatePreferences({ ductDimensionUnit: unit })}
             gaugeGuideline={ductGaugeGuideline}
             selectedId={selectedId}
             hoveredMeasurementId={drawerHoveredMeasurementId}
             onHoverMeasurement={setDrawerHoveredMeasurementId}
-            onSelectMeasurement={(item) => {
+            onSelectMeasurement={(item, focusTarget) => {
               if (item.pageIndex !== currentPageIndex) {
                 setCurrentPageIndex(item.pageIndex);
               }
               setSelectedId(item.id);
               setActiveTool('PAN');
-              focusMeasurementOnCanvas(item);
+              focusMeasurementOnCanvas(item, focusTarget);
               if (viewportSize.width < 640) {
                 setIsQuantitiesOpen(false);
+                setCanReturnToQuantities(true);
               }
             }}
             onUpdateLabel={handleUpdateLabel}
@@ -19720,7 +19911,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 setCurrentPageIndex(item.pageIndex);
               }
               setSelectedId(item.id);
-              focusMeasurementOnCanvas(item);
+              focusMeasurementOnCanvas(item, { segIdx });
               setIsQuantitiesOpen(false);
               setDuctLeaderPickTarget({
                 mode: 'MEASUREMENT_SEGMENT',
@@ -19881,6 +20072,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
           <button
             type="button"
+            data-testid="toggle-common-angle-snap-btn"
+            aria-pressed={commonAngleSnapEnabled}
+            onClick={() =>
+              onUpdatePreferences({ commonAngleSnapEnabled: !commonAngleSnapEnabled })
+            }
+            title={`${t.commonAngleSnapTitle} (±${angleSnapThreshold45Deg}° / ±${angleSnapThreshold90Deg}°)`}
+            className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              commonAngleSnapEnabled
+                ? 'border-[#38BDF8]/60 bg-[#38BDF8]/12 text-[#38BDF8]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>{t.commonAngleSnapLabel}</span>
+          </button>
+
+          <button
+            type="button"
             aria-pressed={chainMode}
             onClick={() => onUpdatePreferences({ chainMode: !chainMode })}
             title={`${t.chainLabel} (C)`}
@@ -20003,6 +20212,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               >
                 <Compass className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>{t.orthoLabel}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="mobile-toggle-common-angle-snap-btn"
+                aria-pressed={commonAngleSnapEnabled}
+                onClick={() =>
+                  onUpdatePreferences({ commonAngleSnapEnabled: !commonAngleSnapEnabled })
+                }
+                className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-lg border px-2 text-xs font-medium ${
+                  commonAngleSnapEnabled
+                    ? 'border-[#38BDF8]/60 bg-[#38BDF8]/12 text-[#38BDF8]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]'
+                }`}
+              >
+                <CornerUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.commonAngleSnapLabel}</span>
               </button>
               <button
                 type="button"
@@ -20255,6 +20480,37 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         pageTitles={pageTitles}
         onSelectPage={(idx) => setCurrentPageIndex(idx)}
         onClose={() => setIsPageNavOpen(false)}
+      />
+
+      {/* Organized Tabbed Workspace Settings Panel */}
+      <WorkspaceSettingsPanel
+        isOpen={isDisplayMenuOpen}
+        activeTab={settingsActiveTab}
+        onChangeTab={setSettingsActiveTab}
+        language={language}
+        displayUnit={displayUnit}
+        preferences={preferences}
+        clearanceLaserMode={clearanceLaserMode}
+        onUpdatePreferences={onUpdatePreferences}
+        onChangeClearanceLaserMode={(nextMode) => {
+          setClearanceLaserMode(nextMode);
+          setLockedClearanceSource(null);
+          onUpdatePreferences({ clearanceLaserMode: nextMode });
+        }}
+        onChangeUnit={onChangeUnit}
+        onToggleLanguage={onToggleLanguage}
+        onOpenShortcuts={() => setIsCommandsOpen(true)}
+        onOpenDuctGuideline={
+          renderedPage && (renderedPage.vectorSegments.length > 0 || dwgLayers.length > 0)
+            ? () => {
+                setIsLayersOpen(false);
+                setIsQuantitiesOpen(false);
+                setRequestedDuctTab('GUIDELINE');
+                setIsDuctOrderOpen(true);
+              }
+            : undefined
+        }
+        onClose={() => setIsDisplayMenuOpen(false)}
       />
     </div>
   );

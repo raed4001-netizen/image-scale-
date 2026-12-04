@@ -20,8 +20,10 @@ import {
 import {
   getScaleFactorPerHeight,
   isotropicDistance,
+  resolveMinorCadArcAngles,
   solveCircularArcFromThreePoints,
 } from './geometry';
+export { resolveMinorCadArcAngles };
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from './ductCenterlineEngine';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
@@ -217,22 +219,23 @@ export function sampleCadArcPoints(
   samples: NormalizedPoint[];
   sweepRad: number;
 } {
-  const sweep = getCadArcSweepCCW(curve.startAngle, curve.endAngle);
+  const resolved = resolveMinorCadArcAngles(curve.startAngle, curve.endAngle);
+  const sweep = resolved.sweepRad;
   const samples: NormalizedPoint[] = [];
   for (let i = 0; i <= steps; i++) {
-    const a = curve.startAngle + (sweep * i) / steps;
+    const a = resolved.startAngle + (sweep * i) / steps;
     samples.push({
       x: Math.max(0, Math.min(1, curve.cx + Math.cos(a) * curve.rx)),
       y: Math.max(0, Math.min(1, curve.cy - Math.sin(a) * curve.ry)),
     });
   }
-  const midWorldAngle = curve.startAngle + sweep * 0.5;
+  const midWorldAngle = resolved.startAngle + sweep * 0.5;
   return {
     startPoint: samples[0],
     endPoint: samples[samples.length - 1],
     midPoint: samples[Math.floor(samples.length / 2)],
-    startWorldAngle: curve.startAngle,
-    endWorldAngle: curve.startAngle + sweep,
+    startWorldAngle: resolved.startAngle,
+    endWorldAngle: resolved.endAngle,
     midWorldAngle,
     samples,
     sweepRad: sweep,
@@ -274,7 +277,9 @@ function findConcentricArcMate(
     const mRIso = (m.rx * aspect + m.ry) * 0.5;
     const dr = Math.abs(mRIso - rIso);
     if (dr < 0.00018 || dr > 0.068) continue;
-    const mSweepDeg = Math.round((getCadArcSweepCCW(m.startAngle, m.endAngle) * 180) / Math.PI);
+    const mSweepDeg = Math.round(
+      (resolveMinorCadArcAngles(m.startAngle, m.endAngle).sweepRad * 180) / Math.PI
+    );
     if (Math.abs(mSweepDeg - sweepDeg) > 18) continue;
     if (dr < bestMateDiff) {
       bestMateDiff = dr;
@@ -342,9 +347,10 @@ export function findNearestCadArcElbow(
     const rIso = (c.rx * aspect + c.ry) * 0.5;
     if (rIso < 0.00045 || rIso > 0.18) continue;
 
-    const sweepRadPre = getCadArcSweepCCW(c.startAngle, c.endAngle);
+    const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
+    const sweepRadPre = resolvedArc.sweepRad;
     const sweepDeg = Math.round((sweepRadPre * 180) / Math.PI);
-    if (sweepDeg < 15 || sweepDeg > 145) continue;
+    if (sweepDeg < 12 || sweepDeg > 150) continue;
 
     // Allow tangent-apex overshoot for sharper miter-to-arc bends up to 110 deg
     const secApexMult =
@@ -369,18 +375,18 @@ export function findNearestCadArcElbow(
       }
     }
 
-    // Continuous radial-sector projection handles short-sweep (30°/40°/60°) arcs effortlessly
+    // Continuous radial-sector projection handles short-sweep (15°/22.5°/30°/40°/60°) arcs effortlessly
     const ptAngleWorld = Math.atan2(-(pt.y - c.cy), (pt.x - c.cx) * aspect);
-    if (isAngleInArcSector(ptAngleWorld, c.startAngle, sweepRadPre, 0.14)) {
+    if (isAngleInArcSector(ptAngleWorld, resolvedArc.startAngle, sweepRadPre, 0.14)) {
       const radialD = Math.abs(centerDist - rIso);
       if (radialD < minD) {
         minD = radialD;
       }
     }
 
-    // Check exterior tangent intersection apex (very common click target on 30°/40°/60° elbows)
-    if (sweepDeg >= 15 && sweepDeg <= 110) {
-      const midAng = c.startAngle + sweepRadPre * 0.5;
+    // Check exterior tangent intersection apex (very common click target on 15°/30°/40°/60° elbows)
+    if (sweepDeg >= 12 && sweepDeg <= 115) {
+      const midAng = resolvedArc.startAngle + sweepRadPre * 0.5;
       const apexDistFromCenter = rIso / Math.max(0.45, Math.cos(sweepRadPre * 0.5));
       const tanApex: NormalizedPoint = {
         x: Math.max(0, Math.min(1, c.cx + Math.cos(midAng) * (apexDistFromCenter / aspect))),
@@ -396,7 +402,7 @@ export function findNearestCadArcElbow(
 
     // Pre-check concentric mate if pt might lie inside double-wall throat-to-heel band
     const mateMatch = findConcentricArcMate(c, i, rIso, sweepDeg, curvePrimitives, aspect);
-    if (mateMatch && isAngleInArcSector(ptAngleWorld, c.startAngle, sweepRadPre, 0.16)) {
+    if (mateMatch && isAngleInArcSector(ptAngleWorld, resolvedArc.startAngle, sweepRadPre, 0.16)) {
       const rIn = Math.min(rIso, mateMatch.mateRIso);
       const rOut = Math.max(rIso, mateMatch.mateRIso);
       const bandPad = Math.max(0.0025, bestDist * 0.45);
@@ -428,8 +434,8 @@ export function findNearestCadArcElbow(
           cy: (c.cy + concentricMate.cy) * 0.5,
           rx: resolvedCenterlineRIso / aspect,
           ry: resolvedCenterlineRIso,
-          startAngle: c.startAngle,
-          endAngle: c.endAngle,
+          startAngle: resolvedArc.startAngle,
+          endAngle: resolvedArc.endAngle,
           layerIndex: c.layerIndex,
         };
         const clSampled = sampleCadArcPoints(avgCurve, 12);
@@ -542,9 +548,10 @@ export function scanCadElbowsInViewport(input: {
     }
     const rIso = (c.rx * aspect + c.ry) * 0.5;
     if (rIso < 0.00045 || rIso > 0.18) continue;
-    const sweepRad = getCadArcSweepCCW(c.startAngle, c.endAngle);
+    const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
+    const sweepRad = resolvedArc.sweepRad;
     const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
-    if (sweepDeg < 15 || sweepDeg > 145) continue;
+    if (sweepDeg < 12 || sweepDeg > 150) continue;
 
     const mateMatch = findConcentricArcMate(c, i, rIso, sweepDeg, curvePrimitives, aspect);
     if (mateMatch) seenArcIdx.add(mateMatch.mateIdx);
@@ -568,11 +575,15 @@ export function scanCadElbowsInViewport(input: {
           cy: (c.cy + mateMatch.mate.cy) * 0.5,
           rx: resolvedCenterlineRIso / aspect,
           ry: resolvedCenterlineRIso,
-          startAngle: c.startAngle,
-          endAngle: c.endAngle,
+          startAngle: resolvedArc.startAngle,
+          endAngle: resolvedArc.endAngle,
           layerIndex: c.layerIndex,
         }
-      : c;
+      : {
+          ...c,
+          startAngle: resolvedArc.startAngle,
+          endAngle: resolvedArc.endAngle,
+        };
 
     const sampled = sampleCadArcPoints(clCurve, 12);
     if (!inBounds(sampled.midPoint) && !inBounds(sampled.startPoint) && !inBounds(sampled.endPoint)) {
@@ -653,7 +664,7 @@ export function scanCadElbowsInViewport(input: {
       return /duct|hvac|supply|return|exhaust|fresh|ahu|sa|ra|ea|fa|mep|mech/.test(n);
     });
     const localSegs: PdfVectorSegment[] = [];
-    for (let i = 0; i < vectorSegments.length && localSegs.length < 14000; i++) {
+    for (let i = 0; i < vectorSegments.length && localSegs.length < 16000; i++) {
       const s = vectorSegments[i];
       if (hiddenLayerIndices && s.layerIndex !== undefined && hiddenLayerIndices.has(s.layerIndex)) {
         continue;
@@ -666,20 +677,31 @@ export function scanCadElbowsInViewport(input: {
         }
       }
       const len = isotropicDistance(s.p1, s.p2, aspect);
-      if (len < 0.0025) continue;
+      if (len < 0.0011) continue;
       localSegs.push(s);
     }
 
     const qScale = 1600;
-    const nodeMap = new Map<string, NodeInc[]>();
+    interface NodeBucket {
+      key: string;
+      layerKey: number;
+      qx: number;
+      qy: number;
+      pt: NormalizedPoint;
+      list: NodeInc[];
+    }
+    const nodeMap = new Map<string, NodeBucket>();
     const addInc = (pt: NormalizedPoint, inc: NodeInc) => {
-      const key = `${inc.layerIndex ?? -1}:${Math.round(pt.x * aspect * qScale)},${Math.round(pt.y * qScale)}`;
-      let arr = nodeMap.get(key);
-      if (!arr) {
-        arr = [];
-        nodeMap.set(key, arr);
+      const qx = Math.round(pt.x * aspect * qScale);
+      const qy = Math.round(pt.y * qScale);
+      const layerKey = inc.layerIndex ?? -1;
+      const key = `${layerKey}:${qx},${qy}`;
+      let bucket = nodeMap.get(key);
+      if (!bucket) {
+        bucket = { key, layerKey, qx, qy, pt, list: [] };
+        nodeMap.set(key, bucket);
       }
-      if (arr.length < 6) arr.push(inc);
+      if (bucket.list.length < 6) bucket.list.push(inc);
     };
     for (let i = 0; i < localSegs.length; i++) {
       const s = localSegs[i];
@@ -689,6 +711,51 @@ export function scanCadElbowsInViewport(input: {
       if (len < 1e-6) continue;
       addInc(s.p1, { segIdx: i, ux: dx / len, uy: dy / len, len, pt: s.p1, farPt: s.p2, layerIndex: s.layerIndex });
       addInc(s.p2, { segIdx: i, ux: -dx / len, uy: -dy / len, len, pt: s.p2, farPt: s.p1, layerIndex: s.layerIndex });
+    }
+
+    // Stitch dangling 1-incident endpoints within micro rounding gaps (<= 0.0024 iso) across nearby grid cells
+    const stitchedKeys = new Set<string>();
+    const cornerGroups: Array<{ pt: NormalizedPoint; list: NodeInc[] }> = [];
+    const stitchCellTol = 4; // 4 / 1600 = 0.0025 iso
+    for (const bucketA of nodeMap.values()) {
+      if (stitchedKeys.has(bucketA.key)) continue;
+      if (bucketA.list.length === 1) {
+        const incA = bucketA.list[0];
+        let bestPartner: NodeBucket | null = null;
+        let bestDist = 0.0024;
+        for (let dx = -stitchCellTol; dx <= stitchCellTol; dx++) {
+          for (let dy = -stitchCellTol; dy <= stitchCellTol; dy++) {
+            const partner = nodeMap.get(`${bucketA.layerKey}:${bucketA.qx + dx},${bucketA.qy + dy}`);
+            if (!partner || partner.key === bucketA.key || stitchedKeys.has(partner.key)) continue;
+            if (partner.list.length !== 1) continue;
+            const incB = partner.list[0];
+            if (incB.segIdx === incA.segIdx) continue;
+            const d = isotropicDistance(incA.pt, incB.pt, aspect);
+            if (d <= bestDist && d <= Math.min(incA.len, incB.len) * 0.48) {
+              bestDist = d;
+              bestPartner = partner;
+            }
+          }
+        }
+        if (bestPartner) {
+          stitchedKeys.add(bucketA.key);
+          stitchedKeys.add(bestPartner.key);
+          const incB = bestPartner.list[0];
+          const midPt: NormalizedPoint = {
+            x: (incA.pt.x + incB.pt.x) * 0.5,
+            y: (incA.pt.y + incB.pt.y) * 0.5,
+          };
+          cornerGroups.push({
+            pt: midPt,
+            list: [
+              { ...incA, pt: midPt },
+              { ...incB, pt: midPt },
+            ],
+          });
+          continue;
+        }
+      }
+      cornerGroups.push({ pt: bucketA.pt, list: bucketA.list });
     }
 
     const isNearExistingArc = (pt: NormalizedPoint) => {
@@ -703,56 +770,81 @@ export function scanCadElbowsInViewport(input: {
       return false;
     };
 
-    interface MiterCandidate {
+    interface RawMiterNode {
       pt: NormalizedPoint;
-      armStart: NormalizedPoint;
-      armEnd: NormalizedPoint;
-      sweepDeg: number;
-      bendSign: number;
+      d0: NodeInc;
+      d1: NodeInc;
+      defDeg: number;
       avgDirX: number;
       avgDirY: number;
       layerIndex?: number;
       minLegLen: number;
     }
 
-    const miterCands: MiterCandidate[] = [];
-    for (const list of nodeMap.values()) {
-      if (list.length !== 2) continue;
-      const d0 = list[0];
-      const d1 = list[1];
+    const rawMiterNodes: RawMiterNode[] = [];
+    for (const grp of cornerGroups) {
+      const list = grp.list;
+      let d0: NodeInc;
+      let d1: NodeInc;
+      if (list.length === 2) {
+        d0 = list[0];
+        d1 = list[1];
+      } else if (list.length === 3 || list.length === 4) {
+        // Support 45°/90°/custom CAD elbows where a short transverse flange or miter seam meets the corner vertex
+        let hasThroughTrunk = false;
+        for (let a = 0; a < list.length && !hasThroughTrunk; a++) {
+          for (let b = a + 1; b < list.length; b++) {
+            const pairDot = list[a].ux * list[b].ux + list[a].uy * list[b].uy;
+            if (pairDot <= -0.94 && Math.min(list[a].len, list[b].len) >= 0.005) {
+              hasThroughTrunk = true;
+              break;
+            }
+          }
+        }
+        if (hasThroughTrunk) continue;
+        let bestPair: [NodeInc, NodeInc] | null = null;
+        let bestMinLen = 0;
+        for (let a = 0; a < list.length; a++) {
+          for (let b = a + 1; b < list.length; b++) {
+            const ml = Math.min(list[a].len, list[b].len);
+            if (ml > bestMinLen) {
+              bestMinLen = ml;
+              bestPair = [list[a], list[b]];
+            }
+          }
+        }
+        if (!bestPair) continue;
+        const [candA, candB] = bestPair;
+        if (Math.min(candA.len, candB.len) < 0.0038 || Math.max(candA.len, candB.len) < 0.008) {
+          continue;
+        }
+        const maxExtraLimit = Math.max(0.06, Math.min(candA.len, candB.len) * 0.95);
+        const extraArmsValid = list.every(
+          (item) => item === candA || item === candB || item.len <= maxExtraLimit
+        );
+        if (!extraArmsValid) continue;
+        d0 = candA;
+        d1 = candB;
+      } else {
+        continue;
+      }
+
       const minLeg = Math.min(d0.len, d1.len);
-      if (minLeg < 0.0045) continue;
-      if (!inBounds(d0.pt, 0.02)) continue;
+      if (minLeg < 0.0012) continue;
+      if (!inBounds(grp.pt, 0.02)) continue;
       const dot = Math.max(-1, Math.min(1, d0.ux * d1.ux + d0.uy * d1.uy));
       const defDeg = (Math.acos(-dot) * 180) / Math.PI;
-      if (defDeg < 18 || defDeg > 118) continue;
-      if (isNearExistingArc(d0.pt)) continue;
-
-      // Signed turn from arm 0 incoming (-d0) to arm 1 outgoing (d1)
-      const inX = -d0.ux;
-      const inY = -d0.uy;
-      const cross = inX * d1.uy - inY * d1.ux;
-      const bendSign = Math.sign(cross) || 1;
-
-      const stubLen = Math.min(0.018, Math.max(0.004, minLeg * 0.45));
-      const armStart: NormalizedPoint = {
-        x: Math.max(0, Math.min(1, d0.pt.x + (d0.ux * stubLen) / aspect)),
-        y: Math.max(0, Math.min(1, d0.pt.y + d0.uy * stubLen)),
-      };
-      const armEnd: NormalizedPoint = {
-        x: Math.max(0, Math.min(1, d1.pt.x + (d1.ux * stubLen) / aspect)),
-        y: Math.max(0, Math.min(1, d1.pt.y + d1.uy * stubLen)),
-      };
+      if (defDeg < 1.2 || defDeg > 150) continue;
+      if (isNearExistingArc(grp.pt)) continue;
 
       const avgX = d0.ux + d1.ux;
       const avgY = d0.uy + d1.uy;
       const avgLen = Math.hypot(avgX, avgY) || 1;
-      miterCands.push({
-        pt: d0.pt,
-        armStart,
-        armEnd,
-        sweepDeg: Math.round(defDeg),
-        bendSign,
+      rawMiterNodes.push({
+        pt: grp.pt,
+        d0,
+        d1,
+        defDeg,
         avgDirX: avgX / avgLen,
         avgDirY: avgY / avgLen,
         layerIndex: d0.layerIndex,
@@ -760,7 +852,238 @@ export function scanCadElbowsInViewport(input: {
       });
     }
 
-    // Group opposite-wall miter pairs & exclude reducer cheeks (opposite turn direction on paired short tapers)
+    // Collapse adjacent same-direction beveled/chamfered heel facets OR multi-chord tessellated arc curves
+    // (2..32 short chords, e.g. mirrored DWG arcs or PDF Bezier bends) into one logical elbow corner.
+    const rawBySegIdx = new Map<number, number[]>();
+    for (let i = 0; i < rawMiterNodes.length; i++) {
+      const r = rawMiterNodes[i];
+      for (const sId of [r.d0.segIdx, r.d1.segIdx]) {
+        let arr = rawBySegIdx.get(sId);
+        if (!arr) {
+          arr = [];
+          rawBySegIdx.set(sId, arr);
+        }
+        arr.push(i);
+      }
+    }
+
+    interface MiterCandidate {
+      pt: NormalizedPoint;
+      armStart: NormalizedPoint;
+      armEnd: NormalizedPoint;
+      chainSamples?: NormalizedPoint[];
+      sweepDeg: number;
+      avgDirX: number;
+      avgDirY: number;
+      layerIndex?: number;
+      minLegLen: number;
+    }
+
+    const miterCands: MiterCandidate[] = [];
+    const consumedRawMiter = new Set<number>();
+
+    const makeArmStub = (origin: NormalizedPoint, ux: number, uy: number, legLen: number): NormalizedPoint => {
+      const stubLen = Math.min(0.018, Math.max(0.004, legLen * 0.45));
+      return {
+        x: Math.max(0, Math.min(1, origin.x + (ux * stubLen) / aspect)),
+        y: Math.max(0, Math.min(1, origin.y + uy * stubLen)),
+      };
+    };
+
+    const findChainNeighbor = (
+      fromIdx: number,
+      viaArm: NodeInc,
+      visitedSet: Set<number>,
+      maxSharedLen: number
+    ): { nextIdx: number; crossFrom: number } | null => {
+      if (viaArm.len > maxSharedLen) return null;
+      const n1 = rawMiterNodes[fromIdx];
+      const other1 = n1.d0.segIdx === viaArm.segIdx ? n1.d1 : n1.d0;
+      const cands = rawBySegIdx.get(viaArm.segIdx) ?? [];
+      for (const j of cands) {
+        if (j === fromIdx || visitedSet.has(j)) continue;
+        const n2 = rawMiterNodes[j];
+        if (n1.layerIndex !== undefined && n2.layerIndex !== undefined && n1.layerIndex !== n2.layerIndex) {
+          continue;
+        }
+        const sharedAt2 = n2.d0.segIdx === viaArm.segIdx ? n2.d0 : n2.d1;
+        const other2 = n2.d0.segIdx === viaArm.segIdx ? n2.d1 : n2.d0;
+        const cross1 = (-other1.ux) * viaArm.uy - (-other1.uy) * viaArm.ux;
+        const cross2 = (-sharedAt2.ux) * other2.uy - (-sharedAt2.uy) * other2.ux;
+        if (cross1 * cross2 > 1e-6) {
+          return { nextIdx: j, crossFrom: cross1 };
+        }
+      }
+      return null;
+    };
+
+    const resolveOuterLegLen = (arm: NodeInc): number => {
+      if (arm.len >= 0.0045) return arm.len;
+      let total = arm.len;
+      let curArm = arm;
+      const seenSegs = new Set<number>([arm.segIdx]);
+      for (let step = 0; step < 3 && total < 0.008; step++) {
+        const qx = Math.round(curArm.farPt.x * aspect * qScale);
+        const qy = Math.round(curArm.farPt.y * qScale);
+        const nb = nodeMap.get(`${curArm.layerIndex ?? -1}:${qx},${qy}`);
+        if (!nb || nb.list.length !== 2) break;
+        const nextInc = nb.list[0].segIdx === curArm.segIdx ? nb.list[1] : nb.list[0];
+        if (seenSegs.has(nextInc.segIdx)) break;
+        const alignDot = curArm.ux * nextInc.ux + curArm.uy * nextInc.uy;
+        if (alignDot < 0.992) break;
+        seenSegs.add(nextInc.segIdx);
+        total += nextInc.len;
+        curArm = nextInc;
+      }
+      return total;
+    };
+
+    for (let i = 0; i < rawMiterNodes.length; i++) {
+      if (consumedRawMiter.has(i)) continue;
+      const nStart = rawMiterNodes[i];
+
+      // Walk backwards from node i along d0 as far as short tessellation chords chain, then forwards
+      const chainVisited = new Set<number>([i]);
+      const backNodes: number[] = [];
+      let curIdx = i;
+      let backSeg = nStart.d0.segIdx;
+      while (backNodes.length < 30) {
+        const curN = rawMiterNodes[curIdx];
+        const arm = curN.d0.segIdx === backSeg ? curN.d0 : curN.d1;
+        const step = findChainNeighbor(curIdx, arm, chainVisited, 0.055);
+        if (!step) break;
+        const prevN = rawMiterNodes[step.nextIdx];
+        if (prevN.defDeg > 78) break;
+        backNodes.push(step.nextIdx);
+        chainVisited.add(step.nextIdx);
+        curIdx = step.nextIdx;
+        backSeg = arm.segIdx;
+      }
+
+      const chainNodes: number[] = [...backNodes.reverse(), i];
+      let fwdCurIdx = i;
+      let fwdEnterSeg = nStart.d0.segIdx;
+      if (backNodes.length > 0) {
+        const prevB = rawMiterNodes[chainNodes[chainNodes.length - 2]];
+        if (prevB.d0.segIdx === nStart.d0.segIdx || prevB.d1.segIdx === nStart.d0.segIdx) {
+          fwdEnterSeg = nStart.d0.segIdx;
+        } else {
+          fwdEnterSeg = nStart.d1.segIdx;
+        }
+      }
+      while (chainNodes.length < 32) {
+        const curN = rawMiterNodes[fwdCurIdx];
+        const outArm = curN.d0.segIdx === fwdEnterSeg ? curN.d1 : curN.d0;
+        const stepMax = chainNodes.length === 1 ? 0.095 : 0.055;
+        const step = findChainNeighbor(fwdCurIdx, outArm, chainVisited, stepMax);
+        if (!step) break;
+        const nextN = rawMiterNodes[step.nextIdx];
+        if (nextN.defDeg > 78) break;
+        // Stop before absorbing a 2-node long segment when chaining 3+ curve chords
+        if (chainNodes.length >= 2 && outArm.len > 0.055) break;
+        chainNodes.push(step.nextIdx);
+        chainVisited.add(step.nextIdx);
+        fwdCurIdx = step.nextIdx;
+        fwdEnterSeg = outArm.segIdx;
+      }
+
+      if (chainNodes.length >= 2) {
+        const firstIdx = chainNodes[0];
+        const secondIdx = chainNodes[1];
+        const prevLastIdx = chainNodes[chainNodes.length - 2];
+        const lastIdx = chainNodes[chainNodes.length - 1];
+        const nFirst = rawMiterNodes[firstIdx];
+        const nSecond = rawMiterNodes[secondIdx];
+        const nPrevLast = rawMiterNodes[prevLastIdx];
+        const nLast = rawMiterNodes[lastIdx];
+
+        const firstSharedSeg =
+          nFirst.d0.segIdx === nSecond.d0.segIdx || nFirst.d0.segIdx === nSecond.d1.segIdx
+            ? nFirst.d0.segIdx
+            : nFirst.d1.segIdx;
+        const lastSharedSeg =
+          nLast.d0.segIdx === nPrevLast.d0.segIdx || nLast.d0.segIdx === nPrevLast.d1.segIdx
+            ? nLast.d0.segIdx
+            : nLast.d1.segIdx;
+
+        const outer1 = nFirst.d0.segIdx === firstSharedSeg ? nFirst.d1 : nFirst.d0;
+        const outer2 = nLast.d0.segIdx === lastSharedSeg ? nLast.d1 : nLast.d0;
+        const firstSharedArm = nFirst.d0.segIdx === firstSharedSeg ? nFirst.d0 : nFirst.d1;
+        const sumTurn = chainNodes.reduce((acc, idx) => acc + rawMiterNodes[idx].defDeg, 0);
+        const effLen1 = resolveOuterLegLen(outer1);
+        const effLen2 = resolveOuterLegLen(outer2);
+        const minOuter = Math.min(effLen1, effLen2);
+        const isTwoNodeValid =
+          chainNodes.length > 2 ||
+          (Math.max(nFirst.defDeg, nLast.defDeg) <= 78 &&
+            firstSharedArm.len <= Math.max(effLen1, effLen2) * 1.15);
+
+        if (minOuter >= 0.0045 && sumTurn >= 12 && sumTurn <= 155 && isTwoNodeValid) {
+          for (const idx of chainNodes) consumedRawMiter.add(idx);
+          const combinedDeg = Math.round(
+            (Math.acos(Math.max(-1, Math.min(1, -(outer1.ux * outer2.ux + outer1.uy * outer2.uy)))) *
+              180) /
+              Math.PI
+          );
+          if (combinedDeg >= 12 && combinedDeg <= 150 && Math.abs(combinedDeg - sumTurn) <= 24) {
+            const denom = outer1.ux * outer2.uy - outer1.uy * outer2.ux;
+            const midNode = rawMiterNodes[chainNodes[Math.floor(chainNodes.length / 2)]];
+            let apexPt: NormalizedPoint =
+              chainNodes.length === 2
+                ? { x: (nFirst.pt.x + nLast.pt.x) * 0.5, y: (nFirst.pt.y + nLast.pt.y) * 0.5 }
+                : midNode.pt;
+            if (Math.abs(denom) > 0.15) {
+              const dxIso = (nLast.pt.x - nFirst.pt.x) * aspect;
+              const dyIso = nLast.pt.y - nFirst.pt.y;
+              const t1 = (dxIso * outer2.uy - dyIso * outer2.ux) / denom;
+              if (Math.abs(t1) <= 0.14) {
+                apexPt = {
+                  x: Math.max(0, Math.min(1, nFirst.pt.x + (outer1.ux * t1) / aspect)),
+                  y: Math.max(0, Math.min(1, nFirst.pt.y + outer1.uy * t1)),
+                };
+              }
+            }
+            const armStart = makeArmStub(nFirst.pt, outer1.ux, outer1.uy, outer1.len);
+            const armEnd = makeArmStub(nLast.pt, outer2.ux, outer2.uy, outer2.len);
+            const chainSamples =
+              chainNodes.length >= 3
+                ? [armStart, ...chainNodes.map((idx) => rawMiterNodes[idx].pt), armEnd]
+                : undefined;
+            const snapMidPt = chainNodes.length >= 3 ? midNode.pt : apexPt;
+            const avgX = outer1.ux + outer2.ux;
+            const avgY = outer1.uy + outer2.uy;
+            const avgLen = Math.hypot(avgX, avgY) || 1;
+            miterCands.push({
+              pt: snapMidPt,
+              armStart: chainNodes.length >= 3 ? armStart : makeArmStub(apexPt, outer1.ux, outer1.uy, minOuter),
+              armEnd: chainNodes.length >= 3 ? armEnd : makeArmStub(apexPt, outer2.ux, outer2.uy, minOuter),
+              chainSamples,
+              sweepDeg: combinedDeg,
+              avgDirX: avgX / avgLen,
+              avgDirY: avgY / avgLen,
+              layerIndex: nFirst.layerIndex,
+              minLegLen: minOuter,
+            });
+            continue;
+          }
+        }
+      }
+
+      consumedRawMiter.add(i);
+      if (nStart.minLegLen < 0.0045 || nStart.defDeg < 12 || nStart.defDeg > 150) continue;
+      miterCands.push({
+        pt: nStart.pt,
+        armStart: makeArmStub(nStart.pt, nStart.d0.ux, nStart.d0.uy, nStart.minLegLen),
+        armEnd: makeArmStub(nStart.pt, nStart.d1.ux, nStart.d1.uy, nStart.minLegLen),
+        sweepDeg: Math.round(nStart.defDeg),
+        avgDirX: nStart.avgDirX,
+        avgDirY: nStart.avgDirY,
+        layerIndex: nStart.layerIndex,
+        minLegLen: nStart.minLegLen,
+      });
+    }
+
+    // Group opposite-wall miter pairs (supports wide double walls when bisectors align) & exclude reducer cheeks
     const usedMiter = new Set<number>();
     for (let i = 0; i < miterCands.length && results.length < maxCount; i++) {
       if (usedMiter.has(i)) continue;
@@ -776,20 +1099,27 @@ export function scanCadElbowsInViewport(input: {
           continue;
         }
         const dist = isotropicDistance(a.pt, b.pt, aspect);
-        if (dist > 0.048) continue;
+        if (dist > 0.085) continue;
 
-        // Check if bends are same angle magnitude & opposite signs across short taper (REDUCER cheek) vs same wall pair
-        if (Math.abs(a.sweepDeg - b.sweepDeg) <= 16) {
-          const sameHalfSpace = a.avgDirX * b.avgDirX + a.avgDirY * b.avgDirY;
-          if (sameHalfSpace < -0.2 && a.sweepDeg < 38 && Math.min(a.minLegLen, b.minLegLen) < 0.022) {
-            isReducerPair = true;
-            usedMiter.add(j);
-            break;
-          }
-          if (sameHalfSpace >= 0.45 && dist < partnerDist) {
-            partnerDist = dist;
-            partnerIdx = j;
-          }
+        const degDiff = Math.abs(a.sweepDeg - b.sweepDeg);
+        const sameHalfSpace = a.avgDirX * b.avgDirX + a.avgDirY * b.avgDirY;
+        if (
+          dist <= 0.048 &&
+          degDiff <= 16 &&
+          sameHalfSpace < -0.2 &&
+          a.sweepDeg < 38 &&
+          Math.min(a.minLegLen, b.minLegLen) < 0.022
+        ) {
+          isReducerPair = true;
+          usedMiter.add(j);
+          break;
+        }
+        const canPairDoubleWall =
+          (dist <= 0.048 && degDiff <= 16 && sameHalfSpace >= 0.45) ||
+          (dist <= 0.085 && degDiff <= 14 && sameHalfSpace >= 0.72);
+        if (canPairDoubleWall && dist < partnerDist) {
+          partnerDist = dist;
+          partnerIdx = j;
         }
       }
 
@@ -822,7 +1152,7 @@ export function scanCadElbowsInViewport(input: {
           snapPoint: centerPt,
           startPoint: armStart,
           endPoint: armEnd,
-          arcSamples: [armStart, centerPt, armEnd],
+          arcSamples: a.chainSamples ?? b.chainSamples ?? [armStart, centerPt, armEnd],
           layerIndex: a.layerIndex,
         });
       } else if (!hasDuctNamedLayer || a.layerIndex !== undefined) {
@@ -835,7 +1165,7 @@ export function scanCadElbowsInViewport(input: {
             snapPoint: a.pt,
             startPoint: a.armStart,
             endPoint: a.armEnd,
-            arcSamples: [a.armStart, a.pt, a.armEnd],
+            arcSamples: a.chainSamples ?? [a.armStart, a.pt, a.armEnd],
             layerIndex: a.layerIndex,
           });
         }
@@ -1227,14 +1557,28 @@ export function analyzeDuctDraftPath(input: {
       if (isElbowArcEntry) {
         // Still allow branch tee detection below, never emit chord-angle elbow at tangent entry
       } else {
-        // Check for Z/S-Offset across vertex i and i+1 (tight jog length guard so real 30°/45°/60° runs aren't absorbed)
+        // Check for Z/S-Offset across vertex i and i+1 (tight jog length guard so real 30°/45°/60° runs retain their elbows)
         if (i + 1 < points.length - 1 && !curveBySeg.has(i) && !curveBySeg.has(i + 1)) {
           const nextAng = turnAngles[i + 1];
           const absNext = Math.abs(nextAng);
           const jogIso = isotropicDistance(points[i], points[i + 1], aspect);
           const prevLegIso = i > 0 ? isotropicDistance(points[i - 1], points[i], aspect) : 0;
           const nextLegIso = i + 2 < points.length ? isotropicDistance(points[i + 1], points[i + 2], aspect) : 0;
-          const maxAdjLegIso = Math.max(prevLegIso, nextLegIso);
+          const minAdjLegIso =
+            prevLegIso > 1e-6 && nextLegIso > 1e-6
+              ? Math.min(prevLegIso, nextLegIso)
+              : Math.max(prevLegIso, nextLegIso);
+          const avgDegRaw = (absAng + absNext) * 0.5;
+          const depthIso = jogIso * Math.sin((avgDegRaw * Math.PI) / 180);
+          const preOffW = getEffectiveElbowWidthMm({
+            shape: manualMeta?.shape ?? 'RECTANGULAR',
+            widthMm: manualMeta?.widthMm,
+            diameterMm: manualMeta?.diameterMm,
+          });
+          const maxCalDepthIso =
+            mmPerHeight && mmPerHeight > 0 && preOffW && preOffW > 0
+              ? Math.max((preOffW / mmPerHeight) * 1.9, 0.036)
+              : 0.058;
           if (
             ang * nextAng < 0 &&
             absAng >= 20 &&
@@ -1242,11 +1586,11 @@ export function analyzeDuctDraftPath(input: {
             absNext >= 20 &&
             absNext <= 72 &&
             Math.abs(absAng - absNext) <= 12 &&
-            jogIso <= 0.075 &&
-            (maxAdjLegIso <= 1e-6 || jogIso <= maxAdjLegIso * 0.72)
+            jogIso <= 0.058 &&
+            depthIso <= maxCalDepthIso &&
+            (minAdjLegIso <= 1e-6 || jogIso <= minAdjLegIso * 0.68)
           ) {
-            const avgDeg = Math.round((absAng + absNext) * 0.5);
-            const depthIso = jogIso * Math.sin((avgDeg * Math.PI) / 180);
+            const avgDeg = Math.round(avgDegRaw);
             const offsetDepthMm =
               mmPerHeight && mmPerHeight > 0 ? Math.round(depthIso * mmPerHeight) : undefined;
             offsetConsumed.add(i + 1);
@@ -1267,7 +1611,7 @@ export function analyzeDuctDraftPath(input: {
         const outgoingIsTransition =
           outgoingCurve?.kind === 'REDUCER' || outgoingCurve?.kind === 'OFFSET';
         if (!incomingIsTransition && !outgoingIsTransition) {
-          if (absAng >= 8 && absAng <= 58 && i + 1 < points.length - 1) {
+          if (absAng >= 6 && absAng <= 58 && i + 1 < points.length - 1) {
             const chordIso = isotropicDistance(points[i], points[i + 1], aspect);
             const chordNextCurve = curveBySeg.get(i + 1);
             const nextAng = turnAngles[i + 1];
@@ -1277,9 +1621,9 @@ export function analyzeDuctDraftPath(input: {
               !manualByVertex.has(i + 1) &&
               !chordNextCurve &&
               ang * nextAng > 0 &&
-              absNext >= 8 &&
+              absNext >= 6 &&
               absNext <= 58 &&
-              absAng + absNext <= 125
+              absAng + absNext <= 150
             ) {
               let totalTurn = absAng + absNext;
               let lastIdx = i + 1;
@@ -1293,9 +1637,9 @@ export function analyzeDuctDraftPath(input: {
                   !manualByVertex.has(lastIdx + 1) &&
                   !nextStepCurve &&
                   ang * stepAng > 0 &&
-                  absStep >= 8 &&
+                  absStep >= 6 &&
                   absStep <= 58 &&
-                  totalTurn + absStep <= 125
+                  totalTurn + absStep <= 150
                 ) {
                   totalTurn += absStep;
                   lastIdx++;
@@ -1303,7 +1647,7 @@ export function analyzeDuctDraftPath(input: {
                   break;
                 }
               }
-              if (totalTurn >= 18) {
+              if (totalTurn >= 12) {
                 const mergedType = classifyElbowFittingTypeFromAngleDeg(totalTurn);
                 if (mergedType) {
                   for (let k = i + 1; k <= lastIdx; k++) {
@@ -1312,7 +1656,7 @@ export function analyzeDuctDraftPath(input: {
                   autoEvents.push({
                     vertexIndex: i,
                     fittingType: mergedType,
-                    angleDeg: Math.round(totalTurn),
+                    angleDeg: Math.round(totalTurn * 10) / 10,
                     detectedFromCad: false,
                   });
                   continue;
@@ -1326,7 +1670,7 @@ export function analyzeDuctDraftPath(input: {
             autoEvents.push({
               vertexIndex: i,
               fittingType: elbowType,
-              angleDeg: Math.round(absAng),
+              angleDeg: Math.round(absAng * 10) / 10,
               detectedFromCad: false,
             });
           }
@@ -1561,11 +1905,77 @@ export function classifyElbowFittingTypeFromAngleDeg(
   absDeg: number
 ): 'ELBOW_30' | 'ELBOW_45' | 'ELBOW_60' | 'ELBOW_90' | null {
   if (!Number.isFinite(absDeg)) return null;
-  if (absDeg >= 70 && absDeg <= 125) return 'ELBOW_90';
+  if (absDeg >= 70 && absDeg <= 150) return 'ELBOW_90';
   if (absDeg >= 52.5 && absDeg < 70) return 'ELBOW_60';
   if (absDeg >= 37.5 && absDeg < 52.5) return 'ELBOW_45';
-  if (absDeg >= 18 && absDeg < 37.5) return 'ELBOW_30';
+  if (absDeg >= 12 && absDeg < 37.5) return 'ELBOW_30';
   return null;
+}
+
+const CANONICAL_ELBOW_DEGREES = [30, 45, 60, 90] as const;
+
+export function resolveCanonicalOrExactElbowDeg(
+  fittingType: DuctVertexFittingType,
+  angleDeg?: number
+): number {
+  if (angleDeg !== undefined && Number.isFinite(angleDeg) && angleDeg > 0) {
+    const rounded = Math.round(angleDeg + 1e-4);
+    for (const cDeg of CANONICAL_ELBOW_DEGREES) {
+      if (Math.abs(rounded - cDeg) <= 2) return cDeg;
+    }
+    return rounded;
+  }
+  switch (fittingType) {
+    case 'ELBOW_30':
+      return 30;
+    case 'ELBOW_45':
+      return 45;
+    case 'ELBOW_60':
+      return 60;
+    case 'ELBOW_90':
+    case 'ELBOW_ARC':
+    default:
+      return 90;
+  }
+}
+
+export function groupElbowEventsByDisplayDegree(
+  events: Array<Pick<DuctVertexEvent, 'fittingType' | 'angleDeg'>> | undefined
+): {
+  arcCount: number;
+  arcDegrees: number[];
+  byDegree: Array<{ deg: number; count: number }>;
+  totalElbows: number;
+} {
+  let arcCount = 0;
+  const arcDegSet = new Set<number>();
+  const degreeCounts = new Map<number, number>();
+  for (const ev of events ?? []) {
+    if (ev.fittingType === 'ELBOW_ARC') {
+      arcCount++;
+      arcDegSet.add(resolveCanonicalOrExactElbowDeg(ev.fittingType, ev.angleDeg));
+      continue;
+    }
+    if (
+      ev.fittingType === 'ELBOW_90' ||
+      ev.fittingType === 'ELBOW_60' ||
+      ev.fittingType === 'ELBOW_45' ||
+      ev.fittingType === 'ELBOW_30'
+    ) {
+      const deg = resolveCanonicalOrExactElbowDeg(ev.fittingType, ev.angleDeg);
+      degreeCounts.set(deg, (degreeCounts.get(deg) ?? 0) + 1);
+    }
+  }
+  const byDegree = Array.from(degreeCounts.entries())
+    .sort((a, b) => b[0] - a[0])
+    .map(([deg, count]) => ({ deg, count }));
+  const totalElbows = arcCount + byDegree.reduce((s, r) => s + r.count, 0);
+  return {
+    arcCount,
+    arcDegrees: Array.from(arcDegSet).sort((a, b) => b - a),
+    byDegree,
+    totalElbows,
+  };
 }
 
 export function summarizeDuctVertexEvents(events: DuctVertexEvent[]): {
@@ -1852,45 +2262,21 @@ export function buildSmartDuctMeasurementLabel(
   }
 
   const c = summarizeDuctVertexEvents(meta.events);
-  let elbow90 = 0;
-  let elbow60 = 0;
-  let elbow45 = 0;
-  let elbow40 = 0;
-  let elbow30 = 0;
-  for (const ev of meta.events ?? []) {
-    if (
-      ev.fittingType !== 'ELBOW_90' &&
-      ev.fittingType !== 'ELBOW_60' &&
-      ev.fittingType !== 'ELBOW_45' &&
-      ev.fittingType !== 'ELBOW_30'
-    ) {
-      continue;
-    }
-    const rDeg = ev.angleDeg !== undefined ? Math.round(ev.angleDeg) : undefined;
-    if (rDeg !== undefined && rDeg >= 38 && rDeg <= 42) elbow40++;
-    else if (ev.fittingType === 'ELBOW_30') elbow30++;
-    else if (ev.fittingType === 'ELBOW_45') elbow45++;
-    else if (ev.fittingType === 'ELBOW_60') elbow60++;
-    else elbow90++;
+  const elbowGrouped = groupElbowEventsByDisplayDegree(meta.events);
+  const totalElbows = elbowGrouped.totalElbows;
+  if (elbowGrouped.arcCount > 0) {
+    const customArcTag =
+      elbowGrouped.arcDegrees.length === 1 && elbowGrouped.arcDegrees[0] !== 90
+        ? ` ${elbowGrouped.arcDegrees[0]}°`
+        : '';
+    parts.push(
+      ar
+        ? `${elbowGrouped.arcCount} كوع آرك${customArcTag}`
+        : `${elbowGrouped.arcCount} Arc${customArcTag}`
+    );
   }
-  const totalElbows = c.elbows90 + c.elbows60 + c.elbows45 + c.elbows30 + c.elbowsArc;
-  if (c.elbowsArc > 0) {
-    parts.push(ar ? `${c.elbowsArc} كوع آرك` : `${c.elbowsArc} Arc`);
-  }
-  if (elbow90 > 0) {
-    parts.push(ar ? `${elbow90} كوع 90°` : `${elbow90} Elbow 90°`);
-  }
-  if (elbow60 > 0) {
-    parts.push(ar ? `${elbow60} كوع 60°` : `${elbow60} Elbow 60°`);
-  }
-  if (elbow45 > 0) {
-    parts.push(ar ? `${elbow45} كوع 45°` : `${elbow45} Elbow 45°`);
-  }
-  if (elbow40 > 0) {
-    parts.push(ar ? `${elbow40} كوع 40°` : `${elbow40} Elbow 40°`);
-  }
-  if (elbow30 > 0) {
-    parts.push(ar ? `${elbow30} كوع 30°` : `${elbow30} Elbow 30°`);
+  for (const { deg, count } of elbowGrouped.byDegree) {
+    parts.push(ar ? `${count} كوع ${deg}°` : `${count} Elbow ${deg}°`);
   }
   if (totalElbows === 0 && c.offsets === 0 && c.connections === 0 && lengthMeters) {
     parts.push(`${lengthMeters.toFixed(1)}m`);

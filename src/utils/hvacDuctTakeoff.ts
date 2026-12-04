@@ -24,6 +24,7 @@ import {
   formatNumeric,
   getScaleFactorPerHeight,
   isotropicDistance,
+  resolveMinorCadArcAngles,
   solveCircularArcFromThreePoints,
 } from './geometry';
 import {
@@ -436,11 +437,10 @@ function sampleArcEndpointLocal(
   if (c.kind !== 'ARC') return null;
   const rIso = (c.rx * aspect + c.ry) * 0.5;
   if (rIso < 0.00045 || rIso > 0.18) return null;
-  const TWO_PI = Math.PI * 2;
-  let sweepRad = ((c.endAngle - c.startAngle) % TWO_PI + TWO_PI) % TWO_PI;
-  if (sweepRad < 1e-4) sweepRad = TWO_PI;
+  const resolved = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
+  const sweepRad = resolved.sweepRad;
   const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
-  if (sweepDeg < 15 || sweepDeg > 145) return null;
+  if (sweepDeg < 12 || sweepDeg > 150) return null;
 
   const ptAt = (a: number): NormalizedPoint => ({
     x: Math.max(0, Math.min(1, c.cx + Math.cos(a) * c.rx)),
@@ -453,17 +453,16 @@ function sampleArcEndpointLocal(
     return { x: dx / len, y: dy / len };
   };
 
-  const endAng = c.startAngle + sweepRad;
   return {
     curve: c,
     rIso,
     sweepRad,
     sweepDeg,
-    startPt: ptAt(c.startAngle),
-    midPt: ptAt(c.startAngle + sweepRad * 0.5),
-    endPt: ptAt(endAng),
-    startDirIso: dirAt(c.startAngle),
-    endDirIso: dirAt(endAng),
+    startPt: ptAt(resolved.startAngle),
+    midPt: ptAt(resolved.startAngle + sweepRad * 0.5),
+    endPt: ptAt(resolved.endAngle),
+    startDirIso: dirAt(resolved.startAngle),
+    endDirIso: dirAt(resolved.endAngle),
   };
 }
 
@@ -1073,7 +1072,8 @@ export function traceGiantDuctLine(
     visitedSet: Set<number>,
     excludeSet: Set<number> | null,
     bendSignHint: number,
-    lockedWidthIso?: number
+    lockedWidthIso?: number,
+    oppositeWallTip?: NormalizedPoint | null
   ): {
     segIdx: number;
     nearEnd: 0 | 1;
@@ -1119,8 +1119,8 @@ export function traceGiantDuctLine(
 
           const candDir = dirVec(nearPt, farPt);
           const dot = prevDir.x * candDir.x + prevDir.y * candDir.y;
-          // Reject U-turns (almost always reversing onto adjacent wall or neighbor duct)
-          if (dot < -0.15) continue;
+          // Reject U-turns (>145° at touching joints, or >98° across gaps)
+          if (gap <= CONNECTED_GAP ? dot < -0.82 : dot < -0.15) continue;
 
           const cross = prevDir.x * candDir.y - prevDir.y * candDir.x;
 
@@ -1155,8 +1155,17 @@ export function traceGiantDuctLine(
             const isSmoothCurve =
               bendSignHint !== 0 && dot >= 0.65 && dot <= 0.996 && cross * bendSignHint > 0;
             const curveBonus = isSmoothCurve ? -0.35 : 0;
-            const turnPenalty = (1 - Math.max(0, dot)) * 1.45;
-            const score = gap * 20 + turnPenalty + curveBonus;
+            // Avoid clamping negative dot so obtuse >90° elbows (e.g. 105°/135°) rank properly without tying 90° flanges
+            const turnPenalty = (1 - dot) * 1.45;
+            // Penalize transverse flange/cap bars bridging directly to the opposite duct wall when a continuation leg exists
+            let flangeBridgePenalty = 0;
+            if (oppositeWallTip && lockedWidthIso && lockedWidthIso > 0) {
+              const distToOpposite = isotropicDistance(farPt, oppositeWallTip, aspect);
+              if (distToOpposite <= Math.max(0.0022, lockedWidthIso * 0.32)) {
+                flangeBridgePenalty = 4.5;
+              }
+            }
+            const score = gap * 20 + turnPenalty + curveBonus + flangeBridgePenalty;
             if (!bestChoice || score < bestChoice.score) {
               bestChoice = {
                 segIdx: item.segIdx,
@@ -1293,11 +1302,14 @@ export function traceGiantDuctLine(
           const otherWallTip = arcHitA ? curTipB : curTipA;
           const matchedTip = arcHitA ? curTipA : curTipB;
 
-          const twoPi = Math.PI * 2;
-          const sweep = matchedArc.sweepRad;
-          const startAng = matchedArc.curve.startAngle;
+          const resolvedArc = resolveMinorCadArcAngles(
+            matchedArc.curve.startAngle,
+            matchedArc.curve.endAngle
+          );
+          const sweep = resolvedArc.sweepRad;
+          const startAng = resolvedArc.startAngle;
           const midAng = startAng + sweep * 0.5;
-          const endAng = startAng + sweep;
+          const endAng = resolvedArc.endAngle;
 
           if (mateArc) {
             const rIn = Math.min(matchedArc.rIso, mateArc.rIso);
@@ -1427,9 +1439,9 @@ export function traceGiantDuctLine(
           break;
         }
 
-        // 2. Check paired tessellated curve chords or symmetric mitered turn on BOTH walls
-        const nextA = findNextSegment(curTipA, curDir, visited, null, 0, workingW);
-        const nextB = findNextSegment(curTipB, curDir, visited, null, 0, workingW);
+        // 2. Check paired tessellated curve chords or symmetric/unequal-leg mitered turn on BOTH walls
+        const nextA = findNextSegment(curTipA, curDir, visited, null, 0, workingW, curTipB);
+        const nextB = findNextSegment(curTipB, curDir, visited, null, 0, workingW, curTipA);
         if (nextA && nextB && nextA.segIdx !== nextB.segIdx) {
           const dirA = dirVec(
             nextA.nearEnd === 0 ? layerSegs[nextA.segIdx].p1 : layerSegs[nextA.segIdx].p2,
@@ -1441,23 +1453,77 @@ export function traceGiantDuctLine(
           );
           const parallelTurnDot = dirA.x * dirB.x + dirA.y * dirB.y;
           const farDist = isotropicDistance(nextA.farPt, nextB.farPt, aspect);
+          const avgDx = dirA.x + dirB.x;
+          const avgDy = dirA.y + dirB.y;
+          const avgDLen = Math.hypot(avgDx, avgDy) || 1;
+          const dAvg = { x: avgDx / avgDLen, y: avgDy / avgDLen };
+          const abDx = (nextA.farPt.x - nextB.farPt.x) * aspect;
+          const abDy = nextA.farPt.y - nextB.farPt.y;
+          const perpW = Math.abs(abDx * -dAvg.y + abDy * dAvg.x);
+          const alongStagger = Math.abs(abDx * dAvg.x + abDy * dAvg.y);
           const crossA = curDir.x * dirA.y - curDir.y * dirA.x;
           const crossB = curDir.x * dirB.y - curDir.y * dirB.x;
+          const sameTurnSide = crossA * crossB > 0;
           const isConvergingOrDivergingReducer =
             Math.abs(farDist - workingW) >= Math.max(0.0008, workingW * 0.14) &&
             crossA * crossB <= 0.01 &&
             (Math.abs(crossA) >= 0.05 || Math.abs(crossB) >= 0.05);
           const corridorWidthMatch =
             !isConvergingOrDivergingReducer &&
-            Math.abs(farDist - workingW) <= Math.max(0.0035, workingW * 0.55);
+            (Math.abs(farDist - workingW) <= Math.max(0.0035, workingW * 0.55) ||
+              (sameTurnSide &&
+                parallelTurnDot >= 0.88 &&
+                Math.abs(perpW - workingW) <= Math.max(0.0035, workingW * 0.48)));
 
           if (parallelTurnDot >= 0.82 && corridorWidthMatch) {
-            // Check if this is the start of a smooth tessellated curve (>=2 small chords)
+            // Check if this is genuinely the start of a smooth tessellated curve (>=2 short curve chords),
+            // never swallowing long straight legs of sharp 15°/30°/40°/45° mitered elbows!
             const aTurnDot = curDir.x * dirA.x + curDir.y * dirA.y;
-            if (aTurnDot < 0.992 && aTurnDot >= 0.65) {
+            const lenA0 = isotropicDistance(
+              nextA.nearEnd === 0 ? layerSegs[nextA.segIdx].p1 : layerSegs[nextA.segIdx].p2,
+              nextA.farPt,
+              aspect
+            );
+            const lenB0 = isotropicDistance(
+              nextB.nearEnd === 0 ? layerSegs[nextB.segIdx].p1 : layerSegs[nextB.segIdx].p2,
+              nextB.farPt,
+              aspect
+            );
+            const maxCurveChord = Math.max(workingW * 1.4, 0.032);
+            const bendSign = Math.sign(curDir.x * dirA.y - curDir.y * dirA.x) || 1;
+            let hasSecondShortCurveChord = false;
+            if (
+              aTurnDot < 0.992 &&
+              aTurnDot >= 0.65 &&
+              Math.max(lenA0, lenB0) <= maxCurveChord
+            ) {
+              const peekVisited = new Set(visited);
+              peekVisited.add(nextA.segIdx);
+              peekVisited.add(nextB.segIdx);
+              const pNextA = findNextSegment(nextA.farPt, dirA, peekVisited, null, bendSign, workingW);
+              const pNextB = findNextSegment(nextB.farPt, dirA, peekVisited, null, bendSign, workingW);
+              if (pNextA && pNextB && pNextA.segIdx !== pNextB.segIdx) {
+                const pDirA = dirVec(nextA.farPt, pNextA.farPt);
+                const pDirB = dirVec(nextB.farPt, pNextB.farPt);
+                const pTurn = dirA.x * pDirA.x + dirA.y * pDirA.y;
+                const pLenA = isotropicDistance(nextA.farPt, pNextA.farPt, aspect);
+                const pLenB = isotropicDistance(nextB.farPt, pNextB.farPt, aspect);
+                const pW = isotropicDistance(pNextA.farPt, pNextB.farPt, aspect);
+                if (
+                  pDirA.x * pDirB.x + pDirA.y * pDirB.y >= 0.80 &&
+                  pTurn >= 0.62 &&
+                  pTurn <= 0.993 &&
+                  Math.max(pLenA, pLenB) <= maxCurveChord &&
+                  Math.abs(pW - workingW) <= Math.max(0.0035, workingW * 0.55)
+                ) {
+                  hasSecondShortCurveChord = true;
+                }
+              }
+            }
+
+            if (hasSecondShortCurveChord) {
               // Walk smooth tessellated double-wall curve chords!
               const curvePts: NormalizedPoint[] = [midEnd];
-              const bendSign = Math.sign(curDir.x * dirA.y - curDir.y * dirA.x) || 1;
               visited.add(nextA.segIdx);
               visited.add(nextB.segIdx);
               let tA = nextA.farPt;
@@ -1475,6 +1541,12 @@ export function traceGiantDuctLine(
                 if (cdA.x * cdB.x + cdA.y * cdB.y < 0.80) break;
                 const turn = d.x * cdA.x + d.y * cdA.y;
                 if (turn < 0.62) break;
+                const stepLenA = isotropicDistance(tA, cNextA.farPt, aspect);
+                const stepLenB = isotropicDistance(tB, cNextB.farPt, aspect);
+                // Stop curve fitting BEFORE absorbing a long outgoing straight leg
+                if (Math.max(stepLenA, stepLenB) > maxCurveChord || (turn > 0.994 && stepLenA > workingW * 1.4)) {
+                  break;
+                }
                 const wDist = isotropicDistance(cNextA.farPt, cNextB.farPt, aspect);
                 if (Math.abs(wDist - workingW) > Math.max(0.0035, workingW * 0.55)) break;
 
@@ -1488,8 +1560,6 @@ export function traceGiantDuctLine(
                   y: clamp01((tA.y + tB.y) * 0.5),
                 });
                 chordSteps++;
-                // Stop curve fitting once walls enter a long straight leg (last chord >> W0)
-                if (turn > 0.996 && isotropicDistance(cNextA.farPt, tA, aspect) > W0 * 2.5) break;
               }
 
               if (curvePts.length >= 3) {
@@ -1499,8 +1569,8 @@ export function traceGiantDuctLine(
                 const arcSol = solveCircularArcFromThreePoints(pCStart, pCMid, pCEnd, aspect);
                 if (
                   !arcSol.isCollinear &&
-                  arcSol.sweepDeg >= 15 &&
-                  arcSol.sweepDeg <= 140 &&
+                  arcSol.sweepDeg >= 12 &&
+                  arcSol.sweepDeg <= 150 &&
                   arcSol.radiusIso >= W0 * 0.4
                 ) {
                   if (
@@ -1546,44 +1616,90 @@ export function traceGiantDuctLine(
               continue;
             }
 
-            // Symmetric mitered bend (e.g. 90° or 45° elbow): never swallow collinear air-gap jumps
-            // before the 2.8 transverse stop-line barrier check.
+            // Mitered bend (e.g. 15°/30°/40°/45°/75°/90°/135° elbow), including unequal-leg inner/outer wall segments:
+            // never swallow collinear air-gap jumps before the 2.8 transverse stop-line barrier check.
             const isCollinearGapJump =
               aTurnDot >= 0.96 && (nextA.gap > CONNECTED_GAP || nextB.gap > CONNECTED_GAP);
             if (!isCollinearGapJump) {
               visited.add(nextA.segIdx);
               visited.add(nextB.segIdx);
-              if (
-                outPts.length === 0 ||
-                isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
-              ) {
-                outPts.push(midEnd);
+              if (alongStagger > workingW * 0.35 && aTurnDot < 0.985) {
+                // Pull the longer endpoint back along dAvg to sit squarely opposite the shorter tip so the centerline apex stays true
+                const projA = (nextA.farPt.x * aspect) * dAvg.x + nextA.farPt.y * dAvg.y;
+                const projB = (nextB.farPt.x * aspect) * dAvg.x + nextB.farPt.y * dAvg.y;
+                const minProj = Math.min(projA, projB);
+                const diffA = projA - minProj;
+                const diffB = projB - minProj;
+                const sqA = {
+                  x: nextA.farPt.x - (dAvg.x * diffA) / aspect,
+                  y: nextA.farPt.y - dAvg.y * diffA,
+                };
+                const sqB = {
+                  x: nextB.farPt.x - (dAvg.x * diffB) / aspect,
+                  y: nextB.farPt.y - dAvg.y * diffB,
+                };
+                const alignedMid: NormalizedPoint = {
+                  x: clamp01((sqA.x + sqB.x) * 0.5),
+                  y: clamp01((sqA.y + sqB.y) * 0.5),
+                };
+                const ax = midEnd.x * aspect;
+                const ay = midEnd.y;
+                const bx = alignedMid.x * aspect;
+                const by = alignedMid.y;
+                const denom = curDir.x * dAvg.y - curDir.y * dAvg.x;
+                let miterPt: NormalizedPoint = midEnd;
+                if (Math.abs(denom) > 0.08) {
+                  const tMiter = ((bx - ax) * dAvg.y - (by - ay) * dAvg.x) / denom;
+                  if (tMiter >= -W0 * 1.5 && tMiter <= W0 * 2.8) {
+                    miterPt = {
+                      x: clamp01((ax + curDir.x * tMiter) / aspect),
+                      y: clamp01(ay + curDir.y * tMiter),
+                    };
+                  }
+                }
+                if (
+                  outPts.length === 0 ||
+                  isotropicDistance(outPts[outPts.length - 1], miterPt, aspect) > 1e-4
+                ) {
+                  outPts.push(miterPt);
+                }
+                outPts.push(alignedMid);
+                curTipA = nextA.farPt;
+                curTipB = nextB.farPt;
+                curDir = dAvg;
+              } else {
+                if (
+                  outPts.length === 0 ||
+                  isotropicDistance(outPts[outPts.length - 1], midEnd, aspect) > 1e-4
+                ) {
+                  outPts.push(midEnd);
+                }
+                const nextMid = {
+                  x: clamp01((nextA.farPt.x + nextB.farPt.x) * 0.5),
+                  y: clamp01((nextA.farPt.y + nextB.farPt.y) * 0.5),
+                };
+                outPts.push(nextMid);
+                curTipA = nextA.farPt;
+                curTipB = nextB.farPt;
+                curDir = dirVec(midEnd, nextMid);
               }
-              const nextMid = {
-                x: clamp01((nextA.farPt.x + nextB.farPt.x) * 0.5),
-                y: clamp01((nextA.farPt.y + nextB.farPt.y) * 0.5),
-              };
-              outPts.push(nextMid);
-              curTipA = nextA.farPt;
-              curTipB = nextB.farPt;
-              curDir = dirVec(midEnd, nextMid);
               continue;
             }
           }
         }
 
-        // 2.5 Staggered Inner/Outer Corner or Z/S-Offset Recovery:
-        // In CAD 90°/45° elbows or Z-offsets, the inner throat wall often terminates W0 before the outer heel wall.
+        // 2.5 Staggered Inner/Outer Corner or Beveled-Heel Recovery:
+        // In CAD 15°..135° elbows or beveled outer-heel bends, the inner throat wall terminates differently from the outer heel.
         const tipStaggerAlong =
           ((curTipA.x - curTipB.x) * aspect * curDir.x + (curTipA.y - curTipB.y) * curDir.y);
         if (
-          Math.abs(tipStaggerAlong) >= W0 * 0.18 &&
-          Math.abs(tipStaggerAlong) <= W0 * 1.7
+          Math.abs(tipStaggerAlong) >= W0 * 0.08 &&
+          Math.abs(tipStaggerAlong) <= W0 * 2.1
         ) {
           const innerIsA = tipStaggerAlong < 0;
           const innerTip = innerIsA ? curTipA : curTipB;
           const nextInner = findNextSegment(innerTip, curDir, visited, null, 0, W0);
-          if (nextInner && nextInner.gap <= CONNECTED_GAP && nextInner.dot >= -0.15 && nextInner.dot <= 0.94) {
+          if (nextInner && nextInner.gap <= CONNECTED_GAP && nextInner.dot >= -0.82 && nextInner.dot <= 0.978) {
             const innerStart =
               nextInner.nearEnd === 0
                 ? layerSegs[nextInner.segIdx].p1
@@ -1594,7 +1710,7 @@ export function traceGiantDuctLine(
               layerSegs,
               aspect,
               graph.spatialGrid,
-              0.03,
+              Math.max(0.03, W0 * 2.2),
               nextInner.farPt
             );
             if (turnMate && !visited.has(turnMate.mateIdx)) {
@@ -1616,9 +1732,9 @@ export function traceGiantDuctLine(
               const by = outMidEnd.y;
               const denom = curDir.x * outDir.y - curDir.y * outDir.x;
               let miterPt: NormalizedPoint = midEnd;
-              if (Math.abs(denom) > 0.12) {
+              if (Math.abs(denom) > 0.08) {
                 const tMiter = ((bx - ax) * outDir.y - (by - ay) * outDir.x) / denom;
-                if (tMiter >= -W0 * 1.5 && tMiter <= W0 * 2.2) {
+                if (tMiter >= -W0 * 1.5 && tMiter <= W0 * 2.8) {
                   miterPt = {
                     x: clamp01((ax + curDir.x * tMiter) / aspect),
                     y: clamp01(ay + curDir.y * tMiter),
@@ -1640,6 +1756,82 @@ export function traceGiantDuctLine(
               curDir = outDir;
               continue;
             }
+          }
+        }
+
+        // 2.5b Flush Beveled-Heel Recovery (inner throat turns sharply while outer wall takes 1 short bevel chord)
+        if (nextA && nextB && nextA.segIdx !== nextB.segIdx) {
+          const dirA = dirVec(
+            nextA.nearEnd === 0 ? layerSegs[nextA.segIdx].p1 : layerSegs[nextA.segIdx].p2,
+            nextA.farPt
+          );
+          const dirB = dirVec(
+            nextB.nearEnd === 0 ? layerSegs[nextB.segIdx].p1 : layerSegs[nextB.segIdx].p2,
+            nextB.farPt
+          );
+          const lenA = isotropicDistance(curTipA, nextA.farPt, aspect);
+          const lenB = isotropicDistance(curTipB, nextB.farPt, aspect);
+          const tryBevelSide = (
+            sharpSeg: typeof nextA,
+            sharpDir: { x: number; y: number },
+            bevelSeg: typeof nextB,
+            bevelLen: number
+          ) => {
+            if (bevelLen > Math.max(workingW * 2.1, 0.048)) return null;
+            if (sharpSeg.dot >= 0.94 || sharpSeg.dot < -0.82) return null;
+            const bSign = Math.sign(curDir.x * sharpDir.y - curDir.y * sharpDir.x) || 1;
+            const postBevel = findNextSegment(
+              bevelSeg.farPt,
+              sharpDir,
+              visited,
+              new Set([bevelSeg.segIdx]),
+              bSign,
+              workingW
+            );
+            if (!postBevel || postBevel.segIdx === sharpSeg.segIdx || postBevel.gap > CONNECTED_GAP * 2) {
+              return null;
+            }
+            const postDir = dirVec(bevelSeg.farPt, postBevel.farPt);
+            if (postDir.x * sharpDir.x + postDir.y * sharpDir.y < 0.82) return null;
+            const outMid: NormalizedPoint = {
+              x: clamp01((sharpSeg.farPt.x + postBevel.farPt.x) * 0.5),
+              y: clamp01((sharpSeg.farPt.y + postBevel.farPt.y) * 0.5),
+            };
+            const ax = midEnd.x * aspect;
+            const ay = midEnd.y;
+            const bx = outMid.x * aspect;
+            const by = outMid.y;
+            const denom = curDir.x * sharpDir.y - curDir.y * sharpDir.x;
+            let miterPt: NormalizedPoint = midEnd;
+            if (Math.abs(denom) > 0.08) {
+              const tM = ((bx - ax) * sharpDir.y - (by - ay) * sharpDir.x) / denom;
+              if (tM >= -W0 * 1.5 && tM <= W0 * 2.8) {
+                miterPt = {
+                  x: clamp01((ax + curDir.x * tM) / aspect),
+                  y: clamp01(ay + curDir.y * tM),
+                };
+              }
+            }
+            visited.add(sharpSeg.segIdx);
+            visited.add(bevelSeg.segIdx);
+            visited.add(postBevel.segIdx);
+            return { miterPt, outMid, tipA: sharpSeg.farPt, tipB: postBevel.farPt, outDir: sharpDir };
+          };
+
+          const bevelMatch =
+            tryBevelSide(nextA, dirA, nextB, lenB) ?? tryBevelSide(nextB, dirB, nextA, lenA);
+          if (bevelMatch) {
+            if (
+              outPts.length === 0 ||
+              isotropicDistance(outPts[outPts.length - 1], bevelMatch.miterPt, aspect) > 1e-4
+            ) {
+              outPts.push(bevelMatch.miterPt);
+            }
+            outPts.push(bevelMatch.outMid);
+            curTipA = bevelMatch.tipA;
+            curTipB = bevelMatch.tipB;
+            curDir = bevelMatch.outDir;
+            continue;
           }
         }
 

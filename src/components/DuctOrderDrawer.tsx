@@ -101,8 +101,18 @@ import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
 } from './DuctMainLineExpandedEditor';
+import { getNextTabId } from '../utils/settingsTabsConfig';
 
 export type DuctDrawerTab = 'LAYERS' | 'SIZES' | 'FITTINGS' | 'ORDER' | 'CUT_LIST' | 'GUIDELINE';
+
+const DUCT_DRAWER_TAB_ORDER: readonly DuctDrawerTab[] = [
+  'LAYERS',
+  'SIZES',
+  'FITTINGS',
+  'ORDER',
+  'GUIDELINE',
+  'CUT_LIST',
+];
 
 interface DuctOrderDrawerProps {
   isOpen: boolean;
@@ -175,6 +185,8 @@ interface DuctOrderDrawerProps {
   sheetWidthM?: number;
   sheetLengthM?: number;
   onUpdateSheetSize?: (widthM: number, lengthM: number) => void;
+  requestedTab?: DuctDrawerTab | null;
+  onConsumedRequestedTab?: () => void;
   onClose: () => void;
 }
 
@@ -265,11 +277,15 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   sheetWidthM: propSheetWidthM,
   sheetLengthM: propSheetLengthM,
   onUpdateSheetSize,
+  requestedTab,
+  onConsumedRequestedTab,
   onClose,
 }) => {
   const t = TRANSLATIONS[language];
+  const isRtl = language === 'ar';
   const ductDimUnit: 'mm' | 'cm' = propDuctDimUnit ?? (displayUnit === 'cm' ? 'cm' : 'mm');
   const [activeTab, setActiveTab] = useState<DuctDrawerTab>('LAYERS');
+  const drawerTabRefs = useRef<Partial<Record<DuctDrawerTab, HTMLButtonElement | null>>>({});
   const [wallMode, setWallMode] = useState<DuctWallMode>('AUTO');
   const [wastePercent, setWastePercent] = useState<number>(10);
   const [stickLengthMeters, setStickLengthMeters] = useState<number>(1.2);
@@ -345,6 +361,26 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       onHoverLayer?.(null);
     }
   }, [isOpen, onHoverLayer]);
+
+  useEffect(() => {
+    if (!isOpen || !requestedTab) return;
+    setActiveTab(requestedTab);
+    if (
+      requestedTab === 'ORDER' ||
+      requestedTab === 'GUIDELINE' ||
+      requestedTab === 'SIZES' ||
+      requestedTab === 'CUT_LIST'
+    ) {
+      setCadToolsCollapsed(true);
+    }
+    requestAnimationFrame(() => {
+      drawerTabRefs.current[requestedTab]?.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+      });
+    });
+    onConsumedRequestedTab?.();
+  }, [isOpen, requestedTab, onConsumedRequestedTab]);
 
   const baseRowsSummary = useMemo(() => {
     if (!isOpen) return null;
@@ -1028,13 +1064,13 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                 type="button"
                 onClick={() => setCadToolsCollapsed((v) => !v)}
                 aria-pressed={!cadToolsCollapsed}
-                className={`hidden items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-medium transition-colors whitespace-nowrap sm:inline-flex ${
+                className={`inline-flex min-h-[36px] items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap sm:min-h-0 sm:text-[10.5px] ${
                   !cadToolsCollapsed
                     ? 'border-[#F59E0B]/50 bg-[#F59E0B]/12 text-[#F59E0B]'
                     : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
                 }`}
               >
-                <Zap className="h-3 w-3" aria-hidden="true" />
+                <Zap className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>{t.ductCadToolsToggleBtn}</span>
               </button>
             )}
@@ -1268,144 +1304,126 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
           )}
         </div>
 
-        {/* 6 Organized Tabs (2x3 clean grid on Mobile & Compact, 1-row bar in Wide mode) */}
+        {/* 6 Organized Navigable Tabs (3x2 on Mobile/Compact, 6-up Row on Wide) */}
         <div
           role="tablist"
           aria-label={t.ductOrderTitle}
-          className={`grid grid-cols-3 gap-1 border-b border-[#243040] bg-[#0B0F14] px-2.5 py-1.5 text-[10.5px] sm:px-3 ${
-            isWideView ? 'sm:flex sm:items-center sm:gap-1' : 'sm:grid sm:grid-cols-3'
+          className={`grid shrink-0 grid-cols-3 gap-1 border-b border-[#243040] bg-[#0B0F14] px-2.5 py-1.5 ${
+            isWideView ? 'sm:flex sm:items-center sm:gap-1 sm:px-3 sm:py-1.5' : ''
           }`}
         >
-          <button
-            type="button"
-            role="tab"
-            data-testid="duct-tab-layers"
-            aria-selected={activeTab === 'LAYERS'}
-            onClick={() => setActiveTab('LAYERS')}
-            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
-              isWideView ? 'sm:flex-1' : ''
-            } ${
-              activeTab === 'LAYERS'
-                ? 'bg-[#1B2430] text-[#F59E0B]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            <Layers className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t.ductTabLayers}</span>
-            <span className="font-mono-tabular text-[10px] opacity-80">
-              ({filteredLayerRows.length})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            data-testid="duct-tab-sizes"
-            aria-selected={activeTab === 'SIZES'}
-            onClick={() => setActiveTab('SIZES')}
-            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
-              isWideView ? 'sm:flex-1' : ''
-            } ${
-              activeTab === 'SIZES'
-                ? 'bg-[#1B2430] text-[#38BDF8]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            <Ruler className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t.ductTabSizes}</span>
-            <span className="font-mono-tabular text-[10px] opacity-80">
-              ({sizeSummary.rows.length})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            data-testid="duct-tab-fittings"
-            aria-selected={activeTab === 'FITTINGS'}
-            onClick={() => setActiveTab('FITTINGS')}
-            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
-              isWideView ? 'sm:flex-1' : ''
-            } ${
-              activeTab === 'FITTINGS'
-                ? 'bg-[#1B2430] text-[#34D399]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            <Wrench className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t.ductTabFittings}</span>
-            <span className="font-mono-tabular text-[10px] opacity-80">
-              ({totalFittingsDisplay})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            data-testid="duct-tab-order"
-            aria-selected={activeTab === 'ORDER'}
-            onClick={() => {
-              setActiveTab('ORDER');
-              setCadToolsCollapsed(true);
-            }}
-            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
-              isWideView ? 'sm:flex-1' : ''
-            } ${
-              activeTab === 'ORDER'
-                ? 'bg-[#1B2430] text-[#00E5FF]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            <PackageCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t.ductTabOrder}</span>
-            {orderItemsBadgeCount > 0 && (
-              <span className="font-mono-tabular text-[10px] opacity-85">
-                ({orderItemsBadgeCount})
-              </span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            data-testid="duct-tab-guideline"
-            aria-selected={activeTab === 'GUIDELINE'}
-            onClick={() => {
-              setActiveTab('GUIDELINE');
-              setCadToolsCollapsed(true);
-            }}
-            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
-              isWideView ? 'sm:flex-1' : ''
-            } ${
-              activeTab === 'GUIDELINE'
-                ? 'bg-[#1B2430] text-[#38BDF8]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t.ductTabGuideline}</span>
-          </button>
-
-          <button
-            type="button"
-            role="tab"
-            data-testid="duct-tab-cutlist"
-            aria-selected={activeTab === 'CUT_LIST'}
-            onClick={() => {
-              setActiveTab('CUT_LIST');
-              setCadToolsCollapsed(true);
-            }}
-            className={`flex min-h-[34px] items-center justify-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap sm:min-h-[32px] ${
-              isWideView ? 'sm:flex-1' : ''
-            } ${
-              activeTab === 'CUT_LIST'
-                ? 'bg-[#1B2430] text-[#A78BFA]'
-                : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-            }`}
-          >
-            <Hammer className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{t.ductTabCutList}</span>
-          </button>
+          {(
+            [
+              {
+                id: 'LAYERS' as const,
+                testId: 'duct-tab-layers',
+                label: t.ductTabLayers,
+                count: filteredLayerRows.length,
+                icon: Layers,
+                accent: '#F59E0B',
+                collapseCad: false,
+              },
+              {
+                id: 'SIZES' as const,
+                testId: 'duct-tab-sizes',
+                label: t.ductTabSizes,
+                count: sizeSummary.rows.length,
+                icon: Ruler,
+                accent: '#38BDF8',
+                collapseCad: false,
+              },
+              {
+                id: 'FITTINGS' as const,
+                testId: 'duct-tab-fittings',
+                label: t.ductTabFittings,
+                count: totalFittingsDisplay,
+                icon: Wrench,
+                accent: '#34D399',
+                collapseCad: false,
+              },
+              {
+                id: 'ORDER' as const,
+                testId: 'duct-tab-order',
+                label: t.ductTabOrder,
+                count: orderItemsBadgeCount > 0 ? orderItemsBadgeCount : null,
+                icon: PackageCheck,
+                accent: '#00E5FF',
+                collapseCad: true,
+              },
+              {
+                id: 'GUIDELINE' as const,
+                testId: 'duct-tab-guideline',
+                label: t.ductTabGuideline,
+                count: null,
+                icon: SlidersHorizontal,
+                accent: '#38BDF8',
+                collapseCad: true,
+              },
+              {
+                id: 'CUT_LIST' as const,
+                testId: 'duct-tab-cutlist',
+                label: t.ductTabCutList,
+                count: null,
+                icon: Hammer,
+                accent: '#A78BFA',
+                collapseCad: true,
+              },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  drawerTabRefs.current[tab.id] = el;
+                }}
+                type="button"
+                role="tab"
+                data-testid={tab.testId}
+                aria-selected={active}
+                tabIndex={active ? 0 : -1}
+                onKeyDown={(e) => {
+                  const next = getNextTabId(DUCT_DRAWER_TAB_ORDER, tab.id, e.key, isRtl);
+                  if (!next) return;
+                  e.preventDefault();
+                  setActiveTab(next);
+                  if (
+                    next === 'ORDER' ||
+                    next === 'GUIDELINE' ||
+                    next === 'SIZES' ||
+                    next === 'CUT_LIST'
+                  ) {
+                    setCadToolsCollapsed(true);
+                  }
+                  const el = drawerTabRefs.current[next];
+                  el?.focus();
+                  el?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }}
+                onClick={(e) => {
+                  setActiveTab(tab.id);
+                  if (tab.collapseCad) setCadToolsCollapsed(true);
+                  e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+                }}
+                className={`flex min-h-[38px] min-w-0 items-center justify-center gap-1 rounded-md border-b-2 px-1.5 py-1.5 text-[11px] font-semibold transition-colors sm:min-h-[34px] sm:px-2 sm:text-xs ${
+                  isWideView ? 'sm:flex-1' : ''
+                } ${
+                  active
+                    ? 'bg-[#131A22] text-[#F1F5F9] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]'
+                    : 'border-transparent bg-[#131A22]/35 text-[#94A3B8] hover:bg-[#131A22]/70 hover:text-[#F1F5F9]'
+                }`}
+                style={active ? { borderColor: tab.accent, color: tab.accent } : undefined}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="truncate">{tab.label}</span>
+                {tab.count !== null && (
+                  <span className="font-mono-tabular shrink-0 text-[10px] opacity-80">
+                    ({tab.count})
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         {/* TAB 1: BY LAYER (Estimator Controls + Search + Duct Layers List) */}
@@ -3368,7 +3386,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
         )}
 
         {/* Buy Length / Sheet Area / GI Sheets Summary & Actions Footer */}
-        <div className="space-y-2 border-t border-[#243040] bg-[#0B0F14] px-3 py-2.5 pb-safe sm:space-y-3 sm:p-4">
+        {activeTab !== 'GUIDELINE' && (
+          <div className="space-y-2 border-t border-[#243040] bg-[#0B0F14] px-3 py-2.5 pb-safe sm:space-y-3 sm:p-4">
           <div className="grid grid-cols-3 gap-2">
             <div className="min-w-0">
               <span className="block truncate text-[10px] font-medium text-[#94A3B8]">
@@ -3536,7 +3555,8 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               </button>
             )}
           </div>
-        </div>
+          </div>
+        )}
       </aside>
     </>
   );

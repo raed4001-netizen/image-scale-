@@ -48,6 +48,7 @@ import {
   computeElbowArcLengthMm,
   deleteVertexFromDuctRun,
   getEffectiveElbowWidthMm,
+  groupElbowEventsByDisplayDegree,
   heelToCenterlineRadiusMm,
   insertVertexInDuctRun,
   solveArcApexFromRadius,
@@ -406,53 +407,23 @@ export function computeQuantitiesDuctDetails(
         : `Riser +${resolved.riserLengthMeters.toFixed(2)}m`
     );
   }
-  let sumEl90 = 0;
-  let sumEl60 = 0;
-  let sumEl45 = 0;
-  let sumEl40 = 0;
-  let sumEl30 = 0;
-  for (const ev of dm.events ?? []) {
-    if (
-      ev.fittingType !== 'ELBOW_90' &&
-      ev.fittingType !== 'ELBOW_60' &&
-      ev.fittingType !== 'ELBOW_45' &&
-      ev.fittingType !== 'ELBOW_30'
-    ) {
-      continue;
-    }
-    const rDeg = ev.angleDeg !== undefined ? Math.round(ev.angleDeg) : undefined;
-    if (rDeg !== undefined && rDeg >= 38 && rDeg <= 42) sumEl40++;
-    else if (ev.fittingType === 'ELBOW_30') sumEl30++;
-    else if (ev.fittingType === 'ELBOW_45') sumEl45++;
-    else if (ev.fittingType === 'ELBOW_60') sumEl60++;
-    else sumEl90++;
-  }
-  if (evCounts.elbowsArc > 0) {
-    bits.push(ar ? `${ltr(String(evCounts.elbowsArc))} كوع آرك` : `${evCounts.elbowsArc} Arc`);
-  }
-  if (sumEl90 > 0) {
+  const elbowGrouped = groupElbowEventsByDisplayDegree(dm.events);
+  if (elbowGrouped.arcCount > 0) {
+    const customArcTag =
+      elbowGrouped.arcDegrees.length === 1 && elbowGrouped.arcDegrees[0] !== 90
+        ? ` ${ltr(`${elbowGrouped.arcDegrees[0]}°`)}`
+        : '';
     bits.push(
-      ar ? `${ltr(String(sumEl90))} كوع 90°` : `${sumEl90} Elbow 90°`
+      ar
+        ? `${ltr(String(elbowGrouped.arcCount))} كوع آرك${customArcTag}`
+        : `${elbowGrouped.arcCount} Arc${customArcTag}`
     );
   }
-  if (sumEl60 > 0) {
+  for (const { deg, count } of elbowGrouped.byDegree) {
     bits.push(
-      ar ? `${ltr(String(sumEl60))} كوع 60°` : `${sumEl60} Elbow 60°`
-    );
-  }
-  if (sumEl45 > 0) {
-    bits.push(
-      ar ? `${ltr(String(sumEl45))} كوع 45°` : `${sumEl45} Elbow 45°`
-    );
-  }
-  if (sumEl40 > 0) {
-    bits.push(
-      ar ? `${ltr(String(sumEl40))} كوع 40°` : `${sumEl40} Elbow 40°`
-    );
-  }
-  if (sumEl30 > 0) {
-    bits.push(
-      ar ? `${ltr(String(sumEl30))} كوع 30°` : `${sumEl30} Elbow 30°`
+      ar
+        ? `${ltr(String(count))} كوع ${ltr(`${deg}°`)}`
+        : `${count} Elbow ${deg}°`
     );
   }
   if (totalOffsets > 0) {

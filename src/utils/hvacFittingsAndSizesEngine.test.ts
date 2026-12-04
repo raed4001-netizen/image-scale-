@@ -406,6 +406,137 @@ describe('hvacFittingsAndSizesEngine', () => {
     assert.equal(el60?.count ?? 0, 1);
     assert.equal(reducers?.count ?? 0, 0);
   });
+
+  it('detects reversed CW 75° arcs, 15°/80°/135° miter bends with exact angleDeg, and collapses beveled 90° double-wall heels', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 20 },
+    ];
+    const rad75 = (75 * Math.PI) / 180;
+    const rad15 = (15 * Math.PI) / 180;
+    const rad80 = (80 * Math.PI) / 180;
+    const rad135 = (135 * Math.PI) / 180;
+
+    // Reversed clockwise 75° arc
+    const curves: CadCurvePrimitive[] = [
+      { kind: 'ARC', cx: 0.15, cy: 0.15, rx: 0.025, ry: 0.025, startAngle: Math.PI, endAngle: Math.PI - rad75, layerIndex: 1 },
+    ];
+
+    const vectorSegments: PdfVectorSegment[] = [
+      // 15° single-line corner
+      { p1: { x: 0.1, y: 0.35 }, p2: { x: 0.2, y: 0.35 }, lengthNorm: 0.1, layerIndex: 1 },
+      { p1: { x: 0.2, y: 0.35 }, p2: { x: 0.2 + Math.cos(rad15) * 0.1, y: 0.35 + Math.sin(rad15) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 },
+      // 80° single-line corner (must NOT coerce to 90°)
+      { p1: { x: 0.45, y: 0.35 }, p2: { x: 0.55, y: 0.35 }, lengthNorm: 0.1, layerIndex: 1 },
+      { p1: { x: 0.55, y: 0.35 }, p2: { x: 0.55 + Math.cos(rad80) * 0.1, y: 0.35 + Math.sin(rad80) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 },
+      // 135° obtuse corner
+      { p1: { x: 0.75, y: 0.35 }, p2: { x: 0.85, y: 0.35 }, lengthNorm: 0.1, layerIndex: 1 },
+      { p1: { x: 0.85, y: 0.35 }, p2: { x: 0.85 + Math.cos(rad135) * 0.1, y: 0.35 + Math.sin(rad135) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 },
+      // Beveled outer-heel 90° double-wall elbow (must emit 1×ELBOW_90 and 0 phantom ELBOW_45)
+      { p1: { x: 0.1, y: 0.75 }, p2: { x: 0.25, y: 0.75 }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.25, y: 0.75 }, p2: { x: 0.25, y: 0.9 }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.1, y: 0.71 }, p2: { x: 0.25, y: 0.71 }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.25, y: 0.71 }, p2: { x: 0.29, y: 0.75 }, lengthNorm: Math.hypot(0.04, 0.04), layerIndex: 1 },
+      { p1: { x: 0.29, y: 0.75 }, p2: { x: 0.29, y: 0.9 }, lengthNorm: 0.15, layerIndex: 1 },
+    ];
+
+    const summary = detectDuctFittings({
+      layers,
+      vectorSegments,
+      curvePrimitives: curves,
+      pageWidthPx: 1000,
+      pageHeightPx: 1000,
+      language: 'en',
+    });
+
+    const el30 = summary.groups.find((r) => r.kind === 'ELBOW_30');
+    const el45 = summary.groups.find((r) => r.kind === 'ELBOW_45');
+    const el90 = summary.groups.find((r) => r.kind === 'ELBOW_90');
+    assert.equal(el30?.count ?? 0, 1, 'Expected 15° bend to count under ELBOW_30 bucket');
+    assert.equal(el45?.count ?? 0, 0, 'Beveled 90° outer heel must not emit phantom ELBOW_45 fittings');
+    assert.equal(el90?.count ?? 0, 4, 'Expected 75° CW arc + 80° bend + 135° bend + beveled 90° double-wall = 4');
+
+    const exactAngles = summary.fittings
+      .map((it) => it.angleDeg)
+      .filter((deg): deg is number => typeof deg === 'number')
+      .sort((a, b) => a - b);
+    assert.ok(exactAngles.some((d) => Math.abs(d - 15) < 1), `Expected 15° in ${JSON.stringify(exactAngles)}`);
+    assert.ok(exactAngles.some((d) => Math.abs(d - 75) < 1), `Expected 75° in ${JSON.stringify(exactAngles)}`);
+    assert.ok(exactAngles.some((d) => Math.abs(d - 80) < 1), `Expected 80° (not coerced to 90°) in ${JSON.stringify(exactAngles)}`);
+    assert.ok(exactAngles.some((d) => Math.abs(d - 135) < 1), `Expected 135° in ${JSON.stringify(exactAngles)}`);
+    assert.ok(el90?.sizeBreakdown.includes('75°') && el90?.sizeBreakdown.includes('80°') && el90?.sizeBreakdown.includes('135°'));
+  });
+
+  it('extracts custom angles from ELB45/ELBOW_22.5/E135 CAD blocks and detects flanged, micro-gapped, and tessellated 45° corners', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 25 },
+    ];
+    const blk: CadGpuBlockInstances = {
+      templates: [
+        { name: 'ELB45', lineStartSeg: 0, lineSegCount: 1, fillStartTri: 0, fillTriCount: 0 },
+        { name: 'ELBOW_22.5', lineStartSeg: 1, lineSegCount: 1, fillStartTri: 0, fillTriCount: 0 },
+        { name: 'E135', lineStartSeg: 2, lineSegCount: 1, fillStartTri: 0, fillTriCount: 0 },
+      ],
+      templateLineCoords: new Float32Array([0, 0, 0.01, 0, 0, 0, 0.01, 0, 0, 0, 0.01, 0]),
+      templateLineColors: new Uint8Array(12),
+      templateFillCoords: new Float32Array(0),
+      templateFillColors: new Uint8Array(0),
+      instanceMatrices: new Float32Array([
+        1, 0, 0, 1, 0.15, 0.15, // ELB45
+        1, 0, 0, 1, 0.4, 0.15, // ELBOW_22.5
+        1, 0, 0, 1, 0.7, 0.15, // E135
+      ]),
+      instanceTemplateIdx: new Uint16Array([0, 1, 2]),
+      instanceLayerIdx: new Uint16Array([1, 1, 1]),
+      instanceColors: new Uint8Array(12),
+      instanceCount: 3,
+    };
+
+    const rad45 = (45 * Math.PI) / 180;
+    const vectorSegments: PdfVectorSegment[] = [
+      // Flanged 45° corner at (0.2, 0.45)
+      { p1: { x: 0.1, y: 0.45 }, p2: { x: 0.2, y: 0.45 }, lengthNorm: 0.1, layerIndex: 1 },
+      { p1: { x: 0.2, y: 0.45 }, p2: { x: 0.2 + Math.cos(rad45) * 0.1, y: 0.45 + Math.sin(rad45) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 },
+      { p1: { x: 0.2, y: 0.45 }, p2: { x: 0.2, y: 0.47 }, lengthNorm: 0.02, layerIndex: 1 },
+      // 0.0011 iso micro-gap 45° corner near (0.5, 0.45)
+      { p1: { x: 0.4, y: 0.45 }, p2: { x: 0.5, y: 0.45 }, lengthNorm: 0.1, layerIndex: 1 },
+      { p1: { x: 0.5008, y: 0.4507 }, p2: { x: 0.5008 + Math.cos(rad45) * 0.1, y: 0.4507 + Math.sin(rad45) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 },
+    ];
+    // 4-chord (4 × 11.25°) tessellated 45° bend near (0.2, 0.75)
+    let cx = 0.2;
+    let cy = 0.75;
+    vectorSegments.push({ p1: { x: 0.1, y: 0.75 }, p2: { x: cx, y: cy }, lengthNorm: 0.1, layerIndex: 1 });
+    for (let s = 1; s <= 4; s++) {
+      const ang = (s * 11.25 * Math.PI) / 180;
+      const nx = cx + Math.cos(ang) * 0.01;
+      const ny = cy + Math.sin(ang) * 0.01;
+      vectorSegments.push({ p1: { x: cx, y: cy }, p2: { x: nx, y: ny }, lengthNorm: 0.01, layerIndex: 1 });
+      cx = nx;
+      cy = ny;
+    }
+    vectorSegments.push({ p1: { x: cx, y: cy }, p2: { x: cx + Math.cos(rad45) * 0.1, y: cy + Math.sin(rad45) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 });
+
+    const summary = detectDuctFittings({
+      layers,
+      vectorSegments,
+      blockInstances: blk,
+      pageWidthPx: 1000,
+      pageHeightPx: 1000,
+      language: 'en',
+    });
+
+    const el30 = summary.groups.find((r) => r.kind === 'ELBOW_30');
+    const el45 = summary.groups.find((r) => r.kind === 'ELBOW_45');
+    const el90 = summary.groups.find((r) => r.kind === 'ELBOW_90');
+    assert.equal(el30?.count ?? 0, 1, 'Expected ELBOW_22.5 block to bucket into ELBOW_30');
+    assert.equal(el45?.count ?? 0, 4, 'Expected ELB45 block + flanged 45° + micro-gapped 45° + 4-chord 45° = 4');
+    assert.equal(el90?.count ?? 0, 1, 'Expected E135 block to bucket into ELBOW_90');
+    const exactAngles = summary.fittings
+      .map((it) => it.angleDeg)
+      .filter((d): d is number => typeof d === 'number');
+    assert.ok(exactAngles.includes(23), `Expected 23° from ELBOW_22.5, got ${JSON.stringify(exactAngles)}`);
+    assert.ok(exactAngles.includes(135), `Expected 135° from E135, got ${JSON.stringify(exactAngles)}`);
+  });
 });
+
 
 

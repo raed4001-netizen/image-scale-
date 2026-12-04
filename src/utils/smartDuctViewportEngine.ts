@@ -97,7 +97,7 @@ function countUniqueRunElbows(run: GiantDuctTraceResult, aspectRatio: number): n
     const absDeg = Math.abs(
       computeTurnAngleSignedDeg(pts[v - 1], pts[v], pts[v + 1], aspectRatio)
     );
-    if (absDeg >= 18 && absDeg <= 125) {
+    if (absDeg >= 12 && absDeg <= 150) {
       count++;
     }
   }

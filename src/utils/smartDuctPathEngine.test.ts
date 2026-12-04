@@ -24,6 +24,7 @@ import {
   PageCalibration,
   PdfVectorSegment,
 } from '../types/scalemeter';
+import { traceGiantDuctLine } from './hvacDuctTakeoff';
 
 describe('smartDuctPathEngine', () => {
   const cal: PageCalibration = {
@@ -771,6 +772,237 @@ describe('smartDuctPathEngine', () => {
     assert.ok(lbl40.includes('1 Elbow 30°'));
     assert.ok(lbl40.includes('1 Elbow 60°'));
     assert.equal(lbl40.includes('45°'), false);
+  });
+
+  it('detects custom other-degree elbows (15°, 22.5°, 75°, 105°, 135°) with exact angleDeg and labels', () => {
+    const buildPathWithTurn = (deg: number) => {
+      const rad = (deg * Math.PI) / 180;
+      const p0 = { x: 0.1, y: 0.5 };
+      const p1 = { x: 0.4, y: 0.5 };
+      const p2 = { x: 0.4 + Math.cos(rad) * 0.25, y: 0.5 + Math.sin(rad) * 0.25 };
+      return [p0, p1, p2];
+    };
+
+    const degrees: Array<{ input: number; expectedLabelDeg: number }> = [
+      { input: 15, expectedLabelDeg: 15 },
+      { input: 22.5, expectedLabelDeg: 23 },
+      { input: 40, expectedLabelDeg: 40 },
+      { input: 75, expectedLabelDeg: 75 },
+      { input: 105, expectedLabelDeg: 105 },
+      { input: 135, expectedLabelDeg: 135 },
+    ];
+
+    for (const { input, expectedLabelDeg } of degrees) {
+      const analysis = analyzeDuctDraftPath({
+        points: buildPathWithTurn(input),
+        segments: [],
+        calibration: cal,
+        displayUnit: 'm',
+        aspectRatio: 1,
+      });
+      assert.equal(analysis.autoEvents.length, 1, `Expected 1 elbow for ${input}°`);
+      assert.ok(
+        Math.abs((analysis.autoEvents[0].angleDeg ?? 0) - input) < 0.6,
+        `Expected ~${input}°, got ${analysis.autoEvents[0].angleDeg}`
+      );
+      const lbl = buildSmartDuctMeasurementLabel(
+        {
+          system: 'SUPPLY',
+          shape: 'RECTANGULAR',
+          events: analysis.autoEvents,
+        },
+        'en'
+      );
+      assert.ok(
+        lbl.includes(`1 Elbow ${expectedLabelDeg}°`),
+        `Expected label to include "1 Elbow ${expectedLabelDeg}°", got: ${lbl}`
+      );
+    }
+  });
+
+  it('normalizes clockwise/reversed CAD minor arcs (e.g. 40° sweep with endAngle < startAngle)', () => {
+    const rad40 = (40 * Math.PI) / 180;
+    const curves: CadCurvePrimitive[] = [
+      {
+        kind: 'ARC',
+        cx: 0.5,
+        cy: 0.5,
+        rx: 0.03,
+        ry: 0.03,
+        startAngle: Math.PI / 2,
+        endAngle: Math.PI / 2 - rad40, // clockwise minor arc (would be 320° if only CCW normalized)
+        layerIndex: 1,
+      },
+    ];
+    // Midpoint at 70° in world Y-up / screen Y-down (cy - sin * r)
+    const midAng = Math.PI / 2 - rad40 / 2;
+    const probe = {
+      x: 0.5 + Math.cos(midAng) * 0.03,
+      y: 0.5 - Math.sin(midAng) * 0.03,
+    };
+    const nearest = findNearestCadArcElbow(probe, curves, {
+      aspectRatio: 1,
+      calibration: cal,
+      maxDistIso: 0.02,
+    });
+    assert.ok(nearest, 'Expected reversed CW 40° CAD arc to be detected');
+    assert.equal(nearest.sweepDeg, 40);
+
+    const highlights = scanCadElbowsInViewport({
+      curvePrimitives: curves,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    assert.equal(highlights.length, 1);
+    assert.equal(highlights[0].sweepDeg, 40);
+  });
+
+  it('collapses beveled outer-heel 90° double-wall elbows to 1×90° and deduplicates wide 40° double-wall miters', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 10 },
+    ];
+    // Inner wall 90° sharp corner at (0.3, 0.3) going right -> down
+    // Outer wall chamfered/beveled at (0.3, 0.25) -> (0.35, 0.3) -> down (two 45° turns over a short chamfer)
+    const bevelSegments: PdfVectorSegment[] = [
+      { p1: { x: 0.1, y: 0.3 }, p2: { x: 0.3, y: 0.3 }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.3, y: 0.3 }, p2: { x: 0.3, y: 0.5 }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.1, y: 0.25 }, p2: { x: 0.3, y: 0.25 }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.3, y: 0.25 }, p2: { x: 0.35, y: 0.3 }, lengthNorm: Math.hypot(0.05, 0.05), layerIndex: 1 },
+      { p1: { x: 0.35, y: 0.3 }, p2: { x: 0.35, y: 0.5 }, lengthNorm: 0.2, layerIndex: 1 },
+    ];
+
+    const bevelScan = scanCadElbowsInViewport({
+      vectorSegments: bevelSegments,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    assert.equal(bevelScan.length, 1, `Expected 1 collapsed 90° elbow, got ${bevelScan.length}`);
+    assert.equal(bevelScan[0].sweepDeg, 90);
+
+    // Also verify traceGiantDuctLine continues cleanly past the beveled heel to the downstream leg
+    const tracedBevel = traceGiantDuctLine(bevelSegments, { x: 0.18, y: 0.275 }, { aspectRatio: 1, calibration: cal });
+    assert.ok(tracedBevel);
+    const maxY = Math.max(...tracedBevel.points.map((p) => p.y));
+    assert.ok(maxY > 0.45, `Expected traceGiantDuctLine to traverse downstream leg past beveled heel, maxY=${maxY}`);
+
+    // Wide double-wall 40° miter (0.068 iso wall width > old 0.048 threshold) -> must deduplicate to 1 elbow
+    const rad40 = (40 * Math.PI) / 180;
+    const dx = Math.cos(rad40) * 0.15;
+    const dy = Math.sin(rad40) * 0.15;
+    const wallW = 0.068;
+    const outerApexY = 0.7 - wallW;
+    const outerApexX = 0.55 + wallW * Math.tan(rad40 / 2);
+    const wideMiterSegments: PdfVectorSegment[] = [
+      { p1: { x: 0.35, y: 0.7 }, p2: { x: 0.55, y: 0.7 }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.55, y: 0.7 }, p2: { x: 0.55 + dx, y: 0.7 + dy }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.35, y: outerApexY }, p2: { x: outerApexX, y: outerApexY }, lengthNorm: outerApexX - 0.35, layerIndex: 1 },
+      { p1: { x: outerApexX, y: outerApexY }, p2: { x: outerApexX + dx, y: outerApexY + dy }, lengthNorm: 0.15, layerIndex: 1 },
+    ];
+    const wideScan = scanCadElbowsInViewport({
+      vectorSegments: wideMiterSegments,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    assert.equal(wideScan.length, 1, `Expected wide double-wall 40° miter to pair into 1 elbow, got ${wideScan.length}`);
+    assert.equal(wideScan[0].sweepDeg, 40);
+  });
+
+  it('keeps sharp 45° double-wall mitered corners sharp in traceGiantDuctLine instead of absorbing as ELBOW_ARC', () => {
+    const rad45 = (45 * Math.PI) / 180;
+    const dx = Math.cos(rad45) * 0.16;
+    const dy = Math.sin(rad45) * 0.16;
+    const wallW = 0.025;
+    const outerApexY = 0.5 - wallW;
+    // Outer diagonal offset upward-right along miter bisector (22.5°)
+    const outerApexX = 0.4 + wallW * Math.tan(rad45 / 2);
+    const miterSegs: PdfVectorSegment[] = [
+      { p1: { x: 0.15, y: 0.5 }, p2: { x: 0.4, y: 0.5 }, lengthNorm: 0.25, layerIndex: 1 },
+      { p1: { x: 0.4, y: 0.5 }, p2: { x: 0.4 + dx, y: 0.5 + dy }, lengthNorm: 0.16, layerIndex: 1 },
+      { p1: { x: 0.15, y: outerApexY }, p2: { x: outerApexX, y: outerApexY }, lengthNorm: outerApexX - 0.15, layerIndex: 1 },
+      { p1: { x: outerApexX, y: outerApexY }, p2: { x: outerApexX + dx, y: outerApexY + dy }, lengthNorm: 0.16, layerIndex: 1 },
+    ];
+    const traced = traceGiantDuctLine(miterSegs, { x: 0.25, y: 0.5 - wallW / 2 }, { aspectRatio: 1, calibration: cal });
+    assert.ok(traced);
+    assert.ok(traced.points.length >= 3, 'Expected traced path to include sharp miter corner and downstream leg');
+    assert.equal(traced.segmentCurves?.length ?? 0, 0, 'Sharp 45° mitered legs must not emit a bogus ELBOW_ARC curve');
+  });
+
+  it('preserves 2×45° elbows on diagonal Z-runs, detects flanged/micro-gapped/tessellated 45° elbows, and traces unequal-leg 45° double walls', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 20 },
+    ];
+
+    // 1. Real diagonal 45° duct run (diagonal leg 0.085 iso > 0.058 iso): must emit 2×ELBOW_45, NOT OFFSET
+    const diagRunAnalysis = analyzeDuctDraftPath({
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.3, y: 0.2 },
+        { x: 0.36, y: 0.26 },
+        { x: 0.56, y: 0.26 },
+      ],
+      segments: [],
+      calibration: cal,
+      displayUnit: 'm',
+      aspectRatio: 1,
+      manualMeta: { shape: 'RECTANGULAR', widthMm: 300 },
+    });
+    const diagElbows45 = diagRunAnalysis.autoEvents.filter((e) => e.fittingType === 'ELBOW_45');
+    assert.equal(diagElbows45.length, 2, 'Expected diagonal 45° run to emit 2×45° elbows (not swallowed by OFFSET)');
+    assert.equal(diagRunAnalysis.autoEvents.some((e) => e.fittingType === 'OFFSET'), false);
+
+    // 2. Flange-touched 45° corner (list.length === 3) + 0.0012 iso micro-gap 45° corner + 12-chord mirrored-style 45° arc
+    const rad45 = (45 * Math.PI) / 180;
+    const flangeSegments: PdfVectorSegment[] = [
+      // Corner A: 45° bend at (0.2, 0.2) touched by transverse 0.025 iso flange line
+      { p1: { x: 0.08, y: 0.2 }, p2: { x: 0.2, y: 0.2 }, lengthNorm: 0.12, layerIndex: 1 },
+      { p1: { x: 0.2, y: 0.2 }, p2: { x: 0.2 + Math.cos(rad45) * 0.1, y: 0.2 + Math.sin(rad45) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 },
+      { p1: { x: 0.2, y: 0.2 }, p2: { x: 0.2, y: 0.225 }, lengthNorm: 0.025, layerIndex: 1 },
+      // Corner B: 0.0012 iso micro-gap 45° bend near (0.45, 0.2)
+      { p1: { x: 0.33, y: 0.2 }, p2: { x: 0.45, y: 0.2 }, lengthNorm: 0.12, layerIndex: 1 },
+      { p1: { x: 0.4509, y: 0.2008 }, p2: { x: 0.4509 + Math.cos(rad45) * 0.1, y: 0.2008 + Math.sin(rad45) * 0.1 }, lengthNorm: 0.1, layerIndex: 1 },
+    ];
+    // Corner C: 12-chord tessellated 45° curve (3.75° per chord) near (0.7, 0.5)
+    let cx = 0.6;
+    let cy = 0.5;
+    flangeSegments.push({ p1: { x: 0.48, y: 0.5 }, p2: { x: cx, y: cy }, lengthNorm: 0.12, layerIndex: 1 });
+    for (let s = 1; s <= 12; s++) {
+      const ang = (s * (45 / 12) * Math.PI) / 180;
+      const nx = cx + Math.cos(ang) * 0.004;
+      const ny = cy + Math.sin(ang) * 0.004;
+      flangeSegments.push({ p1: { x: cx, y: cy }, p2: { x: nx, y: ny }, lengthNorm: 0.004, layerIndex: 1 });
+      cx = nx;
+      cy = ny;
+    }
+    flangeSegments.push({ p1: { x: cx, y: cy }, p2: { x: cx + Math.cos(rad45) * 0.12, y: cy + Math.sin(rad45) * 0.12 }, lengthNorm: 0.12, layerIndex: 1 });
+
+    const vpScan = scanCadElbowsInViewport({
+      vectorSegments: flangeSegments,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    const scan45s = vpScan.filter((e) => Math.abs(e.sweepDeg - 45) <= 2);
+    assert.equal(scan45s.length, 3, `Expected 3×45° elbows (flanged, micro-gapped, 12-chord curve), got ${vpScan.length}: ${JSON.stringify(vpScan.map((v) => v.sweepDeg))}`);
+
+    // 3. Double-wall 45° elbow starting flush at transverse flange collar with unequal inner/outer leg lengths
+    const u45x = Math.cos(rad45);
+    const u45y = Math.sin(rad45);
+    const w = 0.024;
+    // Both walls flush at x = 0.3 with transverse flange line; upper outer wall takes 0.08 leg, lower inner wall splits at 0.02 + 0.06
+    const unequalSegs: PdfVectorSegment[] = [
+      { p1: { x: 0.1, y: 0.6 }, p2: { x: 0.3, y: 0.6 }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.1, y: 0.6 + w }, p2: { x: 0.3, y: 0.6 + w }, lengthNorm: 0.2, layerIndex: 1 },
+      { p1: { x: 0.3, y: 0.6 }, p2: { x: 0.3, y: 0.6 + w }, lengthNorm: w, layerIndex: 1 }, // flush flange collar
+      { p1: { x: 0.3, y: 0.6 }, p2: { x: 0.3 + u45x * 0.09, y: 0.6 + u45y * 0.09 }, lengthNorm: 0.09, layerIndex: 1 },
+      { p1: { x: 0.3, y: 0.6 + w }, p2: { x: 0.3 + u45x * 0.022, y: 0.6 + w + u45y * 0.022 }, lengthNorm: 0.022, layerIndex: 1 },
+      { p1: { x: 0.3 + u45x * 0.022, y: 0.6 + w + u45y * 0.022 }, p2: { x: 0.3 + u45x * 0.09, y: 0.6 + w + u45y * 0.09 }, lengthNorm: 0.068, layerIndex: 1 },
+    ];
+    const unequalTrace = traceGiantDuctLine(unequalSegs, { x: 0.2, y: 0.6 + w / 2 }, { aspectRatio: 1, calibration: cal });
+    assert.ok(unequalTrace, 'Expected double-wall 45° unequal-leg elbow to trace');
+    const maxEndX = Math.max(...unequalTrace.points.map((p) => p.x));
+    assert.ok(maxEndX > 0.35, `Expected traceGiantDuctLine to continue down 45° leg beyond x=0.35, got maxEndX=${maxEndX}`);
   });
 });
 
