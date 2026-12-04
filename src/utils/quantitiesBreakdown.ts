@@ -20,6 +20,8 @@ import {
   computeDuctOffsetGeometry,
   QuantitiesComputedRow,
 } from './quantitiesDuctSummary';
+import { computeDuctInsulationWrapAreaSqM } from './ductLineInfoEngine';
+import { computeGiWeightKg } from './smacnaGaugeGuideline';
 import { centerlineToHeelRadiusMm, getEffectiveElbowWidthMm } from './smartDuctPathEngine';
 
 export interface StraightPieceBreakdown {
@@ -29,13 +31,21 @@ export interface StraightPieceBreakdown {
   segmentIndex: number;
   code: string;
   name: string;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
   sizeText: string;
   gaugeLabel: string;
   lengthMeters: number;
+  lengthMm: number;
   giAreaSqM: number;
+  insulationSqM: number;
+  weightKg: number;
   elevationMm?: number;
   cfm?: number;
   velocityMs?: number;
+  frictionPaPerM?: number;
   riserDeltaMm: number;
   riserLengthMeters: number;
   sourceLabel: string;
@@ -49,10 +59,21 @@ export interface ReducerPieceBreakdown {
   segmentIndex?: number;
   vertexIndex?: number;
   code: string;
+  fromShape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  fromWidthMm?: number;
+  fromHeightMm?: number;
+  fromDiameterMm?: number;
+  toShape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  toWidthMm?: number;
+  toHeightMm?: number;
+  toDiameterMm?: number;
   fromSizeText: string;
   toSizeText: string;
   lengthMeters: number;
+  lengthMm: number;
+  gaugeLabel: string;
   giAreaSqM: number;
+  weightKg: number;
   alignment: DuctReducerAlignment;
   eccentricSide: DuctEccentricSide;
   alignmentText: string;
@@ -66,6 +87,10 @@ export interface OffsetPieceBreakdown {
   segmentIndex?: number;
   vertexIndex?: number;
   code: string;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
   sizeText: string;
   direction: DuctOffsetDirection;
   directionText: string;
@@ -73,8 +98,12 @@ export interface OffsetPieceBreakdown {
   depthText: string;
   angleDeg: number;
   travelMeters: number;
+  travelMm: number;
   horizRunMeters: number;
+  horizRunMm: number;
+  gaugeLabel: string;
   giAreaSqM: number;
+  weightKg: number;
   info: string;
 }
 
@@ -87,6 +116,10 @@ export interface ElbowFittingBreakdown {
   fittingType: DuctVertexFittingType;
   category: 'ELBOW' | 'OTHER';
   name: string;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
   sizeText: string;
   angleDeg?: number;
   radiusClMm?: number;
@@ -105,8 +138,22 @@ export interface DuctRunBreakdown {
   system: HvacSystemCategory;
   systemLabel: string;
   pageNumber: number;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  gaugeLabel: string;
   netLengthMeters: number;
+  netLengthMm: number;
   totalGiAreaSqM: number;
+  totalInsulationSqM: number;
+  totalWeightKg: number;
+  estimatedSheets: number;
+  cfm?: number;
+  elevationMm?: number;
+  velocityMs?: number;
+  frictionPaPerM?: number;
+  exportStatus?: 'PENDING' | 'EXPORTED';
   straights: StraightPieceBreakdown[];
   reducers: ReducerPieceBreakdown[];
   offsets: OffsetPieceBreakdown[];
@@ -156,11 +203,17 @@ function formatOffsetDirectionLabel(
 export function buildQuantitiesBreakdown(
   rows: QuantitiesComputedRow[],
   language: AppLanguage,
-  ductDimUnit: DuctDimUnit = 'mm'
+  ductDimUnit: DuctDimUnit = 'mm',
+  options?: {
+    insulationEnabled?: boolean;
+    insulationThicknessMm?: number;
+  }
 ): QuantitiesBreakdownSummary {
   const t = TRANSLATIONS[language];
   const ar = language === 'ar';
   const unitTag = getUnitTag(ductDimUnit, language);
+  const insulationEnabled = Boolean(options?.insulationEnabled);
+  const insThickMm = Math.max(0, options?.insulationThicknessMm ?? 25);
 
   const byRunId: Record<string, DuctRunBreakdown> = {};
   const runs: DuctRunBreakdown[] = [];
@@ -234,21 +287,25 @@ export function buildQuantitiesBreakdown(
         const fromW = sec?.startWidthMm ?? prevSec?.widthMm ?? dm.widthMm;
         const fromH = sec?.startHeightMm ?? prevSec?.heightMm ?? dm.heightMm;
         const fromD = sec?.startDiameterMm ?? prevSec?.diameterMm ?? dm.diameterMm;
+        const toW = spec?.widthMm ?? curve?.endWidthMm ?? effW;
+        const toH = spec?.heightMm ?? curve?.endHeightMm ?? effH;
+        const toD = spec?.diameterMm ?? curve?.endDiameterMm ?? effD;
         const fromSizeText =
           formatDuctSizeTupleForUnit(fromShape, fromW, fromH, fromD, ductDimUnit) || '—';
         const toSizeText =
-          formatDuctSizeTupleForUnit(
-            effShape,
-            spec?.widthMm ?? curve?.endWidthMm ?? effW,
-            spec?.heightMm ?? curve?.endHeightMm ?? effH,
-            spec?.diameterMm ?? curve?.endDiameterMm ?? effD,
-            ductDimUnit
-          ) || sizeText;
+          formatDuctSizeTupleForUnit(effShape, toW, toH, toD, ductDimUnit) || sizeText;
 
         const alignment: DuctReducerAlignment =
           spec?.reducerAlignment ?? curve?.reducerAlignment ?? sec?.reducerAlignment ?? 'MIDDLE';
         const eccentricSide: DuctEccentricSide =
           spec?.eccentricSide ?? curve?.eccentricSide ?? sec?.eccentricSide ?? 'CENTER';
+        const redLenM = sec?.totalLengthMeters ?? 0;
+        const redGiArea = sec?.surfaceAreaSqM ?? 0;
+        const redGauge = sec?.gaugeLabel ?? ductDetails.gaugeLabel;
+        const redWeight =
+          effShape === 'FLEX' || system === 'FLEX'
+            ? 0
+            : computeGiWeightKg(redGiArea, redGauge);
 
         const reducerRow: ReducerPieceBreakdown = {
           measurementId: item.id,
@@ -256,10 +313,21 @@ export function buildQuantitiesBreakdown(
           system,
           segmentIndex: idx,
           code,
+          fromShape,
+          fromWidthMm: fromW,
+          fromHeightMm: fromH,
+          fromDiameterMm: fromD,
+          toShape: effShape,
+          toWidthMm: toW,
+          toHeightMm: toH,
+          toDiameterMm: toD,
           fromSizeText,
           toSizeText,
-          lengthMeters: sec?.totalLengthMeters ?? 0,
-          giAreaSqM: sec?.surfaceAreaSqM ?? 0,
+          lengthMeters: redLenM,
+          lengthMm: Math.round(redLenM * 1000),
+          gaugeLabel: redGauge,
+          giAreaSqM: redGiArea,
+          weightKg: redWeight,
           alignment,
           eccentricSide,
           alignmentText: formatReducerAlignmentSpec(alignment, eccentricSide, language),
@@ -276,6 +344,12 @@ export function buildQuantitiesBreakdown(
           spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? sec?.offsetElbowAngleDeg ?? 45;
         const travelMeters = sec?.offsetSlantLengthMeters ?? sec?.totalLengthMeters ?? 0;
         const horizRunMeters = sec?.horizontalLengthMeters ?? 0;
+        const offGiArea = sec?.surfaceAreaSqM ?? 0;
+        const offGauge = sec?.gaugeLabel ?? ductDetails.gaugeLabel;
+        const offWeight =
+          effShape === 'FLEX' || system === 'FLEX'
+            ? 0
+            : computeGiWeightKg(offGiArea, offGauge);
         const unitSizeText =
           formatDuctSizeTupleForUnit(effShape, effW, effH, effD, ductDimUnit) || sizeText;
 
@@ -285,6 +359,10 @@ export function buildQuantitiesBreakdown(
           system,
           segmentIndex: idx,
           code,
+          shape: effShape,
+          widthMm: effW,
+          heightMm: effH,
+          diameterMm: effD,
           sizeText: unitSizeText,
           direction,
           directionText: formatOffsetDirectionLabel(direction, language),
@@ -295,8 +373,12 @@ export function buildQuantitiesBreakdown(
               : '—',
           angleDeg: Math.round(angleDeg),
           travelMeters,
+          travelMm: Math.round(travelMeters * 1000),
           horizRunMeters,
-          giAreaSqM: sec?.surfaceAreaSqM ?? 0,
+          horizRunMm: Math.round(horizRunMeters * 1000),
+          gaugeLabel: offGauge,
+          giAreaSqM: offGiArea,
+          weightKg: offWeight,
           info:
             disp.displayInfo ||
             formatOffsetDirectionSpec(direction, depthMm, angleDeg, ductDimUnit, language),
@@ -312,6 +394,24 @@ export function buildQuantitiesBreakdown(
               : sec?.hasOverride
                 ? t.ductSegSourceManual
                 : t.ductSegInheritDefault;
+        const segLenM = sec?.totalLengthMeters ?? 0;
+        const segGiArea = sec?.surfaceAreaSqM ?? 0;
+        const segGauge = sec?.gaugeLabel ?? ductDetails.gaugeLabel;
+        const segWeight =
+          effShape === 'FLEX' || system === 'FLEX'
+            ? 0
+            : computeGiWeightKg(segGiArea, segGauge);
+        const segInsSqM =
+          insulationEnabled && segLenM > 0
+            ? computeDuctInsulationWrapAreaSqM(
+                effShape,
+                effW,
+                effH,
+                effD,
+                segLenM,
+                insThickMm
+              )
+            : 0;
 
         const straightRow: StraightPieceBreakdown = {
           measurementId: item.id,
@@ -320,13 +420,21 @@ export function buildQuantitiesBreakdown(
           segmentIndex: idx,
           code,
           name: disp.displayName,
+          shape: effShape,
+          widthMm: effW,
+          heightMm: effH,
+          diameterMm: effD,
           sizeText,
-          gaugeLabel: sec?.gaugeLabel ?? ductDetails.gaugeLabel,
-          lengthMeters: sec?.totalLengthMeters ?? 0,
-          giAreaSqM: sec?.surfaceAreaSqM ?? 0,
+          gaugeLabel: segGauge,
+          lengthMeters: segLenM,
+          lengthMm: Math.round(segLenM * 1000),
+          giAreaSqM: segGiArea,
+          insulationSqM: segInsSqM,
+          weightKg: segWeight,
           elevationMm: sec?.elevationMm,
           cfm: sec?.cfm,
           velocityMs: sec?.velocityMs,
+          frictionPaPerM: sec?.frictionPaPerM,
           riserDeltaMm: sec?.riserDeltaMm ?? 0,
           riserLengthMeters: sec?.riserLengthMeters ?? 0,
           sourceLabel,
@@ -358,6 +466,18 @@ export function buildQuantitiesBreakdown(
       if (ev.fittingType === 'REDUCER') {
         if (!handledReducerSegs.has(linkedSeg)) {
           handledReducerSegs.add(linkedSeg);
+          const vFromShape = adjSec?.startShape ?? dm.shape;
+          const vFromW = adjSec?.startWidthMm ?? dm.widthMm;
+          const vFromH = adjSec?.startHeightMm ?? dm.heightMm;
+          const vFromD = adjSec?.startDiameterMm ?? dm.diameterMm;
+          const vToShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' = ev.endDiameterMm
+            ? 'ROUND'
+            : adjSec?.shape ?? dm.shape;
+          const vToW = ev.endWidthMm ?? (!ev.endDiameterMm ? adjSec?.widthMm ?? dm.widthMm : undefined);
+          const vToH =
+            ev.endHeightMm ??
+            (vToW ? adjSec?.heightMm ?? dm.heightMm ?? vToW : undefined);
+          const vToD = ev.endDiameterMm;
           const fromSizeText =
             adjSec?.startWidthMm || adjSec?.startDiameterMm
               ? formatDuctSizeTupleForUnit(
@@ -386,10 +506,21 @@ export function buildQuantitiesBreakdown(
             system,
             vertexIndex: ev.vertexIndex,
             code,
+            fromShape: vFromShape,
+            fromWidthMm: vFromW,
+            fromHeightMm: vFromH,
+            fromDiameterMm: vFromD,
+            toShape: vToShape,
+            toWidthMm: vToW,
+            toHeightMm: vToH,
+            toDiameterMm: vToD,
             fromSizeText,
             toSizeText,
             lengthMeters: 0,
+            lengthMm: 0,
+            gaugeLabel: adjSec?.gaugeLabel ?? ductDetails.gaugeLabel,
             giAreaSqM: 0,
+            weightKg: 0,
             alignment,
             eccentricSide,
             alignmentText: formatReducerAlignmentSpec(alignment, eccentricSide, language),
@@ -407,14 +538,20 @@ export function buildQuantitiesBreakdown(
           const direction: DuctOffsetDirection = ev.offsetDirection ?? 'LATERAL';
           const angleDeg = ev.angleDeg ?? 45;
           const geo = computeDuctOffsetGeometry(ev.offsetDepthMm, angleDeg);
+          const vOffShape = adjSec?.shape ?? dm.shape;
+          const vOffW = adjSec?.widthMm ?? dm.widthMm;
+          const vOffH = adjSec?.heightMm ?? dm.heightMm;
+          const vOffD = adjSec?.diameterMm ?? dm.diameterMm;
           const sizeText =
             formatDuctSizeTupleForUnit(
-              adjSec?.shape ?? dm.shape,
-              adjSec?.widthMm ?? dm.widthMm,
-              adjSec?.heightMm ?? dm.heightMm,
-              adjSec?.diameterMm ?? dm.diameterMm,
+              vOffShape,
+              vOffW,
+              vOffH,
+              vOffD,
               ductDimUnit
             ) || ductDetails.sizeText;
+          const travelMeters = geo ? geo.travelMm / 1000 : 0;
+          const horizRunMeters = geo ? geo.runMm / 1000 : 0;
 
           const offRow: OffsetPieceBreakdown = {
             measurementId: item.id,
@@ -422,6 +559,10 @@ export function buildQuantitiesBreakdown(
             system,
             vertexIndex: ev.vertexIndex,
             code,
+            shape: vOffShape,
+            widthMm: vOffW,
+            heightMm: vOffH,
+            diameterMm: vOffD,
             sizeText,
             direction,
             directionText: formatOffsetDirectionLabel(direction, language),
@@ -431,9 +572,13 @@ export function buildQuantitiesBreakdown(
                 ? `${formatMmForUnit(ev.offsetDepthMm, ductDimUnit)} ${unitTag}`
                 : '—',
             angleDeg: Math.round(angleDeg),
-            travelMeters: geo ? geo.travelMm / 1000 : 0,
-            horizRunMeters: geo ? geo.runMm / 1000 : 0,
+            travelMeters,
+            travelMm: Math.round(travelMeters * 1000),
+            horizRunMeters,
+            horizRunMm: Math.round(horizRunMeters * 1000),
+            gaugeLabel: adjSec?.gaugeLabel ?? ductDetails.gaugeLabel,
             giAreaSqM: 0,
+            weightKg: 0,
             info:
               evDisp.displayInfo ||
               formatOffsetDirectionSpec(direction, ev.offsetDepthMm, angleDeg, ductDimUnit, language),
@@ -475,6 +620,10 @@ export function buildQuantitiesBreakdown(
         fittingType: ev.fittingType,
         category: isElbow ? 'ELBOW' : 'OTHER',
         name: evDisp.displayName || t.ductVertexTypes[ev.fittingType],
+        shape: adjSec?.shape ?? dm.shape,
+        widthMm: adjSec?.widthMm ?? dm.widthMm,
+        heightMm: adjSec?.heightMm ?? dm.heightMm,
+        diameterMm: adjSec?.diameterMm ?? dm.diameterMm,
         sizeText: adjSec?.sizeText ?? ductDetails.sizeText,
         angleDeg:
           ev.angleDeg ??
@@ -516,8 +665,22 @@ export function buildQuantitiesBreakdown(
       system,
       systemLabel,
       pageNumber: item.pageIndex + 1,
+      shape: dm.shape,
+      widthMm: dm.widthMm,
+      heightMm: dm.heightMm,
+      diameterMm: dm.diameterMm,
+      gaugeLabel: ductDetails.gaugeLabel,
       netLengthMeters: ductDetails.netLengthMeters,
+      netLengthMm: Math.round(ductDetails.netLengthMeters * 1000),
       totalGiAreaSqM: ductDetails.totalGiAreaSqM,
+      totalInsulationSqM: ductDetails.totalInsulationSqM,
+      totalWeightKg: ductDetails.totalWeightKg,
+      estimatedSheets: ductDetails.estimatedSheets,
+      cfm: dm.cfm,
+      elevationMm: dm.elevationMm,
+      velocityMs: ductDetails.maxVelocityMs,
+      frictionPaPerM: ductDetails.frictionPaPerM,
+      exportStatus: dm.exportStatus,
       straights,
       reducers,
       offsets,
@@ -554,6 +717,10 @@ export function buildQuantitiesBreakdown(
         name: ar
           ? `أكواع رايزر رأسية (${ductDetails.fittingCounts.riserElbows})`
           : `Riser Elbows (${ductDetails.fittingCounts.riserElbows})`,
+        shape: dm.shape,
+        widthMm: dm.widthMm,
+        heightMm: dm.heightMm,
+        diameterMm: dm.diameterMm,
         sizeText: ductDetails.sizeText,
         angleDeg: 90,
         info: ar

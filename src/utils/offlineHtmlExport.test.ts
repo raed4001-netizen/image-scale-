@@ -1,7 +1,10 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { MeasurementItem, PageCalibration, Project } from '../types/scalemeter';
-import { buildQuantitiesOfflineHtml } from './offlineHtmlExport';
+import {
+  buildQuantitiesOfflineHtml,
+  extractOfflineHtmlCalculatorData,
+} from './offlineHtmlExport';
 
 const CALIBRATION: PageCalibration = {
   id: 'proj-html:0',
@@ -170,5 +173,98 @@ describe('offlineHtmlExport', () => {
     assert.ok(res.htmlContent.includes('8.09'));
     assert.ok(res.htmlContent.includes('12.97'));
   });
+
+  it('embeds machine-readable scalemeter-duct-data JSON, typed W/H/D/L data attributes, section tabs, and offline CSV/JSON exporters', () => {
+    const roundRun: MeasurementItem = {
+      id: 'm-round',
+      projectId: 'proj-html',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.4 },
+        { x: 0.4, y: 0.4 }, // 30m at 10m/0.1 => 3.0? wait: p1=(0.1,0.1) to p2=(0.2,0.1)=10m => 0.1 norm = 10m => 0.3 norm = 30m
+      ],
+      label: 'RA-01 Round',
+      color: '#10B981',
+      createdAt: 2,
+      ductMeta: {
+        mainLineName: 'RA-01 Round',
+        system: 'RETURN',
+        shape: 'ROUND',
+        diameterMm: 450,
+        cfm: 1600,
+        events: [],
+      },
+    };
+    const res = buildQuantitiesOfflineHtml({
+      project: { ...PROJECT, title: 'Plant </script> Test' },
+      measurements: [DUCT_ITEM, roundRun],
+      calibrations: { 0: CALIBRATION },
+      pageDimensions: { 0: { width: 1000, height: 1000 } },
+      displayUnit: 'm',
+      language: 'en',
+      ductDimUnit: 'mm',
+      insulationEnabled: true,
+      insulationThicknessMm: 25,
+      calculatorItems: [
+        {
+          id: 'calc-1',
+          name: '90° Elbow',
+          unit: 'pcs',
+          qty: 2,
+          source: 'CALCULATOR',
+          fittingType: 'ELBOW',
+          specText: '800×400 mm',
+          gaugeLabel: '22 Ga',
+          areaSqM: 3.4,
+          totalWeightKg: 24.5,
+          sheetCount: 2,
+        },
+      ],
+    });
+
+    // Built-in section tabs and offline CSV / JSON actions
+    assert.ok(res.htmlContent.includes('data-tab-btn="straights"'));
+    assert.ok(res.htmlContent.includes('exportOfflineCsv()'));
+    assert.ok(res.htmlContent.includes('downloadEmbeddedJson()'));
+    assert.ok(res.htmlContent.includes('copyEmbeddedJson(this)'));
+    assert.ok(res.htmlContent.includes('<th class="num">W (mm)</th>'));
+    assert.ok(res.htmlContent.includes('<th class="num">H (mm)</th>'));
+    assert.ok(res.htmlContent.includes('<th class="num">D (mm)</th>'));
+    assert.ok(res.htmlContent.includes('<th class="num">L (m)</th>'));
+    assert.ok(res.htmlContent.includes('<th class="num">L (mm)</th>'));
+
+    // HTML data-* attributes on rows for DOM parsers
+    assert.ok(res.htmlContent.includes('data-row-kind="straight"'));
+    assert.ok(res.htmlContent.includes('data-w-mm="800"'));
+    assert.ok(res.htmlContent.includes('data-h-mm="400"'));
+    assert.ok(res.htmlContent.includes('data-d-mm="450"'));
+
+    // Embedded JSON safely handles </script> in title and preserves exact W/H/D/L numbers
+    const payload = extractOfflineHtmlCalculatorData(res.htmlContent);
+    assert.ok(payload, 'Expected parseable scalemeter-duct-data JSON script tag');
+    assert.equal(payload.schemaVersion, '1.0');
+    assert.equal(payload.project.title, 'Plant </script> Test');
+    assert.equal(payload.runs.length, 2);
+    assert.ok(payload.straights.length >= 2);
+    const firstRect = payload.straights.find((s) => s.shape === 'RECTANGULAR');
+    assert.ok(firstRect);
+    assert.equal(firstRect.widthMm, 800);
+    assert.equal(firstRect.heightMm, 400);
+    assert.ok(firstRect.lengthM > 0);
+    assert.equal(firstRect.lengthMm, Math.round(firstRect.lengthM * 1000));
+    const roundStraight = payload.straights.find((s) => s.shape === 'ROUND');
+    assert.ok(roundStraight);
+    assert.equal(roundStraight.diameterMm, 450);
+    assert.equal(payload.reducers.length, 1);
+    assert.equal(payload.reducers[0].fromWidthMm, 800);
+    assert.equal(payload.reducers[0].toWidthMm, 500);
+    assert.equal(payload.reducers[0].toHeightMm, 350);
+    assert.equal(payload.offsets.length, 1);
+    assert.equal(payload.offsets[0].depthMm, 350);
+    assert.equal(payload.calculatorItems.length, 1);
+    assert.equal(payload.calculatorItems[0].sheetCount, 2);
+  });
 });
+
 

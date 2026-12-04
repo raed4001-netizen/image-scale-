@@ -586,4 +586,107 @@ describe('quantitiesDuctSummary', () => {
     );
     assert.equal(markedPending.ductMeta.exportStatus, 'PENDING');
   });
+
+  it('tracks clearance PASS/WARN/CLASH counts, filters by clearance status, and summarizes insulation & GI sheets', () => {
+    const run = makeAhuRun();
+    const clrPass: MeasurementItem = {
+      id: 'clr-pass',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.5 },
+        { x: 0.12, y: 0.5 },
+      ],
+      label: 'Pass Gap',
+      color: '#10B981',
+      createdAt: 201,
+      clearanceMeta: {
+        mode: 'AUTO_PAIR',
+        sourceKind: 'DUCT_OUTER',
+        targetKind: 'CAD_WALL',
+        orientation: 'H',
+        trueGapMm: 160,
+      },
+    };
+    const clrWarn: MeasurementItem = {
+      id: 'clr-warn',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.2, y: 0.5 },
+        { x: 0.21, y: 0.5 },
+      ],
+      label: 'Tight Gap',
+      color: '#F59E0B',
+      createdAt: 202,
+      clearanceMeta: {
+        mode: 'AUTO_PAIR',
+        sourceKind: 'DUCT_OUTER',
+        targetKind: 'CAD_WALL',
+        orientation: 'H',
+        trueGapMm: 110,
+      },
+    };
+    const clrClash: MeasurementItem = {
+      id: 'clr-clash',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.3, y: 0.5 },
+        { x: 0.305, y: 0.5 },
+      ],
+      label: 'Clash Gap',
+      color: '#EF4444',
+      createdAt: 203,
+      clearanceMeta: {
+        mode: 'AUTO_PAIR',
+        sourceKind: 'DUCT_OUTER',
+        targetKind: 'CAD_WALL',
+        orientation: 'H',
+        trueGapMm: 50,
+      },
+    };
+
+    const res = computeQuantitiesRowsAndTotals(
+      [run, clrPass, clrWarn, clrClash],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note',
+      'mm',
+      undefined,
+      {
+        minClearanceMm: 100,
+        insulationEnabled: true,
+        insulationThicknessMm: 25,
+        sheetWidthM: 1.2,
+        sheetLengthM: 2.4,
+      }
+    );
+
+    assert.equal(res.clearanceCounts.pass, 1);
+    assert.equal(res.clearanceCounts.warn, 1);
+    assert.equal(res.clearanceCounts.clash, 1);
+    assert.equal(res.clearanceCounts.unrated, 0);
+    assert.ok(res.totalDuctInsulationSqM > res.totalDuctGiAreaSqM);
+    assert.ok(res.totalDuctSheets >= 1);
+
+    const onlyClashes = filterQuantitiesRows(res.rows, '', 'CLEARANCE', 'CLASH');
+    assert.equal(onlyClashes.length, 1);
+    assert.equal(onlyClashes[0].item.id, 'clr-clash');
+
+    const onlyWarnings = filterQuantitiesRows(res.rows, '', 'CLEARANCE', 'WARN');
+    assert.equal(onlyWarnings.length, 1);
+    assert.equal(onlyWarnings[0].item.id, 'clr-warn');
+
+    const onlyPass = filterQuantitiesRows(res.rows, '', 'CLEARANCE', 'PASS');
+    assert.equal(onlyPass.length, 1);
+    assert.equal(onlyPass[0].item.id, 'clr-pass');
+  });
 });
+

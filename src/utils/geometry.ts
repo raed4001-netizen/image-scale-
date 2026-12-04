@@ -1422,16 +1422,31 @@ export function getMeasurementNormBounds(
   return { minX, minY, maxX, maxY };
 }
 
+export type CanvasZoomTier = 'OVERVIEW' | 'MID' | 'DETAIL';
+
 export interface VisibleBulkLabelSelection {
   visibleItemIds: Set<string>;
   detailIds: Set<string>;
   compactLabelIds: Set<string>;
+  zoomTier: CanvasZoomTier;
+  labelOffsets: Record<string, { dx: number; dy: number }>;
+}
+
+interface PlacedLabelBox {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+function boxesIntersect(a: PlacedLabelBox, b: PlacedLabelBox): boolean {
+  return !(a.x2 < b.x1 || a.x1 > b.x2 || a.y2 < b.y1 || a.y1 > b.y2);
 }
 
 /**
  * Selects which measurements should render geometry, full detail callouts, or compact value pills
- * within the current viewport so large bulk takeoffs (hundreds/thousands of ducts) remain both
- * fast (viewport-culled + bounded SVG labels) and readable (collision-suppressed pills as you zoom).
+ * within the current viewport using zoom-tiered progressive disclosure and screen-space collision
+ * avoidance so dense blueprints remain crisp even when zoomed out.
  */
 export function selectVisibleBulkMeasurementIds(
   measurements: MeasurementItem[],
@@ -1452,26 +1467,40 @@ export function selectVisibleBulkMeasurementIds(
   const visibleItemIds = new Set<string>();
   const detailIds = new Set<string>();
   const compactLabelIds = new Set<string>();
+  const labelOffsets: Record<string, { dx: number; dy: number }> = {};
+
+  const safeZoom = Math.max(0.05, zoom || 1);
+  const zoomTier: CanvasZoomTier =
+    safeZoom < 0.75 ? 'OVERVIEW' : safeZoom < 1.6 ? 'MID' : 'DETAIL';
 
   const selectedId = options?.selectedId ?? null;
   const hoveredId = options?.hoveredId ?? null;
   const showLabels = options?.showLabels ?? true;
   const isSmallBatch = measurements.length <= 60;
-  const maxLabels = options?.maxLabels ?? 160;
-  const minScreenSpanPx = options?.minScreenSpanPx ?? 18;
+  const maxLabels = options?.maxLabels ?? (zoomTier === 'OVERVIEW' ? 90 : 160);
+  const baseMinSpan = options?.minScreenSpanPx ?? 18;
+  const minScreenSpanPx =
+    zoomTier === 'OVERVIEW' ? Math.max(baseMinSpan, 24) : baseMinSpan;
   const cellW = Math.max(24, options?.cellWidthPx ?? 76);
   const cellH = Math.max(16, options?.cellHeightPx ?? 24);
 
-  const scaleX = Math.max(1, pageWidthPx * zoom);
-  const scaleY = Math.max(1, pageHeightPx * zoom);
+  const scaleX = Math.max(1, pageWidthPx * safeZoom);
+  const scaleY = Math.max(1, pageHeightPx * safeZoom);
 
   interface Candidate {
     id: string;
     spanPx: number;
     anchorScreenX: number;
     anchorScreenY: number;
+    boxW: number;
+    boxH: number;
+    isPriority: boolean;
+    hasNormalHint: boolean;
+    nx: number;
+    ny: number;
   }
   const candidates: Candidate[] = [];
+  const placedBoxes: PlacedLabelBox[] = [];
 
   for (let i = 0; i < measurements.length; i++) {
     const item = measurements[i];
@@ -1491,17 +1520,7 @@ export function selectVisibleBulkMeasurementIds(
       continue;
     }
 
-    if (isPriority) {
-      detailIds.add(item.id);
-      continue;
-    }
-
-    if (!showLabels) {
-      continue;
-    }
-
-    if (isSmallBatch) {
-      detailIds.add(item.id);
+    if (!showLabels && !isPriority) {
       continue;
     }
 
@@ -1509,33 +1528,148 @@ export function selectVisibleBulkMeasurementIds(
       item.type === 'NOTE'
         ? Math.max(minScreenSpanPx, 40)
         : Math.hypot((b.maxX - b.minX) * scaleX, (b.maxY - b.minY) * scaleY);
-    if (spanPx < minScreenSpanPx) continue;
+
+    if (!isPriority && !isSmallBatch && spanPx < minScreenSpanPx) {
+      continue;
+    }
 
     const anchorNormX = (b.minX + b.maxX) * 0.5;
     const anchorNormY = (b.minY + b.maxY) * 0.5;
+
+    // Estimate perpendicular normal for deterministic radial nudging
+    let nx = 0;
+    let ny = -1;
+    let hasNormalHint = false;
+    if (item.points.length >= 2) {
+      const p0 = item.points[0];
+      const pLast = item.points[item.points.length - 1];
+      const dx = (pLast.x - p0.x) * scaleX;
+      const dy = (pLast.y - p0.y) * scaleY;
+      const len = Math.hypot(dx, dy);
+      if (len > 1e-3) {
+        nx = -dy / len;
+        ny = dx / len;
+        if (ny > 0) {
+          nx = -nx;
+          ny = -ny;
+        }
+        hasNormalHint = true;
+      }
+    }
+
+    const labelChars = Math.min(22, Math.max(7, (item.label?.trim().length || 8)));
+    const isMultiLineDetail =
+      isPriority || (isSmallBatch && zoomTier !== 'OVERVIEW' && !item.clearanceMeta);
+    const boxW = Math.max(cellW, Math.round(labelChars * 6.8 + 16));
+    const boxH = isMultiLineDetail ? Math.max(cellH, 34) : Math.max(cellH, 22);
+
+    if (isPriority) {
+      detailIds.add(item.id);
+      const ax = anchorNormX * scaleX;
+      const ay = anchorNormY * scaleY;
+      placedBoxes.push({
+        x1: ax - boxW * 0.5,
+        y1: ay - boxH * 0.5,
+        x2: ax + boxW * 0.5,
+        y2: ay + boxH * 0.5,
+      });
+      continue;
+    }
+
     candidates.push({
       id: item.id,
       spanPx,
       anchorScreenX: anchorNormX * scaleX,
       anchorScreenY: anchorNormY * scaleY,
+      boxW,
+      boxH,
+      isPriority: false,
+      hasNormalHint,
+      nx,
+      ny,
     });
   }
 
-  if (showLabels && !isSmallBatch && candidates.length > 0 && maxLabels > 0) {
+  if (showLabels && candidates.length > 0 && maxLabels > 0) {
+    // Larger, prominent runs win prime center placement; shorter runs/clearances try nearby nudge slots
     candidates.sort((a, b) => b.spanPx - a.spanPx);
-    const occupiedCells = new Set<string>();
-    for (let i = 0; i < candidates.length && compactLabelIds.size < maxLabels; i++) {
+
+    const placeCandidate = (c: Candidate): { placed: boolean; dx: number; dy: number } => {
+      const offsets: Array<[number, number]> = [[0, 0]];
+      if (c.hasNormalHint) {
+        offsets.push(
+          [Math.round(c.nx * 24), Math.round(c.ny * 24)],
+          [Math.round(-c.nx * 24), Math.round(-c.ny * 24)]
+        );
+      }
+      offsets.push(
+        [0, -24],
+        [0, 24],
+        [46, -16],
+        [-46, -16],
+        [46, 16],
+        [-46, 16],
+        [0, -46],
+        [0, 46]
+      );
+
+      for (const [dx, dy] of offsets) {
+        const cx = c.anchorScreenX + dx;
+        const cy = c.anchorScreenY + dy;
+        const candBox: PlacedLabelBox = {
+          x1: cx - c.boxW * 0.5,
+          y1: cy - c.boxH * 0.5,
+          x2: cx + c.boxW * 0.5,
+          y2: cy + c.boxH * 0.5,
+        };
+        let collides = false;
+        for (let k = 0; k < placedBoxes.length; k++) {
+          if (boxesIntersect(candBox, placedBoxes[k])) {
+            collides = true;
+            break;
+          }
+        }
+        if (!collides) {
+          placedBoxes.push(candBox);
+          return { placed: true, dx, dy };
+        }
+      }
+      return { placed: false, dx: 0, dy: 0 };
+    };
+
+    const limit = isSmallBatch ? candidates.length : maxLabels;
+    for (let i = 0; i < candidates.length && (detailIds.size + compactLabelIds.size) < limit + 2; i++) {
       const c = candidates[i];
-      const gx = Math.floor(c.anchorScreenX / cellW);
-      const gy = Math.floor(c.anchorScreenY / cellH);
-      const cellKey = `${gx},${gy}`;
-      if (occupiedCells.has(cellKey)) continue;
-      occupiedCells.add(cellKey);
-      compactLabelIds.add(c.id);
+      if (!isSmallBatch && c.spanPx < minScreenSpanPx) continue;
+      if (!isSmallBatch && compactLabelIds.size >= maxLabels) break;
+
+      const res = placeCandidate(c);
+      if (!res.placed) {
+        // When zoomed out in a small batch, demote colliding secondary items if tightly packed,
+        // or skip non-essential micro-labels in bulk mode
+        if (isSmallBatch && zoomTier !== 'OVERVIEW') {
+          compactLabelIds.add(c.id);
+        }
+        continue;
+      }
+
+      if (res.dx !== 0 || res.dy !== 0) {
+        labelOffsets[c.id] = { dx: res.dx, dy: res.dy };
+      }
+
+      if (isSmallBatch) {
+        if (zoomTier === 'OVERVIEW') {
+          compactLabelIds.add(c.id);
+        } else {
+          detailIds.add(c.id);
+        }
+      } else {
+        compactLabelIds.add(c.id);
+      }
     }
   }
 
-  return { visibleItemIds, detailIds, compactLabelIds };
+  return { visibleItemIds, detailIds, compactLabelIds, zoomTier, labelOffsets };
 }
 
 export function computeMeasurementsTotals(

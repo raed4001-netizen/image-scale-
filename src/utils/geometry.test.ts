@@ -776,4 +776,49 @@ test('buildDoubleWallDuctSvgData renders tapered P2->P3 reducer walls even witho
   assert.ok(Math.abs(startWidthPx / endWidthPx - 2.0) < 0.05);
 });
 
+test('selectVisibleBulkMeasurementIds assigns OVERVIEW/MID/DETAIL zoomTier and separates overlapping labelOffsets', () => {
+  const stacked: MeasurementItem[] = [0, 1, 2].map((i) => ({
+    id: `stack-${i}`,
+    projectId: 'p',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.05, y: 0.1 },
+      { x: 0.25, y: 0.1 },
+    ],
+    label: `Duct Stack ${i}`,
+    color: '#00E5FF',
+    createdAt: i + 1,
+  }));
+
+  const fullBounds = computeViewportNormBounds(0, 0, 0.5, 1000, 1000, 1000, 1000, 10);
+  const overview = selectVisibleBulkMeasurementIds(stacked, fullBounds, 1000, 1000, 0.5, {
+    showLabels: true,
+    minScreenSpanPx: 14,
+  });
+  assert.equal(overview.zoomTier, 'OVERVIEW');
+
+  const midBounds = computeViewportNormBounds(0, 0, 1.4, 1000, 1000, 1000, 1000, 10);
+  const mid = selectVisibleBulkMeasurementIds(stacked, midBounds, 1000, 1000, 1.4, {
+    showLabels: true,
+    minScreenSpanPx: 14,
+  });
+  assert.equal(mid.zoomTier, 'MID');
+
+  const detailBounds = computeViewportNormBounds(0, 0, 3.0, 1000, 1000, 1000, 1000, 10);
+  const detail = selectVisibleBulkMeasurementIds(stacked, detailBounds, 1000, 1000, 3.0, {
+    showLabels: true,
+    minScreenSpanPx: 14,
+  });
+  assert.equal(detail.zoomTier, 'DETAIL');
+
+  // Overlapping stacked items receive distinct vertical offsets so badges don't pile on y=0
+  const ys = stacked
+    .filter((m) => detail.detailIds.has(m.id) || detail.compactLabelIds.has(m.id))
+    .map((m) => detail.labelOffsets[m.id]?.dy ?? 0);
+  assert.ok(ys.length >= 2);
+  assert.ok(new Set(ys).size >= 2, `Expected separated labelOffsets, got ${JSON.stringify(ys)}`);
+});
+
+
 

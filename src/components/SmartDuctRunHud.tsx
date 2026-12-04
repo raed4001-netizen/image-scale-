@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowLeft,
   ArrowRight,
@@ -373,6 +374,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [showMoreControls, setShowMoreControls] = useState<boolean>(() => !isMobileViewport);
   const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5>(1);
   const [flowUnit, setFlowUnit] = useState<'CFM' | 'LS'>('CFM');
   const [lpsInputStr, setLpsInputStr] = useState<string>('');
@@ -441,6 +443,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
   useEffect(() => {
     if (!focusSegmentScrollSignal || focusSegmentScrollSignal <= 0) return;
     if (selectedSegmentIdx === null || selectedSegmentIdx === undefined) return;
+    setShowMoreControls(true);
     if (!isMobileViewport) {
       setCollapsed(false);
     }
@@ -619,12 +622,15 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 <span className="text-[#94A3B8] shrink-0">{t.ductLineSizeLabel}</span>
                 <span className="font-mono-tabular truncate font-bold text-[#F1F5F9]">
                   {ductLineInfo.sizeLabel}
+                  {ductLineInfo.equivalentRoundMm
+                    ? ` · ${t.ductEqDiaLabel}${ductLineInfo.equivalentRoundMm}`
+                    : ''}
                   {sizeSourceLabel ? ` · ${sizeSourceLabel}` : ''}
                 </span>
               </div>
               <div className="flex items-baseline justify-between gap-1">
                 <span className="text-[#94A3B8] shrink-0">{t.ductGaugeShort}</span>
-                <span className="font-mono-tabular font-semibold text-[#38BDF8]">
+                <span className="font-mono-tabular truncate font-semibold text-[#38BDF8]">
                   {ductLineInfo.gaugeLabel} · {ductLineInfo.giAreaSqM.toFixed(2)} m²
                 </span>
               </div>
@@ -643,10 +649,75 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 <span className="text-[#94A3B8] shrink-0">{t.ductFlowUnitLabel}</span>
                 <span dir="ltr" className="font-mono-tabular truncate font-semibold text-[#A78BFA]">
                   {ductLineInfo.cfm
-                    ? `${ductLineInfo.lps ?? cfmToLps(ductLineInfo.cfm)} L/s · ${ductLineInfo.cfm} CFM${ductLineInfo.velocityMs ? ` · ${ductLineInfo.velocityMs.toFixed(1)} m/s` : ''}`
+                    ? [
+                        `${ductLineInfo.lps ?? cfmToLps(ductLineInfo.cfm)} L/s`,
+                        `${ductLineInfo.cfm} CFM`,
+                        ductLineInfo.velocityMs ? `${ductLineInfo.velocityMs.toFixed(1)} m/s` : null,
+                        ductLineInfo.frictionPaPerM !== undefined
+                          ? `${ductLineInfo.frictionPaPerM.toFixed(1)} ${t.ductFrictionLabel}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
                     : '—'}
                 </span>
               </div>
+
+              {(ductLineInfo.estimatedWeightKg !== undefined ||
+                ductLineInfo.estimatedSheetsCount !== undefined ||
+                ductLineInfo.insulationAreaSqM !== undefined ||
+                ductLineInfo.aspectRatio !== undefined) && (
+                <div
+                  data-testid="duct-line-info-engineering-row"
+                  className="col-span-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-[#243040]/70 pt-1 text-[10px]"
+                >
+                  <div dir="ltr" className="font-mono-tabular flex flex-wrap items-center gap-x-1.5 text-[#CBD5E1]">
+                    {ductLineInfo.estimatedWeightKg !== undefined && ductLineInfo.estimatedWeightKg > 0 && (
+                      <span>
+                        <span className="text-[#94A3B8]">{t.ductWeightShort}</span>{' '}
+                        <strong className="text-[#F1F5F9]">{ductLineInfo.estimatedWeightKg.toFixed(1)} kg</strong>
+                      </span>
+                    )}
+                    {ductLineInfo.estimatedSheetsCount !== undefined && ductLineInfo.estimatedSheetsCount > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-[#475569]">·</span>
+                        <span>
+                          <span className="text-[#94A3B8]">{t.ductSheetsShort}</span>{' '}
+                          <strong className="text-[#38BDF8]">{ductLineInfo.estimatedSheetsCount}</strong>
+                        </span>
+                      </>
+                    )}
+                    {ductLineInfo.insulationAreaSqM !== undefined && ductLineInfo.insulationAreaSqM > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-[#475569]">·</span>
+                        <span className="text-[#34D399]">
+                          {t.ductInsulLabel} {ductLineInfo.insulationAreaSqM.toFixed(2)} m²
+                          {ductLineInfo.insulationThicknessMm !== undefined
+                            ? ` (${ductLineInfo.insulationThicknessMm}mm)`
+                            : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {ductLineInfo.aspectRatio !== undefined && (
+                    <span
+                      dir="ltr"
+                      data-testid="duct-line-info-aspect-ratio"
+                      className={`font-mono-tabular inline-flex items-center gap-1 font-semibold ${
+                        ductLineInfo.aspectRatioWarning ? 'text-[#F59E0B]' : 'text-[#94A3B8]'
+                      }`}
+                    >
+                      {ductLineInfo.aspectRatioWarning && (
+                        <AlertTriangle className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                      )}
+                      <span>
+                        AR {ductLineInfo.aspectRatio.toFixed(1)}:1
+                        {ductLineInfo.aspectRatioWarning ? ` · ${t.ductAspectAlertLabel}` : ''}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
 
               {(ductLineInfo.matchedSizeTag ||
                 ductLineInfo.elevationMm !== undefined ||
@@ -754,9 +825,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         );
       })()}
 
-      {/* Main Line Name & Option Group */}
+      {/* Main Line Name */}
       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-        <label className="block">
+        <label className={showMoreControls ? 'block' : 'sm:col-span-2 block'}>
           <span className="mb-0.5 block text-[10px] font-semibold text-[#F59E0B]">
             {t.ductMainLineNameLabel}
           </span>
@@ -766,31 +837,33 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             value={draftMeta.mainLineName}
             placeholder={t.ductMainLineNamePlaceholder}
             onChange={(e) => onChangeDraftMeta({ mainLineName: e.target.value })}
-            className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
+            className="min-h-[44px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
           />
         </label>
 
-        <div className="block">
-          <span className="mb-0.5 block text-[10px] font-semibold text-[#38BDF8]">
-            {t.ductOptionGroupLabel}
-          </span>
-          <input
-            type="text"
-            dir="auto"
-            data-testid="smart-duct-option-group-input"
-            value={draftMeta.optionGroup ?? ''}
-            placeholder={
-              lineCounter
-                ? `${language === 'ar' ? 'خط' : 'Line'} ${lineCounter.activeLineNumber}`
-                : t.ductOptionGroupPlaceholder
-            }
-            onChange={(e) => onChangeDraftMeta({ optionGroup: e.target.value })}
-            className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#7DD3FC] placeholder-[#64748B] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-2 sm:text-[11px]"
-          />
-        </div>
+        {showMoreControls && (
+          <div className="block">
+            <span className="mb-0.5 block text-[10px] font-semibold text-[#38BDF8]">
+              {t.ductOptionGroupLabel}
+            </span>
+            <input
+              type="text"
+              dir="auto"
+              data-testid="smart-duct-option-group-input"
+              value={draftMeta.optionGroup ?? ''}
+              placeholder={
+                lineCounter
+                  ? `${language === 'ar' ? 'خط' : 'Line'} ${lineCounter.activeLineNumber}`
+                  : t.ductOptionGroupPlaceholder
+              }
+              onChange={(e) => onChangeDraftMeta({ optionGroup: e.target.value })}
+              className="min-h-[44px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm font-medium text-[#7DD3FC] placeholder-[#64748B] outline-none focus:border-[#38BDF8] sm:min-h-0 sm:px-2 sm:text-[11px]"
+            />
+          </div>
+        )}
       </div>
 
-      {(existingOptionGroups.length > 0 || Boolean(draftMeta.optionGroup?.trim())) && (
+      {showMoreControls && (existingOptionGroups.length > 0 || Boolean(draftMeta.optionGroup?.trim())) && (
         <div
           data-testid="smart-duct-option-group-chips"
           className="no-scrollbar flex items-center gap-1 overflow-x-auto pb-0.5"
@@ -1838,6 +1911,35 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         </div>
       )}
 
+      {/* Secondary Progressive Disclosure Toggle */}
+      <button
+        type="button"
+        data-testid="smart-duct-more-details-toggle"
+        aria-expanded={showMoreControls}
+        onClick={() => setShowMoreControls((v) => !v)}
+        className="flex min-h-[44px] w-full items-center justify-between gap-2 rounded-lg border border-[#243040] bg-[#0B0F14]/90 px-2.5 py-1.5 text-[11px] font-semibold text-[#CBD5E1] transition-colors hover:border-[#38BDF8]/60 hover:text-[#F1F5F9] sm:min-h-[34px] sm:py-1"
+      >
+        <span className="flex items-center gap-1.5">
+          <SlidersHorizontal className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
+          <span>{showMoreControls ? t.ductHudShowLessBtn : t.ductHudMoreDetailsBtn}</span>
+        </span>
+        <span className="font-mono-tabular flex items-center gap-1.5 text-[10px] text-[#94A3B8]">
+          {draftPoints.length >= 2 && (
+            <span>
+              {draftPoints.length - 1} {language === 'ar' ? 'أضلاع' : 'segs'} · {fittingEvents.length}{' '}
+              {language === 'ar' ? 'قطع' : 'ftg'}
+            </span>
+          )}
+          {showMoreControls ? (
+            <ChevronUp className="h-3.5 w-3.5 text-[#38BDF8]" aria-hidden="true" />
+          ) : (
+            <ChevronDown className="h-3.5 w-3.5 text-[#94A3B8]" aria-hidden="true" />
+          )}
+        </span>
+      </button>
+
+      {showMoreControls && (
+        <div data-testid="smart-duct-secondary-controls" className="space-y-2">
       {/* Elbow Radius Mode Selector: Centerline R vs Heel Radius (R_Heel = R_CL + W/2) */}
       <div className="flex items-center justify-between gap-2 rounded-md border border-[#243040] bg-[#0B0F14]/80 px-2 py-1 text-[10px]">
         <span className="shrink-0 font-semibold text-[#94A3B8]">
@@ -3148,8 +3250,10 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
         value={draftMeta.notes}
         placeholder={t.ductNotesPlaceholder}
         onChange={(e) => onChangeDraftMeta({ notes: e.target.value })}
-        className="min-h-[40px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
+        className="min-h-[44px] w-full rounded-md border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#F59E0B] sm:min-h-0 sm:px-2 sm:text-[11px]"
       />
+        </div>
+      )}
 
       {aiReadError && (
         <p data-testid="duct-ai-read-error" className="text-[11px] text-[#FB7185]">
@@ -3207,7 +3311,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
             onFinishRun();
             setMobileSheetOpen(false);
           }}
-          className="flex min-h-[42px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#F59E0B] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 sm:h-8 sm:min-h-0"
+          className="flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#F59E0B] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 sm:h-8 sm:min-h-0"
         >
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{isEditingExisting ? t.ductUpdateRunBtn : t.finishDuctRun}</span>
@@ -3295,7 +3399,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                     data-testid={`duct-place-${m.id.toLowerCase()}`}
                     aria-pressed={placementMode === m.id}
                     onClick={() => onChangePlacementMode(m.id)}
-                    className={`min-h-[36px] rounded-md px-1 font-semibold transition-colors whitespace-nowrap ${
+                    className={`min-h-[40px] rounded-md px-1 font-semibold transition-colors whitespace-nowrap ${
                       placementMode === m.id
                         ? m.activeCls
                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -3312,7 +3416,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   data-testid="smart-duct-mobile-finish-btn"
                   aria-label={isEditingExisting ? t.ductUpdateRunBtn : t.finishDuctRun}
                   onClick={onFinishRun}
-                  className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0B0F14] hover:bg-[#FBBF24]"
+                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg bg-[#F59E0B] text-[#0B0F14] hover:bg-[#FBBF24]"
                 >
                   <Check className="h-4 w-4 stroke-[2.5]" aria-hidden="true" />
                 </button>
@@ -3321,7 +3425,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   type="button"
                   aria-label={t.cancel}
                   onClick={onCloseEditor}
-                  className="flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
+                  className="flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] text-[#94A3B8]"
                 >
                   <X className="h-4 w-4" aria-hidden="true" />
                 </button>
@@ -3388,7 +3492,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                 data-testid="smart-duct-mobile-expand-btn"
                 aria-expanded={mobileSheetOpen}
                 onClick={() => setMobileSheetOpen((v) => !v)}
-                className={`font-mono-tabular flex min-h-[32px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border px-2 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                className={`font-mono-tabular flex min-h-[40px] min-w-0 flex-1 items-center justify-center gap-1.5 rounded-lg border px-2 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
                   mobileSheetOpen
                     ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
                     : 'border-[#243040] bg-[#0B0F14] text-[#F1F5F9]'
@@ -3405,7 +3509,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = ({
                   aria-label={t.ductReducerNextSizeBtn}
                   title={t.ductReducerNextSizeBtn}
                   onClick={() => onReducerContinueNewSize()}
-                  className="flex min-h-[32px] shrink-0 items-center justify-center gap-1 rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/18 px-2 text-[10px] font-bold text-[#7DD3FC] hover:bg-[#38BDF8]/30 whitespace-nowrap"
+                  className="flex min-h-[40px] shrink-0 items-center justify-center gap-1 rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/18 px-2 text-[10px] font-bold text-[#7DD3FC] hover:bg-[#38BDF8]/30 whitespace-nowrap"
                 >
                   <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
                   <span>{language === 'ar' ? 'نقّاص' : 'Red.'}</span>

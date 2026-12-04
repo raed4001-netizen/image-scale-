@@ -1173,4 +1173,49 @@ describe('smartDuctPathEngine', () => {
     assert.ok(hoveredMiterHeel);
     assert.equal(hoveredMiterHeel.id, m.id);
   });
+
+  it('ignores non-duct layer arcs, door-swing arcs with radial door leaves, and floating decorative arcs while keeping real duct elbows', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 20 },
+      { index: 2, name: 'A-DOOR', color: '#94A3B8', defaultVisible: true, entityCount: 15 },
+    ];
+    // Pad >= 24 filler segments so dense-PDF unlayered arc heuristics also activate
+    const vectorSegments: PdfVectorSegment[] = [];
+    for (let i = 0; i < 24; i++) {
+      const y = 0.90 + i * 0.002;
+      vectorSegments.push({ p1: { x: 0.05, y }, p2: { x: 0.09, y }, lengthNorm: 0.04, layerIndex: 0 });
+    }
+    // Unlayered radial door-leaf segment from door hinge (0.25, 0.30) to arc endpoint (0.29, 0.30)
+    vectorSegments.push({ p1: { x: 0.25, y: 0.30 }, p2: { x: 0.29, y: 0.30 }, lengthNorm: 0.04, layerIndex: 0 });
+    // Tangent straight duct walls connected to real unlayered 90° duct arc at (0.70, 0.55), r=0.05
+    vectorSegments.push({ p1: { x: 0.60, y: 0.50 }, p2: { x: 0.70, y: 0.50 }, lengthNorm: 0.10, layerIndex: 0 });
+    vectorSegments.push({ p1: { x: 0.75, y: 0.55 }, p2: { x: 0.75, y: 0.68 }, lengthNorm: 0.13, layerIndex: 0 });
+
+    const curvePrimitives: CadCurvePrimitive[] = [
+      // 1) Explicit A-DOOR arc (must be skipped)
+      { kind: 'ARC', cx: 0.12, cy: 0.30, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 2 },
+      // 2) Unlayered door swing arc with radial door leaf segment (must be skipped)
+      { kind: 'ARC', cx: 0.25, cy: 0.30, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 0 },
+      // 3) Floating decorative 90° arc on unlayered drawing with no concentric mate or tangent wall (must be skipped)
+      { kind: 'ARC', cx: 0.48, cy: 0.30, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 0 },
+      // 4) Real 45° elbow on M-Supply layer (must be preserved)
+      { kind: 'ARC', cx: 0.20, cy: 0.65, rx: 0.05, ry: 0.05, startAngle: 0, endAngle: Math.PI / 4, layerIndex: 1 },
+      // 5) Real unlayered 90° elbow with tangent straight duct walls (must be preserved)
+      { kind: 'ARC', cx: 0.70, cy: 0.55, rx: 0.05, ry: 0.05, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 0 },
+    ];
+
+    const hits = scanCadElbowsInViewport({
+      curvePrimitives,
+      vectorSegments,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+      boundsNorm: { minX: 0, minY: 0, maxX: 1, maxY: 1 },
+    });
+
+    assert.equal(hits.length, 2, `Expected only the 2 real duct elbows, got ${JSON.stringify(hits.map((h) => ({ cx: h.centerPoint?.x, sweep: h.sweepDeg })))}`);
+    assert.ok(hits.some((h) => Math.abs(h.sweepDeg - 45) <= 2 && Math.abs((h.centerPoint?.x ?? -1) - 0.20) < 0.01));
+    assert.ok(hits.some((h) => Math.abs(h.sweepDeg - 90) <= 2 && Math.abs((h.centerPoint?.x ?? -1) - 0.70) < 0.01));
+  });
 });
+

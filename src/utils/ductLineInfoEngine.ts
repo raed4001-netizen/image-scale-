@@ -32,7 +32,18 @@ import {
 } from './geometry';
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
-import { cfmToLps, computeDuctAirflowMetrics, parseAirflowFromCadText } from './hvacSectionSizingEngine';
+import {
+  cfmToLps,
+  computeDuctAirflowMetrics,
+  computeEquivalentRoundMm,
+  parseAirflowFromCadText,
+} from './hvacSectionSizingEngine';
+import {
+  computeGiWeightKg,
+  computeSheetAreaSqM,
+  DEFAULT_SHEET_LENGTH_M,
+  DEFAULT_SHEET_WIDTH_M,
+} from './smacnaGaugeGuideline';
 import {
   detectLeaderTagForDuctSegment,
   parseElevationDetailedFromCadText,
@@ -45,6 +56,34 @@ import {
   classifyDuctGeometryShape,
   findNearbySymbolsForDuctPath,
 } from './smartDuctViewportEngine';
+
+export function computeDuctInsulationWrapAreaSqM(
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX',
+  widthMm: number | undefined,
+  heightMm: number | undefined,
+  diameterMm: number | undefined,
+  lengthMeters: number,
+  insulationThicknessMm = 25
+): number {
+  if (!Number.isFinite(lengthMeters) || lengthMeters <= 0) return 0;
+  const t =
+    typeof insulationThicknessMm === 'number' &&
+    Number.isFinite(insulationThicknessMm) &&
+    insulationThicknessMm > 0
+      ? insulationThicknessMm
+      : 0;
+  if ((shape === 'ROUND' || shape === 'FLEX') && diameterMm && diameterMm > 0) {
+    return lengthMeters * ((Math.PI * (diameterMm + 2 * t)) / 1000);
+  }
+  if (widthMm && widthMm > 0) {
+    const h = heightMm && heightMm > 0 ? heightMm : widthMm;
+    return lengthMeters * ((2 * (widthMm + 2 * t + (h + 2 * t))) / 1000);
+  }
+  if (diameterMm && diameterMm > 0) {
+    return lengthMeters * ((Math.PI * (diameterMm + 2 * t)) / 1000);
+  }
+  return 0;
+}
 
 function pointToSegmentDistIso(
   pt: NormalizedPoint,
@@ -161,6 +200,11 @@ export interface ResolveDuctLineInfoInput {
   spatialIndex?: SpatialIndexLike;
   hiddenLayerIndices?: ReadonlySet<number>;
   gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+  insulationEnabled?: boolean;
+  insulationThicknessMm?: number;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  wastePercent?: number;
 }
 
 /**
@@ -194,6 +238,11 @@ export function resolveDuctLineInfo(
     spatialIndex,
     hiddenLayerIndices,
     gaugeGuideline,
+    insulationEnabled = false,
+    insulationThicknessMm = 25,
+    sheetWidthM = DEFAULT_SHEET_WIDTH_M,
+    sheetLengthM = DEFAULT_SHEET_LENGTH_M,
+    wastePercent = 10,
   } = input;
 
   const t = TRANSLATIONS[language];
@@ -882,6 +931,61 @@ export function resolveDuctLineInfo(
     if (symMatch.counts.reducers > 0) symSummaryParts.push(`${symMatch.counts.reducers} RED`);
   }
 
+  const effectiveGiAreaSqM = giAreaSqM > 0 ? giAreaSqM : corridorGiAreaSqM;
+  const effectiveLenM =
+    totalRunLengthMeters > 0 ? totalRunLengthMeters : corridorLengthMeters;
+  const effectiveInsThick = insulationEnabled
+    ? Math.max(0, insulationThicknessMm)
+    : 0;
+  const corridorInsulationAreaSqM =
+    insulationEnabled && corridorLengthMeters > 0
+      ? computeDuctInsulationWrapAreaSqM(
+          shape,
+          widthMm,
+          heightMm,
+          diameterMm,
+          corridorLengthMeters,
+          effectiveInsThick
+        )
+      : 0;
+  const insulationAreaSqM =
+    insulationEnabled && effectiveLenM > 0
+      ? computeDuctInsulationWrapAreaSqM(
+          shape,
+          widthMm,
+          heightMm,
+          diameterMm,
+          effectiveLenM,
+          effectiveInsThick
+        )
+      : 0;
+  const isFlexDuct = shape === 'FLEX' || system === 'FLEX';
+  const estimatedWeightKg = isFlexDuct
+    ? 0
+    : computeGiWeightKg(effectiveGiAreaSqM, gaugeLabel);
+  const sheetAreaSqM = computeSheetAreaSqM(sheetWidthM, sheetLengthM);
+  const wasteMul = 1 + Math.max(0, wastePercent) / 100;
+  const estimatedSheetsCount =
+    !isFlexDuct && effectiveGiAreaSqM > 0 && sheetAreaSqM > 0
+      ? Number(((effectiveGiAreaSqM * wasteMul) / sheetAreaSqM).toFixed(1))
+      : 0;
+
+  let equivalentRoundMm: number | undefined;
+  let ductAspectRatio: number | undefined;
+  let aspectRatioWarning = false;
+  if ((shape === 'ROUND' || shape === 'FLEX') && roundDisplayDia) {
+    equivalentRoundMm = roundDisplayDia;
+  } else if (widthMm && widthMm > 0) {
+    const h = heightMm && heightMm > 0 ? heightMm : widthMm;
+    const eq = computeEquivalentRoundMm(widthMm, h);
+    if (eq > 0) equivalentRoundMm = Math.round(eq);
+    if (heightMm && heightMm > 0) {
+      const ratio = Math.max(widthMm, heightMm) / Math.max(1, Math.min(widthMm, heightMm));
+      ductAspectRatio = Number(ratio.toFixed(1));
+      aspectRatioWarning = ratio > 4;
+    }
+  }
+
   return {
     sourceKind,
     layerIndex,
@@ -905,13 +1009,26 @@ export function resolveDuctLineInfo(
     ...(detectedMainLineName ? { mainLineName: detectedMainLineName } : {}),
     velocityMs: airflow.velocityMs,
     velocityFpm: airflow.velocityFpm,
+    frictionPaPerM: airflow.frictionPaPerM,
+    velocityStatus: airflow.velocityStatus,
+    ...(equivalentRoundMm !== undefined ? { equivalentRoundMm } : {}),
+    ...(ductAspectRatio !== undefined ? { aspectRatio: ductAspectRatio, aspectRatioWarning } : {}),
     gaugeLabel,
     corridorLengthMeters,
     corridorLengthDisplayText: formatMeterText(corridorLengthMeters, corridorIso),
     totalRunLengthMeters,
     totalRunLengthDisplayText: formatMeterText(totalRunLengthMeters, totalIso),
     corridorGiAreaSqM,
-    giAreaSqM: giAreaSqM > 0 ? giAreaSqM : corridorGiAreaSqM,
+    giAreaSqM: effectiveGiAreaSqM,
+    ...(insulationEnabled
+      ? {
+          corridorInsulationAreaSqM,
+          insulationAreaSqM,
+          insulationThicknessMm: effectiveInsThick,
+        }
+      : {}),
+    estimatedWeightKg,
+    estimatedSheetsCount,
     wallWidthMm,
     stopKind: stopInfo.kind,
     stopLabel: stopInfo.label,

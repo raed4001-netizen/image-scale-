@@ -51,7 +51,12 @@ import {
 import type { CadWorldBounds } from './cadGeometry';
 import type { DwgTextPrimitive } from './dwgEngine';
 import {
+  buildArcVectorSpatialIndex,
+  buildCurveCenterSpatialIndex,
   classifyElbowFittingTypeFromAngleDeg,
+  hasRadialDoorLeafSegment,
+  hasTangentDuctWallNearArc,
+  isExplicitNonDuctArcLayer,
   resolveCanonicalOrExactElbowDeg,
 } from './smartDuctPathEngine';
 
@@ -705,6 +710,15 @@ export function detectDuctFittings(
   }
   const candEntries: CandMeta[] = [];
   const pairedArcIndices = new Set<number>();
+  const vecSpatialArc =
+    curvePrimitives.length > 0 && vectorSegments.length > 0
+      ? buildArcVectorSpatialIndex(vectorSegments, aspect, hiddenLayerIndices, 0.032)
+      : null;
+  const curveCenterSpatial =
+    curvePrimitives.length > 16
+      ? buildCurveCenterSpatialIndex(curvePrimitives, aspect, 0.04)
+      : undefined;
+  const curveCellSize = 0.04;
 
   for (let i = 0; i < curvePrimitives.length && candEntries.length < 3000; i++) {
     if (pairedArcIndices.has(i)) continue;
@@ -714,7 +728,9 @@ export function detectDuctFittings(
       continue;
     }
     const lName = c.layerIndex !== undefined ? layerByIndex.get(c.layerIndex)?.name ?? '' : '';
-    if (layers.length > 0 && c.layerIndex !== undefined && !isLikelyDuctLayer(lName)) continue;
+    if (layers.length > 0 && c.layerIndex !== undefined) {
+      if (isExplicitNonDuctArcLayer(lName) || !isLikelyDuctLayer(lName)) continue;
+    }
     const sys = classifyHvacLayerSystem(lName);
     if (systemFilter !== 'ALL' && sys !== systemFilter) continue;
 
@@ -727,13 +743,49 @@ export function detectDuctFittings(
     const kind = classifyElbowFittingTypeFromAngleDeg(deg);
     if (!kind) continue;
 
-    // Pair concentric inner/outer double-wall arc mate into a single centerline elbow
+    if (
+      hasRadialDoorLeafSegment(
+        c,
+        resolvedArc.startAngle,
+        resolvedArc.endAngle,
+        rIso,
+        vectorSegments,
+        vecSpatialArc,
+        aspect,
+        hiddenLayerIndices
+      )
+    ) {
+      continue;
+    }
+
+    // Pair concentric inner/outer double-wall arc mate into a single centerline elbow (O(1) spatial lookup)
     let mateIdx = -1;
     let mateR = rIso;
     let bestMateDiff = Infinity;
     const centerTol = Math.max(0.0024, rIso * 0.16);
-    for (let j = i + 1; j < curvePrimitives.length; j++) {
-      if (pairedArcIndices.has(j)) continue;
+
+    let mateCandidates: number[] | null = null;
+    if (curveCenterSpatial) {
+      const span = Math.max(1, Math.ceil(centerTol / curveCellSize));
+      const cgx = Math.floor((c.cx * aspect) / curveCellSize);
+      const cgy = Math.floor(c.cy / curveCellSize);
+      mateCandidates = [];
+      for (let gx = cgx - span; gx <= cgx + span; gx++) {
+        for (let gy = cgy - span; gy <= cgy + span; gy++) {
+          const list = curveCenterSpatial.get(`${gx},${gy}`);
+          if (list) {
+            for (let k = 0; k < list.length; k++) {
+              if (list[k] > i) mateCandidates.push(list[k]);
+            }
+          }
+        }
+      }
+    }
+
+    const mateCount = mateCandidates ? mateCandidates.length : curvePrimitives.length;
+    for (let k = 0; k < mateCount; k++) {
+      const j = mateCandidates ? mateCandidates[k] : k;
+      if (j <= i || pairedArcIndices.has(j)) continue;
       const m = curvePrimitives[j];
       if (m.kind !== 'ARC') continue;
       if (c.layerIndex !== undefined && m.layerIndex !== undefined && c.layerIndex !== m.layerIndex) {
@@ -751,6 +803,23 @@ export function detectDuctFittings(
         bestMateDiff = dr;
         mateIdx = j;
         mateR = mRIso;
+      }
+    }
+
+    if (mateIdx < 0) {
+      const isVerifiedDuctLayer = Boolean(lName && isLikelyDuctLayer(lName));
+      if (!isVerifiedDuctLayer && vectorSegments.length >= 24) {
+        const hasTangentLeg = hasTangentDuctWallNearArc(
+          c,
+          resolvedArc.startAngle,
+          resolvedArc.endAngle,
+          rIso,
+          vectorSegments,
+          vecSpatialArc,
+          aspect,
+          hiddenLayerIndices
+        );
+        if (!hasTangentLeg) continue;
       }
     }
 

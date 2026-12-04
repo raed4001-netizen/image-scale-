@@ -536,7 +536,50 @@ describe('hvacFittingsAndSizesEngine', () => {
     assert.ok(exactAngles.includes(23), `Expected 23° from ELBOW_22.5, got ${JSON.stringify(exactAngles)}`);
     assert.ok(exactAngles.includes(135), `Expected 135° from E135, got ${JSON.stringify(exactAngles)}`);
   });
+
+  it('excludes door-swing arcs and floating decorative arcs while counting real concentric and tangent duct elbows', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'A-DOOR', color: '#94A3B8', defaultVisible: true, entityCount: 10 },
+    ];
+    const vectorSegments: PdfVectorSegment[] = [];
+    for (let i = 0; i < 24; i++) {
+      const y = 0.88 + i * 0.003;
+      vectorSegments.push({ p1: { x: 0.05, y }, p2: { x: 0.08, y }, lengthNorm: 0.03 });
+    }
+    // Door leaf radial line on unlayered door swing at center (0.25, 0.25), r=0.04
+    vectorSegments.push({ p1: { x: 0.25, y: 0.25 }, p2: { x: 0.29, y: 0.25 }, lengthNorm: 0.04 });
+    // Tangent straight duct walls attached to real unlayered 60° arc at center (0.72, 0.60), r=0.05
+    vectorSegments.push({ p1: { x: 0.60, y: 0.55 }, p2: { x: 0.72, y: 0.55 }, lengthNorm: 0.12 });
+
+    const curvePrimitives: CadCurvePrimitive[] = [
+      // 1) Explicit A-DOOR arc (skipped)
+      { kind: 'ARC', cx: 0.12, cy: 0.25, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      // 2) Unlayered radial door swing arc (skipped)
+      { kind: 'ARC', cx: 0.25, cy: 0.25, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2 },
+      // 3) Floating unpaired 90° arc (skipped)
+      { kind: 'ARC', cx: 0.45, cy: 0.25, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2 },
+      // 4) Real unlayered concentric 90° elbow pair (kept -> 1 elbow)
+      { kind: 'ARC', cx: 0.30, cy: 0.60, rx: 0.03, ry: 0.03, startAngle: 0, endAngle: Math.PI / 2 },
+      { kind: 'ARC', cx: 0.30, cy: 0.60, rx: 0.06, ry: 0.06, startAngle: 0, endAngle: Math.PI / 2 },
+      // 5) Real unlayered tangent-walled 60° elbow (kept -> 1 elbow)
+      { kind: 'ARC', cx: 0.72, cy: 0.60, rx: 0.05, ry: 0.05, startAngle: Math.PI / 6, endAngle: Math.PI / 2 },
+    ];
+
+    const summary = detectDuctFittings({
+      layers,
+      vectorSegments,
+      curvePrimitives,
+      pageWidthPx: 1000,
+      pageHeightPx: 1000,
+      language: 'en',
+    });
+
+    assert.equal(summary.groups.find((g) => g.kind === 'ELBOW_90')?.count ?? 0, 1);
+    assert.equal(summary.groups.find((g) => g.kind === 'ELBOW_60')?.count ?? 0, 1);
+    assert.equal(summary.totalCount, 2);
+  });
 });
+
 
 
 

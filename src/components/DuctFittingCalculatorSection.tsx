@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Calculator, Plus, Trash2 } from 'lucide-react';
+import { Calculator, Check, Plus, Send, Trash2 } from 'lucide-react';
 import { AppLanguage } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
@@ -8,6 +8,12 @@ import {
   DuctAreaFittingType,
   SHOP_WIDTH_GAUGE_TABLE,
 } from '../utils/ductAreaWeightFormulas';
+import type { CustomOrderAccessoryItem } from '../utils/hvacProcurementOrder';
+import {
+  computeSheetAreaSqM,
+  DEFAULT_SHEET_LENGTH_M,
+  DEFAULT_SHEET_WIDTH_M,
+} from '../utils/smacnaGaugeGuideline';
 
 const FITTING_TYPES: ReadonlyArray<DuctAreaFittingType> = [
   'STRAIGHT',
@@ -36,6 +42,9 @@ interface BatchTakeoffItem {
 
 interface DuctFittingCalculatorSectionProps {
   language: AppLanguage;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  onAddItemsToProject?: (items: CustomOrderAccessoryItem[]) => void;
 }
 
 function parseOptionalPos(raw: string): number | null {
@@ -52,6 +61,9 @@ function parseNumOrZero(raw: string): number {
 
 export const DuctFittingCalculatorSection: React.FC<DuctFittingCalculatorSectionProps> = ({
   language,
+  sheetWidthM = DEFAULT_SHEET_WIDTH_M,
+  sheetLengthM = DEFAULT_SHEET_LENGTH_M,
+  onAddItemsToProject,
 }) => {
   const t = TRANSLATIONS[language];
   const [fittingType, setFittingType] = useState<DuctAreaFittingType>('ELBOW');
@@ -73,6 +85,8 @@ export const DuctFittingCalculatorSection: React.FC<DuctFittingCalculatorSection
   const [qtyStr, setQtyStr] = useState<string>('1');
   const [jointingKgStr, setJointingKgStr] = useState<string>('0');
   const [batchItems, setBatchItems] = useState<BatchTakeoffItem[]>([]);
+  const [addedNotice, setAddedNotice] = useState<string | null>(null);
+  const sheetAreaSqM = computeSheetAreaSqM(sheetWidthM, sheetLengthM);
 
   const W = parseNumOrZero(widthMmStr);
   const H = parseNumOrZero(heightMmStr);
@@ -139,8 +153,7 @@ export const DuctFittingCalculatorSection: React.FC<DuctFittingCalculatorSection
   const isTee = fittingType === 'TEE';
   const isTransition = fittingType === 'TRANSITION';
 
-  const handleAddToList = () => {
-    if (result.totalAreaSqM <= 0) return;
+  const buildCurrentSpecText = () => {
     const specParts: string[] = [`${W}×${H}`];
     if (needsSmallEnd) specParts.push(`→ ${smallWidthMmStr || W}×${smallHeightMmStr || H}`);
     if (isTransition && result.derived.resolvedDiameterMm) {
@@ -149,12 +162,44 @@ export const DuctFittingCalculatorSection: React.FC<DuctFittingCalculatorSection
     if (needsElbowArc && result.derived.resolvedRadiusMm !== undefined) {
       specParts.push(`R${Math.round(result.derived.resolvedRadiusMm)}`);
     }
+    return specParts.join(' ');
+  };
+
+  const toProjectTakeoffItem = (
+    item: BatchTakeoffItem
+  ): CustomOrderAccessoryItem => ({
+    id: `calc-proj-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    name: `${t.ductCalcFittingNames[item.fittingType]} ${item.specText}`,
+    unit: 'pcs',
+    qty: item.quantity,
+    source: 'CALCULATOR',
+    fittingType: item.fittingType,
+    specText: item.specText,
+    gaugeLabel: `${item.gaugeNumber} Ga`,
+    areaSqM: Number(item.areaSqM.toFixed(3)),
+    netWeightKg: Number(item.netWeightKg.toFixed(2)),
+    jointingKg: Number(item.jointingKg.toFixed(2)),
+    totalWeightKg: Number(item.totalWeightKg.toFixed(2)),
+    sheetCount: Math.max(1, Math.ceil((item.areaSqM * 1.1) / sheetAreaSqM)),
+    createdAt: Date.now(),
+  });
+
+  const flashAddedNotice = (count: number) => {
+    const msg = t.ductCalcAddedNotice(count);
+    setAddedNotice(msg);
+    window.setTimeout(() => {
+      setAddedNotice((prev) => (prev === msg ? null : prev));
+    }, 2200);
+  };
+
+  const handleAddToList = () => {
+    if (result.totalAreaSqM <= 0) return;
     setBatchItems((prev) => [
       ...prev,
       {
         id: `calc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         fittingType,
-        specText: specParts.join(' '),
+        specText: buildCurrentSpecText(),
         quantity: result.quantity,
         areaSqM: result.totalAreaSqM,
         gaugeNumber: result.gauge.gaugeNumber,
@@ -163,6 +208,31 @@ export const DuctFittingCalculatorSection: React.FC<DuctFittingCalculatorSection
         totalWeightKg: result.totalWeightKg,
       },
     ]);
+  };
+
+  const handlePushCurrentToProject = () => {
+    if (!onAddItemsToProject || result.totalAreaSqM <= 0) return;
+    const specText = buildCurrentSpecText();
+    onAddItemsToProject([
+      toProjectTakeoffItem({
+        id: `calc-cur-${Date.now()}`,
+        fittingType,
+        specText,
+        quantity: result.quantity,
+        areaSqM: result.totalAreaSqM,
+        gaugeNumber: result.gauge.gaugeNumber,
+        netWeightKg: result.netWeightKg,
+        jointingKg: result.jointingKg,
+        totalWeightKg: result.totalWeightKg,
+      }),
+    ]);
+    flashAddedNotice(1);
+  };
+
+  const handlePushBatchToProject = () => {
+    if (!onAddItemsToProject || batchItems.length === 0) return;
+    onAddItemsToProject(batchItems.map(toProjectTakeoffItem));
+    flashAddedNotice(batchItems.length);
   };
 
   const batchTotals = useMemo(
@@ -607,33 +677,71 @@ export const DuctFittingCalculatorSection: React.FC<DuctFittingCalculatorSection
             </div>
           </div>
 
-          <button
-            type="button"
-            data-testid="duct-calc-add-btn"
-            onClick={handleAddToList}
-            disabled={result.totalAreaSqM <= 0}
-            className="flex min-h-[36px] shrink-0 items-center gap-1 rounded-md bg-[#00E5FF] px-3 py-1.5 text-[11px] font-bold text-[#0B0F14] transition-colors hover:bg-[#38BDF8] disabled:opacity-40 whitespace-nowrap"
-          >
-            <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>{t.ductCalcAddToListBtn}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="duct-calc-add-btn"
+              onClick={handleAddToList}
+              disabled={result.totalAreaSqM <= 0}
+              className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-md bg-[#00E5FF] px-3 py-1.5 text-[11px] font-bold text-[#0B0F14] transition-colors hover:bg-[#38BDF8] disabled:opacity-40 whitespace-nowrap sm:min-h-[36px]"
+            >
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.ductCalcAddToListBtn}</span>
+            </button>
+            {onAddItemsToProject && (
+              <button
+                type="button"
+                data-testid="duct-calc-add-project-btn"
+                onClick={handlePushCurrentToProject}
+                disabled={result.totalAreaSqM <= 0}
+                className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-md border border-[#34D399]/60 bg-[#34D399]/18 px-3 py-1.5 text-[11px] font-bold text-[#34D399] transition-colors hover:bg-[#34D399]/28 disabled:opacity-40 whitespace-nowrap sm:min-h-[36px]"
+              >
+                <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{t.ductCalcAddToProjectBtn}</span>
+              </button>
+            )}
+          </div>
         </div>
+
+        {addedNotice && (
+          <div
+            role="status"
+            data-testid="duct-calc-added-notice"
+            className="flex items-center gap-1.5 rounded-lg border border-[#34D399]/45 bg-[#34D399]/12 px-2.5 py-1.5 text-[11px] font-semibold text-[#34D399]"
+          >
+            <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{addedNotice}</span>
+          </div>
+        )}
 
         {/* Accumulated Takeoff List */}
         {batchItems.length > 0 && (
           <div className="border-t border-[#243040] pt-2.5">
-            <div className="mb-1.5 flex items-center justify-between">
+            <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11px] font-bold text-[#F1F5F9]">
                 {t.ductCalcBatchListTitle} ({batchItems.length})
               </span>
-              <button
-                type="button"
-                data-testid="duct-calc-clear-list"
-                onClick={() => setBatchItems([])}
-                className="text-[10.5px] font-medium text-[#94A3B8] hover:text-[#FB7185]"
-              >
-                {t.ductCalcClearListBtn}
-              </button>
+              <div className="flex items-center gap-2">
+                {onAddItemsToProject && (
+                  <button
+                    type="button"
+                    data-testid="duct-calc-add-batch-project-btn"
+                    onClick={handlePushBatchToProject}
+                    className="inline-flex min-h-[34px] items-center gap-1 rounded border border-[#34D399]/55 bg-[#34D399]/15 px-2.5 py-0.5 text-[10.5px] font-bold text-[#34D399] hover:bg-[#34D399]/25 sm:min-h-0"
+                  >
+                    <Send className="h-3 w-3" aria-hidden="true" />
+                    <span>{t.ductCalcAddBatchToProjectBtn}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="duct-calc-clear-list"
+                  onClick={() => setBatchItems([])}
+                  className="text-[10.5px] font-medium text-[#94A3B8] hover:text-[#FB7185]"
+                >
+                  {t.ductCalcClearListBtn}
+                </button>
+              </div>
             </div>
             <div className="overflow-x-auto rounded-lg border border-[#243040]">
               <table className="w-full border-collapse text-[10.5px]" dir="ltr">

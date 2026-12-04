@@ -227,6 +227,8 @@ export type ClearanceSurfaceKind =
 
 export type ClearanceAxisOrientation = 'H' | 'V' | 'PERP';
 
+export type ClearanceStatus = 'PASS' | 'WARN' | 'CLASH' | 'UNRATED';
+
 export interface ClearanceMeasurementMeta {
   mode: ClearanceLaserMode;
   sourceKind: ClearanceSurfaceKind;
@@ -295,6 +297,10 @@ export interface UserPreferences {
   ductSnapMode?: DuctSnapMode;
   ductDimensionUnit?: 'mm' | 'cm';
   clearanceLaserMode?: ClearanceLaserMode;
+  minClearanceMm?: number;
+  clearanceWarnBufferPct?: number;
+  ductInsulationEnabled?: boolean;
+  ductInsulationThicknessMm?: number;
   ductGaugeGuideline?: DuctGaugeGuidelineConfig;
   ductSheetWidthM?: number;
   ductSheetLengthM?: number;
@@ -1182,6 +1188,11 @@ export interface DuctLineInfoSnapshot {
   mainLineName?: string;
   velocityMs?: number;
   velocityFpm?: number;
+  frictionPaPerM?: number;
+  velocityStatus?: DuctVelocityStatus;
+  equivalentRoundMm?: number;
+  aspectRatio?: number;
+  aspectRatioWarning?: boolean;
   gaugeLabel: string;
   corridorLengthMeters: number;
   corridorLengthDisplayText: string;
@@ -1189,6 +1200,11 @@ export interface DuctLineInfoSnapshot {
   totalRunLengthDisplayText: string;
   corridorGiAreaSqM: number;
   giAreaSqM: number;
+  corridorInsulationAreaSqM?: number;
+  insulationAreaSqM?: number;
+  insulationThicknessMm?: number;
+  estimatedWeightKg?: number;
+  estimatedSheetsCount?: number;
   wallWidthMm?: number;
   stopKind?: DuctCorridorBoundaryKind;
   stopLabel?: string;

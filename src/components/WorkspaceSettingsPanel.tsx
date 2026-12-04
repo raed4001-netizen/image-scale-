@@ -54,6 +54,11 @@ import {
   MIN_COMMON_ANGLE_THRESHOLD_DEG,
   clampCommonAngleThresholdDeg,
 } from '../utils/snapEngine';
+import {
+  CLEARANCE_PRESET_LIMITS_MM,
+  DEFAULT_MIN_CLEARANCE_MM,
+  normalizeMinClearanceMm,
+} from '../utils/clearanceMeasureEngine';
 
 const LINE_COLOR_PALETTE = [
   '#00E5FF',
@@ -212,6 +217,9 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
   const activeSheetW = preferences.ductSheetWidthM ?? DEFAULT_SHEET_WIDTH_M;
   const activeSheetL = preferences.ductSheetLengthM ?? DEFAULT_SHEET_LENGTH_M;
   const sheetAreaSqM = computeSheetAreaSqM(activeSheetW, activeSheetL);
+  const minClearanceMm = normalizeMinClearanceMm(preferences.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM);
+  const ductInsulationEnabled = preferences.ductInsulationEnabled ?? false;
+  const ductInsulationThicknessMm = preferences.ductInsulationThicknessMm ?? 25;
 
   const activePreset = useMemo(() => {
     const serialize = (g: DuctGaugeGuidelineConfig) =>
@@ -1030,6 +1038,55 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
             </div>
           </div>
         )}
+
+        {(!isSearching || matchedIds.has('minClearanceMm')) && (
+          <div className="space-y-2.5 px-5 py-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-[#F1F5F9]">
+                  {t.minClearanceLabel} (mm)
+                </div>
+                <div className="mt-0.5 text-[11px] text-[#94A3B8]">{t.settingsDescMinClearance}</div>
+              </div>
+              <input
+                type="number"
+                inputMode="numeric"
+                min="10"
+                max="2000"
+                step="5"
+                data-testid="settings-min-clearance-input"
+                value={minClearanceMm}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (Number.isFinite(val) && val > 0) {
+                    onUpdatePreferences({ minClearanceMm: normalizeMinClearanceMm(val) });
+                  }
+                }}
+                className="font-mono-tabular min-h-[38px] w-20 rounded-md border border-[#243040] bg-[#131A22] px-2 text-end text-xs font-bold text-[#F1F5F9] outline-none focus:border-[#00E5FF]"
+              />
+            </div>
+            <div className="grid grid-cols-4 gap-2" dir="ltr">
+              {CLEARANCE_PRESET_LIMITS_MM.map((presetMm) => {
+                const active = Math.abs(minClearanceMm - presetMm) < 0.5;
+                return (
+                  <button
+                    key={presetMm}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => onUpdatePreferences({ minClearanceMm: presetMm })}
+                    className={`font-mono-tabular min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      active
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
+                        : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {presetMm} mm
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );
@@ -1150,6 +1207,61 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                 <span>{t.settingsOpenFullGuidelineBtn}</span>
               </button>
             )}
+          </div>
+        )}
+
+        {(!isSearching || matchedIds.has('ductInsulation')) && (
+          <div className="divide-y divide-[#1E293B]">
+            <SwitchRow
+              id="settings-switch-duct-insulation"
+              testId="settings-toggle-duct-insulation"
+              title={t.ductInsulationLabel}
+              description={t.settingsDescDuctInsulation}
+              checked={ductInsulationEnabled}
+              onToggle={() =>
+                onUpdatePreferences({ ductInsulationEnabled: !ductInsulationEnabled })
+              }
+            />
+            <div
+              className={`space-y-2.5 px-5 py-3.5 transition-opacity ${
+                ductInsulationEnabled ? 'opacity-100' : 'opacity-45'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-[#CBD5E1]">
+                  {t.ductInsulationThicknessLabel}
+                </span>
+                <span dir="ltr" className="font-mono-tabular text-xs font-bold text-[#00E5FF]">
+                  {ductInsulationThicknessMm} mm
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2" dir="ltr">
+                {[0, 25, 38, 50].map((thickMm) => {
+                  const active = Math.abs(ductInsulationThicknessMm - thickMm) < 0.5;
+                  return (
+                    <button
+                      key={thickMm}
+                      type="button"
+                      disabled={!ductInsulationEnabled}
+                      aria-pressed={active}
+                      onClick={() =>
+                        onUpdatePreferences({
+                          ductInsulationEnabled: thickMm > 0 ? true : ductInsulationEnabled,
+                          ductInsulationThicknessMm: thickMm,
+                        })
+                      }
+                      className={`font-mono-tabular min-h-[40px] rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
+                        active
+                          ? 'border-[#00E5FF] bg-[#00E5FF]/12 text-[#00E5FF]'
+                          : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {thickMm} mm
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
       </div>
@@ -1702,11 +1814,17 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
                   ]) && renderPrecisionSnapBlock()}
                   {showBlock('SNAP_DRAW', ['chainMode', 'hoverMeasureEnabled']) &&
                     renderDrawingFlowBlock()}
-                  {showBlock('SNAP_DRAW', ['ductSnapMode', 'clearanceLaserMode']) &&
-                    renderToolDefaultsBlock()}
+                  {showBlock('SNAP_DRAW', [
+                    'ductSnapMode',
+                    'clearanceLaserMode',
+                    'minClearanceMm',
+                  ]) && renderToolDefaultsBlock()}
 
-                  {showBlock('HVAC_STANDARDS', ['ductDimensionUnit', 'ductGaugeGuideline']) &&
-                    renderDuctSpecsBlock()}
+                  {showBlock('HVAC_STANDARDS', [
+                    'ductDimensionUnit',
+                    'ductGaugeGuideline',
+                    'ductInsulation',
+                  ]) && renderDuctSpecsBlock()}
                   {showBlock('HVAC_STANDARDS', ['ductSheetSize']) && renderSheetSizeBlock()}
 
                   {showBlock('GENERAL', ['language', 'defaultUnit']) && renderLocaleUnitsBlock()}

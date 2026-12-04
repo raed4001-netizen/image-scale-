@@ -25,10 +25,22 @@ import {
   computeDuctRunLengthAndGiArea,
 } from './smartDuctPathEngine';
 import { computeGiWeightKg } from './smacnaGaugeGuideline';
+import {
+  DEFAULT_MIN_CLEARANCE_MM,
+  evaluateClearanceStatus,
+} from './clearanceMeasureEngine';
+import { computeDuctInsulationWrapAreaSqM } from './ductLineInfoEngine';
+import { CustomOrderAccessoryItem } from './hvacProcurementOrder';
 
 export interface MeasurementsCsvOptions {
   selectedIds?: ReadonlySet<string>;
   gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+  minClearanceMm?: number;
+  insulationEnabled?: boolean;
+  insulationThicknessMm?: number;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  calculatorItems?: CustomOrderAccessoryItem[];
 }
 
 function csvEscape(val: string | number): string {
@@ -103,7 +115,25 @@ export function buildMeasurementsCsv(
       );
       primary = dist.text;
       if (item.clearanceMeta) {
-        secondary = `${t.clearanceSurfaceNames[item.clearanceMeta.sourceKind]} ↔ ${t.clearanceSurfaceNames[item.clearanceMeta.targetKind]}`;
+        const evalRes = evaluateClearanceStatus(
+          item.clearanceMeta.trueGapMm,
+          options?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM
+        );
+        const statusWord =
+          evalRes.status === 'PASS'
+            ? t.clearancePassLabel
+            : evalRes.status === 'WARN'
+              ? t.clearanceWarnLabel
+              : evalRes.status === 'CLASH'
+                ? t.clearanceClashLabel
+                : '—';
+        const diffPart =
+          evalRes.status === 'CLASH'
+            ? ` (-${Math.round(evalRes.deficitMm ?? 0)} mm)`
+            : evalRes.status !== 'UNRATED'
+              ? ` (+${Math.round(evalRes.marginMm ?? 0)} mm)`
+              : '';
+        secondary = `${t.clearanceSurfaceNames[item.clearanceMeta.sourceKind]} ↔ ${t.clearanceSurfaceNames[item.clearanceMeta.targetKind]} · ${statusWord}${diffPart}`;
       } else {
         if (item.points.length > 2) {
           secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
@@ -185,9 +215,30 @@ export function buildMeasurementsCsv(
       const uniqueGauges = Array.from(
         new Set(resolvedForRow.sections.map((s) => s.gaugeLabel).filter((g) => g && g !== '—'))
       );
+      const insulSqM =
+        options?.insulationEnabled && item.ductMeta.system !== 'FLEX'
+          ? resolvedForRow.sections.reduce(
+              (acc, sec) =>
+                acc +
+                computeDuctInsulationWrapAreaSqM(
+                  sec.shape,
+                  sec.widthMm,
+                  sec.heightMm,
+                  sec.diameterMm,
+                  sec.totalLengthMeters,
+                  options.insulationThicknessMm ?? 25
+                ),
+              0
+            )
+          : 0;
+      const sheetArea =
+        (options?.sheetWidthM && options.sheetWidthM > 0 ? options.sheetWidthM : 1.22) *
+        (options?.sheetLengthM && options.sheetLengthM > 0 ? options.sheetLengthM : 2.44);
+      const totalGiSqM = resolvedForRow.sections.reduce((acc, s) => acc + s.surfaceAreaSqM, 0);
+      const estSheets = totalGiSqM > 0 ? Math.ceil(totalGiSqM / sheetArea) : 0;
       gaugeWeightSummary =
         runWeightKg > 0
-          ? `${uniqueGauges.join('/') || '—'} · ${runWeightKg.toFixed(1)} kg`
+          ? `${uniqueGauges.join('/') || '—'} · ${runWeightKg.toFixed(1)} kg${estSheets > 0 ? ` · ${estSheets} sh` : ''}${insulSqM > 0 ? ` · Ins ${insulSqM.toFixed(1)} m²` : ''}`
           : uniqueGauges.join('/') || '—';
       ductStatusSummary =
         item.ductMeta.exportStatus === 'EXPORTED'
@@ -197,6 +248,19 @@ export function buildMeasurementsCsv(
           : language === 'ar'
             ? 'غير منتهي'
             : 'Not Done';
+    } else if (item.clearanceMeta) {
+      const evalRes = evaluateClearanceStatus(
+        item.clearanceMeta.trueGapMm,
+        options?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM
+      );
+      ductStatusSummary =
+        evalRes.status === 'PASS'
+          ? t.clearancePassLabel
+          : evalRes.status === 'WARN'
+            ? t.clearanceWarnLabel
+            : evalRes.status === 'CLASH'
+              ? t.clearanceClashLabel
+              : '—';
     }
 
     rows.push([
@@ -331,7 +395,33 @@ export function buildMeasurementsCsv(
     },
     ductDimUnit
   );
-  const csvBody = ductSection ? `${baseBody}\r\n${ductSection}` : baseBody;
+  let extraCalcCsv = '';
+  const calcItems = (options?.calculatorItems ?? []).filter(
+    (c) => c.source === 'CALCULATOR' || (c.areaSqM ?? 0) > 0
+  );
+  if (calcItems.length > 0) {
+    const calcHeader = [
+      language === 'ar' ? 'بنود الحاسبة المضافة للطلبية' : 'Calculator Project Takeoff Items',
+      language === 'ar' ? 'المواصفات' : 'Spec',
+      language === 'ar' ? 'الكمية' : 'Qty',
+      language === 'ar' ? 'الجيج' : 'Gauge',
+      'm²',
+      'kg',
+      language === 'ar' ? 'ألواح' : 'Sheets',
+    ];
+    const calcRows = calcItems.map((c) => [
+      c.name,
+      c.specText || '—',
+      String(c.qty),
+      c.gaugeLabel || '—',
+      c.areaSqM !== undefined ? c.areaSqM.toFixed(2) : '—',
+      c.totalWeightKg !== undefined ? c.totalWeightKg.toFixed(1) : '—',
+      c.sheetCount !== undefined ? String(c.sheetCount) : '—',
+    ]);
+    extraCalcCsv =
+      '\r\n\r\n' + [calcHeader, ...calcRows].map((r) => r.map(csvEscape).join(',')).join('\r\n');
+  }
+  const csvBody = (ductSection ? `${baseBody}\r\n${ductSection}` : baseBody) + extraCalcCsv;
   // UTF-8 BOM for clean Arabic support in Microsoft Excel
   const csvContent = '\uFEFF' + csvBody;
   const safeTitle =

@@ -6,6 +6,7 @@ import {
   formatSupplierOrderText,
   STANDARD_GI_SHEET_AREA_SQM,
 } from './hvacProcurementOrder';
+import { mergeTakeoffItemsBySpec } from './projectTakeoffStorage';
 import { buildFullHvacBomCsv } from './hvacFittingsAndSizesEngine';
 import {
   DuctBuySummary,
@@ -361,4 +362,90 @@ test('custom 0.50m-1.25m gaugeGuideline and sheet dimensions recalculate gauges,
   assert.ok(text.includes('0.75'));
   assert.ok(text.includes('8.09 kg/m²'));
 });
+
+test('mergeTakeoffItemsBySpec combines matching fitting specs and rolls calculator m², kg, and sheets into computeDuctProcurementOrder', () => {
+  const first = mergeTakeoffItemsBySpec([], [
+    {
+      id: 'calc-1',
+      name: '90° Elbow',
+      unit: 'pcs',
+      qty: 2,
+      source: 'CALCULATOR',
+      fittingType: 'ELBOW',
+      specText: '600×400 mm',
+      gaugeLabel: '24 Ga',
+      areaSqM: 3.2,
+      netWeightKg: 19.2,
+      jointingKg: 2.8,
+      totalWeightKg: 22.0,
+      sheetCount: 2,
+    },
+  ]);
+  const merged = mergeTakeoffItemsBySpec(first, [
+    {
+      id: 'calc-2',
+      name: '90° Elbow',
+      unit: 'pcs',
+      qty: 3,
+      source: 'CALCULATOR',
+      fittingType: 'ELBOW',
+      specText: '600×400 mm',
+      gaugeLabel: '24 Ga',
+      areaSqM: 4.8,
+      netWeightKg: 28.8,
+      jointingKg: 4.2,
+      totalWeightKg: 33.0,
+      sheetCount: 2,
+    },
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].qty, 5);
+  assert.ok(Math.abs((merged[0].areaSqM ?? 0) - 8.0) < 1e-6);
+  assert.ok(Math.abs((merged[0].totalWeightKg ?? 0) - 55.0) < 1e-6);
+  assert.equal(merged[0].sheetCount, 4);
+
+  const emptyLayerSummary: DuctBuySummary = {
+    rows: [],
+    totalNetValue: 0,
+    totalBuyValue: 0,
+    totalStickCount: 0,
+    totalGiantRunCount: 0,
+    calibrated: true,
+    unitShort: 'm',
+    stickLengthInUnit: 1.2,
+    wastePercent: 10,
+  };
+  const emptySizeSummary: DuctSizeScheduleSummary = {
+    rows: [],
+    totalSurfaceAreaSqM: 0,
+    totalNetInUnit: 0,
+    totalBuyInUnit: 0,
+    totalStickCount: 0,
+    unitShort: 'm',
+    calibrated: true,
+  };
+
+  const orderWithCalc = computeDuctProcurementOrder({
+    language: 'en',
+    displayUnit: 'm',
+    layerSummary: emptyLayerSummary,
+    sizeSummary: emptySizeSummary,
+    fittingGroups: [],
+    drawnRunRows: [],
+    wastePercent: 10,
+    stickLengthMeters: 1.2,
+    includeCadLayersInOrder: false,
+    includeDrawnRunsInOrder: false,
+    customItems: merged,
+  });
+
+  assert.equal(orderWithCalc.calculatorTakeoffTotals.itemsCount, 5);
+  assert.ok(Math.abs(orderWithCalc.calculatorTakeoffTotals.totalAreaSqM - 8.0) < 1e-6);
+  assert.ok(Math.abs(orderWithCalc.calculatorTakeoffTotals.totalWeightKg - 55.0) < 1e-6);
+  assert.equal(orderWithCalc.calculatorTakeoffTotals.totalSheets, 4);
+  assert.ok(orderWithCalc.totals.totalGiAreaSqM >= 8.0);
+  assert.ok(orderWithCalc.totals.totalWeightKg >= 45.0);
+  assert.ok(orderWithCalc.totals.totalSheets >= 3);
+});
+
 

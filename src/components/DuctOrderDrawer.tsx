@@ -78,6 +78,7 @@ import {
   extractDrawnDuctRuns,
   formatSupplierOrderText,
 } from '../utils/hvacProcurementOrder';
+import { mergeTakeoffItemsBySpec } from '../utils/projectTakeoffStorage';
 import {
   buildDuctOptionGroups,
   DuctExportStatus,
@@ -206,6 +207,10 @@ interface DuctOrderDrawerProps {
   sheetWidthM?: number;
   sheetLengthM?: number;
   onUpdateSheetSize?: (widthM: number, lengthM: number) => void;
+  insulationThicknessMm?: number;
+  customOrderItems?: CustomOrderAccessoryItem[];
+  onChangeCustomOrderItems?: (items: CustomOrderAccessoryItem[]) => void;
+  onAddTakeoffItemsToProject?: (items: CustomOrderAccessoryItem[]) => void;
   requestedTab?: DuctDrawerTab | null;
   onConsumedRequestedTab?: () => void;
   onClose: () => void;
@@ -235,7 +240,7 @@ const SYSTEM_ORDER: HvacSystemCategory[] = [
   'OTHER',
 ];
 
-export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
+export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
   isOpen,
   language,
   projectTitle,
@@ -301,6 +306,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   sheetWidthM: propSheetWidthM,
   sheetLengthM: propSheetLengthM,
   onUpdateSheetSize,
+  insulationThicknessMm = 25,
+  customOrderItems: propCustomOrderItems,
+  onChangeCustomOrderItems,
+  onAddTakeoffItemsToProject,
   requestedTab,
   onConsumedRequestedTab,
   onClose,
@@ -339,7 +348,20 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
   const [includeHangersAndFlanges, setIncludeHangersAndFlanges] = useState<boolean>(true);
   const [hangerSpacingMeters, setHangerSpacingMeters] = useState<number>(2.0);
   const [fittingQtyOverrides, setFittingQtyOverrides] = useState<Record<string, number>>({});
-  const [customItems, setCustomItems] = useState<CustomOrderAccessoryItem[]>([]);
+  const [localCustomItems, setLocalCustomItems] = useState<CustomOrderAccessoryItem[]>([]);
+  const customItems = propCustomOrderItems ?? localCustomItems;
+  const updateCustomItems = (
+    updater:
+      | CustomOrderAccessoryItem[]
+      | ((prev: CustomOrderAccessoryItem[]) => CustomOrderAccessoryItem[])
+  ) => {
+    const next = typeof updater === 'function' ? updater(customItems) : updater;
+    if (onChangeCustomOrderItems) {
+      onChangeCustomOrderItems(next);
+    } else {
+      setLocalCustomItems(next);
+    }
+  };
   const [newCustomName, setNewCustomName] = useState<string>('');
   const [newCustomQty, setNewCustomQty] = useState<string>('2');
   const [newCustomUnit, setNewCustomUnit] = useState<string>('pcs');
@@ -705,6 +727,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       includeCadLayersInOrder,
       includeDrawnRunsInOrder,
       includeInsulation,
+      insulationThicknessMm,
       includeHangersAndFlanges,
       fittingQtyOverrides,
       customItems,
@@ -725,6 +748,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     includeCadLayersInOrder,
     includeDrawnRunsInOrder,
     includeInsulation,
+    insulationThicknessMm,
     includeHangersAndFlanges,
     fittingQtyOverrides,
     customItems,
@@ -877,17 +901,28 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
     const trimmed = newCustomName.trim();
     const parsedQty = Number(newCustomQty);
     if (!trimmed || !Number.isFinite(parsedQty) || parsedQty <= 0) return;
-    setCustomItems((prev) => [
+    updateCustomItems((prev) => [
       ...prev,
       {
         id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: trimmed,
         unit: newCustomUnit,
         qty: parsedQty,
+        source: 'MANUAL',
       },
     ]);
     setNewCustomName('');
     setNewCustomQty('2');
+  };
+
+  const handleAddFromCalculator = (items: CustomOrderAccessoryItem[]) => {
+    if (items.length === 0) return;
+    if (onAddTakeoffItemsToProject) {
+      onAddTakeoffItemsToProject(items);
+    } else {
+      updateCustomItems((prev) => mergeTakeoffItemsBySpec(prev, items));
+    }
+    flashOrderNotice(t.ductCalcAddedNotice(items.length));
   };
 
   const updateGuideline = (next: DuctGaugeGuidelineConfig) => {
@@ -1013,6 +1048,11 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       ductDimUnit,
       selectedIds,
       gaugeGuideline: activeGuideline,
+      insulationEnabled: includeInsulation,
+      insulationThicknessMm,
+      sheetWidthM: activeSheetW,
+      sheetLengthM: activeSheetL,
+      calculatorItems: customItems,
     });
     const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
     triggerBlobDownload(blob, filename);
@@ -3701,15 +3741,51 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                   )}
                 </div>
 
-                {/* Custom items list + inline quick adder */}
+                {/* Custom items & Calculator Takeoff list + inline quick adder */}
                 {customItems.length > 0 && (
                   <div className="divide-y divide-[#243040] rounded-lg border border-[#243040] bg-[#131A22]">
+                    {procurementOrder.calculatorTakeoffTotals.itemsCount > 0 && (
+                      <div
+                        data-testid="duct-order-calc-rollup"
+                        className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0F14]/70 px-2.5 py-1.5 text-[10.5px]"
+                      >
+                        <span className="font-semibold text-[#00E5FF]">
+                          {t.ductCalcTakeoffSourceTag} ({procurementOrder.calculatorTakeoffTotals.itemsCount})
+                        </span>
+                        <span dir="ltr" className="font-mono-tabular text-[#CBD5E1]">
+                          {procurementOrder.calculatorTakeoffTotals.totalAreaSqM.toFixed(2)} m² ·{' '}
+                          {procurementOrder.calculatorTakeoffTotals.totalWeightKg.toFixed(1)} kg ·{' '}
+                          {procurementOrder.calculatorTakeoffTotals.totalSheets} {t.ductSheetCountUnit}
+                        </span>
+                      </div>
+                    )}
                     {customItems.map((ci) => (
                       <div
                         key={ci.id}
                         className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
                       >
-                        <span className="truncate text-[#F1F5F9]">{ci.name}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-medium text-[#F1F5F9]">{ci.name}</span>
+                            {ci.source === 'CALCULATOR' && (
+                              <span className="shrink-0 font-mono-tabular text-[10px] font-semibold text-[#34D399]">
+                                · {t.ductCalcTakeoffSourceTag}
+                              </span>
+                            )}
+                          </div>
+                          {(ci.gaugeLabel || ci.areaSqM || ci.totalWeightKg || ci.sheetCount) && (
+                            <div dir="ltr" className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                              {[
+                                ci.gaugeLabel,
+                                ci.areaSqM ? `${ci.areaSqM.toFixed(2)} m²` : null,
+                                ci.totalWeightKg ? `${ci.totalWeightKg.toFixed(1)} kg` : null,
+                                ci.sheetCount ? `${ci.sheetCount} ${t.ductSheetCountUnit}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
+                        </div>
                         <div className="flex shrink-0 items-center gap-2">
                           <span className="font-mono-tabular font-bold text-[#00E5FF]">
                             {ci.qty} {ci.unit}
@@ -3717,10 +3793,10 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
                           <button
                             type="button"
                             onClick={() =>
-                              setCustomItems((prev) => prev.filter((x) => x.id !== ci.id))
+                              updateCustomItems((prev) => prev.filter((x) => x.id !== ci.id))
                             }
                             aria-label={`${t.deleteAction} ${ci.name}`}
-                            className="text-[#94A3B8] hover:text-[#FB7185]"
+                            className="flex min-h-[34px] min-w-[34px] items-center justify-center rounded text-[#94A3B8] hover:text-[#FB7185] sm:min-h-0 sm:min-w-0"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -3786,6 +3862,7 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
               onConsumedRequestedSubTab={() => setRequestedGuidelineSubTab(null)}
               onUpdateGuideline={updateGuideline}
               onUpdateSheetSize={updateSheetSize}
+              onAddTakeoffItemsToProject={handleAddFromCalculator}
             />
           </div>
         )}
@@ -3986,4 +4063,4 @@ export const DuctOrderDrawer: React.FC<DuctOrderDrawerProps> = ({
       </aside>
     </>
   );
-};
+});

@@ -1,4 +1,5 @@
 import { AppLanguage, MeasurementUnit, UserPreferences } from '../types/scalemeter';
+import { DEFAULT_MIN_CLEARANCE_MM } from './clearanceMeasureEngine';
 import {
   DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG,
   DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG,
@@ -174,6 +175,15 @@ export const WORKSPACE_SETTINGS_CATALOG: readonly WorkspaceSettingCatalogEntry[]
     keywords: ['clearance', 'laser', 'gap', 'cross', '4-way', 'خلوص', 'ليزر', 'فراغ'],
   },
   {
+    id: 'minClearanceMm',
+    tabId: 'SNAP_DRAW',
+    titleEn: 'Min Clearance Limit (mm)',
+    titleAr: 'الحد الأدنى للخلوص (مم)',
+    descEn: 'Threshold for Pass, Tight (+20%), and Clash alerts',
+    descAr: 'حد المطابقة والتنبيه والتعارض لقياس الخلوص بالمليمتر',
+    keywords: ['clearance', 'limit', 'min', 'clash', 'pass', 'warn', 'threshold', 'mm', 'خلوص', 'تعارض', 'حد'],
+  },
+  {
     id: 'ductDimensionUnit',
     tabId: 'HVAC_STANDARDS',
     titleEn: 'Duct Input Unit',
@@ -190,6 +200,15 @@ export const WORKSPACE_SETTINGS_CATALOG: readonly WorkspaceSettingCatalogEntry[]
     descEn: 'Preset thickness bracket rules used for GI weight calculation',
     descAr: 'قواعد تحديد سماكة الصاج (Gauge) تلقائياً حسب المقاس لحساب الوزن',
     keywords: ['smacna', 'gauge', 'gi', 'weight', 'sheet', 'thickness', 'جيج', 'صاج', 'وزن', 'سماكة'],
+  },
+  {
+    id: 'ductInsulation',
+    tabId: 'HVAC_STANDARDS',
+    titleEn: 'External Duct Insulation',
+    titleAr: 'العزل الحراري للدكت',
+    descEn: 'Enable outer wrap area calculation with insulation thickness (mm)',
+    descAr: 'تفعيل حساب مساحة العزل الخارجي (م²) مع احتساب سماكة العزل بالمليمتر',
+    keywords: ['insulation', 'fiberglass', 'wrap', 'thickness', 'mm', 'عزل', 'فيبرجلاس', 'سماكة'],
   },
   {
     id: 'ductSheetSize',
@@ -319,10 +338,23 @@ export function countModifiedSettingsByTab(
   if (prefs.hoverMeasureEnabled === false) snap += 1;
   if (prefs.ductSnapMode && prefs.ductSnapMode !== 'STRAIGHT') snap += 1;
   if (prefs.clearanceLaserMode && prefs.clearanceLaserMode !== 'AUTO_PAIR') snap += 1;
+  if (
+    prefs.minClearanceMm !== undefined &&
+    Math.abs(prefs.minClearanceMm - DEFAULT_MIN_CLEARANCE_MM) > 0.5
+  ) {
+    snap += 1;
+  }
 
   let hvac = 0;
   if (prefs.ductDimensionUnit === 'cm') hvac += 1;
   if (prefs.ductGaugeGuideline) hvac += 1;
+  if (
+    prefs.ductInsulationEnabled === true ||
+    (prefs.ductInsulationThicknessMm !== undefined &&
+      Math.abs(prefs.ductInsulationThicknessMm - 25) > 0.5)
+  ) {
+    hvac += 1;
+  }
   if (
     (prefs.ductSheetWidthM !== undefined && Math.abs(prefs.ductSheetWidthM - defaultSheetW) > 0.005) ||
     (prefs.ductSheetLengthM !== undefined && Math.abs(prefs.ductSheetLengthM - defaultSheetL) > 0.005)
@@ -363,8 +395,11 @@ export function buildWorkspaceSettingsResetPatch(
     hoverMeasureEnabled: true,
     ductSnapMode: 'STRAIGHT',
     clearanceLaserMode: 'AUTO_PAIR',
+    minClearanceMm: DEFAULT_MIN_CLEARANCE_MM,
     ductDimensionUnit: 'mm',
     ductGaugeGuideline: undefined,
+    ductInsulationEnabled: false,
+    ductInsulationThicknessMm: 25,
     ductSheetWidthM: defaultSheetW,
     ductSheetLengthM: defaultSheetL,
     applyScaleToAllPages: true,
@@ -423,7 +458,7 @@ export const WORKSPACE_SETTINGS_SECTIONS_BY_TAB: Record<
       id: 'tool-defaults',
       titleEn: 'Tool Defaults',
       titleAr: 'إعدادات الأدوات',
-      settingIds: ['ductSnapMode', 'clearanceLaserMode'],
+      settingIds: ['ductSnapMode', 'clearanceLaserMode', 'minClearanceMm'],
     },
   ],
   HVAC_STANDARDS: [
@@ -431,7 +466,7 @@ export const WORKSPACE_SETTINGS_SECTIONS_BY_TAB: Record<
       id: 'duct-specs',
       titleEn: 'Duct Units & Gauge',
       titleAr: 'وحدات الدكت والجيج',
-      settingIds: ['ductDimensionUnit', 'ductGaugeGuideline'],
+      settingIds: ['ductDimensionUnit', 'ductGaugeGuideline', 'ductInsulation'],
     },
     {
       id: 'sheet-size',
@@ -515,12 +550,15 @@ export function buildTabSettingsResetPatch(
       hoverMeasureEnabled: true,
       ductSnapMode: 'STRAIGHT',
       clearanceLaserMode: 'AUTO_PAIR',
+      minClearanceMm: DEFAULT_MIN_CLEARANCE_MM,
     };
   }
   if (tabId === 'HVAC_STANDARDS') {
     return {
       ductDimensionUnit: 'mm',
       ductGaugeGuideline: undefined,
+      ductInsulationEnabled: false,
+      ductInsulationThicknessMm: 25,
       ductSheetWidthM: defaultSheetW,
       ductSheetLengthM: defaultSheetL,
     };

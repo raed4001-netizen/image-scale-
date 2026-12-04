@@ -34,6 +34,7 @@ import {
   GuidelineSubTabId,
   getNextTabId,
 } from '../utils/settingsTabsConfig';
+import type { CustomOrderAccessoryItem } from '../utils/hvacProcurementOrder';
 import { DuctFittingCalculatorSection } from './DuctFittingCalculatorSection';
 
 interface DuctGaugeGuidelinePanelProps {
@@ -46,6 +47,7 @@ interface DuctGaugeGuidelinePanelProps {
   onConsumedRequestedSubTab?: () => void;
   onUpdateGuideline: (cfg: DuctGaugeGuidelineConfig) => void;
   onUpdateSheetSize: (widthM: number, lengthM: number) => void;
+  onAddTakeoffItemsToProject?: (items: CustomOrderAccessoryItem[]) => void;
 }
 
 export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = ({
@@ -58,6 +60,7 @@ export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = (
   onConsumedRequestedSubTab,
   onUpdateGuideline,
   onUpdateSheetSize,
+  onAddTakeoffItemsToProject,
 }) => {
   const t = TRANSLATIONS[language];
   const isRtl = language === 'ar';
@@ -563,7 +566,12 @@ export const DuctGaugeGuidelinePanel: React.FC<DuctGaugeGuidelinePanelProps> = (
       {/* SUB-TAB 3: Fitting Area & Weight Calculator */}
       {subTab === 'CALCULATOR' && (
         <div>
-          <DuctFittingCalculatorSection language={language} />
+          <DuctFittingCalculatorSection
+            language={language}
+            sheetWidthM={sheetWidthM}
+            sheetLengthM={sheetLengthM}
+            onAddItemsToProject={onAddTakeoffItemsToProject}
+          />
         </div>
       )}
     </div>

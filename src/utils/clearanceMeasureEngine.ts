@@ -4,6 +4,7 @@ import {
   CadLayerInfo,
   ClearanceAxisOrientation,
   ClearanceLaserMode,
+  ClearanceStatus,
   ClearanceSurfaceKind,
   MeasurementItem,
   MeasurementUnit,
@@ -1289,3 +1290,110 @@ export function formatClearanceSurfaceTag(
   }
   return ar ? 'نقطة' : 'Cursor';
 }
+
+export const DEFAULT_MIN_CLEARANCE_MM = 100;
+export const DEFAULT_CLEARANCE_WARN_BUFFER_PCT = 20;
+export const CLEARANCE_PRESET_LIMITS_MM = [50, 100, 150, 200] as const;
+
+export interface ClearanceEvaluation {
+  status: ClearanceStatus;
+  minClearanceMm: number;
+  warnLimitMm: number;
+  trueGapMm?: number;
+  deficitMm?: number;
+  marginMm?: number;
+}
+
+export function normalizeMinClearanceMm(val: number | undefined): number {
+  if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+    return DEFAULT_MIN_CLEARANCE_MM;
+  }
+  return Math.max(5, Math.min(5000, Math.round(val)));
+}
+
+export function evaluateClearanceStatus(
+  trueGapMm: number | undefined,
+  minClearanceMm = DEFAULT_MIN_CLEARANCE_MM,
+  warnBufferPct = DEFAULT_CLEARANCE_WARN_BUFFER_PCT
+): ClearanceEvaluation {
+  const safeMin = normalizeMinClearanceMm(minClearanceMm);
+  const safeBufPct =
+    typeof warnBufferPct === 'number' && Number.isFinite(warnBufferPct) && warnBufferPct >= 0
+      ? Math.min(100, warnBufferPct)
+      : DEFAULT_CLEARANCE_WARN_BUFFER_PCT;
+  const warnLimitMm = Math.round(safeMin * (1 + safeBufPct / 100));
+
+  if (typeof trueGapMm !== 'number' || !Number.isFinite(trueGapMm) || trueGapMm < 0) {
+    return {
+      status: 'UNRATED',
+      minClearanceMm: safeMin,
+      warnLimitMm,
+    };
+  }
+
+  const roundedGap = Math.round(trueGapMm);
+  if (roundedGap < safeMin) {
+    return {
+      status: 'CLASH',
+      minClearanceMm: safeMin,
+      warnLimitMm,
+      trueGapMm: roundedGap,
+      deficitMm: safeMin - roundedGap,
+    };
+  }
+  if (roundedGap < warnLimitMm) {
+    return {
+      status: 'WARN',
+      minClearanceMm: safeMin,
+      warnLimitMm,
+      trueGapMm: roundedGap,
+      marginMm: roundedGap - safeMin,
+    };
+  }
+  return {
+    status: 'PASS',
+    minClearanceMm: safeMin,
+    warnLimitMm,
+    trueGapMm: roundedGap,
+    marginMm: roundedGap - safeMin,
+  };
+}
+
+export function getClearanceStatusStyle(status: ClearanceStatus): {
+  stroke: string;
+  text: string;
+  bg: string;
+  border: string;
+} {
+  switch (status) {
+    case 'PASS':
+      return {
+        stroke: '#34D399',
+        text: 'text-[#34D399]',
+        bg: 'bg-[#16A34A]/18',
+        border: 'border-[#34D399]/55',
+      };
+    case 'WARN':
+      return {
+        stroke: '#F59E0B',
+        text: 'text-[#F59E0B]',
+        bg: 'bg-[#D97706]/18',
+        border: 'border-[#F59E0B]/55',
+      };
+    case 'CLASH':
+      return {
+        stroke: '#FB7185',
+        text: 'text-[#FB7185]',
+        bg: 'bg-[#DC2626]/22',
+        border: 'border-[#FB7185]/65',
+      };
+    default:
+      return {
+        stroke: '#00E5FF',
+        text: 'text-[#00E5FF]',
+        bg: 'bg-[#00E5FF]/14',
+        border: 'border-[#00E5FF]/45',
+      };
+  }
+}
+

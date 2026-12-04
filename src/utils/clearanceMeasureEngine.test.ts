@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   buildDuctOuterCasingProfiles,
   classifyCadLayerSurfaceKind,
+  evaluateClearanceStatus,
   findClearanceSourceAtPoint,
+  normalizeMinClearanceMm,
   resolveClearanceProbe,
 } from './clearanceMeasureEngine';
 import {
@@ -304,3 +306,26 @@ test('AUTO_PAIR measures true gap between saved duct outer wall and circular CAD
   assert.equal(res.primarySpan.sourceKind, 'DUCT_OUTER');
   assert.equal(res.primarySpan.targetKind, 'CAD_WALL');
 });
+
+test('evaluateClearanceStatus classifies CLASH, WARN (20% buffer), PASS, and UNRATED accurately', () => {
+  assert.equal(normalizeMinClearanceMm(undefined), 100);
+  assert.equal(normalizeMinClearanceMm(-5), 100);
+  assert.equal(normalizeMinClearanceMm(150), 150);
+
+  const clash = evaluateClearanceStatus(75, 100);
+  assert.equal(clash.status, 'CLASH');
+  assert.equal(clash.deficitMm, 25);
+  assert.equal(clash.warnLimitMm, 120);
+
+  const warn = evaluateClearanceStatus(110, 100);
+  assert.equal(warn.status, 'WARN');
+  assert.equal(warn.marginMm, 10);
+
+  const pass = evaluateClearanceStatus(150, 100);
+  assert.equal(pass.status, 'PASS');
+  assert.equal(pass.marginMm, 50);
+
+  const unrated = evaluateClearanceStatus(undefined, 100);
+  assert.equal(unrated.status, 'UNRATED');
+});
+

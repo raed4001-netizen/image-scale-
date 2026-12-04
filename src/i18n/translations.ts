@@ -963,6 +963,32 @@ export interface TranslationDict {
   fittingsJumpToBtn: string;
   fittingsPrevRunPointBtn: string;
   fittingsNextRunPointBtn: string;
+  minClearanceLabel: string;
+  clearancePassLabel: string;
+  clearanceWarnLabel: string;
+  clearanceClashLabel: string;
+  clearanceDeficitText: (deficitText: string) => string;
+  clearanceMarginText: (marginText: string) => string;
+  clearanceFilterAll: string;
+  clearanceFilterClash: string;
+  clearanceFilterWarn: string;
+  clearanceFilterPass: string;
+  settingsDescMinClearance: string;
+  ductFrictionLabel: string;
+  ductEqDiaLabel: string;
+  ductAspectAlertLabel: string;
+  ductInsulLabel: string;
+  ductWeightShort: string;
+  ductSheetsShort: string;
+  ductHudMoreDetailsBtn: string;
+  ductHudShowLessBtn: string;
+  ductInsulationLabel: string;
+  ductInsulationThicknessLabel: string;
+  settingsDescDuctInsulation: string;
+  ductCalcAddToProjectBtn: string;
+  ductCalcAddBatchToProjectBtn: string;
+  ductCalcAddedNotice: (count: number) => string;
+  ductCalcTakeoffSourceTag: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -2034,6 +2060,32 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     fittingsJumpToBtn: 'Locate',
     fittingsPrevRunPointBtn: 'Prev Fitting',
     fittingsNextRunPointBtn: 'Next Fitting',
+    minClearanceLabel: 'Min Gap',
+    clearancePassLabel: 'PASS',
+    clearanceWarnLabel: 'TIGHT',
+    clearanceClashLabel: 'CLASH',
+    clearanceDeficitText: (deficitText) => `-${deficitText} short`,
+    clearanceMarginText: (marginText) => `+${marginText} margin`,
+    clearanceFilterAll: 'All Gaps',
+    clearanceFilterClash: 'Clash',
+    clearanceFilterWarn: 'Tight',
+    clearanceFilterPass: 'Pass',
+    settingsDescMinClearance: 'Minimum required gap in mm used to flag Pass, Tight (+20%), and Clash.',
+    ductFrictionLabel: 'Friction',
+    ductEqDiaLabel: 'Eq. Ø',
+    ductAspectAlertLabel: 'AR > 4:1',
+    ductInsulLabel: 'Insul',
+    ductWeightShort: 'Weight',
+    ductSheetsShort: 'Sheets',
+    ductHudMoreDetailsBtn: 'More Controls',
+    ductHudShowLessBtn: 'Compact',
+    ductInsulationLabel: 'External Duct Insulation',
+    ductInsulationThicknessLabel: 'Insulation Thickness (mm)',
+    settingsDescDuctInsulation: 'Calculate outer insulation wrap area (m²) accounting for thickness.',
+    ductCalcAddToProjectBtn: 'Add to Project Order',
+    ductCalcAddBatchToProjectBtn: 'Add All to Project Order',
+    ductCalcAddedNotice: (count) => `Added ${count} item(s) to Project Duct Order`,
+    ductCalcTakeoffSourceTag: 'Calc',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -3107,5 +3159,31 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     fittingsJumpToBtn: 'تركيز',
     fittingsPrevRunPointBtn: 'القطعة السابقة',
     fittingsNextRunPointBtn: 'القطعة التالية',
+    minClearanceLabel: 'الحد الأدنى',
+    clearancePassLabel: 'مطابق',
+    clearanceWarnLabel: 'ضيق',
+    clearanceClashLabel: 'تعارض',
+    clearanceDeficitText: (deficitText) => `عجز ${deficitText}`,
+    clearanceMarginText: (marginText) => `+${marginText} سماح`,
+    clearanceFilterAll: 'كل الخلوصات',
+    clearanceFilterClash: 'تعارض',
+    clearanceFilterWarn: 'ضيق',
+    clearanceFilterPass: 'مطابق',
+    settingsDescMinClearance: 'الحد الأدنى للخلوص (مم) لتصنيف القياس كـ مطابق أو ضيق (+20%) أو تعارض.',
+    ductFrictionLabel: 'الاحتكاك',
+    ductEqDiaLabel: 'قطر مكافئ',
+    ductAspectAlertLabel: 'نسبة > 4:1',
+    ductInsulLabel: 'العزل',
+    ductWeightShort: 'الوزن',
+    ductSheetsShort: 'الألواح',
+    ductHudMoreDetailsBtn: 'تفاصيل أكثر',
+    ductHudShowLessBtn: 'مختصر',
+    ductInsulationLabel: 'العزل الحراري للدكت',
+    ductInsulationThicknessLabel: 'سماكة العزل (مم)',
+    settingsDescDuctInsulation: 'حساب مساحة العزل الخارجي (م²) مع احتساب سماكة العزل.',
+    ductCalcAddToProjectBtn: 'إضافة لطلبية المشروع',
+    ductCalcAddBatchToProjectBtn: 'إضافة الكل لطلبية المشروع',
+    ductCalcAddedNotice: (count) => `تمت إضافة \u2066${count}\u2069 بند إلى طلبية المشروع`,
+    ductCalcTakeoffSourceTag: 'حاسبة',
   },
 };

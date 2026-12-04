@@ -24,7 +24,7 @@ import {
   solveCircularArcFromThreePoints,
 } from './geometry';
 export { resolveMinorCadArcAngles };
-import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
+import { classifyHvacLayerSystem, isLikelyDuctLayer } from './hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from './ductCenterlineEngine';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
@@ -257,6 +257,226 @@ export function sampleCadArcPoints(
   };
 }
 
+const NON_DUCT_ARC_LAYER_RE =
+  /(DOOR|WALL|WIND|GLAZ|ARCH|FURN|EQUIP|EQPT|DIFF|GRILL|CDFF|GRID|AXIS|DIM|ANNO|TEXT|TXT|NOTE|BORDER|TITLE|FRAME|DEFPOINTS|VIEWPORT|GRID|PLUMB|SAN|STORM|DRAIN|PIPE|ELEC|LIGHT|FIRE|SPRINK|CHILLER|PUMP|VALVE|STAT|THERM|VAV|FCU|AHU|STAIR|COL|STRUCT|SLAB|HATCH)/;
+
+export function isExplicitNonDuctArcLayer(layerName: string): boolean {
+  const upper = (layerName || '').trim().toUpperCase();
+  if (!upper) return false;
+  if (isLikelyDuctLayer(upper)) return false;
+  return NON_DUCT_ARC_LAYER_RE.test(upper);
+}
+
+export interface ArcVectorSpatialIndex {
+  cellSize: number;
+  cells: Map<string, number[]>;
+}
+
+export function buildArcVectorSpatialIndex(
+  vectorSegments: PdfVectorSegment[] | undefined,
+  aspect: number,
+  hiddenLayerIndices?: ReadonlySet<number>,
+  cellSize = 0.032
+): ArcVectorSpatialIndex | null {
+  if (!vectorSegments || vectorSegments.length === 0) return null;
+  const cells = new Map<string, number[]>();
+  const addPoint = (nx: number, ny: number, idx: number) => {
+    const gx = Math.floor((nx * aspect) / cellSize);
+    const gy = Math.floor(ny / cellSize);
+    const key = `${gx},${gy}`;
+    let list = cells.get(key);
+    if (!list) {
+      list = [];
+      cells.set(key, list);
+    }
+    if (list[list.length - 1] !== idx) {
+      list.push(idx);
+    }
+  };
+  for (let i = 0; i < vectorSegments.length; i++) {
+    const s = vectorSegments[i];
+    if (hiddenLayerIndices && s.layerIndex !== undefined && hiddenLayerIndices.has(s.layerIndex)) {
+      continue;
+    }
+    const dx = (s.p2.x - s.p1.x) * aspect;
+    const dy = s.p2.y - s.p1.y;
+    if (Math.hypot(dx, dy) < 0.0008) continue;
+    addPoint(s.p1.x, s.p1.y, i);
+    addPoint(s.p2.x, s.p2.y, i);
+    addPoint((s.p1.x + s.p2.x) * 0.5, (s.p1.y + s.p2.y) * 0.5, i);
+  }
+  return { cellSize, cells };
+}
+
+export function queryArcVectorSpatialIndex(
+  index: ArcVectorSpatialIndex,
+  ptIsoX: number,
+  ptIsoY: number,
+  radiusIso: number
+): number[] {
+  const span = Math.max(1, Math.ceil(radiusIso / index.cellSize));
+  const cgx = Math.floor(ptIsoX / index.cellSize);
+  const cgy = Math.floor(ptIsoY / index.cellSize);
+  const out: number[] = [];
+  const seen = new Set<number>();
+  for (let gx = cgx - span; gx <= cgx + span; gx++) {
+    for (let gy = cgy - span; gy <= cgy + span; gy++) {
+      const list = index.cells.get(`${gx},${gy}`);
+      if (!list) continue;
+      for (let k = 0; k < list.length; k++) {
+        const idx = list[k];
+        if (!seen.has(idx)) {
+          seen.add(idx);
+          out.push(idx);
+        }
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Rejects architectural door swings and radial symbols where a straight leaf/radius line
+ * connects the arc center `(cx, cy)` directly to an arc endpoint.
+ */
+export function hasRadialDoorLeafSegment(
+  c: CadCurvePrimitive,
+  startAngle: number,
+  endAngle: number,
+  rIso: number,
+  vectorSegments: PdfVectorSegment[] | undefined,
+  vecSpatial: ArcVectorSpatialIndex | null,
+  aspect: number,
+  hiddenLayerIndices?: ReadonlySet<number>
+): boolean {
+  if (!vectorSegments || vectorSegments.length === 0) return false;
+  const cxIso = c.cx * aspect;
+  const cyIso = c.cy;
+  const sxIso = cxIso + Math.cos(startAngle) * rIso;
+  const syIso = cyIso - Math.sin(startAngle) * rIso;
+  const exIso = cxIso + Math.cos(endAngle) * rIso;
+  const eyIso = cyIso - Math.sin(endAngle) * rIso;
+
+  const centerTol = Math.max(0.0025, rIso * 0.18);
+  const endTol = Math.max(0.003, rIso * 0.22);
+
+  const candidateIndices = vecSpatial
+    ? queryArcVectorSpatialIndex(vecSpatial, cxIso, cyIso, Math.max(centerTol, vecSpatial.cellSize))
+    : null;
+  const count = candidateIndices ? candidateIndices.length : vectorSegments.length;
+
+  for (let k = 0; k < count; k++) {
+    const idx = candidateIndices ? candidateIndices[k] : k;
+    const s = vectorSegments[idx];
+    if (hiddenLayerIndices && s.layerIndex !== undefined && hiddenLayerIndices.has(s.layerIndex)) {
+      continue;
+    }
+    if (c.layerIndex !== undefined && s.layerIndex !== undefined && c.layerIndex !== s.layerIndex) {
+      continue;
+    }
+    const p1x = s.p1.x * aspect;
+    const p1y = s.p1.y;
+    const p2x = s.p2.x * aspect;
+    const p2y = s.p2.y;
+    const segLen = Math.hypot(p2x - p1x, p2y - p1y);
+    if (segLen < rIso * 0.65 || segLen > rIso * 1.45) continue;
+
+    const p1AtC = Math.hypot(p1x - cxIso, p1y - cyIso) <= centerTol;
+    const p2AtC = Math.hypot(p2x - cxIso, p2y - cyIso) <= centerTol;
+    if (!p1AtC && !p2AtC) continue;
+
+    const farX = p1AtC ? p2x : p1x;
+    const farY = p1AtC ? p2y : p1y;
+    if (
+      Math.hypot(farX - sxIso, farY - syIso) <= endTol ||
+      Math.hypot(farX - exIso, farY - eyIso) <= endTol
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Verifies whether an arc endpoint meets a straight tangent duct wall segment cleanly.
+ */
+export function hasTangentDuctWallNearArc(
+  c: CadCurvePrimitive,
+  startAngle: number,
+  endAngle: number,
+  rIso: number,
+  vectorSegments: PdfVectorSegment[] | undefined,
+  vecSpatial: ArcVectorSpatialIndex | null,
+  aspect: number,
+  hiddenLayerIndices?: ReadonlySet<number>
+): boolean {
+  if (!vectorSegments || vectorSegments.length === 0) return false;
+  const cxIso = c.cx * aspect;
+  const cyIso = c.cy;
+  const endTol = Math.max(0.0038, rIso * 0.26);
+  const minSegLen = Math.max(0.0018, rIso * 0.25);
+
+  for (const ang of [startAngle, endAngle]) {
+    const px = cxIso + Math.cos(ang) * rIso;
+    const py = cyIso - Math.sin(ang) * rIso;
+    const tx = -Math.sin(ang);
+    const ty = -Math.cos(ang);
+
+    const candidateIndices = vecSpatial
+      ? queryArcVectorSpatialIndex(vecSpatial, px, py, Math.max(endTol, vecSpatial.cellSize))
+      : null;
+    const count = candidateIndices ? candidateIndices.length : vectorSegments.length;
+
+    for (let k = 0; k < count; k++) {
+      const idx = candidateIndices ? candidateIndices[k] : k;
+      const s = vectorSegments[idx];
+      if (hiddenLayerIndices && s.layerIndex !== undefined && hiddenLayerIndices.has(s.layerIndex)) {
+        continue;
+      }
+      if (c.layerIndex !== undefined && s.layerIndex !== undefined && c.layerIndex !== s.layerIndex) {
+        continue;
+      }
+      const p1x = s.p1.x * aspect;
+      const p1y = s.p1.y;
+      const p2x = s.p2.x * aspect;
+      const p2y = s.p2.y;
+      const dx = p2x - p1x;
+      const dy = p2y - p1y;
+      const segLen = Math.hypot(dx, dy);
+      if (segLen < minSegLen) continue;
+      const dirDot = Math.abs((dx / segLen) * tx + (dy / segLen) * ty);
+      if (dirDot < 0.78) continue;
+
+      const d1 = Math.hypot(p1x - px, p1y - py);
+      const d2 = Math.hypot(p2x - px, p2y - py);
+      if (Math.min(d1, d2) <= endTol) return true;
+    }
+  }
+  return false;
+}
+
+export function buildCurveCenterSpatialIndex(
+  curvePrimitives: CadCurvePrimitive[],
+  aspect: number,
+  cellSize = 0.04
+): Map<string, number[]> {
+  const map = new Map<string, number[]>();
+  for (let i = 0; i < curvePrimitives.length; i++) {
+    const c = curvePrimitives[i];
+    if (c.kind !== 'ARC') continue;
+    const gx = Math.floor((c.cx * aspect) / cellSize);
+    const gy = Math.floor(c.cy / cellSize);
+    const key = `${gx},${gy}`;
+    let list = map.get(key);
+    if (!list) {
+      list = [];
+      map.set(key, list);
+    }
+    list.push(i);
+  }
+  return map;
+}
+
 /**
  * Finds the nearest CAD `ARC` primitive around a cursor or vertex — ideal for detecting
  * curved HVAC elbow arcs (`كوع آرك`), matching concentric inner/outer arc pairs,
@@ -268,7 +488,9 @@ function findConcentricArcMate(
   rIso: number,
   sweepDeg: number,
   curvePrimitives: CadCurvePrimitive[],
-  aspect: number
+  aspect: number,
+  curveCenterSpatial?: Map<string, number[]>,
+  curveCellSize = 0.04
 ): { mate: CadCurvePrimitive; mateIdx: number; mateRIso: number } | null {
   let concentricMate: CadCurvePrimitive | undefined;
   let mateIdx = -1;
@@ -276,7 +498,25 @@ function findConcentricArcMate(
   let bestMateDiff = Infinity;
   const centerTol = Math.max(0.0024, rIso * 0.2);
 
-  for (let j = 0; j < curvePrimitives.length; j++) {
+  let candidateIndices: number[] | null = null;
+  if (curveCenterSpatial) {
+    const span = Math.max(1, Math.ceil(centerTol / curveCellSize));
+    const cgx = Math.floor((c.cx * aspect) / curveCellSize);
+    const cgy = Math.floor(c.cy / curveCellSize);
+    candidateIndices = [];
+    for (let gx = cgx - span; gx <= cgx + span; gx++) {
+      for (let gy = cgy - span; gy <= cgy + span; gy++) {
+        const list = curveCenterSpatial.get(`${gx},${gy}`);
+        if (list) {
+          for (let k = 0; k < list.length; k++) candidateIndices.push(list[k]);
+        }
+      }
+    }
+  }
+
+  const count = candidateIndices ? candidateIndices.length : curvePrimitives.length;
+  for (let k = 0; k < count; k++) {
+    const j = candidateIndices ? candidateIndices[k] : k;
     if (j === cIdx) continue;
     const m = curvePrimitives[j];
     if (m.kind !== 'ARC') continue;
@@ -444,7 +684,8 @@ function inferOppositeWallForSingleArc(
   endWorldAngle: number,
   vectorSegments: PdfVectorSegment[] | undefined,
   aspect: number,
-  hidden?: ReadonlySet<number>
+  hidden?: ReadonlySet<number>,
+  vecSpatial?: ArcVectorSpatialIndex | null
 ): { role: 'OUTER_HEEL_ARC' | 'INNER_THROAT_ARC'; widthIso: number } | null {
   if (!vectorSegments || vectorSegments.length === 0) return null;
 
@@ -471,7 +712,13 @@ function inferOppositeWallForSingleArc(
     let bestIn: number | null = null;
     let bestOut: number | null = null;
 
-    for (let i = 0; i < vectorSegments.length; i++) {
+    const candidateIndices = vecSpatial
+      ? queryArcVectorSpatialIndex(vecSpatial, pxIso, pyIso, maxW + 0.025)
+      : null;
+    const segCount = candidateIndices ? candidateIndices.length : vectorSegments.length;
+
+    for (let k = 0; k < segCount; k++) {
+      const i = candidateIndices ? candidateIndices[k] : k;
       const s = vectorSegments[i];
       if (hidden && s.layerIndex !== undefined && hidden.has(s.layerIndex)) continue;
       if (
@@ -562,6 +809,8 @@ function buildResolvedArcElbowHit(input: {
   radiusRef?: DuctElbowRadiusRef;
   distIso: number;
   snapPointOverride?: NormalizedPoint;
+  curveCenterSpatial?: Map<string, number[]>;
+  vecSpatial?: ArcVectorSpatialIndex | null;
 }): CadArcElbowHit & { mateIdx?: number; rInIso: number; rOutIso: number; startAngle: number; sweepRad: number } {
   const {
     curve: c,
@@ -575,13 +824,23 @@ function buildResolvedArcElbowHit(input: {
     radiusRef,
     distIso,
     snapPointOverride,
+    curveCenterSpatial,
+    vecSpatial,
   } = input;
 
   const rIso = (c.rx * aspect + c.ry) * 0.5;
   const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
   const sweepRad = resolvedArc.sweepRad;
   const sweepDeg = Math.round((sweepRad * 180) / Math.PI);
-  const mateMatch = findConcentricArcMate(c, curveIdx, rIso, sweepDeg, allCurves, aspect);
+  const mateMatch = findConcentricArcMate(
+    c,
+    curveIdx,
+    rIso,
+    sweepDeg,
+    allCurves,
+    aspect,
+    curveCenterSpatial
+  );
   const concentricMate = mateMatch?.mate;
 
   let resolvedCenterlineRIso = rIso;
@@ -610,7 +869,8 @@ function buildResolvedArcElbowHit(input: {
       resolvedArc.endAngle,
       vectorSegments,
       aspect,
-      hiddenLayerIndices
+      hiddenLayerIndices,
+      vecSpatial
     );
     if (opp) {
       inferredWidthIso = opp.widthIso;
@@ -981,8 +1241,22 @@ export function scanCadElbowsInViewport(input: {
   const results: CadViewportElbowHighlight[] = [];
   const seenArcIdx = new Set<number>();
   const seenArcKeys = new Set<string>();
+  const hasDuctNamedLayer = layers.some((l) => {
+    if (isLikelyDuctLayer(l.name)) return true;
+    const n = l.name.toLowerCase();
+    return /duct|hvac|supply|return|exhaust|fresh|ahu|sa|ra|ea|fa|mep|mech/.test(n);
+  });
 
-  // 1. Collect deduplicated CAD ARC elbows (concentric pairs merged to single centerline + heel/throat lines)
+  const vecSpatial =
+    curvePrimitives.length > 0 && vectorSegments.length > 0
+      ? buildArcVectorSpatialIndex(vectorSegments, aspect, hiddenLayerIndices, 0.032)
+      : null;
+  const curveCenterSpatial =
+    curvePrimitives.length > 16
+      ? buildCurveCenterSpatialIndex(curvePrimitives, aspect, 0.04)
+      : undefined;
+
+  // 1. Collect deduplicated CAD ARC elbows ONLY (strictly exclude door swings, architectural curves & non-duct layers)
   for (let i = 0; i < curvePrimitives.length && results.length < maxCount; i++) {
     if (seenArcIdx.has(i)) continue;
     const c = curvePrimitives[i];
@@ -990,11 +1264,64 @@ export function scanCadElbowsInViewport(input: {
     if (hiddenLayerIndices && c.layerIndex !== undefined && hiddenLayerIndices.has(c.layerIndex)) {
       continue;
     }
+
+    const lName = c.layerIndex !== undefined ? layerByIndex.get(c.layerIndex)?.name ?? '' : '';
+    if (layers.length > 0 && c.layerIndex !== undefined) {
+      if (isExplicitNonDuctArcLayer(lName)) continue;
+      if (hasDuctNamedLayer && lName) {
+        const isDuctOrGenericZero =
+          isLikelyDuctLayer(lName) ||
+          /duct|hvac|supply|return|exhaust|fresh|ahu|sa|ra|ea|fa|mep|mech/i.test(lName);
+        if (!isDuctOrGenericZero && lName.trim() !== '0') continue;
+      }
+    }
+
     const rIso = (c.rx * aspect + c.ry) * 0.5;
     if (rIso < 0.00045 || rIso > 0.35) continue;
     const resolvedArc = resolveMinorCadArcAngles(c.startAngle, c.endAngle);
     const sweepDeg = Math.round((resolvedArc.sweepRad * 180) / Math.PI);
     if (sweepDeg < 12 || sweepDeg > 150) continue;
+
+    // Early viewport bounds check BEFORE running concentric mate & tangent wall analysis
+    if (boundsNorm) {
+      const midAng = resolvedArc.startAngle + resolvedArc.sweepRad * 0.5;
+      const startPtRough = {
+        x: c.cx + Math.cos(resolvedArc.startAngle) * (rIso / aspect),
+        y: c.cy - Math.sin(resolvedArc.startAngle) * rIso,
+      };
+      const midPtRough = {
+        x: c.cx + Math.cos(midAng) * (rIso / aspect),
+        y: c.cy - Math.sin(midAng) * rIso,
+      };
+      const endPtRough = {
+        x: c.cx + Math.cos(resolvedArc.endAngle) * (rIso / aspect),
+        y: c.cy - Math.sin(resolvedArc.endAngle) * rIso,
+      };
+      const padBound = Math.max(0.04, rIso * 0.45);
+      if (
+        !inBounds(midPtRough, padBound) &&
+        !inBounds(startPtRough, padBound) &&
+        !inBounds(endPtRough, padBound)
+      ) {
+        continue;
+      }
+    }
+
+    // Reject door-swing / pie-slice arcs that have a radial leaf segment from arc center to endpoint
+    if (
+      hasRadialDoorLeafSegment(
+        c,
+        resolvedArc.startAngle,
+        resolvedArc.endAngle,
+        rIso,
+        vectorSegments,
+        vecSpatial,
+        aspect,
+        hiddenLayerIndices
+      )
+    ) {
+      continue;
+    }
 
     const arcHit = buildResolvedArcElbowHit({
       curve: c,
@@ -1007,11 +1334,33 @@ export function scanCadElbowsInViewport(input: {
       ductWidthMm,
       radiusRef,
       distIso: 0,
+      curveCenterSpatial,
+      vecSpatial,
     });
     if (arcHit.mateIdx !== undefined && arcHit.mateIdx >= 0) {
       seenArcIdx.add(arcHit.mateIdx);
     }
     seenArcIdx.add(i);
+
+    // Reject unpaired architectural/decorative arcs on dense drawings without tangent duct walls or concentric mates
+    const isPairedOrWalled = arcHit.heelRole !== 'SINGLE_ARC';
+    if (!isPairedOrWalled) {
+      if (rIso > 0.14) continue;
+      const isVerifiedDuctLayer = Boolean(lName && isLikelyDuctLayer(lName));
+      if (!isVerifiedDuctLayer && vectorSegments.length >= 24) {
+        const hasTangentLeg = hasTangentDuctWallNearArc(
+          c,
+          resolvedArc.startAngle,
+          resolvedArc.endAngle,
+          rIso,
+          vectorSegments,
+          vecSpatial,
+          aspect,
+          hiddenLayerIndices
+        );
+        if (!hasTangentLeg) continue;
+      }
+    }
 
     const arcKey = buildCadArcCanonicalKey(c, arcHit.concentricMate, sweepDeg, aspect);
     if (seenArcKeys.has(arcKey)) continue;
@@ -1060,10 +1409,6 @@ export function scanCadElbowsInViewport(input: {
       farPt: NormalizedPoint;
       layerIndex?: number;
     }
-    const hasDuctNamedLayer = layers.some((l) => {
-      const n = l.name.toLowerCase();
-      return /duct|hvac|supply|return|exhaust|fresh|ahu|sa|ra|ea|fa|mep|mech/.test(n);
-    });
     const localSegs: PdfVectorSegment[] = [];
     for (let i = 0; i < vectorSegments.length && localSegs.length < 16000; i++) {
       const s = vectorSegments[i];

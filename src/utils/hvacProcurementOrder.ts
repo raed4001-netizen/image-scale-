@@ -154,6 +154,17 @@ export interface CustomOrderAccessoryItem {
   name: string;
   unit: string;
   qty: number;
+  source?: 'MANUAL' | 'CALCULATOR';
+  fittingType?: string;
+  specText?: string;
+  gaugeLabel?: string;
+  areaSqM?: number;
+  netWeightKg?: number;
+  jointingKg?: number;
+  totalWeightKg?: number;
+  sheetCount?: number;
+  system?: HvacSystemCategory;
+  createdAt?: number;
 }
 
 export interface HvacAccessoriesEstimate {
@@ -165,12 +176,20 @@ export interface HvacAccessoriesEstimate {
   foilTapeRollsCount: number;
 }
 
+export interface CalculatorTakeoffSummaryTotals {
+  itemsCount: number;
+  totalAreaSqM: number;
+  totalWeightKg: number;
+  totalSheets: number;
+}
+
 export interface HvacProcurementOrderSummary {
   drawnRunRows: DrawnDuctRunOrderRow[];
   giSheetRowsByGauge: GiGaugeOrderRow[];
   mergedFittingRows: MergedFittingOrderRow[];
   accessories: HvacAccessoriesEstimate;
   customItems: CustomOrderAccessoryItem[];
+  calculatorTakeoffTotals: CalculatorTakeoffSummaryTotals;
   flexTotalMeters: number;
   flexBoxes10mCount: number;
   totals: {
@@ -192,6 +211,7 @@ export interface HvacProcurementOrderSummary {
   includeCadLayersInOrder: boolean;
   includeDrawnRunsInOrder: boolean;
   includeInsulation: boolean;
+  insulationThicknessMm: number;
   includeHangersAndFlanges: boolean;
 }
 
@@ -521,6 +541,7 @@ export interface ComputeDuctProcurementOrderInput {
   includeCadLayersInOrder?: boolean;
   includeDrawnRunsInOrder?: boolean;
   includeInsulation?: boolean;
+  insulationThicknessMm?: number;
   includeHangersAndFlanges?: boolean;
   fittingQtyOverrides?: Record<string, number>;
   customItems?: CustomOrderAccessoryItem[];
@@ -544,6 +565,7 @@ export function computeDuctProcurementOrder(
     includeCadLayersInOrder = true,
     includeDrawnRunsInOrder = true,
     includeInsulation = false,
+    insulationThicknessMm = 25,
     includeHangersAndFlanges = true,
     fittingQtyOverrides = {},
     customItems = [],
@@ -633,6 +655,49 @@ export function computeDuctProcurementOrder(
       flexTotalMeters += run.buyLengthMeters;
     } else {
       addToGauge(run.gaugeLabel, run.netAreaSqM, run.buyAreaSqM, run.sizeText);
+    }
+  }
+
+  // Include Calculator-pushed fabrication items that carry m² / gauge metadata
+  const calculatorTakeoffTotals: CalculatorTakeoffSummaryTotals = {
+    itemsCount: 0,
+    totalAreaSqM: 0,
+    totalWeightKg: 0,
+    totalSheets: 0,
+  };
+  let extraUnmappedAreaSqM = 0;
+  let extraUnmappedWeightKg = 0;
+  let extraUnmappedSheets = 0;
+
+  for (const ci of customItems) {
+    if (ci.qty <= 0) continue;
+    const areaSqM = typeof ci.areaSqM === 'number' && ci.areaSqM > 0 ? ci.areaSqM : 0;
+    const wtKg =
+      typeof ci.totalWeightKg === 'number' && ci.totalWeightKg > 0
+        ? ci.totalWeightKg
+        : typeof ci.netWeightKg === 'number' && ci.netWeightKg > 0
+          ? ci.netWeightKg
+          : 0;
+    const sheets =
+      typeof ci.sheetCount === 'number' && ci.sheetCount > 0
+        ? ci.sheetCount
+        : areaSqM > 0
+          ? Math.max(1, Math.ceil((areaSqM * wasteMul) / sheetAreaSqM))
+          : 0;
+
+    if (areaSqM > 0 || wtKg > 0 || ci.source === 'CALCULATOR') {
+      calculatorTakeoffTotals.itemsCount += ci.qty;
+      calculatorTakeoffTotals.totalAreaSqM += areaSqM;
+      calculatorTakeoffTotals.totalWeightKg += wtKg;
+      calculatorTakeoffTotals.totalSheets += sheets;
+
+      if (ci.gaugeLabel && SMACNA_GAUGE_SPECS[ci.gaugeLabel] && areaSqM > 0) {
+        addToGauge(ci.gaugeLabel, areaSqM, areaSqM * wasteMul, ci.specText || ci.name);
+      } else {
+        extraUnmappedAreaSqM += areaSqM;
+        extraUnmappedWeightKg += wtKg;
+        extraUnmappedSheets += sheets;
+      }
     }
   }
 
@@ -828,6 +893,18 @@ export function computeDuctProcurementOrder(
   const totalBuyMeters = cadBuyMeters + drawnBuyMeters;
   const totalSticks = cadSticks + drawnSticks;
 
+  const safeInsThick =
+    typeof insulationThicknessMm === 'number' &&
+    Number.isFinite(insulationThicknessMm) &&
+    insulationThicknessMm > 0
+      ? insulationThicknessMm
+      : 0;
+  const effectiveInsWrapFactor = 1.05 + (safeInsThick > 0 ? Math.min(0.25, (safeInsThick * 0.002)) : 0);
+  const combinedGiAreaForTotals = totalGiAreaSqM + extraUnmappedAreaSqM;
+  const combinedNetAreaForTotals = totalNetAreaSqM + extraUnmappedAreaSqM;
+  const combinedSheetsForTotals = totalSheets + extraUnmappedSheets;
+  const combinedWeightForTotals = totalWeightKg + extraUnmappedWeightKg;
+
   // 3. Consumables & Mounting Estimator
   const rigidBuyMeters = Math.max(0, totalBuyMeters - flexTotalMeters);
   const hangerSetsCount =
@@ -836,10 +913,13 @@ export function computeDuctProcurementOrder(
       : 0;
   const threadedRodMeters = hangerSetsCount * 2; // 2 threaded drops (~1m each) per trapeze
   const flangeCornersCount = includeHangersAndFlanges && totalSticks > 0 ? totalSticks * 8 : 0;
-  const insulationSqM = includeInsulation && totalGiAreaSqM > 0 ? totalGiAreaSqM * 1.05 : 0;
+  const insulationSqM =
+    includeInsulation && combinedGiAreaForTotals > 0
+      ? combinedGiAreaForTotals * effectiveInsWrapFactor
+      : 0;
   const sealantTubesCount =
-    includeHangersAndFlanges && (totalGiAreaSqM > 0 || totalBuyMeters > 0)
-      ? Math.max(1, Math.ceil(Math.max(totalGiAreaSqM / 18, totalBuyMeters / 12)))
+    includeHangersAndFlanges && (combinedGiAreaForTotals > 0 || totalBuyMeters > 0)
+      ? Math.max(1, Math.ceil(Math.max(combinedGiAreaForTotals / 18, totalBuyMeters / 12)))
       : 0;
   const foilTapeRollsCount =
     insulationSqM > 0
@@ -861,6 +941,7 @@ export function computeDuctProcurementOrder(
       foilTapeRollsCount,
     },
     customItems,
+    calculatorTakeoffTotals,
     flexTotalMeters,
     flexBoxes10mCount: flexTotalMeters > 0 ? Math.ceil(flexTotalMeters / 10) : 0,
     totals: {
@@ -869,10 +950,10 @@ export function computeDuctProcurementOrder(
       totalNetMeters,
       totalBuyMeters,
       totalSticks,
-      totalNetAreaSqM,
-      totalGiAreaSqM,
-      totalSheets,
-      totalWeightKg,
+      totalNetAreaSqM: combinedNetAreaForTotals,
+      totalGiAreaSqM: combinedGiAreaForTotals,
+      totalSheets: combinedSheetsForTotals,
+      totalWeightKg: combinedWeightForTotals,
       totalFittings,
     },
     calibrated,
@@ -882,6 +963,7 @@ export function computeDuctProcurementOrder(
     includeCadLayersInOrder,
     includeDrawnRunsInOrder,
     includeInsulation,
+    insulationThicknessMm: safeInsThick,
     includeHangersAndFlanges,
   };
 }
@@ -1095,7 +1177,15 @@ export function formatSupplierOrderText(input: {
     }
     for (const c of order.customItems) {
       if (c.qty > 0 && c.name.trim()) {
-        lines.push(`  - ${c.name.trim()}: ${c.qty} ${c.unit}`);
+        const extra = [
+          c.specText,
+          c.gaugeLabel,
+          c.areaSqM && c.areaSqM > 0 ? `${c.areaSqM.toFixed(2)} m²` : null,
+          c.totalWeightKg && c.totalWeightKg > 0 ? `${c.totalWeightKg.toFixed(1)} kg` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        lines.push(`  - ${c.name.trim()}: ${c.qty} ${c.unit}${extra ? ` (${extra})` : ''}`);
       }
     }
   }

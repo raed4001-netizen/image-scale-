@@ -258,4 +258,44 @@ test('resolveDuctLineInfo exposes BOD/BOE elevationRef + L/s airflow on hovered 
   assert.equal(info.cfm, 1801);
 });
 
+test('resolveDuctLineInfo computes equivalentRoundMm, aspectRatio > 4:1 warning, frictionPaPerM, insulationAreaSqM, weightKg, and GI sheets', () => {
+  const wideFlat = resolveDuctLineInfo({
+    cursorNorm: { x: 0.6, y: 0.5 },
+    draftPoints: [
+      { x: 0.1, y: 0.5 },
+      { x: 0.6, y: 0.5 }, // 5.0 m straight run
+    ],
+    calibration: TEST_CAL,
+    displayUnit: 'm',
+    aspectRatio: 1,
+    language: 'en',
+    manualMeta: {
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 1000,
+      heightMm: 200,
+      cfm: 2400,
+    },
+    insulationEnabled: true,
+    insulationThicknessMm: 25,
+    sheetWidthM: 1.2,
+    sheetLengthM: 2.4,
+    wastePercent: 10,
+  });
+
+  assert.ok(wideFlat);
+  assert.equal(wideFlat.aspectRatio, 5);
+  assert.equal(wideFlat.aspectRatioWarning, true);
+  assert.ok((wideFlat.equivalentRoundMm ?? 0) > 400);
+  assert.ok((wideFlat.frictionPaPerM ?? 0) > 0);
+  // Bare GI perimeter = 2*(1.0 + 0.2) = 2.4 m * 5 m = 12 m²
+  assert.ok(Math.abs(wideFlat.giAreaSqM - 12.0) < 0.05);
+  // Insulated outer perimeter with 25mm wall = 2*(1.05 + 0.25) = 2.6 m * 5 m = 13 m²
+  assert.ok((wideFlat.insulationAreaSqM ?? 0) > wideFlat.giAreaSqM);
+  assert.equal(wideFlat.insulationThicknessMm, 25);
+  assert.ok((wideFlat.estimatedWeightKg ?? 0) > 0);
+  assert.ok((wideFlat.estimatedSheetsCount ?? 0) > 0);
+});
+
+
 

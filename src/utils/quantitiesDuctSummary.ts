@@ -24,8 +24,23 @@ import {
   solveCircularArcFromThreePoints,
 } from './geometry';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
-import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
-import { computeGiWeightKg } from './smacnaGaugeGuideline';
+import {
+  computeEquivalentRoundMm,
+  resolveRunSectionsWithElevations,
+} from './hvacSectionSizingEngine';
+import {
+  computeGiWeightKg,
+  computeSheetAreaSqM,
+  DEFAULT_SHEET_LENGTH_M,
+  DEFAULT_SHEET_WIDTH_M,
+} from './smacnaGaugeGuideline';
+import { computeDuctInsulationWrapAreaSqM } from './ductLineInfoEngine';
+import {
+  ClearanceEvaluation,
+  DEFAULT_CLEARANCE_WARN_BUFFER_PCT,
+  DEFAULT_MIN_CLEARANCE_MM,
+  evaluateClearanceStatus,
+} from './clearanceMeasureEngine';
 import {
   sanitizeDuctSegmentsList,
   summarizeMixedDuctGaugeLabel,
@@ -102,7 +117,13 @@ export interface QuantitiesDuctRunDetails {
   sizeText: string;
   gaugeLabel: string;
   totalGiAreaSqM: number;
+  totalInsulationSqM: number;
   totalWeightKg: number;
+  estimatedSheets: number;
+  frictionPaPerM?: number;
+  maxVelocityMs?: number;
+  equivalentRoundMm?: number;
+  aspectRatioWarning?: boolean;
   ductAreaText: string | null;
   netLengthMeters: number;
   riserLengthMeters: number;
@@ -119,6 +140,7 @@ export interface QuantitiesComputedRow {
   lengthInUnit: number;
   areaInUnitSq: number;
   ductDetails: QuantitiesDuctRunDetails | null;
+  clearanceStatus?: ClearanceEvaluation;
 }
 
 export interface QuantitiesSummaryTotals {
@@ -126,11 +148,29 @@ export interface QuantitiesSummaryTotals {
   totalLength: number;
   totalArea: number;
   totalDuctGiAreaSqM: number;
+  totalDuctInsulationSqM: number;
   totalDuctWeightKg: number;
+  totalDuctSheets: number;
   totalDuctFittingsCount: number;
   totalDuctOffsetsCount: number;
   totalDuctElbowsCount: number;
   ductRunCount: number;
+  clearanceCounts: {
+    pass: number;
+    warn: number;
+    clash: number;
+    unrated: number;
+  };
+}
+
+export interface QuantitiesEngineeringOptions {
+  minClearanceMm?: number;
+  warnBufferPct?: number;
+  insulationEnabled?: boolean;
+  insulationThicknessMm?: number;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  wastePercent?: number;
 }
 
 function getFallbackBaseSizeText(dm: DuctRunMetadata): string {
@@ -286,7 +326,8 @@ export function computeQuantitiesDuctDetails(
   pageHeightPx: number,
   language: AppLanguage,
   dimUnit: DuctDimUnit = 'mm',
-  gaugeGuideline?: DuctGaugeGuidelineConfig | null
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null,
+  engOptions?: QuantitiesEngineeringOptions
 ): QuantitiesDuctRunDetails | null {
   const dm = item.ductMeta;
   if (!dm) return null;
@@ -448,12 +489,77 @@ export function computeQuantitiesDuctDetails(
     bits.push(ar ? `${ltr(String(evCounts.endCaps))} طبة` : `${evCounts.endCaps} Cap`);
   }
 
+  const insEnabled = engOptions?.insulationEnabled ?? false;
+  const insThickMm = engOptions?.insulationThicknessMm ?? 25;
+  const totalInsulationSqM = insEnabled
+    ? sections.length > 0
+      ? sections.reduce(
+          (acc, sec) =>
+            acc +
+            computeDuctInsulationWrapAreaSqM(
+              sec.shape,
+              sec.widthMm,
+              sec.heightMm,
+              sec.diameterMm,
+              sec.totalLengthMeters,
+              insThickMm
+            ),
+          0
+        )
+      : computeDuctInsulationWrapAreaSqM(
+          dm.shape,
+          dm.widthMm,
+          dm.heightMm,
+          dm.diameterMm,
+          resolved?.totalLengthMeters ?? 0,
+          insThickMm
+        )
+    : 0;
+  const sheetAreaSqM = computeSheetAreaSqM(
+    engOptions?.sheetWidthM ?? DEFAULT_SHEET_WIDTH_M,
+    engOptions?.sheetLengthM ?? DEFAULT_SHEET_LENGTH_M
+  );
+  const wasteMul = 1 + Math.max(0, engOptions?.wastePercent ?? 10) / 100;
+  const isFlexRun = dm.shape === 'FLEX' || dm.system === 'FLEX';
+  const estimatedSheets =
+    !isFlexRun && totalGiAreaSqM > 0 && sheetAreaSqM > 0
+      ? Number(((totalGiAreaSqM * wasteMul) / sheetAreaSqM).toFixed(1))
+      : 0;
+  const frictionPaPerM =
+    resolved && resolved.maxFrictionPaPerM > 0 ? resolved.maxFrictionPaPerM : undefined;
+  const maxVelocityMs =
+    resolved && resolved.maxVelocityMs > 0 ? resolved.maxVelocityMs : undefined;
+  let equivalentRoundMm: number | undefined;
+  let aspectRatioWarning = false;
+  if ((dm.shape === 'ROUND' || dm.shape === 'FLEX') && dm.diameterMm) {
+    equivalentRoundMm = dm.diameterMm;
+  } else if (dm.widthMm && dm.heightMm) {
+    const eq = computeEquivalentRoundMm(dm.widthMm, dm.heightMm);
+    if (eq > 0) equivalentRoundMm = Math.round(eq);
+    aspectRatioWarning =
+      Math.max(dm.widthMm, dm.heightMm) / Math.max(1, Math.min(dm.widthMm, dm.heightMm)) > 4;
+  } else if (sections.length > 0) {
+    aspectRatioWarning = sections.some(
+      (s) =>
+        s.shape === 'RECTANGULAR' &&
+        s.widthMm &&
+        s.heightMm &&
+        Math.max(s.widthMm, s.heightMm) / Math.max(1, Math.min(s.widthMm, s.heightMm)) > 4
+    );
+  }
+
   return {
     mainLineDisplayName: dm.mainLineName?.trim() || item.label || (ar ? 'خط دكت' : 'Duct Line'),
     sizeText,
     gaugeLabel,
     totalGiAreaSqM,
+    totalInsulationSqM,
     totalWeightKg,
+    estimatedSheets,
+    ...(frictionPaPerM !== undefined ? { frictionPaPerM } : {}),
+    ...(maxVelocityMs !== undefined ? { maxVelocityMs } : {}),
+    ...(equivalentRoundMm !== undefined ? { equivalentRoundMm } : {}),
+    ...(aspectRatioWarning ? { aspectRatioWarning } : {}),
     ductAreaText,
     netLengthMeters: resolved?.totalLengthMeters ?? 0,
     riserLengthMeters: resolved?.riserLengthMeters ?? 0,
@@ -473,16 +579,22 @@ export function computeQuantitiesRowsAndTotals(
   language: AppLanguage,
   noteFallbackTitle: string,
   ductDimUnit: DuctDimUnit = displayUnit === 'cm' ? 'cm' : 'mm',
-  gaugeGuideline?: DuctGaugeGuidelineConfig | null
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null,
+  engOptions?: QuantitiesEngineeringOptions
 ): QuantitiesSummaryTotals {
   let totalLength = 0;
   let totalArea = 0;
   let totalDuctGiAreaSqM = 0;
+  let totalDuctInsulationSqM = 0;
   let totalDuctWeightKg = 0;
+  let totalDuctSheets = 0;
   let totalDuctFittingsCount = 0;
   let totalDuctOffsetsCount = 0;
   let totalDuctElbowsCount = 0;
   let ductRunCount = 0;
+  const clearanceCounts = { pass: 0, warn: 0, clash: 0, unrated: 0 };
+  const minClearanceMm = engOptions?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM;
+  const warnBufferPct = engOptions?.warnBufferPct ?? DEFAULT_CLEARANCE_WARN_BUFFER_PCT;
 
   const rows: QuantitiesComputedRow[] = filtered.map((item) => {
     const cal = calibrations[item.pageIndex];
@@ -495,6 +607,7 @@ export function computeQuantitiesRowsAndTotals(
     let lengthInUnit = 0;
     let areaInUnitSq = 0;
     let ductDetails: QuantitiesDuctRunDetails | null = null;
+    let clearanceStatus: ClearanceEvaluation | undefined;
 
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
       const poly = computePolylineMetrics(
@@ -511,6 +624,17 @@ export function computeQuantitiesRowsAndTotals(
         const cm = item.clearanceMeta;
         const tLang = TRANSLATIONS[language];
         secondary = `${tLang.clearanceSurfaceNames[cm.sourceKind]} ↔ ${tLang.clearanceSurfaceNames[cm.targetKind]}`;
+        const trueGapMm =
+          cm.trueGapMm !== undefined
+            ? cm.trueGapMm
+            : poly.calibrated
+              ? Math.round(poly.totalValue * (1000 / METERS_TO_UNIT[displayUnit]))
+              : undefined;
+        clearanceStatus = evaluateClearanceStatus(trueGapMm, minClearanceMm, warnBufferPct);
+        if (clearanceStatus.status === 'PASS') clearanceCounts.pass++;
+        else if (clearanceStatus.status === 'WARN') clearanceCounts.warn++;
+        else if (clearanceStatus.status === 'CLASH') clearanceCounts.clash++;
+        else clearanceCounts.unrated++;
         if (poly.calibrated) {
           lengthInUnit = poly.totalValue;
         }
@@ -527,7 +651,8 @@ export function computeQuantitiesRowsAndTotals(
             h,
             language,
             ductDimUnit,
-            gaugeGuideline
+            gaugeGuideline,
+            engOptions
           );
           ductRunCount++;
           if (ductDetails) {
@@ -543,7 +668,9 @@ export function computeQuantitiesRowsAndTotals(
               lengthInUnit = poly.totalValue;
             }
             totalDuctGiAreaSqM += ductDetails.totalGiAreaSqM;
+            totalDuctInsulationSqM += ductDetails.totalInsulationSqM;
             totalDuctWeightKg += ductDetails.totalWeightKg;
+            totalDuctSheets += ductDetails.estimatedSheets;
             totalDuctFittingsCount += ductDetails.fittingCounts.totalFittings;
             totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
             totalDuctElbowsCount +=
@@ -581,6 +708,7 @@ export function computeQuantitiesRowsAndTotals(
       lengthInUnit,
       areaInUnitSq,
       ductDetails,
+      ...(clearanceStatus ? { clearanceStatus } : {}),
     };
   });
 
@@ -589,15 +717,19 @@ export function computeQuantitiesRowsAndTotals(
     totalLength,
     totalArea,
     totalDuctGiAreaSqM,
+    totalDuctInsulationSqM,
     totalDuctWeightKg,
+    totalDuctSheets,
     totalDuctFittingsCount,
     totalDuctOffsetsCount,
     totalDuctElbowsCount,
     ductRunCount,
+    clearanceCounts,
   };
 }
 
 export type QuantitiesTypeFilter = 'ALL' | 'DUCT' | 'CLEARANCE' | 'OTHER';
+export type QuantitiesClearanceStatusFilter = 'ALL' | 'CLASH' | 'WARN' | 'PASS';
 
 function buildRowSearchHaystack(row: QuantitiesComputedRow): string {
   const { item, primary, secondary, ductDetails } = row;
@@ -691,7 +823,8 @@ function buildRowSearchHaystack(row: QuantitiesComputedRow): string {
 export function filterQuantitiesRows(
   rows: QuantitiesComputedRow[],
   query: string,
-  typeFilter: QuantitiesTypeFilter
+  typeFilter: QuantitiesTypeFilter,
+  clearanceStatusFilter: QuantitiesClearanceStatusFilter = 'ALL'
 ): QuantitiesComputedRow[] {
   const tokens = query
     .trim()
@@ -701,7 +834,15 @@ export function filterQuantitiesRows(
 
   return rows.filter((row) => {
     if (typeFilter === 'DUCT' && !row.item.ductMeta) return false;
-    if (typeFilter === 'CLEARANCE' && !row.item.clearanceMeta) return false;
+    if (typeFilter === 'CLEARANCE') {
+      if (!row.item.clearanceMeta) return false;
+      if (
+        clearanceStatusFilter !== 'ALL' &&
+        row.clearanceStatus?.status !== clearanceStatusFilter
+      ) {
+        return false;
+      }
+    }
     if (
       typeFilter === 'OTHER' &&
       (Boolean(row.item.ductMeta) || Boolean(row.item.clearanceMeta))
@@ -720,13 +861,22 @@ export function summarizeQuantitiesTotalsFromRows(
   let totalLength = 0;
   let totalArea = 0;
   let totalDuctGiAreaSqM = 0;
+  let totalDuctInsulationSqM = 0;
   let totalDuctWeightKg = 0;
+  let totalDuctSheets = 0;
   let totalDuctFittingsCount = 0;
   let totalDuctOffsetsCount = 0;
   let totalDuctElbowsCount = 0;
   let ductRunCount = 0;
+  const clearanceCounts = { pass: 0, warn: 0, clash: 0, unrated: 0 };
 
   for (const row of rows) {
+    if (row.clearanceStatus) {
+      if (row.clearanceStatus.status === 'PASS') clearanceCounts.pass++;
+      else if (row.clearanceStatus.status === 'WARN') clearanceCounts.warn++;
+      else if (row.clearanceStatus.status === 'CLASH') clearanceCounts.clash++;
+      else clearanceCounts.unrated++;
+    }
     if (!row.item.clearanceMeta) {
       totalLength += row.lengthInUnit;
     }
@@ -734,7 +884,9 @@ export function summarizeQuantitiesTotalsFromRows(
     if (row.ductDetails) {
       ductRunCount++;
       totalDuctGiAreaSqM += row.ductDetails.totalGiAreaSqM;
+      totalDuctInsulationSqM += row.ductDetails.totalInsulationSqM;
       totalDuctWeightKg += row.ductDetails.totalWeightKg;
+      totalDuctSheets += row.ductDetails.estimatedSheets;
       totalDuctFittingsCount += row.ductDetails.fittingCounts.totalFittings;
       totalDuctOffsetsCount += row.ductDetails.fittingCounts.offsets;
       totalDuctElbowsCount +=
@@ -752,11 +904,14 @@ export function summarizeQuantitiesTotalsFromRows(
     totalLength,
     totalArea,
     totalDuctGiAreaSqM,
+    totalDuctInsulationSqM,
     totalDuctWeightKg,
+    totalDuctSheets,
     totalDuctFittingsCount,
     totalDuctOffsetsCount,
     totalDuctElbowsCount,
     ductRunCount,
+    clearanceCounts,
   };
 }
 

@@ -1,11 +1,13 @@
 import { jsPDF } from 'jspdf';
 import {
   AppLanguage,
+  DuctGaugeGuidelineConfig,
   MeasurementItem,
   MeasurementUnit,
   PageCalibration,
   Project,
 } from '../types/scalemeter';
+import type { CustomOrderAccessoryItem } from './hvacProcurementOrder';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
@@ -30,6 +32,13 @@ export interface ExportOptions {
   language: AppLanguage;
   hiddenLayerIndices?: number[];
   darkTheme?: boolean;
+  gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+  minClearanceMm?: number;
+  insulationEnabled?: boolean;
+  insulationThicknessMm?: number;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  calculatorItems?: CustomOrderAccessoryItem[];
 }
 
 function drawRoundedRect(
@@ -464,6 +473,13 @@ export async function buildExportFile(
       displayUnit: options.displayUnit,
       language: options.language,
       scopePageIndex: options.scope === 'CURRENT' ? options.currentPageIndex : undefined,
+      gaugeGuideline: options.gaugeGuideline,
+      minClearanceMm: options.minClearanceMm,
+      insulationEnabled: options.insulationEnabled,
+      insulationThicknessMm: options.insulationThicknessMm,
+      sheetWidthM: options.sheetWidthM,
+      sheetLengthM: options.sheetLengthM,
+      calculatorItems: options.calculatorItems,
     });
     const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
     return {

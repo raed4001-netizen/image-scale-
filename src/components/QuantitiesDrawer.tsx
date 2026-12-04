@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowUpDown,
   Check,
   CheckCircle2,
@@ -18,6 +19,7 @@ import {
   TableProperties,
   Trash2,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
   AppLanguage,
@@ -36,11 +38,17 @@ import { buildQuantitiesBreakdown } from '../utils/quantitiesBreakdown';
 import {
   computeQuantitiesRowsAndTotals,
   filterQuantitiesRows,
+  QuantitiesClearanceStatusFilter,
   QuantitiesComputedRow,
   QuantitiesTypeFilter,
   summarizeQuantitiesTotalsFromRows,
   updateDuctMeasurementMainLine,
 } from '../utils/quantitiesDuctSummary';
+import {
+  DEFAULT_MIN_CLEARANCE_MM,
+  getClearanceStatusStyle,
+} from '../utils/clearanceMeasureEngine';
+import { CustomOrderAccessoryItem } from '../utils/hvacProcurementOrder';
 import { DuctDimUnit } from '../utils/hvacFittingAutoNameInfo';
 import { groupQuantitiesRows, QuantitiesGroupMode } from '../utils/quantitiesGrouping';
 import {
@@ -72,6 +80,12 @@ interface QuantitiesDrawerProps {
   ductDimUnit?: DuctDimUnit;
   onChangeDuctDimUnit?: (unit: DuctDimUnit) => void;
   gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+  minClearanceMm?: number;
+  insulationEnabled?: boolean;
+  insulationThicknessMm?: number;
+  sheetWidthM?: number;
+  sheetLengthM?: number;
+  calculatorItems?: CustomOrderAccessoryItem[];
   selectedId: string | null;
   hoveredMeasurementId?: string | null;
   onSelectMeasurement: (item: MeasurementItem, focusTarget?: FocusPointsTarget) => void;
@@ -100,6 +114,12 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   ductDimUnit: propDuctDimUnit,
   onChangeDuctDimUnit,
   gaugeGuideline = null,
+  minClearanceMm = DEFAULT_MIN_CLEARANCE_MM,
+  insulationEnabled = false,
+  insulationThicknessMm = 25,
+  sheetWidthM,
+  sheetLengthM,
+  calculatorItems = [],
   selectedId,
   hoveredMeasurementId,
   onSelectMeasurement,
@@ -119,6 +139,8 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   const [scope, setScope] = useState<'PAGE' | 'ALL'>('PAGE');
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<QuantitiesTypeFilter>('ALL');
+  const [clearanceStatusFilter, setClearanceStatusFilter] =
+    useState<QuantitiesClearanceStatusFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'EXPORTED'>('ALL');
   const [groupMode, setGroupMode] = useState<QuantitiesGroupMode>('NONE');
   const [sortMode, setSortMode] = useState<QuantitiesSortMode>('DEFAULT');
@@ -164,7 +186,14 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
         language,
         t.typeNames.NOTE,
         ductDimUnit,
-        gaugeGuideline
+        gaugeGuideline,
+        {
+          minClearanceMm,
+          insulationEnabled,
+          insulationThicknessMm,
+          sheetWidthM,
+          sheetLengthM,
+        }
       ),
     [
       filteredByScope,
@@ -176,10 +205,16 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
       t.typeNames.NOTE,
       ductDimUnit,
       gaugeGuideline,
+      minClearanceMm,
+      insulationEnabled,
+      insulationThicknessMm,
+      sheetWidthM,
+      sheetLengthM,
     ]
   );
 
   const allScopeRows = computedSummary.rows;
+  const allScopeClearanceCounts = computedSummary.clearanceCounts;
   const hasAnyDuctRuns = computedSummary.ductRunCount > 0;
   const hasAnyClearances = useMemo(
     () => allScopeRows.some((r) => Boolean(r.item.clearanceMeta)),
@@ -187,8 +222,8 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
   );
 
   const typeAndSearchRows = useMemo(
-    () => filterQuantitiesRows(allScopeRows, searchQuery, typeFilter),
-    [allScopeRows, searchQuery, typeFilter]
+    () => filterQuantitiesRows(allScopeRows, searchQuery, typeFilter, clearanceStatusFilter),
+    [allScopeRows, searchQuery, typeFilter, clearanceStatusFilter]
   );
 
   const filteredRows = useMemo(() => {
@@ -210,12 +245,29 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     totalLength,
     totalArea,
     totalDuctGiAreaSqM,
+    totalDuctInsulationSqM,
     totalDuctWeightKg,
+    totalDuctSheets,
     totalDuctFittingsCount,
     totalDuctOffsetsCount,
     totalDuctElbowsCount,
     ductRunCount,
   } = useMemo(() => summarizeQuantitiesTotalsFromRows(sortedFilteredRows), [sortedFilteredRows]);
+
+  const calcTakeoffRollup = useMemo(() => {
+    const activeCalc = calculatorItems.filter(
+      (c) => c.source === 'CALCULATOR' || (c.areaSqM ?? 0) > 0
+    );
+    let areaSqM = 0;
+    let weightKg = 0;
+    let sheets = 0;
+    for (const c of activeCalc) {
+      areaSqM += c.areaSqM ?? 0;
+      weightKg += c.totalWeightKg ?? 0;
+      sheets += c.sheetCount ?? 0;
+    }
+    return { count: activeCalc.length, areaSqM, weightKg, sheets };
+  }, [calculatorItems]);
 
   const selectedExportIdSet = useMemo(() => {
     const set = new Set<string>();
@@ -362,6 +414,12 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
       {
         selectedIds: selectedExportIdSet,
         gaugeGuideline,
+        minClearanceMm,
+        insulationEnabled,
+        insulationThicknessMm,
+        sheetWidthM,
+        sheetLengthM,
+        calculatorItems,
       }
     );
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -383,6 +441,12 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
       ductDimUnit,
       selectedIds: selectedExportIdSet,
       gaugeGuideline,
+      minClearanceMm,
+      insulationEnabled,
+      insulationThicknessMm,
+      sheetWidthM,
+      sheetLengthM,
+      calculatorItems,
     });
     const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
     triggerBlobDownload(blob, filename);
@@ -404,6 +468,12 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
       {
         selectedIds: selectedExportIdSet,
         gaugeGuideline,
+        minClearanceMm,
+        insulationEnabled,
+        insulationThicknessMm,
+        sheetWidthM,
+        sheetLengthM,
+        calculatorItems,
       }
     );
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8' });
@@ -721,7 +791,12 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                       type="button"
                       data-testid={`quantities-filter-${f.id.toLowerCase()}`}
                       aria-pressed={typeFilter === f.id}
-                      onClick={() => setTypeFilter(f.id)}
+                      onClick={() => {
+                        setTypeFilter(f.id);
+                        if (f.id !== 'CLEARANCE' && f.id !== 'ALL') {
+                          setClearanceStatusFilter('ALL');
+                        }
+                      }}
                       className={`min-h-[34px] rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
                         typeFilter === f.id
                           ? 'bg-[#1B2430] text-[#00E5FF]'
@@ -733,6 +808,70 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   ))}
                 </div>
               )}
+
+              {hasAnyClearances &&
+                (typeFilter === 'CLEARANCE' ||
+                  allScopeClearanceCounts.clash > 0 ||
+                  allScopeClearanceCounts.warn > 0) && (
+                  <div
+                    data-testid="quantities-clearance-status-bar"
+                    className="flex flex-wrap items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] p-0.5 text-[10.5px]"
+                  >
+                    {(
+                      [
+                        {
+                          id: 'ALL' as const,
+                          label: t.clearanceFilterAll,
+                          count:
+                            allScopeClearanceCounts.clash +
+                            allScopeClearanceCounts.warn +
+                            allScopeClearanceCounts.pass +
+                            allScopeClearanceCounts.unrated,
+                          cls: 'text-[#CBD5E1]',
+                        },
+                        {
+                          id: 'CLASH' as const,
+                          label: t.clearanceFilterClash,
+                          count: allScopeClearanceCounts.clash,
+                          cls: 'text-[#FB7185]',
+                        },
+                        {
+                          id: 'WARN' as const,
+                          label: t.clearanceFilterWarn,
+                          count: allScopeClearanceCounts.warn,
+                          cls: 'text-[#F59E0B]',
+                        },
+                        {
+                          id: 'PASS' as const,
+                          label: t.clearanceFilterPass,
+                          count: allScopeClearanceCounts.pass,
+                          cls: 'text-[#34D399]',
+                        },
+                      ] as const
+                    ).map((cf) => (
+                      <button
+                        key={cf.id}
+                        type="button"
+                        data-testid={`quantities-clearance-filter-${cf.id.toLowerCase()}`}
+                        aria-pressed={clearanceStatusFilter === cf.id}
+                        onClick={() => {
+                          setClearanceStatusFilter(cf.id);
+                          if (cf.id !== 'ALL' && typeFilter !== 'CLEARANCE') {
+                            setTypeFilter('CLEARANCE');
+                          }
+                        }}
+                        className={`flex min-h-[34px] items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                          clearanceStatusFilter === cf.id
+                            ? 'bg-[#1B2430] ring-1 ring-[#00E5FF]/50 ' + cf.cls
+                            : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        <span>{cf.label}</span>
+                        <span className="font-mono-tabular opacity-85">{cf.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
               {visibleDuctRows.length > 0 && (
                 <button
@@ -1228,6 +1367,46 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                                     </span>
                                   </button>
                                 )}
+                                {row.clearanceStatus &&
+                                  row.clearanceStatus.status !== 'UNRATED' &&
+                                  (() => {
+                                    const st = getClearanceStatusStyle(row.clearanceStatus!.status);
+                                    const label =
+                                      row.clearanceStatus!.status === 'PASS'
+                                        ? t.clearancePassLabel
+                                        : row.clearanceStatus!.status === 'WARN'
+                                          ? t.clearanceWarnLabel
+                                          : t.clearanceClashLabel;
+                                    const deltaTxt =
+                                      row.clearanceStatus!.status === 'CLASH' &&
+                                      row.clearanceStatus!.deficitMm !== undefined
+                                        ? `-${Math.round(row.clearanceStatus!.deficitMm)}mm`
+                                        : row.clearanceStatus!.marginMm !== undefined
+                                          ? `+${Math.round(row.clearanceStatus!.marginMm)}mm`
+                                          : null;
+                                    return (
+                                      <span
+                                        data-testid={`quantity-clearance-badge-mobile-${item.id}`}
+                                        className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${st.bg} ${st.border} ${st.text}`}
+                                      >
+                                        {row.clearanceStatus!.status === 'PASS' && (
+                                          <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                        )}
+                                        {row.clearanceStatus!.status === 'WARN' && (
+                                          <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                        )}
+                                        {row.clearanceStatus!.status === 'CLASH' && (
+                                          <XCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                        )}
+                                        <span>{label}</span>
+                                        {deltaTxt && (
+                                          <span dir="ltr" className="font-mono-tabular">
+                                            {deltaTxt}
+                                          </span>
+                                        )}
+                                      </span>
+                                    );
+                                  })()}
                                 {scope === 'ALL' && project.pageCount > 1 && (
                                   <span className="font-mono-tabular shrink-0 text-[10px] text-[#64748B]">
                                     P{item.pageIndex + 1}
@@ -1248,6 +1427,14 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                                   {ductDetails && ductDetails.totalWeightKg > 0 && (
                                     <span className="ms-1 text-[10.5px] font-semibold text-[#F59E0B] whitespace-nowrap">
                                       · ~{ductDetails.totalWeightKg.toFixed(1)}kg
+                                      {ductDetails.estimatedSheets > 0
+                                        ? ` · ${ductDetails.estimatedSheets} sh`
+                                        : ''}
+                                    </span>
+                                  )}
+                                  {ductDetails && ductDetails.totalInsulationSqM > 0 && (
+                                    <span className="ms-1 text-[10px] font-semibold text-[#2DD4BF] whitespace-nowrap">
+                                      · Ins {ductDetails.totalInsulationSqM.toFixed(1)}m²
                                     </span>
                                   )}
                                   {secondary !== '—' && (
@@ -1538,6 +1725,48 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                                     </button>
                                   </div>
                                 )}
+                                {row.clearanceStatus &&
+                                  row.clearanceStatus.status !== 'UNRATED' &&
+                                  (() => {
+                                    const st = getClearanceStatusStyle(row.clearanceStatus!.status);
+                                    const label =
+                                      row.clearanceStatus!.status === 'PASS'
+                                        ? t.clearancePassLabel
+                                        : row.clearanceStatus!.status === 'WARN'
+                                          ? t.clearanceWarnLabel
+                                          : t.clearanceClashLabel;
+                                    const deltaTxt =
+                                      row.clearanceStatus!.status === 'CLASH' &&
+                                      row.clearanceStatus!.deficitMm !== undefined
+                                        ? `-${Math.round(row.clearanceStatus!.deficitMm)}mm`
+                                        : row.clearanceStatus!.marginMm !== undefined
+                                          ? `+${Math.round(row.clearanceStatus!.marginMm)}mm`
+                                          : null;
+                                    return (
+                                      <div className="mt-1">
+                                        <span
+                                          data-testid={`quantity-clearance-badge-${item.id}`}
+                                          className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 text-[9.5px] font-bold whitespace-nowrap ${st.bg} ${st.border} ${st.text}`}
+                                        >
+                                          {row.clearanceStatus!.status === 'PASS' && (
+                                            <CheckCircle2 className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                          )}
+                                          {row.clearanceStatus!.status === 'WARN' && (
+                                            <AlertTriangle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                          )}
+                                          {row.clearanceStatus!.status === 'CLASH' && (
+                                            <XCircle className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                                          )}
+                                          <span>{label}</span>
+                                          {deltaTxt && (
+                                            <span dir="ltr" className="font-mono-tabular">
+                                              {deltaTxt}
+                                            </span>
+                                          )}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                 {scope === 'ALL' && project.pageCount > 1 && (
                                   <div className="font-mono-tabular text-[10px] text-[#64748B]">
                                     P{item.pageIndex + 1}
@@ -1659,6 +1888,21 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                                 {ductDetails && ductDetails.totalWeightKg > 0 && (
                                   <div className="text-[10px] font-semibold text-[#F59E0B]">
                                     ~{ductDetails.totalWeightKg.toFixed(1)} kg
+                                    {ductDetails.estimatedSheets > 0
+                                      ? ` · ${ductDetails.estimatedSheets} sh`
+                                      : ''}
+                                  </div>
+                                )}
+                                {ductDetails && ductDetails.totalInsulationSqM > 0 && (
+                                  <div className="text-[10px] font-semibold text-[#2DD4BF]">
+                                    {t.ductInsulLabel}: {ductDetails.totalInsulationSqM.toFixed(1)}{' '}
+                                    {language === 'ar' ? 'م²' : 'm²'}
+                                  </div>
+                                )}
+                                {ductDetails?.frictionPaPerM !== undefined && (
+                                  <div className="text-[9.5px] text-[#94A3B8]">
+                                    {ductDetails.frictionPaPerM.toFixed(2)} Pa/m
+                                    {ductDetails.aspectRatioWarning ? ` · ⚠ ${t.ductAspectAlertLabel}` : ''}
                                   </div>
                                 )}
                                 {secondary !== '—' && (
@@ -1825,7 +2069,7 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
             </div>
           </div>
 
-          {ductRunCount > 0 && (
+          {(ductRunCount > 0 || calcTakeoffRollup.count > 0) && (
             <div className="grid grid-cols-3 gap-2 border-t border-[#243040] pt-2 text-xs sm:gap-3">
               <div>
                 <span className="block truncate text-[10.5px] text-[#94A3B8] sm:text-[11px]">
@@ -1836,11 +2080,17 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   data-testid="quantities-footer-gi-area"
                   className="font-mono-tabular text-sm font-semibold text-[#38BDF8]"
                 >
-                  {totalDuctGiAreaSqM.toFixed(1)}{' '}
+                  {(totalDuctGiAreaSqM + calcTakeoffRollup.areaSqM).toFixed(1)}{' '}
                   <span className="text-[11px] font-normal text-[#94A3B8]">
                     {language === 'ar' ? 'م²' : 'm²'}
                   </span>
                 </span>
+                {totalDuctInsulationSqM > 0 && (
+                  <span className="block font-mono-tabular text-[10px] text-[#2DD4BF]" dir="ltr">
+                    {t.ductInsulLabel}: {totalDuctInsulationSqM.toFixed(1)}{' '}
+                    {language === 'ar' ? 'م²' : 'm²'}
+                  </span>
+                )}
               </div>
               <div>
                 <span className="block truncate text-[10.5px] text-[#94A3B8] sm:text-[11px]">
@@ -1851,9 +2101,14 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   data-testid="quantities-footer-gi-weight"
                   className="font-mono-tabular text-sm font-semibold text-[#34D399]"
                 >
-                  ~{totalDuctWeightKg.toFixed(1)}{' '}
+                  ~{(totalDuctWeightKg + calcTakeoffRollup.weightKg).toFixed(1)}{' '}
                   <span className="text-[11px] font-normal text-[#94A3B8]">kg</span>
                 </span>
+                {totalDuctSheets + calcTakeoffRollup.sheets > 0 && (
+                  <span className="block font-mono-tabular text-[10px] text-[#94A3B8]" dir="ltr">
+                    {totalDuctSheets + calcTakeoffRollup.sheets} {t.ductSheetsShort}
+                  </span>
+                )}
               </div>
               <div>
                 <span className="block truncate text-[10.5px] text-[#94A3B8] sm:text-[11px]">
@@ -1863,10 +2118,11 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
                   data-testid="quantities-footer-fittings"
                   className="font-mono-tabular text-xs font-semibold text-[#F59E0B]"
                 >
-                  {totalDuctFittingsCount}{' '}
+                  {totalDuctFittingsCount + calcTakeoffRollup.count}{' '}
                   <span className="text-[10px] font-normal text-[#94A3B8]">
                     ({totalDuctElbowsCount} {language === 'ar' ? 'كوع' : 'elbow'} ·{' '}
-                    {totalDuctOffsetsCount} {language === 'ar' ? 'أوفست' : 'offset'})
+                    {totalDuctOffsetsCount} {language === 'ar' ? 'أوفست' : 'offset'}
+                    {calcTakeoffRollup.count > 0 ? ` · +${calcTakeoffRollup.count} ${t.ductCalcTakeoffSourceTag}` : ''})
                   </span>
                 </span>
               </div>
