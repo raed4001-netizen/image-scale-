@@ -1217,5 +1217,90 @@ describe('smartDuctPathEngine', () => {
     assert.ok(hits.some((h) => Math.abs(h.sweepDeg - 45) <= 2 && Math.abs((h.centerPoint?.x ?? -1) - 0.20) < 0.01));
     assert.ok(hits.some((h) => Math.abs(h.sweepDeg - 90) <= 2 && Math.abs((h.centerPoint?.x ?? -1) - 0.70) < 0.01));
   });
+
+  it('uses cached spatial lookups and >4000-segment endpoint box prefiltering accurately even with extreme out-of-bounds segments', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 4600 },
+    ];
+    const vectorSegments: PdfVectorSegment[] = [];
+    // Populate 4500 background segments outside the ROI + 2 extreme out-of-bounds entities
+    vectorSegments.push({ p1: { x: -1e7, y: 1e7 }, p2: { x: -1e7 + 1, y: 1e7 }, lengthNorm: 1, layerIndex: 1 });
+    vectorSegments.push({ p1: { x: 1e7, y: -1e7 }, p2: { x: 1e7, y: -1e7 + 1 }, lengthNorm: 1, layerIndex: 1 });
+    for (let i = 0; i < 4500; i++) {
+      const y = 0.02 + (i % 40) * 0.002;
+      vectorSegments.push({ p1: { x: 0.02, y }, p2: { x: 0.05, y }, lengthNorm: 0.03, layerIndex: 1 });
+    }
+    // Paired 90° miter elbow inside ROI around (0.65, 0.55)
+    vectorSegments.push(
+      { p1: { x: 0.50, y: 0.55 }, p2: { x: 0.65, y: 0.55 }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.65, y: 0.55 }, p2: { x: 0.65, y: 0.70 }, lengthNorm: 0.15, layerIndex: 1 },
+      { p1: { x: 0.50, y: 0.59 }, p2: { x: 0.61, y: 0.59 }, lengthNorm: 0.11, layerIndex: 1 },
+      { p1: { x: 0.61, y: 0.59 }, p2: { x: 0.61, y: 0.70 }, lengthNorm: 0.11, layerIndex: 1 }
+    );
+
+    const curves: CadCurvePrimitive[] = [];
+    for (let i = 0; i < 20; i++) {
+      const cx = 0.1 + (i % 5) * 0.05;
+      curves.push({
+        kind: 'ARC',
+        cx,
+        cy: 0.15,
+        rx: 0.015,
+        ry: 0.015,
+        startAngle: 0,
+        endAngle: Math.PI / 2,
+        layerIndex: 1,
+      });
+    }
+    // Concentric pair inside ROI at (0.30, 0.60)
+    curves.push(
+      { kind: 'ARC', cx: 0.30, cy: 0.60, rx: 0.02, ry: 0.02, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.30, cy: 0.60, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 }
+    );
+
+    const scan1 = scanCadElbowsInViewport({
+      curvePrimitives: curves,
+      vectorSegments,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+      boundsNorm: { minX: 0.22, maxX: 0.75, minY: 0.48, maxY: 0.75 },
+    });
+    const scan2 = scanCadElbowsInViewport({
+      curvePrimitives: curves,
+      vectorSegments,
+      layers,
+      aspectRatio: 1,
+      calibration: cal,
+      boundsNorm: { minX: 0.22, maxX: 0.75, minY: 0.48, maxY: 0.75 },
+    });
+
+    assert.equal(scan1.length, 2);
+    assert.deepEqual(scan1.map((s) => s.id), scan2.map((s) => s.id));
+    assert.ok(scan1.some((s) => s.kind === 'ARC' && s.sweepDeg === 90));
+    assert.ok(scan1.some((s) => s.kind === 'MITER' && s.sweepDeg === 90));
+
+    // Repeated hover probes reuse curveCenterSpatial + arcMateMemo + cached vecSpatial
+    const probePt = {
+      x: 0.30 + Math.cos(Math.PI / 4) * 0.03,
+      y: 0.60 - Math.sin(Math.PI / 4) * 0.03,
+    };
+    const hitA = findNearestCadArcElbow(probePt, curves, {
+      aspectRatio: 1,
+      calibration: cal,
+      vectorSegments,
+      maxDistIso: 0.025,
+    });
+    const hitB = findNearestCadArcElbow(probePt, curves, {
+      aspectRatio: 1,
+      calibration: cal,
+      vectorSegments,
+      maxDistIso: 0.025,
+    });
+    assert.ok(hitA && hitB);
+    assert.equal(hitA.sweepDeg, 90);
+    assert.equal(hitA.inferredWidthMm, 200);
+    assert.equal(hitB.inferredWidthMm, hitA.inferredWidthMm);
+  });
 });
 

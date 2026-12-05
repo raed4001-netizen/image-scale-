@@ -1573,7 +1573,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           project.sourceType === 'DWG' &&
           hasRenderableDwgGeometry(loadedDoc.dwgScene)
         ) {
-          const maxCacheVerts = adaptiveProfileRef.current.isMobileProfile ? 450_000 : 1_200_000;
+          const maxCacheVerts = adaptiveProfileRef.current.isMobileProfile ? 1_250_000 : 4_000_000;
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
             const totalVerts =
               (hydratedScene.gpuLineVertexCount ?? 0) +

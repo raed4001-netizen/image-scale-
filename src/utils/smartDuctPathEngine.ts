@@ -308,6 +308,106 @@ export function buildArcVectorSpatialIndex(
   return { cellSize, cells };
 }
 
+const arcVectorIndexCache = new WeakMap<
+  PdfVectorSegment[],
+  Map<string, ArcVectorSpatialIndex | null>
+>();
+
+/**
+ * Cached wrapper around `buildArcVectorSpatialIndex` keyed by segment list identity,
+ * aspect, cell size, and hidden layer set.
+ */
+export function getCachedArcVectorSpatialIndex(
+  vectorSegments: PdfVectorSegment[] | undefined,
+  aspect: number,
+  hiddenLayerIndices?: ReadonlySet<number>,
+  cellSize = 0.032
+): ArcVectorSpatialIndex | null {
+  if (!vectorSegments || vectorSegments.length === 0) return null;
+  const hiddenKey =
+    hiddenLayerIndices && hiddenLayerIndices.size > 0
+      ? Array.from(hiddenLayerIndices)
+          .sort((a, b) => a - b)
+          .join(',')
+      : '';
+  const key = `${aspect}|${cellSize}|${hiddenKey}`;
+  let perList = arcVectorIndexCache.get(vectorSegments);
+  if (!perList) {
+    perList = new Map();
+    arcVectorIndexCache.set(vectorSegments, perList);
+  }
+  if (perList.has(key)) return perList.get(key) ?? null;
+  const built = buildArcVectorSpatialIndex(vectorSegments, aspect, hiddenLayerIndices, cellSize);
+  if (perList.size >= 4) perList.clear();
+  perList.set(key, built);
+  return built;
+}
+
+const ENDPOINT_GRID_CELL = 0.02;
+const ENDPOINT_GRID_CLAMP = 4096;
+const ENDPOINT_GRID_STRIDE = 16384;
+const endpointGridCache = new WeakMap<PdfVectorSegment[], Map<number, number[]>>();
+
+function clampEndpointGridCoord(v: number): number {
+  if (!Number.isFinite(v)) return 0;
+  const cell = Math.floor(v / ENDPOINT_GRID_CELL);
+  if (cell < -ENDPOINT_GRID_CLAMP) return -ENDPOINT_GRID_CLAMP;
+  if (cell > ENDPOINT_GRID_CLAMP) return ENDPOINT_GRID_CLAMP;
+  return cell;
+}
+
+/** Normalized-coordinate grid of segment endpoints, built once per segment list. */
+function getCachedEndpointGrid(vectorSegments: PdfVectorSegment[]): Map<number, number[]> {
+  const hit = endpointGridCache.get(vectorSegments);
+  if (hit) return hit;
+  const grid = new Map<number, number[]>();
+  const add = (x: number, y: number, idx: number) => {
+    const gx = clampEndpointGridCoord(x) + ENDPOINT_GRID_CLAMP;
+    const gy = clampEndpointGridCoord(y) + ENDPOINT_GRID_CLAMP;
+    const key = gx * ENDPOINT_GRID_STRIDE + gy;
+    let list = grid.get(key);
+    if (!list) {
+      list = [];
+      grid.set(key, list);
+    }
+    if (list[list.length - 1] !== idx) list.push(idx);
+  };
+  for (let i = 0; i < vectorSegments.length; i++) {
+    const s = vectorSegments[i];
+    add(s.p1.x, s.p1.y, i);
+    add(s.p2.x, s.p2.y, i);
+  }
+  endpointGridCache.set(vectorSegments, grid);
+  return grid;
+}
+
+/**
+ * Ascending indices of segments where p1 or p2 falls inside the padded box
+ * (matches `inBounds(p1) || inBounds(p2)` filtering in viewport elbow scanning).
+ */
+function querySegmentIndicesWithEndpointsInBox(
+  vectorSegments: PdfVectorSegment[],
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number
+): number[] {
+  const grid = getCachedEndpointGrid(vectorSegments);
+  const gx0 = clampEndpointGridCoord(minX) + ENDPOINT_GRID_CLAMP;
+  const gx1 = clampEndpointGridCoord(maxX) + ENDPOINT_GRID_CLAMP;
+  const gy0 = clampEndpointGridCoord(minY) + ENDPOINT_GRID_CLAMP;
+  const gy1 = clampEndpointGridCoord(maxY) + ENDPOINT_GRID_CLAMP;
+  const seen = new Set<number>();
+  for (let gx = gx0; gx <= gx1; gx++) {
+    for (let gy = gy0; gy <= gy1; gy++) {
+      const list = grid.get(gx * ENDPOINT_GRID_STRIDE + gy);
+      if (!list) continue;
+      for (let k = 0; k < list.length; k++) seen.add(list[k]);
+    }
+  }
+  return Array.from(seen).sort((a, b) => a - b);
+}
+
 export function queryArcVectorSpatialIndex(
   index: ArcVectorSpatialIndex,
   ptIsoX: number,
@@ -477,12 +577,68 @@ export function buildCurveCenterSpatialIndex(
   return map;
 }
 
+const curveCenterIndexCache = new WeakMap<
+  CadCurvePrimitive[],
+  { aspect: number; index: Map<string, number[]> }
+>();
+
+/** Builds the curve-center grid once per curve list + aspect and reuses it on every cursor move. */
+function getCachedCurveCenterSpatialIndex(
+  curvePrimitives: CadCurvePrimitive[],
+  aspect: number
+): Map<string, number[]> | undefined {
+  if (curvePrimitives.length <= 16) return undefined;
+  const hit = curveCenterIndexCache.get(curvePrimitives);
+  if (hit && hit.aspect === aspect) return hit.index;
+  const index = buildCurveCenterSpatialIndex(curvePrimitives, aspect, 0.04);
+  curveCenterIndexCache.set(curvePrimitives, { aspect, index });
+  return index;
+}
+
+const arcMateMemo = new WeakMap<
+  CadCurvePrimitive[],
+  {
+    aspect: number;
+    byIdx: Map<number, { mate: CadCurvePrimitive; mateIdx: number; mateRIso: number } | null>;
+  }
+>();
+
 /**
  * Finds the nearest CAD `ARC` primitive around a cursor or vertex — ideal for detecting
  * curved HVAC elbow arcs (`كوع آرك`), matching concentric inner/outer arc pairs,
  * and reporting both Centerline Radius and Heel Radius (`R_Heel = R_CL + W/2`).
  */
 function findConcentricArcMate(
+  c: CadCurvePrimitive,
+  cIdx: number,
+  rIso: number,
+  sweepDeg: number,
+  curvePrimitives: CadCurvePrimitive[],
+  aspect: number,
+  curveCenterSpatial?: Map<string, number[]>,
+  curveCellSize = 0.04
+): { mate: CadCurvePrimitive; mateIdx: number; mateRIso: number } | null {
+  let memo = arcMateMemo.get(curvePrimitives);
+  if (!memo || memo.aspect !== aspect) {
+    memo = { aspect, byIdx: new Map() };
+    arcMateMemo.set(curvePrimitives, memo);
+  }
+  if (memo.byIdx.has(cIdx)) return memo.byIdx.get(cIdx) ?? null;
+  const result = findConcentricArcMateUncached(
+    c,
+    cIdx,
+    rIso,
+    sweepDeg,
+    curvePrimitives,
+    aspect,
+    curveCenterSpatial,
+    curveCellSize
+  );
+  memo.byIdx.set(cIdx, result);
+  return result;
+}
+
+function findConcentricArcMateUncached(
   c: CadCurvePrimitive,
   cIdx: number,
   rIso: number,
@@ -1034,6 +1190,7 @@ export function findNearestCadArcElbow(
   let bestDist = maxDist;
 
   if (curvePrimitives && curvePrimitives.length > 0) {
+    const curveCenterSpatial = getCachedCurveCenterSpatialIndex(curvePrimitives, aspect);
     for (let i = 0; i < curvePrimitives.length; i++) {
       const c = curvePrimitives[i];
       if (c.kind !== 'ARC') continue;
@@ -1047,7 +1204,21 @@ export function findNearestCadArcElbow(
       const sweepDeg = Math.round((sweepRadPre * 180) / Math.PI);
       if (sweepDeg < 12 || sweepDeg > 150) continue;
 
-      const mateMatch = findConcentricArcMate(c, i, rIso, sweepDeg, curvePrimitives, aspect);
+      // Fast pre-bound before mate search (a concentric mate can exceed rIso by at most 0.16)
+      const preSec = sweepDeg <= 105 ? 1 / Math.max(0.45, Math.cos(sweepRadPre * 0.5)) : 1.05;
+      const preBound = (rIso + 0.16) * preSec + bestDist + 0.045;
+      if (Math.abs(c.cy - pt.y) > preBound) continue;
+      if (Math.abs((pt.x - c.cx) * aspect) > preBound) continue;
+
+      const mateMatch = findConcentricArcMate(
+        c,
+        i,
+        rIso,
+        sweepDeg,
+        curvePrimitives,
+        aspect,
+        curveCenterSpatial
+      );
       const maxPairR = mateMatch ? Math.max(rIso, mateMatch.mateRIso) : rIso;
 
       // Allow tangent-apex overshoot for sharper miter-to-arc bends up to 110 deg & wide heel walls
@@ -1129,6 +1300,8 @@ export function findNearestCadArcElbow(
           radiusRef: options.radiusRef,
           distIso: effectiveDist,
           snapPointOverride: closestPt,
+          curveCenterSpatial,
+          vecSpatial: getCachedArcVectorSpatialIndex(options.vectorSegments, aspect, hidden, 0.032),
         });
 
         // Re-check band distance if unpaired opposite wall revealed outer heel or inner throat radius
@@ -1249,12 +1422,9 @@ export function scanCadElbowsInViewport(input: {
 
   const vecSpatial =
     curvePrimitives.length > 0 && vectorSegments.length > 0
-      ? buildArcVectorSpatialIndex(vectorSegments, aspect, hiddenLayerIndices, 0.032)
+      ? getCachedArcVectorSpatialIndex(vectorSegments, aspect, hiddenLayerIndices, 0.032)
       : null;
-  const curveCenterSpatial =
-    curvePrimitives.length > 16
-      ? buildCurveCenterSpatialIndex(curvePrimitives, aspect, 0.04)
-      : undefined;
+  const curveCenterSpatial = getCachedCurveCenterSpatialIndex(curvePrimitives, aspect);
 
   // 1. Collect deduplicated CAD ARC elbows ONLY (strictly exclude door swings, architectural curves & non-duct layers)
   for (let i = 0; i < curvePrimitives.length && results.length < maxCount; i++) {
@@ -1410,7 +1580,19 @@ export function scanCadElbowsInViewport(input: {
       layerIndex?: number;
     }
     const localSegs: PdfVectorSegment[] = [];
-    for (let i = 0; i < vectorSegments.length && localSegs.length < 16000; i++) {
+    const candidateIdx =
+      boundsNorm && vectorSegments.length > 4000
+        ? querySegmentIndicesWithEndpointsInBox(
+            vectorSegments,
+            boundsNorm.minX - 0.06,
+            boundsNorm.maxX + 0.06,
+            boundsNorm.minY - 0.06,
+            boundsNorm.maxY + 0.06
+          )
+        : null;
+    const candidateCount = candidateIdx ? candidateIdx.length : vectorSegments.length;
+    for (let ci = 0; ci < candidateCount && localSegs.length < 16000; ci++) {
+      const i = candidateIdx ? candidateIdx[ci] : ci;
       const s = vectorSegments[i];
       if (hiddenLayerIndices && s.layerIndex !== undefined && hiddenLayerIndices.has(s.layerIndex)) {
         continue;

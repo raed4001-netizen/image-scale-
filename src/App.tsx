@@ -231,7 +231,7 @@ export default function App() {
         if (sourceType === 'DWG' && hasRenderableDwgGeometry(loadedDoc.dwgScene)) {
           // Persist GPU buffers + spatial snap vectors once post-paint hydration completes,
           // deferred and size-capped so mega-DWGs never stall UI opening or mobile storage.
-          const maxCacheVerts = isMobileProfile ? 450_000 : 1_200_000;
+          const maxCacheVerts = isMobileProfile ? 1_250_000 : 4_000_000;
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
             const totalVerts =
               (hydratedScene.gpuLineVertexCount ?? 0) +
