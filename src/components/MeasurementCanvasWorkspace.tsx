@@ -291,9 +291,12 @@ import { useDuctRunActions } from '../features/ductTool/useDuctRunActions';
 import { useDuctStopGuide } from '../features/ductTool/useDuctStopGuide';
 import { useDuctAiAndLeaderActions } from '../features/ductTool/useDuctAiAndLeaderActions';
 import {
+  buildCenterlineAutoDuctMeta,
+  canForceFirstSegmentMainEdit,
   resolveDuctCrosshairAiming,
   resolveDuctElbowSnapTarget,
   resolveDuctHoverAiming,
+  shouldSuppressStopBoundaryForArc,
 } from '../features/ductTool/ductAimingHelpers';
 import { useDuctDrawerAdapters } from '../features/ductTool/useDuctDrawerAdapters';
 
@@ -3102,6 +3105,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     focusDuctSegmentForQuickEdit,
     handleReducerContinueNewSize,
     handleUpdateDuctMeasurement,
+    handleUndoLastDuctPoint,
   } = useDuctMutations({
     renderedPage,
     currentCalibration,
@@ -3112,6 +3116,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     editingDuctMeasurement,
     activeDuctPoints,
     draftPoints,
+    pendingArcApex,
     draftSegmentCurves,
     ductDraftSegments,
     ductDraftMeta,
@@ -3294,7 +3299,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         });
       }
     },
-    [activeTool, draftPoints, ductVertexOverrides, draftSegmentCurves, ductDraftSegments, measurements, pushUndoSnapshot]
+    [
+      activeTool,
+      draftPoints,
+      ductVertexOverrides,
+      draftSegmentCurves,
+      ductDraftSegments,
+      measurements,
+      editingDuctMeasurementId,
+      pushUndoSnapshot,
+    ]
   );
 
   const { mergedSmartViewport, viewportCadElbows } = useDuctViewportScanners({
@@ -3377,6 +3391,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     mergedDuctEvents,
     ductMainFallbackMeta,
     ductShapeManuallyLocked,
+    ductSystemManuallySet,
     ductStopAtCrossLines,
     isSmartAiScanning,
     mergedSmartSymbols: mergedSmartViewport.symbols,
@@ -4051,7 +4066,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           kind: snap?.kind ?? 'EDGE',
           snappedSegment: snap?.snappedSegment,
           centerlineResult: snap?.centerlineResult,
-          stopBoundary: snap?.stopBoundary,
+          stopBoundary: null,
           snappedArcSamples: arcElbowHit.arcSamples,
           snappedArcSweepDeg: Math.round(arcElbowHit.sweepDeg),
         }
@@ -4276,12 +4291,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
 
-    commitToolPointAt(pt, {
-      arcHit: isDesktopMouseAiming ? (hoveredCadArc?.hit ?? null) : (crosshairResolved.arcElbowHit ?? null),
+    const desktopArcHit = isDesktopMouseAiming ? (hoveredCadArc?.hit ?? null) : (crosshairResolved.arcElbowHit ?? null);
+    const desktopMiterSnap =
+      isDesktopMouseAiming && !desktopArcHit && hoveredCadElbow?.hit.kind === 'MITER'
+        ? hoveredCadElbow.hit.snapPoint
+        : null;
+    const commitPt = desktopArcHit?.snapPoint ?? desktopMiterSnap ?? pt;
+
+    commitToolPointAt(commitPt, {
+      arcHit: desktopArcHit,
       centerlineWidthIso: cl?.widthNormIso ?? snapInfo?.centerlineResult?.widthNormIso,
-      stopBoundary: isDesktopMouseAiming
-        ? (hoveredDuctGuide?.upcomingStop ?? snapInfo?.stopBoundary ?? null)
-        : (crosshairResolved.snap?.stopBoundary ?? null),
+      stopBoundary: shouldSuppressStopBoundaryForArc(
+        desktopArcHit,
+        isDesktopMouseAiming
+          ? (hoveredDuctGuide?.upcomingStop ?? snapInfo?.stopBoundary ?? null)
+          : (crosshairResolved.snap?.stopBoundary ?? null)
+      ),
     });
   }, [
     renderedPage,
@@ -4293,6 +4318,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     hoveredGiantDuct,
     hoveredCenterline,
     hoveredCadArc,
+    hoveredCadElbow,
     hoveredDuctGuide,
     snapInfo,
     geometrySnapEnabled,
@@ -4416,6 +4442,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   ]);
 
   const handleQuickDockUndo = useCallback(() => {
+    if (activeTool === 'DUCT' && (pendingArcApex || draftPoints.length > 0)) {
+      handleUndoLastDuctPoint();
+      return;
+    }
     if (draftPoints.length > 0) {
       setDraftPoints((prev) => prev.slice(0, -1));
       return;
@@ -4425,11 +4455,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
     handleUndo();
-  }, [draftPoints.length, pendingQuickScale, handleUndo]);
+  }, [activeTool, pendingArcApex, draftPoints.length, handleUndoLastDuctPoint, pendingQuickScale, handleUndo]);
 
   const handleQuickDockDeleteOrCancel = useCallback(() => {
-    if (draftPoints.length > 0) {
-      setDraftPoints([]);
+    if (draftPoints.length > 0 || (activeTool === 'DUCT' && pendingArcApex)) {
+      if (activeTool === 'DUCT') {
+        resetDuctDraftState();
+      } else {
+        setDraftPoints([]);
+      }
       return;
     }
     if (pendingQuickScale) {
@@ -4450,6 +4484,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
   }, [
     draftPoints.length,
+    activeTool,
+    pendingArcApex,
+    resetDuctDraftState,
     pendingQuickScale,
     selectedId,
     isScaleSelected,
@@ -6126,7 +6163,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             : `${t.snapCenterlineTag}${widthText ? ` (${widthText})` : ''}`;
           const lineInfo = liveDuctLineInfoRef.current;
           if (lineInfo) applyDuctLineInfoToDraft(lineInfo, { forceIfDetected: true });
-          commitPolylineDistance(cl.centerline, itemLabel, TOOL_COLORS.DUCT);
+          const clMeta = buildCenterlineAutoDuctMeta(lineInfo, ductDraftMeta.elbowRadiusMode);
+          commitPolylineDistance(cl.centerline, itemLabel, TOOL_COLORS.DUCT, clMeta);
           showToast(
             t.ductCenterlineCapturedNotice(layerLabel || t.toolDuct, widthText),
             cl.layerIndex !== undefined
@@ -6136,12 +6174,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           return;
         }
       }
-      commitToolPointAt(aimed.snap?.point ?? aimed.norm, {
-        arcHit: hoveredCadArc?.hit ?? null,
+      const touchArcHit = hoveredCadArc?.hit ?? null;
+      const touchMiterSnap =
+        !touchArcHit && hoveredCadElbow?.hit.kind === 'MITER'
+          ? hoveredCadElbow.hit.snapPoint
+          : null;
+      commitToolPointAt(touchArcHit?.snapPoint ?? touchMiterSnap ?? (aimed.snap?.point ?? aimed.norm), {
+        arcHit: touchArcHit,
         centerlineWidthIso:
           hoveredCenterline?.widthNormIso ?? aimed.snap?.centerlineResult?.widthNormIso,
-        stopBoundary:
-          hoveredDuctGuide?.upcomingStop ?? aimed.snap?.stopBoundary ?? null,
+        stopBoundary: shouldSuppressStopBoundaryForArc(
+          touchArcHit,
+          hoveredDuctGuide?.upcomingStop ?? aimed.snap?.stopBoundary ?? null
+        ),
       });
       return;
     }
@@ -6361,7 +6406,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           finalPt,
           arcHit,
           snap?.centerlineResult?.widthNormIso,
-          snap?.stopBoundary ?? null
+          shouldSuppressStopBoundaryForArc(arcHit, snap?.stopBoundary ?? null)
         );
         return;
       }
@@ -6425,19 +6470,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           if (activeTool === 'DUCT') {
             const lineInfo = liveDuctLineInfoRef.current;
             if (lineInfo) applyDuctLineInfoToDraft(lineInfo, { forceIfDetected: true });
-            const clMeta: DuctRunMetadata | undefined = lineInfo
-              ? {
-                  system: lineInfo.system,
-                  shape: lineInfo.shape,
-                  widthMm: lineInfo.widthMm,
-                  heightMm: lineInfo.heightMm,
-                  diameterMm: lineInfo.diameterMm,
-                  elevationMm: lineInfo.elevationMm,
-                  cfm: lineInfo.cfm,
-                  elbowRadiusMode: ductDraftMeta.elbowRadiusMode,
-                  events: [],
-                }
-              : undefined;
+            const clMeta = buildCenterlineAutoDuctMeta(lineInfo, ductDraftMeta.elbowRadiusMode);
             commitPolylineDistance(clHit.centerline, itemLabel, TOOL_COLORS.DUCT, clMeta);
           } else {
             commitDistance(clHit.centerline[0], clHit.centerline[1], itemLabel);
@@ -12557,7 +12590,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           syncElevation:
                             patch.elevationMm !== undefined || patch.elevationRef !== undefined,
                           syncCfm: patch.cfm !== undefined,
-                          forceFirstSegment: true,
+                          forceFirstSegment: canForceFirstSegmentMainEdit(prevSegs, prevMainSnap),
                         })
                       );
                     }
@@ -12574,46 +12607,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   void handleAiReadFocusedDuctRun();
                 }}
                 onAutoAlignRun={handleAutoAlignDuctRun}
-                onUndoLastPoint={() => {
-                  if (pendingArcApex) {
-                    setPendingArcApex(null);
-                    return;
-                  }
-                  if (draftPoints.length === 0) return;
-                  const remIdx = draftPoints.length - 1;
-                  const remainingCount = remIdx;
-                  setDraftPoints((prev) => prev.slice(0, -1));
-                  setDraftSegmentCurves((prev) =>
-                    prev.filter((c) => c.segmentIndex < Math.max(0, remIdx - 1))
-                  );
-                  const nextSegs = remapDuctSegmentsOnDelete(ductDraftSegments, remIdx, remIdx);
-                  setDuctDraftSegments(nextSegs);
-                  if (remainingCount <= 1) {
-                    setActiveDuctZone(createActiveDuctZoneFromMeta(ductDraftMeta));
-                  } else {
-                    const lastRemSeg = nextSegs.find((s) => s.segmentIndex === remainingCount - 2);
-                    if (lastRemSeg) {
-                      setActiveDuctZone({
-                        name: '',
-                        shape: lastRemSeg.shape ?? ductDraftMeta.shape,
-                        widthMm: lastRemSeg.widthMm ? String(lastRemSeg.widthMm) : ductDraftMeta.widthMm,
-                        heightMm: lastRemSeg.heightMm ? String(lastRemSeg.heightMm) : ductDraftMeta.heightMm,
-                        diameterMm: lastRemSeg.diameterMm ? String(lastRemSeg.diameterMm) : ductDraftMeta.diameterMm,
-                        elevationMm:
-                          lastRemSeg.elevationMm !== undefined
-                            ? String(lastRemSeg.elevationMm)
-                            : ductDraftMeta.elevationMm,
-                        cfm: lastRemSeg.cfm !== undefined ? String(lastRemSeg.cfm) : ductDraftMeta.cfm,
-                        isOverriddenFromMain: true,
-                      });
-                    }
-                  }
-                  setDuctVertexOverrides((prev) => {
-                    const next = { ...prev };
-                    delete next[remIdx];
-                    return next;
-                  });
-                }}
+                onUndoLastPoint={handleUndoLastDuctPoint}
                 onClearDraft={resetDuctDraftState}
                 onFinishRun={handleFinishSmartDuctRun}
                 isEditingExisting={Boolean(editingDuctMeasurement)}

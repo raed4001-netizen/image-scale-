@@ -57,6 +57,15 @@ import {
   findNearbySymbolsForDuctPath,
 } from './smartDuctViewportEngine';
 
+export function resolveAssumedDuctHeightMm(
+  widthMm: number | undefined,
+  heightMm: number | undefined
+): number | undefined {
+  if (heightMm && heightMm > 0) return heightMm;
+  if (widthMm && widthMm > 0) return widthMm;
+  return undefined;
+}
+
 export function computeDuctInsulationWrapAreaSqM(
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX',
   widthMm: number | undefined,
@@ -820,14 +829,14 @@ export function resolveDuctLineInfo(
 
   let totalRunLengthMeters = 0;
   let giAreaSqM = 0;
+  const assumedHeightMm = resolveAssumedDuctHeightMm(widthMm, heightMm);
   if (previewRunPoints.length >= 2 && calibration) {
-    const assumedH = heightMm ?? (widthMm ? Math.min(widthMm, 400) : undefined);
     const runCalc = computeDuctRunLengthAndGiArea(
       previewRunPoints,
       {
         shape,
         widthMm,
-        heightMm: assumedH,
+        heightMm: assumedHeightMm,
         diameterMm,
         elevationMm,
         cfm,
@@ -849,9 +858,8 @@ export function resolveDuctLineInfo(
   if (corridorLengthMeters > 0) {
     if ((shape === 'ROUND' || shape === 'FLEX') && diameterMm && diameterMm > 0) {
       corridorGiAreaSqM = corridorLengthMeters * ((Math.PI * diameterMm) / 1000);
-    } else if (widthMm && widthMm > 0) {
-      const h = heightMm && heightMm > 0 ? heightMm : widthMm;
-      corridorGiAreaSqM = corridorLengthMeters * ((2 * (widthMm + h)) / 1000);
+    } else if (widthMm && widthMm > 0 && assumedHeightMm) {
+      corridorGiAreaSqM = corridorLengthMeters * ((2 * (widthMm + assumedHeightMm)) / 1000);
     }
   }
 
@@ -975,9 +983,8 @@ export function resolveDuctLineInfo(
   let aspectRatioWarning = false;
   if ((shape === 'ROUND' || shape === 'FLEX') && roundDisplayDia) {
     equivalentRoundMm = roundDisplayDia;
-  } else if (widthMm && widthMm > 0) {
-    const h = heightMm && heightMm > 0 ? heightMm : widthMm;
-    const eq = computeEquivalentRoundMm(widthMm, h);
+  } else if (widthMm && widthMm > 0 && assumedHeightMm) {
+    const eq = computeEquivalentRoundMm(widthMm, assumedHeightMm);
     if (eq > 0) equivalentRoundMm = Math.round(eq);
     if (heightMm && heightMm > 0) {
       const ratio = Math.max(widthMm, heightMm) / Math.max(1, Math.min(widthMm, heightMm));

@@ -651,7 +651,7 @@ function findConcentricArcMateUncached(
   let concentricMate: CadCurvePrimitive | undefined;
   let mateIdx = -1;
   let mateR = rIso;
-  let bestMateDiff = Infinity;
+  let bestMateScore = Infinity;
   const centerTol = Math.max(0.0024, rIso * 0.2);
 
   let candidateIndices: number[] | null = null;
@@ -676,24 +676,22 @@ function findConcentricArcMateUncached(
     if (j === cIdx) continue;
     const m = curvePrimitives[j];
     if (m.kind !== 'ARC') continue;
-    if (
+    const isCrossLayer =
       c.layerIndex !== undefined &&
       m.layerIndex !== undefined &&
-      c.layerIndex !== m.layerIndex
-    ) {
-      continue;
-    }
+      c.layerIndex !== m.layerIndex;
     const mCenterDist = Math.hypot((m.cx - c.cx) * aspect, m.cy - c.cy);
-    if (mCenterDist > centerTol) continue;
+    if (mCenterDist > (isCrossLayer ? centerTol * 0.65 : centerTol)) continue;
     const mRIso = (m.rx * aspect + m.ry) * 0.5;
     const dr = Math.abs(mRIso - rIso);
     if (dr < 0.00018 || dr > 0.16) continue;
     const mSweepDeg = Math.round(
       (resolveMinorCadArcAngles(m.startAngle, m.endAngle).sweepRad * 180) / Math.PI
     );
-    if (Math.abs(mSweepDeg - sweepDeg) > 18) continue;
-    if (dr < bestMateDiff) {
-      bestMateDiff = dr;
+    if (Math.abs(mSweepDeg - sweepDeg) > (isCrossLayer ? 12 : 18)) continue;
+    const mateScore = dr + (isCrossLayer ? 0.02 : 0);
+    if (mateScore < bestMateScore) {
+      bestMateScore = mateScore;
       concentricMate = m;
       mateIdx = j;
       mateR = mRIso;
@@ -717,7 +715,11 @@ function buildCadArcCanonicalKey(
   const qy = Math.round(cy * 650);
   const qr = mate ? Math.round(rMid * 400) : Math.round(rA * 220);
   const qs = Math.round(sweepDeg / 6);
-  return `${curve.layerIndex ?? -1}:${qx},${qy}:${qr}:${qs}`;
+  const layerKey =
+    mate && mate.layerIndex !== undefined && curve.layerIndex !== undefined
+      ? Math.min(curve.layerIndex, mate.layerIndex)
+      : (curve.layerIndex ?? -1);
+  return `${layerKey}:${qx},${qy}:${qr}:${qs}`;
 }
 
 function isAngleInArcSector(angle: number, startAngle: number, sweepRad: number, padRad = 0.14): boolean {

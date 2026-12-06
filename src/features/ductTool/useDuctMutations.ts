@@ -50,6 +50,10 @@ import {
 import { sanitizeDuctSegmentsList } from '../../utils/ductMainLineSegments';
 import { getNextDuctLineNumber } from '../../utils/ductOrderGroups';
 import type { FocusedVertexTarget } from './useDuctToolState';
+import {
+  findElbowArcCurveForVertex,
+  undoLastDuctDraftPointState,
+} from './ductAimingHelpers';
 
 export interface UseDuctMutationsParams {
   renderedPage: RenderedPage | null;
@@ -61,6 +65,7 @@ export interface UseDuctMutationsParams {
   editingDuctMeasurement: MeasurementItem | null;
   activeDuctPoints: NormalizedPoint[];
   draftPoints: NormalizedPoint[];
+  pendingArcApex?: NormalizedPoint | null;
   draftSegmentCurves: DuctSegmentCurve[];
   ductDraftSegments: DuctSegmentSpec[];
   ductDraftMeta: SmartDuctDraftMetaState;
@@ -134,6 +139,7 @@ export function useDuctMutations({
   editingDuctMeasurement,
   activeDuctPoints,
   draftPoints,
+  pendingArcApex = null,
   draftSegmentCurves,
   ductDraftSegments,
   ductDraftMeta,
@@ -497,12 +503,11 @@ export function useDuctMutations({
           if (editingDuctMeasurement) {
             const pts = editingDuctMeasurement.points;
             const prevCurves = editingDuctMeasurement.ductMeta?.segmentCurves ?? [];
-            const existingCurve =
-              prevCurves.find(
-                (c) =>
-                  c.kind === 'ELBOW_ARC' &&
-                  (c.segmentIndex === vertexIndex - 1 || c.segmentIndex === vertexIndex)
-              ) ?? null;
+            const existingCurve = findElbowArcCurveForVertex(
+              prevCurves,
+              vertexIndex,
+              patch.segmentIndex
+            );
             const segIdx = existingCurve?.segmentIndex ?? Math.max(0, vertexIndex - 1);
             if (segIdx >= 0 && segIdx + 1 < pts.length && existingCurve) {
               const newApex = solveArcApexFromRadius(
@@ -557,12 +562,11 @@ export function useDuctMutations({
             }
           } else {
             const pts = draftPoints;
-            const existingCurve =
-              draftSegmentCurves.find(
-                (c) =>
-                  c.kind === 'ELBOW_ARC' &&
-                  (c.segmentIndex === vertexIndex - 1 || c.segmentIndex === vertexIndex)
-              ) ?? null;
+            const existingCurve = findElbowArcCurveForVertex(
+              draftSegmentCurves,
+              vertexIndex,
+              patch.segmentIndex
+            );
             const segIdx = existingCurve?.segmentIndex ?? Math.max(0, vertexIndex - 1);
             if (segIdx >= 0 && segIdx + 1 < pts.length && existingCurve) {
               const newApex = solveArcApexFromRadius(
@@ -888,6 +892,7 @@ export function useDuctMutations({
       heightMm: '',
       diameterMm: '',
       reducerAlignment: 'MIDDLE',
+      hasExplicitAlignment: false,
       eccentricSide: 'CENTER',
     });
     if (!transition.hasExplicitDownstreamSize) {
@@ -979,6 +984,40 @@ export function useDuctMutations({
     ]
   );
 
+  const handleUndoLastDuctPoint = useCallback(() => {
+    const undone = undoLastDuctDraftPointState({
+      draftPoints,
+      draftSegmentCurves,
+      ductDraftSegments,
+      ductDraftMeta,
+      ductVertexOverrides,
+      pendingArcApex,
+    });
+    if (!undone.changed) return;
+    if (undone.handledPendingArcApex) {
+      setPendingArcApex(null);
+      return;
+    }
+    setDraftPoints(undone.nextPoints);
+    setDraftSegmentCurves(undone.nextCurves);
+    setDuctDraftSegments(undone.nextSegs);
+    setActiveDuctZone(undone.nextZone);
+    setDuctVertexOverrides(undone.nextOverrides);
+  }, [
+    draftPoints,
+    draftSegmentCurves,
+    ductDraftSegments,
+    ductDraftMeta,
+    ductVertexOverrides,
+    pendingArcApex,
+    setPendingArcApex,
+    setDraftPoints,
+    setDraftSegmentCurves,
+    setDuctDraftSegments,
+    setActiveDuctZone,
+    setDuctVertexOverrides,
+  ]);
+
   return {
     computeDuctSegmentLengthsMeters,
     notifyAutoPromotedTransitions,
@@ -990,5 +1029,6 @@ export function useDuctMutations({
     focusDuctSegmentForQuickEdit,
     handleReducerContinueNewSize,
     handleUpdateDuctMeasurement,
+    handleUndoLastDuctPoint,
   };
 }

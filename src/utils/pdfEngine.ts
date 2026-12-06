@@ -917,7 +917,7 @@ export async function extractPageCadIntelligence(
   const page = await doc.pdfDoc.getPage(rendered.pageIndex + 1);
   if (signal?.aborted) return {};
 
-  const scale = rendered.baseScale ?? 1.5;
+  const scale = rendered.baseScale ?? 1.65;
   const viewport = page.getViewport({ scale });
 
   const textHints: PdfDimensionTextHint[] = [];

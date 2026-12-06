@@ -44,6 +44,7 @@ export interface PageCalibration {
   pageHeightPx: number;
   updatedAt: number;
   cadAutoApplied?: boolean;
+  pendingReconcile?: boolean;
 }
 
 export type DuctPlacementMode = 'STRAIGHT' | 'ELBOW_ARC' | 'REDUCER' | 'OFFSET';

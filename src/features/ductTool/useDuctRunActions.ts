@@ -87,6 +87,10 @@ import {
 } from '../../utils/smartDuctViewportEngine';
 import type { FocusedVertexTarget } from './useDuctToolState';
 import type { SmartScanAiOverlayState } from './useDuctViewportScanners';
+import {
+  resolveFirstClickDuctAutoFill,
+  shouldSuppressStopBoundaryForArc,
+} from './ductAimingHelpers';
 
 export interface UseDuctRunActionsParams {
   projectId: string;
@@ -135,6 +139,7 @@ export interface UseDuctRunActionsParams {
     cfm?: number;
   };
   ductShapeManuallyLocked: boolean;
+  ductSystemManuallySet?: boolean;
   ductStopAtCrossLines: boolean;
   isSmartAiScanning: boolean;
   mergedSmartSymbols: SmartDetectedHvacSymbol[];
@@ -235,6 +240,7 @@ export function useDuctRunActions({
   mergedDuctEvents,
   ductMainFallbackMeta,
   ductShapeManuallyLocked,
+  ductSystemManuallySet = false,
   ductStopAtCrossLines,
   isSmartAiScanning,
   mergedSmartSymbols,
@@ -285,65 +291,118 @@ export function useDuctRunActions({
       pt: NormalizedPoint,
       arcHit: CadArcElbowHit | null,
       centerlineWidthIso?: number,
-      stopBoundary?: DuctCorridorBoundary | null
+      rawStopBoundary?: DuctCorridorBoundary | null
     ) => {
       if (!renderedPage) return;
       const aspect = renderedPage.width / Math.max(1, renderedPage.height);
       const prevLen = draftPoints.length;
+      const stopBoundary = shouldSuppressStopBoundaryForArc(arcHit, rawStopBoundary);
 
-      // Auto-fill duct specs from live Duct Line Info on first click (respects MANUAL locks)
-      if (prevLen === 0 && liveDuctLineInfoRef.current) {
-        applyDuctLineInfoToDraft(liveDuctLineInfoRef.current, { forceIfDetected: true });
-      }
-
-      // Auto-fill duct width (mm) from snapped double-wall pair or elbow heel-to-throat span if empty
-      const effectiveCenterlineWidthIso =
-        centerlineWidthIso && centerlineWidthIso > 0
-          ? centerlineWidthIso
-          : arcHit?.inferredWidthIso;
+      // Synchronously resolve first-click CAD autofill & double-wall width before reading meta/zone
+      let effectiveDraftMeta = ductDraftMeta;
+      let effectiveZone = activeDuctZone;
       let resolvedInferredWidthMm: number | undefined = arcHit?.inferredWidthMm;
-      if (
-        effectiveCenterlineWidthIso &&
-        effectiveCenterlineWidthIso > 0 &&
-        !ductDraftMeta.widthMm &&
-        ductDraftMeta.sizeTagSource !== 'MANUAL' &&
-        currentCalibration
-      ) {
-        const mmPerH = getScaleFactorPerHeight(currentCalibration, 'mm');
-        if (mmPerH && mmPerH > 0) {
-          const estW =
-            arcHit?.inferredWidthMm ??
-            Math.round((effectiveCenterlineWidthIso * mmPerH) / 25) * 25;
-          if (estW >= 100 && estW <= 3000) {
-            resolvedInferredWidthMm = estW;
-            setDuctDraftMeta((prev) =>
-              prev.widthMm || prev.sizeTagSource === 'MANUAL'
-                ? prev
-                : { ...prev, widthMm: String(estW), sizeTagSource: 'AUTO_WALL_WIDTH' }
-            );
+
+      if (prevLen === 0) {
+        const autoFill = resolveFirstClickDuctAutoFill({
+          prevDraftMeta: ductDraftMeta,
+          prevZone: activeDuctZone,
+          liveInfo: liveDuctLineInfoRef.current,
+          centerlineWidthIso,
+          arcHit,
+          currentCalibration,
+          ductSystemManuallySet,
+          ductShapeManuallyLocked,
+        });
+        effectiveDraftMeta = autoFill.nextDraftMeta;
+        effectiveZone = autoFill.nextZone;
+        resolvedInferredWidthMm = autoFill.resolvedInferredWidthMm;
+        if (autoFill.metaChanged) {
+          setDuctDraftMeta(autoFill.nextDraftMeta);
+          setActiveDuctZone(autoFill.nextZone);
+        }
+      } else {
+        const effectiveCenterlineWidthIso =
+          centerlineWidthIso && centerlineWidthIso > 0
+            ? centerlineWidthIso
+            : arcHit?.inferredWidthIso;
+        if (
+          effectiveCenterlineWidthIso &&
+          effectiveCenterlineWidthIso > 0 &&
+          !effectiveDraftMeta.widthMm &&
+          effectiveDraftMeta.sizeTagSource !== 'MANUAL' &&
+          currentCalibration
+        ) {
+          const mmPerH = getScaleFactorPerHeight(currentCalibration, 'mm');
+          if (mmPerH && mmPerH > 0) {
+            const estW =
+              arcHit?.inferredWidthMm ??
+              Math.round((effectiveCenterlineWidthIso * mmPerH) / 25) * 25;
+            if (estW >= 100 && estW <= 3000) {
+              resolvedInferredWidthMm = estW;
+              effectiveDraftMeta = {
+                ...effectiveDraftMeta,
+                widthMm: String(estW),
+                sizeTagSource: 'AUTO_WALL_WIDTH',
+              };
+              setDuctDraftMeta((prev) =>
+                prev.widthMm || prev.sizeTagSource === 'MANUAL'
+                  ? prev
+                  : { ...prev, widthMm: String(estW), sizeTagSource: 'AUTO_WALL_WIDTH' }
+              );
+            }
           }
         }
       }
 
-      const effWidthMm = getEffectiveElbowWidthMm({
-        shape: ductDraftMeta.shape,
+      const effWNum = Number(effectiveDraftMeta.widthMm);
+      const effHNum = Number(effectiveDraftMeta.heightMm);
+      const effDNum = Number(effectiveDraftMeta.diameterMm);
+      const effElNum = Number(effectiveDraftMeta.elevationMm);
+      const effCfmNum = Number(effectiveDraftMeta.cfm);
+      const effectiveFallbackMeta = {
+        shape: effectiveDraftMeta.shape,
         widthMm:
-          Number(ductDraftMeta.widthMm) > 0
-            ? Number(ductDraftMeta.widthMm)
+          (Number.isFinite(effWNum) && effWNum > 0 ? Math.round(effWNum) : undefined) ??
+          ductMainFallbackMeta.widthMm,
+        heightMm:
+          (Number.isFinite(effHNum) && effHNum > 0 ? Math.round(effHNum) : undefined) ??
+          ductMainFallbackMeta.heightMm,
+        diameterMm:
+          (Number.isFinite(effDNum) && effDNum > 0 ? Math.round(effDNum) : undefined) ??
+          ductMainFallbackMeta.diameterMm,
+        elevationMm:
+          effectiveDraftMeta.elevationMm.trim() !== '' && Number.isFinite(effElNum)
+            ? Math.round(effElNum)
+            : ductMainFallbackMeta.elevationMm,
+        elevationRef: effectiveDraftMeta.elevationRef ?? ductMainFallbackMeta.elevationRef,
+        cfm:
+          Number.isFinite(effCfmNum) && effCfmNum > 0
+            ? Math.round(effCfmNum)
+            : ductMainFallbackMeta.cfm,
+      };
+
+      const effWidthMm = getEffectiveElbowWidthMm({
+        shape: effectiveDraftMeta.shape,
+        widthMm:
+          Number(effectiveDraftMeta.widthMm) > 0
+            ? Number(effectiveDraftMeta.widthMm)
             : resolvedInferredWidthMm,
         diameterMm:
-          Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
+          Number(effectiveDraftMeta.diameterMm) > 0
+            ? Number(effectiveDraftMeta.diameterMm)
+            : undefined,
       });
 
-      const defaultTargetInput = Number(ductDraftMeta.defaultElbowRadiusMm);
+      const defaultTargetInput = Number(effectiveDraftMeta.defaultElbowRadiusMm);
       const hasLockedRadius = Number.isFinite(defaultTargetInput) && defaultTargetInput > 0;
       const lockedClRadiusMm = hasLockedRadius
-        ? ductDraftMeta.elbowRadiusMode === 'HEEL'
+        ? effectiveDraftMeta.elbowRadiusMode === 'HEEL'
           ? heelToCenterlineRadiusMm(defaultTargetInput, effWidthMm)
           : Math.round(defaultTargetInput)
         : undefined;
       const lockedHeelRadiusMm = hasLockedRadius
-        ? ductDraftMeta.elbowRadiusMode === 'HEEL'
+        ? effectiveDraftMeta.elbowRadiusMode === 'HEEL'
           ? Math.round(defaultTargetInput)
           : centerlineToHeelRadiusMm(defaultTargetInput, effWidthMm)
         : undefined;
@@ -413,8 +472,8 @@ export function useDuctRunActions({
           ]);
           const firstSegSpec = buildSegmentSpecFromActiveZone(
             0,
-            activeDuctZone,
-            ductMainFallbackMeta
+            effectiveZone,
+            effectiveFallbackMeta
           );
           if (firstSegSpec) {
             setDuctDraftSegments([firstSegSpec]);
@@ -930,6 +989,8 @@ export function useDuctRunActions({
       setPendingArcApex,
       setDuctPlacementMode,
       setReducerEndMeta,
+      ductSystemManuallySet,
+      ductShapeManuallyLocked,
     ]
   );
 

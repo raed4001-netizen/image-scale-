@@ -589,9 +589,10 @@ export function traceLeaderChainFromPoint(
       for (let i = 0; i < localSegs.length; i++) {
         if (visited.has(i)) continue;
         const cand = localSegs[i];
-        if (targetLayer !== undefined && cand.layerIndex !== undefined && cand.layerIndex !== targetLayer) {
-          continue;
-        }
+        const isCrossLayer =
+          targetLayer !== undefined &&
+          cand.layerIndex !== undefined &&
+          cand.layerIndex !== targetLayer;
         const cLen = isotropicDistance(cand.p1, cand.p2, aspect);
         // Skip huge sheet lines or very tiny arrowhead barbs when main shaft exists
         if (cLen < 0.01 || cLen > 0.34) continue;
@@ -599,7 +600,7 @@ export function traceLeaderChainFromPoint(
         const d1 = isotropicDistance(tip, cand.p1, aspect);
         const d2 = isotropicDistance(tip, cand.p2, aspect);
         const nearDist = Math.min(d1, d2);
-        if (nearDist > connectTolIso) continue;
+        if (nearDist > (isCrossLayer ? connectTolIso * 0.5 : connectTolIso)) continue;
 
         const nextPt = d1 <= d2 ? cand.p2 : cand.p1;
         const outDx = (nextPt.x - tip.x) * aspect;
@@ -612,11 +613,12 @@ export function traceLeaderChainFromPoint(
           inLen > 1e-6 ? (inDx * outDx + inDy * outDy) / (inLen * outLen) : 0;
         if (cosAngle < -0.55) continue;
 
-        // Prefer close joint, forward/landing-shelf continuation, reasonable length
+        // Prefer same-layer, close joint, forward/landing-shelf continuation, reasonable length
         const isHorizontalShelf = Math.abs(outDy) < outLen * 0.15;
         const score =
           -nearDist * 120 +
           cosAngle * 2.0 +
+          (isCrossLayer ? 0 : 0.9) +
           (isHorizontalShelf ? 0.8 : 0) +
           Math.min(0.12, cLen) * 5;
 

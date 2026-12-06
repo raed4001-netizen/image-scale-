@@ -430,9 +430,11 @@ export function findMagneticSnap(
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
   const hasHiddenLayers = Boolean(hiddenLayerIndices && hiddenLayerIndices.size > 0);
 
-  // 1. Existing measurement & calibration vertices
-  let bestVertex: NormalizedPoint | null = null;
-  let bestVertexDist = screenTolerancePx;
+  // 1. Existing measurement & calibration vertices (measurement vertices preferred on tight ties)
+  let bestMeasVertex: NormalizedPoint | null = null;
+  let bestMeasDist = screenTolerancePx;
+  let bestCalVertex: NormalizedPoint | null = null;
+  let bestCalDist = screenTolerancePx;
 
   for (const m of measurements) {
     for (const p of m.points) {
@@ -440,9 +442,9 @@ export function findMagneticSnap(
         rawScreenX - p.x * pageWidthScreenPx,
         rawScreenY - p.y * pageHeightScreenPx
       );
-      if (d < bestVertexDist) {
-        bestVertexDist = d;
-        bestVertex = p;
+      if (d < bestMeasDist) {
+        bestMeasDist = d;
+        bestMeasVertex = p;
       }
     }
   }
@@ -453,14 +455,22 @@ export function findMagneticSnap(
         rawScreenX - p.x * pageWidthScreenPx,
         rawScreenY - p.y * pageHeightScreenPx
       );
-      if (d < bestVertexDist) {
-        bestVertexDist = d;
-        bestVertex = p;
+      if (d < bestCalDist) {
+        bestCalDist = d;
+        bestCalVertex = p;
       }
     }
   }
 
-  if (bestVertex && (!geometrySnapEnabled || bestVertexDist <= 6)) {
+  let bestVertex: NormalizedPoint | null = bestMeasVertex;
+  let bestVertexDist = bestMeasDist;
+  if (bestCalVertex && (!bestMeasVertex || bestCalDist + 1.5 < bestMeasDist)) {
+    bestVertex = bestCalVertex;
+    bestVertexDist = bestCalDist;
+  }
+
+  const vertexPriorityTol = Math.min(screenTolerancePx * 0.65, 9);
+  if (bestVertex && (!geometrySnapEnabled || bestVertexDist <= vertexPriorityTol)) {
     return { point: bestVertex, kind: 'VERTEX' };
   }
 
@@ -565,10 +575,17 @@ export function findMagneticSnap(
     }
   }
 
-  // Real-time local pairwise crossing check among nearby visible candidate segments
+  // Real-time local pairwise crossing check among nearest visible candidate segments
   if (candidateSegments.length >= 2) {
-    const localCap = Math.min(candidateSegments.length, 48);
-    for (let i = 0; i < localCap; i++) {
+    interface NearbyCrossSeg {
+      a1x: number;
+      a1y: number;
+      a2x: number;
+      a2y: number;
+      distSq: number;
+    }
+    const nearbyCross: NearbyCrossSeg[] = [];
+    for (let i = 0; i < candidateSegments.length; i++) {
       const a = candidateSegments[i];
       const a1x = a.p1.x * pageWidthScreenPx;
       const a1y = a.p1.y * pageHeightScreenPx;
@@ -581,22 +598,35 @@ export function findMagneticSnap(
       if (rawScreenX < aMinX || rawScreenX > aMaxX || rawScreenY < aMinY || rawScreenY > aMaxY) {
         continue;
       }
-
+      const d = pointToSegmentDistancePx(rawScreenX, rawScreenY, a1x, a1y, a2x, a2y);
+      nearbyCross.push({ a1x, a1y, a2x, a2y, distSq: d });
+    }
+    if (nearbyCross.length > 48) {
+      nearbyCross.sort((x, y) => x.distSq - y.distSq);
+    }
+    const localCap = Math.min(nearbyCross.length, 48);
+    for (let i = 0; i < localCap; i++) {
+      const a = nearbyCross[i];
       for (let j = i + 1; j < localCap; j++) {
-        const b = candidateSegments[j];
-        const b1x = b.p1.x * pageWidthScreenPx;
-        const b1y = b.p1.y * pageHeightScreenPx;
-        const b2x = b.p2.x * pageWidthScreenPx;
-        const b2y = b.p2.y * pageHeightScreenPx;
+        const b = nearbyCross[j];
         if (
-          Math.max(a1x, a2x) < Math.min(b1x, b2x) ||
-          Math.max(b1x, b2x) < Math.min(a1x, a2x) ||
-          Math.max(a1y, a2y) < Math.min(b1y, b2y) ||
-          Math.max(b1y, b2y) < Math.min(a1y, a2y)
+          Math.max(a.a1x, a.a2x) < Math.min(b.a1x, b.a2x) ||
+          Math.max(b.a1x, b.a2x) < Math.min(a.a1x, a.a2x) ||
+          Math.max(a.a1y, a.a2y) < Math.min(b.a1y, b.a2y) ||
+          Math.max(b.a1y, b.a2y) < Math.min(a.a1y, a.a2y)
         ) {
           continue;
         }
-        const crossing = computeLocalSegmentCrossing(a1x, a1y, a2x, a2y, b1x, b1y, b2x, b2y);
+        const crossing = computeLocalSegmentCrossing(
+          a.a1x,
+          a.a1y,
+          a.a2x,
+          a.a2y,
+          b.a1x,
+          b.a1y,
+          b.a2x,
+          b.a2y
+        );
         if (!crossing) continue;
         const d = Math.hypot(rawScreenX - crossing.x, rawScreenY - crossing.y);
         if (d < bestInterDist) {
@@ -759,6 +789,15 @@ export function findMagneticSnap(
         bestMid = { x: mx, y: my };
         bestMidSeg = seg;
       }
+    }
+
+    const preferDirectMidpoint =
+      Boolean(bestMid) &&
+      bestMidDist <= 4 &&
+      (!bestCorner || bestCornerDist > Math.max(5.5, bestMidDist + 2.5)) &&
+      (!bestQuadrant || bestQuadrantDist > Math.max(5.5, bestMidDist + 2.5));
+    if (preferDirectMidpoint && bestMid) {
+      return { point: bestMid, kind: 'MIDPOINT', snappedSegment: bestMidSeg };
     }
 
     if (bestCorner && (!bestQuadrant || bestCornerDist <= bestQuadrantDist)) {
