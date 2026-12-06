@@ -1,7 +1,7 @@
 import React from 'react';
 import { NormalizedPoint, PageCalibration } from '../../types/scalemeter';
 import { formatNumeric } from '../../utils/geometry';
-import { Translations } from '../../i18n/translations';
+import { TranslationDict } from '../../i18n/translations';
 import {
   renderCalloutSvg,
   renderEndTicksSvg,
@@ -14,7 +14,7 @@ export interface CalibrationSvgOverlayProps {
   currentCalibration: PageCalibration | undefined;
   isScaleSelected: boolean;
   pendingQuickScale: { p1: NormalizedPoint; p2: NormalizedPoint } | null;
-  t: Translations;
+  t: TranslationDict;
 }
 
 export const CalibrationSvgOverlay: React.FC<CalibrationSvgOverlayProps> = ({

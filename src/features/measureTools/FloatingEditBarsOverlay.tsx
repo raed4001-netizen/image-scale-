@@ -23,7 +23,7 @@ import {
   SnapResult,
   ToolMode,
 } from '../../types/scalemeter';
-import { Translations } from '../../i18n/translations';
+import { TranslationDict } from '../../i18n/translations';
 import { formatNumeric, HitTarget } from '../../utils/geometry';
 import { ShapeInfoPanel } from '../../components/ShapeInfoPanel';
 import { FloatingMeasurementEditBar } from '../../components/FloatingMeasurementEditBar';
@@ -45,7 +45,7 @@ export interface WorkspaceContextMenuState {
 
 export interface FloatingEditBarsOverlayProps {
   language: AppLanguage;
-  t: Translations;
+  t: TranslationDict;
   renderedPageWidth: number | null;
   renderedPageHeight: number | null;
   renderedSourceCanvas: HTMLCanvasElement | null;
@@ -134,6 +134,7 @@ export interface FloatingEditBarsOverlayProps {
   loupeAccent: string;
   loupeScreenX: number;
   loupeScreenY: number;
+  loupeDocked?: boolean;
   loupeInteracting: boolean;
   isMobileProfile: boolean;
   // Toast
@@ -212,6 +213,7 @@ export const FloatingEditBarsOverlay: React.FC<FloatingEditBarsOverlayProps> = (
   loupeAccent,
   loupeScreenX,
   loupeScreenY,
+  loupeDocked = false,
   loupeInteracting,
   isMobileProfile,
   toastMessage,
@@ -717,7 +719,7 @@ export const FloatingEditBarsOverlay: React.FC<FloatingEditBarsOverlayProps> = (
         screenX={loupeScreenX}
         screenY={loupeScreenY}
         viewportWidth={viewportWidth}
-        docked={false}
+        docked={loupeDocked}
         interacting={loupeInteracting}
         isMobileProfile={isMobileProfile}
       />

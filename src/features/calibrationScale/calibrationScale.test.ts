@@ -55,11 +55,12 @@ test('buildAppliedCalibrationsForPages marks uncached sheets pendingReconcile an
     now: 500,
   });
 
-  assert.equal(nextCalibrations[0].pendingReconcile, false);
-  assert.equal(nextCalibrations[1].pendingReconcile, false);
-  assert.equal(nextCalibrations[1].pageWidthPx, 1200);
+  assert.ok(nextCalibrations[0] && nextCalibrations[1] && nextCalibrations[2]);
+  assert.equal(nextCalibrations[0]!.pendingReconcile, false);
+  assert.equal(nextCalibrations[1]!.pendingReconcile, false);
+  assert.equal(nextCalibrations[1]!.pageWidthPx, 1200);
   // Page 2 wasn't rendered yet -> flagged pendingReconcile
-  assert.equal(nextCalibrations[2].pendingReconcile, true);
+  assert.equal(nextCalibrations[2]!.pendingReconcile, true);
 
   // Later page 2 renders at 3000 x 2000 -> reconcilePendingPageCalibration updates dims & clears flag
   const reconciled = reconcilePendingPageCalibration(nextCalibrations[2], 3000, 2000, 600);
@@ -68,7 +69,7 @@ test('buildAppliedCalibrationsForPages marks uncached sheets pendingReconcile an
   assert.equal(reconciled!.pageHeightPx, 2000);
   assert.equal(reconciled!.pendingReconcile, false);
 
-  const srcDensity = getPixelsPerDisplayUnit(nextCalibrations[0], 'm', 1600);
+  const srcDensity = getPixelsPerDisplayUnit(nextCalibrations[0]!, 'm', 1600);
   const reconciledDensity = getPixelsPerDisplayUnit(reconciled!, 'm', 2000);
   assert.ok(srcDensity && reconciledDensity);
   assert.ok(Math.abs(reconciledDensity - srcDensity) < 0.05);
@@ -80,7 +81,7 @@ test('reconcileCadAutoScaleDismissedSet suppresses auto-reapply on Undo and rest
     pageIndex: 0,
     pageWidthPx: 1800,
     pageHeightPx: 1200,
-    cadAutoScale: { realLength: 50, unit: 'm', label: '1:100' },
+    cadAutoScale: { realLength: 50, unit: 'm', label: '1:100', insUnitsCode: 6 },
   });
   const dismissed = new Set<number>();
 

@@ -1,4 +1,5 @@
 import {
+  CadCurvePrimitive,
   DuctSegmentCurve,
   MeasurementItem,
   MeasurementType,
@@ -6,6 +7,7 @@ import {
   PageCalibration,
   PdfVectorSegment,
   SnapResult,
+  SpatialIndexLike,
   ToolMode,
 } from '../../types/scalemeter';
 import {
@@ -16,14 +18,13 @@ import {
   applyCommonAngleSnap,
   applyOrthoLock,
   findMagneticSnap,
-  SpatialIndexLike,
 } from '../../utils/snapEngine';
-import { CadCurvePrimitive } from '../../utils/pdfEngine';
 
-export type FocusedVertexState =
-  | { scope: 'DRAFT'; vertexIndex: number }
-  | { scope: 'MEASUREMENT'; itemId: string; vertexIndex: number }
-  | null;
+export type FocusedVertexState = {
+  scope: 'DRAFT' | 'MEASUREMENT';
+  itemId?: string;
+  vertexIndex: number;
+} | null;
 
 export type MeasureDragTarget =
   | HitTarget

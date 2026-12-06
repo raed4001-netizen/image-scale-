@@ -14,17 +14,19 @@ import {
   SnapResult,
   ToolMode,
 } from '../../types/scalemeter';
-import { Translations } from '../../i18n/translations';
-import { computeVertexNudgeNorm } from '../../utils/geometry';
+import { TranslationDict } from '../../i18n/translations';
+import { computeVertexNudgeNorm } from '../../utils/ductLineInfoEngine';
 import { collectLayerPolylinesForOrder } from '../../utils/cadGeometry';
 import {
   applyOrthoLock,
   applyCommonAngleSnap,
-  findNearestUserVertex,
+  findMagneticSnap,
   HVAC_POLAR_ANGLES_DEG,
-  resolveDuctSnapPolicy,
 } from '../../utils/snapEngine';
-import { findMagneticSnap } from '../../utils/snapEngine';
+import {
+  findNearestUserVertex,
+  resolveDuctSnapPolicy,
+} from '../../utils/ductSnapAndReducer';
 import {
   deleteVertexFromDuctRun,
   insertVertexInDuctRun,
@@ -50,7 +52,7 @@ export interface UseMeasureAndSnapControllerOptions {
   currentPageMeasurements: MeasurementItem[];
   activeTool: ToolMode;
   language: AppLanguage;
-  t: Translations;
+  t: TranslationDict;
   zoom: number;
   isCoarsePointer: boolean;
   shiftHeld: boolean;

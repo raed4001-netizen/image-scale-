@@ -8,13 +8,11 @@ import {
   ToolMode,
   UserPreferences,
 } from '../../types/scalemeter';
-import { Translations } from '../../i18n/translations';
-import { LoadedDocument, LruPageCache } from '../../utils/pdfEngine';
-import {
-  createCalibrationFromPdfRatio,
-  findClosestPdfHint,
-  getPixelsPerDisplayUnit,
-} from '../../utils/geometry';
+import { TranslationDict } from '../../i18n/translations';
+import { createCalibrationFromPdfRatio, LoadedDocument } from '../../utils/pdfEngine';
+import { LruPageCache } from '../../utils/pdfCache';
+import { findClosestPdfHint } from '../../utils/snapEngine';
+import { getPixelsPerDisplayUnit } from '../../utils/geometry';
 import {
   buildAppliedCalibrationsForPages,
   buildCadAutoScaleCalibration,
@@ -29,8 +27,10 @@ export interface UseCalibrationScaleControllerOptions {
   renderedPage: RenderedPage | null;
   currentPageIndex: number;
   pageCacheRef: React.MutableRefObject<LruPageCache<RenderedPage>>;
-  calibrations: Record<number, PageCalibration>;
-  setCalibrations: React.Dispatch<React.SetStateAction<Record<number, PageCalibration>>>;
+  calibrations: Record<number, PageCalibration | undefined>;
+  setCalibrations: React.Dispatch<
+    React.SetStateAction<Record<number, PageCalibration | undefined>>
+  >;
   displayUnit: MeasurementUnit;
   applyScaleToAllPages: boolean;
   onUpdatePreferences: (patch: Partial<UserPreferences>) => void;
@@ -39,7 +39,7 @@ export interface UseCalibrationScaleControllerOptions {
   setDraftPoints: React.Dispatch<React.SetStateAction<NormalizedPoint[]>>;
   setIsScaleSelected: React.Dispatch<React.SetStateAction<boolean>>;
   showToast: (msg: string) => void;
-  t: Translations;
+  t: TranslationDict;
 }
 
 export function useCalibrationScaleController({
@@ -99,10 +99,16 @@ export function useCalibrationScaleController({
     [setCalibrations]
   );
 
+  useEffect(() => {
+    if (renderedPage) {
+      reconcileOnPageRendered(renderedPage);
+    }
+  }, [renderedPage, reconcileOnPageRendered]);
+
   const reconcileDismissedOnUndoRedo = useCallback(
     (
-      prevCalibrations: Record<number, PageCalibration>,
-      nextCalibrations: Record<number, PageCalibration>
+      prevCalibrations: Record<number, PageCalibration | undefined>,
+      nextCalibrations: Record<number, PageCalibration | undefined>
     ) => {
       reconcileCadAutoScaleDismissedSet(
         prevCalibrations,

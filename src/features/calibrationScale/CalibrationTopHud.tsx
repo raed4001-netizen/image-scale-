@@ -6,8 +6,9 @@ import {
   PageCalibration,
   RenderedPage,
 } from '../../types/scalemeter';
-import { PDF_SCALE_RATIOS, formatNumeric } from '../../utils/geometry';
-import { Translations } from '../../i18n/translations';
+import { formatNumeric } from '../../utils/geometry';
+import { TranslationDict } from '../../i18n/translations';
+import { PDF_SCALE_RATIOS } from './calibrationHelpers';
 
 export interface CalibrationTopHudProps {
   currentCalibration: PageCalibration | undefined;
@@ -22,7 +23,7 @@ export interface CalibrationTopHudProps {
   onStartScaleTool: () => void;
   onCopyScaleToAllPages: () => void;
   onClearCalibration: (clearAllPages: boolean) => void;
-  t: Translations;
+  t: TranslationDict;
 }
 
 export const CalibrationTopHud: React.FC<CalibrationTopHudProps> = ({
@@ -43,7 +44,7 @@ export const CalibrationTopHud: React.FC<CalibrationTopHudProps> = ({
   return (
     <>
       {/* Mobile Compact Scale Status Pill */}
-      <div className="flex min-w-0 flex-1 items-center justify-center sm:hidden">
+      <div className="flex min-w-0 flex-1 items-center justify-center overflow-hidden sm:hidden">
         {currentCalibration && pxPerDisplayUnit ? (
           <button
             type="button"

@@ -3,9 +3,7 @@ import {
   CadDetectedShape,
   CadDiffAlignment,
   CadDiffViewMode,
-  CadIndexProgress,
-  DocLoadProgress,
-  DwgScene,
+  EngineLoadProgress,
   HdViewportTile,
   HvacSystemCategory,
   MeasurementItem,
@@ -15,11 +13,11 @@ import {
   Project,
   RenderedPage,
 } from '../../types/scalemeter';
-import { getAdaptiveCanvasProfile } from '../../utils/canvasPerformance';
-import { computeDwgDiff } from '../../utils/cadDiffEngine';
+import { computeDwgDiff } from '../../utils/dwgDiffEngine';
+import { classifyHvacLayerSystem } from '../../utils/hvacDuctTakeoff';
+import { collectTraceSegments } from '../../utils/tracePathEngine';
 import {
-  classifyHvacLayerSystem,
-  collectTraceSegments,
+  DwgScene,
   filterDwgGpuBuffersByLayers,
   filterDwgGpuBuffersBySingleLayer,
   getDwgLayoutScene,
@@ -28,24 +26,33 @@ import {
   renderDwgViewportTextOverlay,
   subscribeDwgHydration,
 } from '../../utils/dwgEngine';
-import { subscribeShxRegistry } from '../../utils/shxFontEngine';
+import { subscribeShxRegistry } from '../../utils/shxFontRegistry';
+import { LruPageCache } from '../../utils/pdfCache';
 import {
-  extractPageCadIntelligence,
-  findCoveringHdTileInCache,
   getCachedLoadedDocument,
   isDocumentCached,
+  setCachedLoadedDocument,
+} from '../../utils/docMemoryCache';
+import {
+  extractPageCadIntelligence,
   LoadedDocument,
   loadDocumentFromBlob,
-  LruPageCache,
-  mergeHdTileCache,
-  pickVisibleHdTiles,
   renderDocumentPageFast,
   renderPdfRegionRoi,
-  setCachedLoadedDocument,
 } from '../../utils/pdfEngine';
-import { computeViewportRoiPlan } from '../../utils/viewportRoi';
+import {
+  computeViewportRoiPlan,
+  findCoveringHdTileInCache,
+  getAdaptiveCanvasProfile,
+  mergeHdTileCache,
+  pickVisibleHdTiles,
+} from '../../utils/spatialIndex';
+import { HoveredVectorShapeHit } from '../../utils/snapEngine';
 import { getProjectData, getProjectFileBlob, saveProjectDwgSceneCache } from '../../utils/storage';
-import { createWebGLCadViewport, WebGLCadController } from '../../utils/webglCadRenderer';
+import {
+  createWebGLCadViewport,
+  WebGLCadViewportController,
+} from '../../utils/webglCadRenderer';
 import {
   clientPointToNorm,
   computeFitMetricsForPage,
@@ -65,7 +72,7 @@ export interface UseCanvasViewportControllerOptions {
   highlightLayerShapes: boolean;
   isCoarsePointer: boolean;
   onDocumentDataLoaded: (data: {
-    calibrations: Record<number, PageCalibration>;
+    calibrations: Record<number, PageCalibration | undefined>;
     measurements: MeasurementItem[];
   }) => void;
   onPageSwitchReset: () => void;
@@ -89,17 +96,22 @@ export function useCanvasViewportController({
   const [doc, setDoc] = useState<LoadedDocument | null>(null);
   const [renderedPage, setRenderedPage] = useState<RenderedPage | null>(null);
   const [isLoadingDoc, setIsLoadingDoc] = useState(true);
-  const [docLoadProgress, setDocLoadProgress] = useState<DocLoadProgress | null>(null);
-  const [cadIndexProgress, setCadIndexProgress] = useState<CadIndexProgress | null>(null);
+  const [docLoadProgress, setDocLoadProgress] = useState<EngineLoadProgress | null>(null);
+  const [cadIndexProgress, setCadIndexProgress] = useState<EngineLoadProgress | null>(null);
   const [docError, setDocError] = useState<string | null>(null);
   const [pageTitles, setPageTitles] = useState<Record<number, string>>({});
 
-  const pageCacheRef = useRef<LruPageCache<RenderedPage>>(new LruPageCache<RenderedPage>(6));
+  const pageCacheRef = useRef<LruPageCache<RenderedPage>>(
+    new LruPageCache<RenderedPage>(8, (_idx, evicted) => {
+      evicted.canvas.width = 0;
+      evicted.canvas.height = 0;
+    })
+  );
   const baseCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const webglCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cadTextCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const layerSpotlightCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const webglCtrlRef = useRef<WebGLCadController | null>(null);
+  const webglCtrlRef = useRef<WebGLCadViewportController | null>(null);
   const [isWebGLCadActive, setIsWebGLCadActive] = useState(false);
   const renderedSizeRef = useRef<{ width: number; height: number } | null>(null);
   const hdTileWrapperRefs = useRef<Map<HdViewportTile, HTMLDivElement>>(new Map());
@@ -125,7 +137,7 @@ export function useCanvasViewportController({
   const [isLayerPickerActive, setIsLayerPickerActive] = useState(false);
   const [pickedLayerIndex, setPickedLayerIndex] = useState<number | null>(null);
   const [hoveredLayerIndex, setHoveredLayerIndex] = useState<number | null>(null);
-  const [hoveredShape, setHoveredShape] = useState<CadDetectedShape | null>(null);
+  const [hoveredShape, setHoveredShape] = useState<HoveredVectorShapeHit | null>(null);
 
   // SHX updates & DWG revision diff
   const [cadHydrationRev, setCadHydrationRev] = useState(0);
@@ -862,7 +874,10 @@ export function useCanvasViewportController({
     const revRoot = diffRevisionDoc.rootScene;
     const targetLayoutName = dwgLayouts[currentPageIndex]?.name?.toLowerCase();
     const matchingLayout = targetLayoutName
-      ? revRoot.layouts?.find((l) => l.name.toLowerCase() === targetLayoutName)
+      ? revRoot.layouts?.find(
+          (l: NonNullable<DwgScene['layouts']>[number]) =>
+            l.name.toLowerCase() === targetLayoutName
+        )
       : undefined;
     const revScene = getDwgLayoutScene(revRoot, matchingLayout?.index ?? 0);
     return computeDwgDiff(
@@ -1670,6 +1685,7 @@ export function useCanvasViewportController({
     wasPinchingRef,
     lastWheelOrPinchAtRef,
     isGesturingFast,
+    setIsGesturingFast,
     isGesturingFastRef,
     adaptiveProfile,
     adaptiveProfileRef,

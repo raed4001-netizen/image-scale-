@@ -24,15 +24,17 @@ test('findMagneticSnap sorts dense 70+ segments by cursor proximity before pairw
     segments.push({
       p1: { x: 0.05 + offset, y: 0.05 },
       p2: { x: 0.05 + offset, y: 0.2 },
+      lengthNorm: 0.15,
     });
     segments.push({
       p1: { x: 0.04, y: 0.06 + (i % 10) * 0.005 },
       p2: { x: 0.2, y: 0.06 + (i % 10) * 0.005 },
+      lengthNorm: 0.16,
     });
   }
   // Target crossing at (0.75, 0.75), well beyond index 48 if unsorted!
-  segments.push({ p1: { x: 0.7, y: 0.75 }, p2: { x: 0.8, y: 0.75 } });
-  segments.push({ p1: { x: 0.75, y: 0.7 }, p2: { x: 0.75, y: 0.8 } });
+  segments.push({ p1: { x: 0.7, y: 0.75 }, p2: { x: 0.8, y: 0.75 }, lengthNorm: 0.1 });
+  segments.push({ p1: { x: 0.75, y: 0.7 }, p2: { x: 0.75, y: 0.8 }, lengthNorm: 0.1 });
 
   const snap = findMagneticSnap(
     { x: 0.7505, y: 0.7505 },
@@ -71,8 +73,8 @@ test('findMagneticSnap prioritizes saved measurement vertex over nearby centerli
   };
   const centerlinePool: PdfVectorSegment[] = [
     // Parallel pair centered at y=0.203 (3px away from vertex (0.2, 0.2) on 1000px page)
-    { p1: { x: 0.1, y: 0.193 }, p2: { x: 0.5, y: 0.193 } },
-    { p1: { x: 0.1, y: 0.213 }, p2: { x: 0.5, y: 0.213 } },
+    { p1: { x: 0.1, y: 0.193 }, p2: { x: 0.5, y: 0.193 }, lengthNorm: 0.4 },
+    { p1: { x: 0.1, y: 0.213 }, p2: { x: 0.5, y: 0.213 }, lengthNorm: 0.4 },
   ];
 
   const snap = findMagneticSnap(
@@ -104,7 +106,7 @@ test('findMagneticSnap makes short CAD segment midpoint reachable when cursor is
   // Short 18px segment from x=0.500 to x=0.518 at y=0.500 (1000x1000 page)
   // Midpoint is at x=0.509 (9px from corners)
   const segments: PdfVectorSegment[] = [
-    { p1: { x: 0.5, y: 0.5 }, p2: { x: 0.518, y: 0.5 } },
+    { p1: { x: 0.5, y: 0.5 }, p2: { x: 0.518, y: 0.5 }, lengthNorm: 0.018 },
   ];
 
   const snap = findMagneticSnap(
@@ -128,12 +130,15 @@ test('findMagneticSnap makes short CAD segment midpoint reachable when cursor is
 test('resolveMeasureHitTargetPrioritized prefers measurement handle over overlapping calibration endpoint unless SCALE or scale selected', () => {
   const cal: PageCalibration = {
     id: 'cal-1',
+    projectId: 'p1',
     pageIndex: 0,
     p1: { x: 0.2, y: 0.2 },
     p2: { x: 0.6, y: 0.2 },
     realLength: 5,
     unit: 'm',
-    pixelsPerUnit: 80,
+    pageWidthPx: 400,
+    pageHeightPx: 400,
+    updatedAt: 1,
   };
   const meas: MeasurementItem = {
     id: 'm-overlap',

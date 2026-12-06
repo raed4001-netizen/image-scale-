@@ -6,6 +6,8 @@ import {
   PageCalibration,
 } from '../../types/scalemeter';
 
+export const PDF_SCALE_RATIOS = [10, 20, 25, 50, 75, 100, 150, 200, 250, 500];
+
 /**
  * Projects a source PageCalibration proportionally onto a target page with possibly
  * different dimensions or aspect ratio so the true pixels-per-real-unit density stays
@@ -118,7 +120,7 @@ export function reconcilePendingPageCalibration(
  * pages and flagging uncached pages with `pendingReconcile: true`.
  */
 export function buildAppliedCalibrationsForPages(params: {
-  prevCalibrations: Record<number, PageCalibration>;
+  prevCalibrations: Record<number, PageCalibration | undefined>;
   projectId: string;
   sourcePageIndex: number;
   sourcePageWidthPx: number;
@@ -132,7 +134,7 @@ export function buildAppliedCalibrationsForPages(params: {
   cadAutoApplied?: boolean;
   getCachedPageDims?: (pageIndex: number) => { width: number; height: number } | undefined;
   now?: number;
-}): { nextCalibrations: Record<number, PageCalibration>; indices: number[] } {
+}): { nextCalibrations: Record<number, PageCalibration | undefined>; indices: number[] } {
   const {
     prevCalibrations,
     projectId,
@@ -246,8 +248,8 @@ export function buildCadAutoScaleCalibration(params: {
  * calibration returns the page to uncalibrated instead of immediately re-triggering auto-scale.
  */
 export function reconcileCadAutoScaleDismissedSet(
-  prevCalibrations: Record<number, PageCalibration>,
-  nextCalibrations: Record<number, PageCalibration>,
+  prevCalibrations: Record<number, PageCalibration | undefined>,
+  nextCalibrations: Record<number, PageCalibration | undefined>,
   dismissedPages: Set<number>
 ): void {
   const allKeys = new Set<number>([

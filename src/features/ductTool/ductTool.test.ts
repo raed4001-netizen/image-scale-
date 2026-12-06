@@ -60,7 +60,7 @@ test('resolveFirstClickDuctAutoFill synchronously resolves CAD tag size, system,
   const prevMeta = makeBaseDraftMeta();
   const prevZone = createActiveDuctZoneFromMeta(prevMeta);
   const liveInfo: DuctLineInfoSnapshot = {
-    sourceKind: 'CAD_CENTERLINE',
+    sourceKind: 'CORRIDOR',
     system: 'EXHAUST',
     systemInferredFromCad: true,
     shape: 'RECTANGULAR',
@@ -69,14 +69,16 @@ test('resolveFirstClickDuctAutoFill synchronously resolves CAD tag size, system,
     sizeLabel: '800×400 mm',
     sizeSource: 'CAD_TAG',
     elevationMm: 3400,
-    elevationRef: 'BOD',
+    elevationRef: 'BOP',
     cfm: 2200,
     gaugeLabel: '22 Ga',
     corridorLengthMeters: 3,
-    corridorLengthText: '3.0 m',
+    corridorLengthDisplayText: '3.0 m',
     totalRunLengthMeters: 3,
-    totalRunLengthText: '3.0 m',
+    totalRunLengthDisplayText: '3.0 m',
+    corridorGiAreaSqM: 7.2,
     giAreaSqM: 7.2,
+    snappedPoint: { x: 0.3, y: 0.5 },
   };
 
   const res = resolveFirstClickDuctAutoFill({
@@ -95,7 +97,7 @@ test('resolveFirstClickDuctAutoFill synchronously resolves CAD tag size, system,
   assert.equal(res.nextDraftMeta.widthMm, '800');
   assert.equal(res.nextDraftMeta.heightMm, '400');
   assert.equal(res.nextDraftMeta.elevationMm, '3400');
-  assert.equal(res.nextDraftMeta.elevationRef, 'BOD');
+  assert.equal(res.nextDraftMeta.elevationRef, 'BOP');
   assert.equal(res.nextDraftMeta.cfm, '2200');
   assert.equal(res.nextZone.widthMm, '800');
   assert.equal(res.nextZone.heightMm, '400');
@@ -127,7 +129,7 @@ test('resolveFirstClickDuctAutoFill infers double-wall width in mm when no CAD t
     prevDraftMeta: lockedMeta,
     prevZone: createActiveDuctZoneFromMeta(lockedMeta),
     liveInfo: {
-      sourceKind: 'CAD_CENTERLINE',
+      sourceKind: 'CORRIDOR',
       system: 'RETURN',
       systemInferredFromCad: true,
       shape: 'RECTANGULAR',
@@ -137,10 +139,12 @@ test('resolveFirstClickDuctAutoFill infers double-wall width in mm when no CAD t
       sizeSource: 'CAD_TAG',
       gaugeLabel: '24 Ga',
       corridorLengthMeters: 2,
-      corridorLengthText: '2.0 m',
+      corridorLengthDisplayText: '2.0 m',
       totalRunLengthMeters: 2,
-      totalRunLengthText: '2.0 m',
+      totalRunLengthDisplayText: '2.0 m',
+      corridorGiAreaSqM: 3.2,
       giAreaSqM: 3.2,
+      snappedPoint: { x: 0.3, y: 0.5 },
     },
     arcHit: null,
     currentCalibration: TEST_CAL,
@@ -204,9 +208,9 @@ test('findNearestCadArcElbow pairs tight cross-layer concentric inner/outer arcs
 test('traceLeaderChainFromPoint and detectLeaderTagForDuctSegment follow tight cross-layer leader shelves to tags', () => {
   const segments: PdfVectorSegment[] = [
     // Diagonal leader shaft from duct top wall on layer 1
-    { p1: { x: 0.3, y: 0.5 }, p2: { x: 0.36, y: 0.44 }, layerIndex: 1 },
+    { p1: { x: 0.3, y: 0.5 }, p2: { x: 0.36, y: 0.44 }, lengthNorm: 0.08485, layerIndex: 1 },
     // Horizontal text landing shelf on layer 2 (text/callout layer)
-    { p1: { x: 0.36, y: 0.44 }, p2: { x: 0.46, y: 0.44 }, layerIndex: 2 },
+    { p1: { x: 0.36, y: 0.44 }, p2: { x: 0.46, y: 0.44 }, lengthNorm: 0.1, layerIndex: 2 },
   ];
 
   const chain = traceLeaderChainFromPoint({ x: 0.33, y: 0.47 }, segments, {
@@ -331,7 +335,7 @@ test('shouldSuppressStopBoundaryForArc, buildCenterlineAutoDuctMeta, and canForc
 
   const clMeta = buildCenterlineAutoDuctMeta(
     {
-      sourceKind: 'CAD_CENTERLINE',
+      sourceKind: 'CORRIDOR',
       system: 'RETURN',
       systemInferredFromCad: true,
       shape: 'RECTANGULAR',
@@ -344,10 +348,12 @@ test('shouldSuppressStopBoundaryForArc, buildCenterlineAutoDuctMeta, and canForc
       cfm: 1400,
       gaugeLabel: '24 Ga',
       corridorLengthMeters: 2,
-      corridorLengthText: '2.0 m',
+      corridorLengthDisplayText: '2.0 m',
       totalRunLengthMeters: 2,
-      totalRunLengthText: '2.0 m',
+      totalRunLengthDisplayText: '2.0 m',
+      corridorGiAreaSqM: 3.2,
       giAreaSqM: 3.2,
+      snappedPoint: { x: 0.3, y: 0.5 },
     },
     'HEEL'
   );

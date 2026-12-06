@@ -4,7 +4,6 @@ import type {
   DuctCenterlineSnapResult,
   DuctRunMetadata,
   FastRecognizedLineResult,
-  HvacSizeDisplayUnit,
   InspectedVectorTarget,
   MeasurementItem,
   MeasurementUnit,
@@ -15,6 +14,8 @@ import type {
   SnapResult,
   ToolMode,
 } from '../../types/scalemeter';
+
+export type HvacSizeDisplayUnit = 'mm' | 'cm';
 import { TRANSLATIONS } from '../../i18n/translations';
 import {
   buildDoubleWallDuctSvgData,
