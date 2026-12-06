@@ -48,17 +48,8 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import {
-  AiBlueprintAnalysis,
-  AiDetectedDimension,
-  AiRecognizedFittingItem,
-  AiRecognizedShapeItem,
-  AiRecognizedShapesResponse,
-  AiSelectLineCandidate,
-  AiSelectLineResult,
-  AiSuggestedScale,
   AppLanguage,
   CadDetectedShape,
-  CadTraceHypothesis,
   DuctCenterlineSnapResult,
   DuctCorridorBoundary,
   DuctRunMetadata,
@@ -109,24 +100,13 @@ import {
 import { extractLocalPdfDimensionMatches } from '../utils/pdfEngine';
 import {
   parseDwgBufferFast,
-  renderDwgSceneToCanvas,
   subscribeDwgHydration,
 } from '../utils/dwgEngine';
-import { resolveAiSelectedCandidate } from '../utils/aiLineSelection';
-import {
-  buildEnhancedAiSelectionCandidates,
-  mergeAiFittingsIntoSchedule,
-  refineAiRecognizedShapes,
-} from '../utils/aiGeometrySnapper';
 import {
   CadArcElbowHit,
   computeElbowArcLengthMm,
   insertVertexInDuctRun,
 } from '../utils/smartDuctPathEngine';
-import {
-  collectTraceSegments,
-  traceDisjointedPolyline,
-} from '../utils/tracePathEngine';
 import {
   computeLayerDetectedSummary,
 } from '../utils/cadGeometry';
@@ -166,8 +146,6 @@ import {
   updateDuctMeasurementSegment,
 } from '../utils/quantitiesDuctSummary';
 import { LayersDrawer } from './LayersDrawer';
-import { AiSelectLineBar } from './AiSelectLineBar';
-import { AiScanPanel } from './AiScanPanel';
 import { PageNavigatorModal } from './PageNavigatorModal';
 import { BlueprintMinimap } from './BlueprintMinimap';
 import { DynamicScaleBar } from './DynamicScaleBar';
@@ -221,9 +199,6 @@ import { CalibrationSvgOverlay } from '../features/calibrationScale/CalibrationS
 import { CalibrationTopHud } from '../features/calibrationScale/CalibrationTopHud';
 import { useCalibrationScaleController } from '../features/calibrationScale/useCalibrationScaleController';
 import { CanvasViewportStage } from '../features/canvasViewport/CanvasViewportStage';
-import {
-  renderCalloutSvg as renderCalloutSvgPrimitive,
-} from '../features/canvasViewport/SvgOverlayPrimitives';
 import { useCanvasViewportController } from '../features/canvasViewport/useCanvasViewportController';
 import { FloatingEditBarsOverlay } from '../features/measureTools/FloatingEditBarsOverlay';
 import {
@@ -236,6 +211,9 @@ import {
   TOOL_COLORS,
 } from '../features/measureTools/measureHelpers';
 import { useMeasureAndSnapController } from '../features/measureTools/useMeasureAndSnapController';
+import { AiFloatingOverlays } from '../features/aiTools/AiFloatingOverlays';
+import { AiSvgOverlays } from '../features/aiTools/AiSvgOverlays';
+import { useAiToolsController } from '../features/aiTools/useAiToolsController';
 
 interface MeasurementCanvasWorkspaceProps {
   project: Project;
@@ -280,14 +258,6 @@ function cloneSnapshot(
       ...(m.clearanceMeta ? { clearanceMeta: { ...m.clearanceMeta } } : {}),
     })),
   };
-}
-
-function normalizeUnit(u: string): MeasurementUnit {
-  const lower = String(u || '').toLowerCase();
-  if (lower === 'mm' || lower === 'cm' || lower === 'm' || lower === 'in' || lower === 'ft') {
-    return lower;
-  }
-  return 'm';
 }
 
 export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProps> = ({
@@ -441,29 +411,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [inspectedTarget, setInspectedTarget] = useState<InspectedVectorTarget | null>(null);
   const [highlightedEdgeIndex, setHighlightedEdgeIndex] = useState<number | null>(null);
 
-  const [isAiPanelOpen, setIsAiPanelOpen] = useState(false);
-  const [isAiScanning, setIsAiScanning] = useState(false);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [aiAnalysis, setAiAnalysis] = useState<AiBlueprintAnalysis | null>(null);
   const [isSymbolMatchMode, setIsSymbolMatchMode] = useState(false);
   const [symbolMatchResult, setSymbolMatchResult] = useState<SymbolMatchResult | null>(null);
-
-  const [isAiSelectOpen, setIsAiSelectOpen] = useState(false);
-  const [aiSelectPrompt, setAiSelectPrompt] = useState('');
-  const [isAiTapMode, setIsAiTapMode] = useState(false);
-  const [isAiTraceMode, setIsAiTraceMode] = useState(false);
-  const [isAiSelecting, setIsAiSelecting] = useState(false);
-  const [aiSelectError, setAiSelectError] = useState<string | null>(null);
-  const [aiSelectResult, setAiSelectResult] = useState<AiSelectLineResult | null>(null);
-  const [aiSelectCandidates, setAiSelectCandidates] = useState<AiSelectLineCandidate[]>([]);
-  const [aiTraceHypotheses, setAiTraceHypotheses] = useState<CadTraceHypothesis[]>([]);
-  const [aiAltCursor, setAiAltCursor] = useState(0);
-  const traceSeqRef = useRef(0);
-
-  // AI View Shape Recognition
-  const [isAiViewScanning, setIsAiViewScanning] = useState(false);
-  const [aiScannedShapes, setAiScannedShapes] = useState<AiRecognizedShapeItem[]>([]);
-  const [aiScannedSummary, setAiScannedSummary] = useState<string | null>(null);
 
   const {
     hoveredGiantDuct,
@@ -661,6 +610,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const pointerDownAtRef = useRef(0);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const resetPendingQuickScaleRef = useRef<() => void>(() => {});
+  const resetAiPageStateRef = useRef<() => void>(() => {});
 
   const handleDocumentDataLoaded = useCallback(
     (data: {
@@ -681,8 +631,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setIsScaleSelected(false);
     setContextMenu(null);
     resetPendingQuickScaleRef.current();
-    setAiAnalysis(null);
-    setAiError(null);
+    resetAiPageStateRef.current();
     setSmartScanAiOverlay(null);
     setHoveredSmartSymbol(null);
   }, [setSmartScanAiOverlay, setHoveredSmartSymbol]);
@@ -895,112 +844,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     return () => window.removeEventListener('scalemeter:capacitor-export', onCapExport);
   }, [showToast, t]);
 
-  useAndroidBackHandler(
-    Boolean(isExportOpen || isPageNavOpen || pendingCalModal || isAiPanelOpen || inspectedTarget),
-    () => {
-      if (isExportOpen) setIsExportOpen(false);
-      else if (isPageNavOpen) setIsPageNavOpen(false);
-      else if (pendingCalModal) setPendingCalModal(null);
-      else if (isAiPanelOpen) setIsAiPanelOpen(false);
-      else if (inspectedTarget) setInspectedTarget(null);
-    },
-    45
-  );
-
-  useAndroidBackHandler(
-    Boolean(
-      contextMenu ||
-        isDisplayMenuOpen ||
-        isZoomPresetsOpen ||
-        isMobileMoreOpen ||
-        isMobileAssistsOpen ||
-        isStyleMenuOpen ||
-        isCommandsOpen
-    ),
-    () => {
-      setContextMenu(null);
-      setIsDisplayMenuOpen(false);
-      setIsZoomPresetsOpen(false);
-      setIsMobileMoreOpen(false);
-      setIsMobileAssistsOpen(false);
-      setIsStyleMenuOpen(false);
-      setIsCommandsOpen(false);
-    },
-    40
-  );
-
-  useAndroidBackHandler(
-    Boolean(
-      isQuantitiesOpen ||
-        isDuctOrderOpen ||
-        isLayersOpen ||
-        isAiSelectOpen ||
-        editingDuctMeasurementId
-    ),
-    () => {
-      if (isQuantitiesOpen) setIsQuantitiesOpen(false);
-      else if (isDuctOrderOpen) setIsDuctOrderOpen(false);
-      else if (isLayersOpen) setIsLayersOpen(false);
-      else if (isAiSelectOpen) {
-        traceSeqRef.current++;
-        setIsAiSelectOpen(false);
-        setIsAiTapMode(false);
-        setIsAiTraceMode(false);
-      } else if (editingDuctMeasurementId) {
-        resetDuctDraftState();
-      }
-    },
-    30
-  );
-
-  useAndroidBackHandler(
-    Boolean(ductLeaderPickTarget || isDuctBoxScanMode),
-    () => {
-      if (ductLeaderPickTarget) {
-        tagReadMarqueeRef.current = null;
-        setTagReadMarqueeRect(null);
-        setDuctLeaderPickTarget(null);
-      }
-      if (isDuctBoxScanMode) {
-        setIsDuctBoxScanMode(false);
-        setDuctMarqueePurpose('SCAN');
-        ductBoxMarqueeRef.current = null;
-        setDuctBoxMarqueeRect(null);
-      }
-    },
-    20
-  );
-
-  useAndroidBackHandler(
-    Boolean(pendingQuickScale || draftPoints.length > 0),
-    () => {
-      if (pendingQuickScale) setPendingQuickScale(null);
-      if (draftPoints.length > 0) resetDuctDraftState();
-    },
-    15
-  );
-
-  useAndroidBackHandler(
-    Boolean(selectedId || isScaleSelected),
-    () => {
-      setSelectedId(null);
-      setIsScaleSelected(false);
-    },
-    10
-  );
-
-  useEffect(() => {
-    setIsLayersOpen(false);
-  }, [doc]);
-
-  useEffect(() => {
-    setInspectedTarget(null);
-    setHighlightedEdgeIndex(null);
-    setAiSelectResult(null);
-    setAiSelectError(null);
-    setIsAiTapMode(false);
-  }, [doc, currentPageIndex]);
-
   // Persist workspace changes to IndexedDB
   const isFirstLoadRef = useRef(true);
   useEffect(() => {
@@ -1186,6 +1029,178 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     getFastRecognitionPool,
     showToast,
   });
+
+  const {
+    isAiPanelOpen,
+    setIsAiPanelOpen,
+    isAiScanning,
+    aiError,
+    aiAnalysis,
+    isAiSelectOpen,
+    setIsAiSelectOpen,
+    aiSelectPrompt,
+    setAiSelectPrompt,
+    isAiTapMode,
+    setIsAiTapMode,
+    isAiTraceMode,
+    setIsAiTraceMode,
+    isAiSelecting,
+    aiSelectResult,
+    aiSelectError,
+    isAiViewScanning,
+    aiScannedShapes,
+    aiScannedSummary,
+    resetAiPageState,
+    resetAiSelectionOnPageChange,
+    cancelAiSelectBack,
+    dismissAllAiOverlays,
+    handleRunAiScan,
+    handleApplyAiScale,
+    handleAddAiDimension,
+    handleAddAllAiDimensions,
+    handleInspectShape,
+    handleInspectSegment,
+    handleRunAiLineSelection,
+    handleAiScanViewShapes,
+    handleInspectAiScannedShape,
+    handleAddAllAiScannedShapes,
+    handleRunAiTracePath,
+    handleCycleAiAlternative,
+    handleToggleInspectedClosed,
+    handleCloseAiSelectBar,
+    handleInspectAiSelectResult,
+  } = useAiToolsController({
+    projectId: project.id,
+    currentPageIndex,
+    language,
+    doc,
+    renderedPage,
+    activeDwgScene,
+    dwgLayers,
+    hiddenLayerIndices,
+    cadDarkMode,
+    cadLineWeight,
+    viewportSize,
+    zoom,
+    liveTransformRef,
+    applyScaleToAllPages,
+    preferredStrokeColor,
+    preferredStrokeWidth,
+    ductSystemFilter,
+    aiRecognizedFittings,
+    setAiRecognizedFittings,
+    setIsAiScanningFittings,
+    setAiDuctError,
+    setMeasurements,
+    setSelectedId,
+    setIsScaleSelected,
+    setHighlightedEdgeIndex,
+    setInspectedTarget,
+    setIsQuantitiesOpen,
+    applyScaleValues,
+    commitDistance,
+    pushUndoSnapshot,
+    showToast,
+  });
+  resetAiPageStateRef.current = resetAiPageState;
+
+  useAndroidBackHandler(
+    Boolean(isExportOpen || isPageNavOpen || pendingCalModal || isAiPanelOpen || inspectedTarget),
+    () => {
+      if (isExportOpen) setIsExportOpen(false);
+      else if (isPageNavOpen) setIsPageNavOpen(false);
+      else if (pendingCalModal) setPendingCalModal(null);
+      else if (isAiPanelOpen) setIsAiPanelOpen(false);
+      else if (inspectedTarget) setInspectedTarget(null);
+    },
+    45
+  );
+
+  useAndroidBackHandler(
+    Boolean(
+      contextMenu ||
+        isDisplayMenuOpen ||
+        isZoomPresetsOpen ||
+        isMobileMoreOpen ||
+        isMobileAssistsOpen ||
+        isStyleMenuOpen ||
+        isCommandsOpen
+    ),
+    () => {
+      setContextMenu(null);
+      setIsDisplayMenuOpen(false);
+      setIsZoomPresetsOpen(false);
+      setIsMobileMoreOpen(false);
+      setIsMobileAssistsOpen(false);
+      setIsStyleMenuOpen(false);
+      setIsCommandsOpen(false);
+    },
+    40
+  );
+
+  useAndroidBackHandler(
+    Boolean(
+      isQuantitiesOpen ||
+        isDuctOrderOpen ||
+        isLayersOpen ||
+        isAiSelectOpen ||
+        editingDuctMeasurementId
+    ),
+    () => {
+      if (isQuantitiesOpen) setIsQuantitiesOpen(false);
+      else if (isDuctOrderOpen) setIsDuctOrderOpen(false);
+      else if (isLayersOpen) setIsLayersOpen(false);
+      else if (isAiSelectOpen) cancelAiSelectBack();
+      else if (editingDuctMeasurementId) resetDuctDraftState();
+    },
+    30
+  );
+
+  useAndroidBackHandler(
+    Boolean(ductLeaderPickTarget || isDuctBoxScanMode),
+    () => {
+      if (ductLeaderPickTarget) {
+        tagReadMarqueeRef.current = null;
+        setTagReadMarqueeRect(null);
+        setDuctLeaderPickTarget(null);
+      }
+      if (isDuctBoxScanMode) {
+        setIsDuctBoxScanMode(false);
+        setDuctMarqueePurpose('SCAN');
+        ductBoxMarqueeRef.current = null;
+        setDuctBoxMarqueeRect(null);
+      }
+    },
+    20
+  );
+
+  useAndroidBackHandler(
+    Boolean(pendingQuickScale || draftPoints.length > 0),
+    () => {
+      if (pendingQuickScale) setPendingQuickScale(null);
+      if (draftPoints.length > 0) resetDuctDraftState();
+    },
+    15
+  );
+
+  useAndroidBackHandler(
+    Boolean(selectedId || isScaleSelected),
+    () => {
+      setSelectedId(null);
+      setIsScaleSelected(false);
+    },
+    10
+  );
+
+  useEffect(() => {
+    setIsLayersOpen(false);
+  }, [doc]);
+
+  useEffect(() => {
+    setInspectedTarget(null);
+    setHighlightedEdgeIndex(null);
+    resetAiSelectionOnPageChange();
+  }, [doc, currentPageIndex, resetAiSelectionOnPageChange]);
 
   const handleChangeProjectTakeoffItems = useCallback(
     (next: CustomOrderAccessoryItem[]) => {
@@ -2395,13 +2410,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setHoveredCenterline(null);
         setHoveredDuctGuide(null);
         setLockedClearanceSource(null);
-        setIsAiPanelOpen(false);
-        setIsAiSelectOpen(false);
-        setIsAiTapMode(false);
-        setIsAiTraceMode(false);
+        dismissAllAiOverlays();
         setDuctLeaderPickTarget(null);
-        setAiScannedShapes([]);
-        setAiScannedSummary(null);
         setIsPageNavOpen(false);
         setIsZoomPresetsOpen(false);
         setIsDisplayMenuOpen(false);
@@ -4548,909 +4558,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
   };
 
-  // Hybrid Local PDF + Server-Side Gemini AI Blueprint Scan
-  const handleRunAiScan = async () => {
-    if (!renderedPage) return;
-    setIsAiPanelOpen(true);
-    setIsAiScanning(true);
-    setAiError(null);
-
-    try {
-      const maxDim = 1600;
-      const ratio = Math.min(1, maxDim / Math.max(renderedPage.width, renderedPage.height));
-      const snapCanvas = document.createElement('canvas');
-      snapCanvas.width = Math.max(1, Math.round(renderedPage.width * ratio));
-      snapCanvas.height = Math.max(1, Math.round(renderedPage.height * ratio));
-      const sctx = snapCanvas.getContext('2d');
-      if (!sctx) throw new Error('Canvas encoding unavailable');
-      sctx.drawImage(renderedPage.canvas, 0, 0, snapCanvas.width, snapCanvas.height);
-
-      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
-      const imageBase64 = dataUrl.split(',')[1] || '';
-
-      const resp = await fetch('/api/ai/analyze-blueprint', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: 'image/jpeg',
-          pdfTextHints: renderedPage.textHints.map((h) => ({
-            text: h.text,
-            x: h.x,
-            y: h.y,
-          })),
-          vectorCandidates: renderedPage.vectorSegments.slice(0, 35),
-          language,
-        }),
-      });
-
-      const payload = await resp.json();
-      if (!resp.ok) {
-        throw new Error(payload?.error || `HTTP ${resp.status}`);
-      }
-
-      const clampPt = (p: NormalizedPoint): NormalizedPoint => ({
-        x: Math.max(0, Math.min(1, Number(p?.x) || 0)),
-        y: Math.max(0, Math.min(1, Number(p?.y) || 0)),
-      });
-
-      const sanitized: AiBlueprintAnalysis = {
-        summary: String(payload.summary || ''),
-        suggestedScales: Array.isArray(payload.suggestedScales)
-          ? payload.suggestedScales.map((s: AiSuggestedScale) => ({
-              label: String(s.label || 'Reference'),
-              p1: clampPt(s.p1),
-              p2: clampPt(s.p2),
-              length: Math.max(0.001, Number(s.length) || 1),
-              unit: normalizeUnit(s.unit),
-              confidence: Math.max(0, Math.min(1, Number(s.confidence) || 0.7)),
-            }))
-          : [],
-        detectedDimensions: Array.isArray(payload.detectedDimensions)
-          ? payload.detectedDimensions.map((d: AiDetectedDimension) => ({
-              label: String(d.label || ''),
-              p1: clampPt(d.p1),
-              p2: clampPt(d.p2),
-              numericValue: Math.max(0.001, Number(d.numericValue) || 1),
-              unit: normalizeUnit(d.unit),
-            }))
-          : [],
-      };
-      setAiAnalysis(sanitized);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'AI analysis failed');
-    } finally {
-      setIsAiScanning(false);
-    }
-  };
-
-  const handleApplyAiScale = (scale: AiSuggestedScale) => {
-    applyScaleValues(scale.p1, scale.p2, scale.length, scale.unit, applyScaleToAllPages);
-    showToast(t.aiAppliedNotice);
-  };
-
-  const handleAddAiDimension = (dim: AiDetectedDimension) => {
-    commitDistance(dim.p1, dim.p2, dim.label);
-  };
-
-  const handleAddAllAiDimensions = (dims: AiDetectedDimension[]) => {
-    if (dims.length === 0) return;
-    pushUndoSnapshot();
-    const now = Date.now();
-    const additions: MeasurementItem[] = dims.map((d, idx) => ({
-      id: `m-ai-${now}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
-      projectId: project.id,
-      pageIndex: currentPageIndex,
-      type: 'DISTANCE',
-      points: [d.p1, d.p2],
-      label: d.label,
-      color: preferredStrokeColor,
-      strokeWidth: preferredStrokeWidth,
-      createdAt: now + idx,
-    }));
-    setMeasurements((prev) => [...prev, ...additions]);
-  };
-
-  const handleInspectShape = useCallback((shape: CadDetectedShape) => {
-    setSelectedId(null);
-    setIsScaleSelected(false);
-    setHighlightedEdgeIndex(null);
-    setInspectedTarget({
-      id: shape.id,
-      sourceKind: shape.sourceKind ?? (shape.closed ? 'POLYGON' : 'POLYLINE'),
-      closed: shape.closed,
-      points: shape.points,
-      layerIndex: shape.layerIndex,
-    });
-  }, []);
-
-  const handleInspectSegment = useCallback((seg: PdfVectorSegment) => {
-    setSelectedId(null);
-    setIsScaleSelected(false);
-    setHighlightedEdgeIndex(null);
-    setInspectedTarget({
-      id: `seg:${seg.p1.x.toFixed(4)},${seg.p1.y.toFixed(4)}`,
-      sourceKind: 'SEGMENT',
-      closed: false,
-      points: [seg.p1, seg.p2],
-      layerIndex: seg.layerIndex,
-    });
-  }, []);
-
-  const handleRunAiLineSelection = async (tapNorm?: NormalizedPoint | null) => {
-    if (!renderedPage) return;
-    setIsAiSelectOpen(true);
-    setIsAiSelecting(true);
-    setAiSelectError(null);
-
-    try {
-      let roi: NormalizedRect;
-      if (tapNorm) {
-        const w = Math.min(
-          0.42,
-          Math.max(0.16, viewportSize.width / Math.max(1, renderedPage.width * zoom))
-        );
-        const h = Math.min(
-          0.42,
-          Math.max(0.16, viewportSize.height / Math.max(1, renderedPage.height * zoom))
-        );
-        const x = Math.max(0, Math.min(1 - w, tapNorm.x - w * 0.5));
-        const y = Math.max(0, Math.min(1 - h, tapNorm.y - h * 0.5));
-        roi = { x, y, w, h };
-      } else {
-        const cur = liveTransformRef.current;
-        const pageW = renderedPage.width * cur.zoom;
-        const pageH = renderedPage.height * cur.zoom;
-        const x0 = Math.max(0, Math.min(0.95, -cur.panX / Math.max(1, pageW)));
-        const y0 = Math.max(0, Math.min(0.95, -cur.panY / Math.max(1, pageH)));
-        const x1 = Math.max(x0 + 0.05, Math.min(1, (viewportSize.width - cur.panX) / Math.max(1, pageW)));
-        const y1 = Math.max(y0 + 0.05, Math.min(1, (viewportSize.height - cur.panY) / Math.max(1, pageH)));
-        roi = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-      }
-
-      const cropW = 1024;
-      const cropH = Math.max(
-        384,
-        Math.min(1280, Math.round((cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width)))
-      );
-
-      let snapCanvas: HTMLCanvasElement;
-      if (doc?.sourceType === 'DWG' && activeDwgScene) {
-        snapCanvas = renderDwgSceneToCanvas(
-          activeDwgScene,
-          cropW,
-          cropH,
-          { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
-          1.25,
-          {
-            darkTheme: cadDarkMode,
-            lineWeight: cadLineWeight,
-            hiddenLayerIndices,
-          }
-        );
-      } else {
-        snapCanvas = document.createElement('canvas');
-        snapCanvas.width = cropW;
-        snapCanvas.height = cropH;
-        const sctx = snapCanvas.getContext('2d');
-        if (!sctx) throw new Error('Canvas encoding unavailable');
-        sctx.drawImage(
-          renderedPage.canvas,
-          roi.x * renderedPage.width,
-          roi.y * renderedPage.height,
-          roi.w * renderedPage.width,
-          roi.h * renderedPage.height,
-          0,
-          0,
-          cropW,
-          cropH
-        );
-      }
-
-      if (tapNorm) {
-        const sctx = snapCanvas.getContext('2d');
-        if (sctx) {
-          const tx = ((tapNorm.x - roi.x) / Math.max(1e-6, roi.w)) * cropW;
-          const ty = ((tapNorm.y - roi.y) / Math.max(1e-6, roi.h)) * cropH;
-          sctx.save();
-          sctx.strokeStyle = '#00E5FF';
-          sctx.lineWidth = 2.5;
-          sctx.beginPath();
-          sctx.arc(tx, ty, 16, 0, Math.PI * 2);
-          sctx.moveTo(tx - 24, ty);
-          sctx.lineTo(tx + 24, ty);
-          sctx.moveTo(tx, ty - 24);
-          sctx.lineTo(tx, ty + 24);
-          sctx.stroke();
-          sctx.restore();
-        }
-      }
-
-      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
-      const imageBase64 = dataUrl.split(',')[1] || '';
-
-      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
-      const candidates = buildEnhancedAiSelectionCandidates({
-        vectorShapes: renderedPage.vectorShapes,
-        vectorSegments: renderedPage.vectorSegments,
-        layers: dwgLayers,
-        hiddenLayerIndices,
-        spatialIndex: renderedPage.spatialIndex,
-        tapNorm,
-        cropRoi: roi,
-        aspectRatio: aspect,
-        maxCandidates: 32,
-      });
-
-      const nearbyHints = renderedPage.textHints
-        .filter(
-          (h) =>
-            h.x >= roi.x &&
-            h.x <= roi.x + roi.w &&
-            h.y >= roi.y &&
-            h.y <= roi.y + roi.h
-        )
-        .slice(0, 24);
-
-      const resp = await fetch('/api/ai/select-line', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: 'image/jpeg',
-          prompt: aiSelectPrompt,
-          tapNorm: tapNorm ?? null,
-          cropRoi: roi,
-          candidates,
-          textHints: nearbyHints,
-          language,
-        }),
-      });
-
-      const payload = await resp.json();
-      if (!resp.ok) {
-        throw new Error(payload?.error || `HTTP ${resp.status}`);
-      }
-
-      const resolved = resolveAiSelectedCandidate(
-        payload,
-        candidates,
-        renderedPage.vectorShapes,
-        renderedPage.vectorSegments,
-        aspect
-      );
-      if (!resolved) {
-        setAiSelectResult(null);
-        setAiSelectError(t.aiSelectNoMatch);
-        return;
-      }
-
-      setAiTraceHypotheses([]);
-      setAiSelectCandidates(candidates);
-      setAiAltCursor(0);
-      setAiSelectResult(resolved);
-      setIsAiTapMode(false);
-      setSelectedId(null);
-      setIsScaleSelected(false);
-      setHighlightedEdgeIndex(null);
-      setInspectedTarget({
-        id: resolved.matchedCandidateId,
-        sourceKind: resolved.sourceKind,
-        closed: resolved.closed,
-        points: resolved.points,
-        layerIndex: resolved.layerIndex,
-        aiReason: resolved.reason,
-        aiConfidence: resolved.confidence,
-      });
-    } catch (err) {
-      setAiSelectError(err instanceof Error ? err.message : 'AI selection failed');
-    } finally {
-      setIsAiSelecting(false);
-    }
-  };
-
-
-
-  const handleAiScanViewShapes = async (mode: 'ALL' | 'SHAPES' | 'FITTINGS' = 'ALL') => {
-    if (!renderedPage) return;
-    if (mode === 'FITTINGS') {
-      setIsAiScanningFittings(true);
-      setAiDuctError(null);
-    } else {
-      setIsAiSelectOpen(true);
-      setIsAiViewScanning(true);
-      setAiSelectError(null);
-    }
-
-    try {
-      const cur = liveTransformRef.current;
-      const pageW = renderedPage.width * cur.zoom;
-      const pageH = renderedPage.height * cur.zoom;
-      const x0 = Math.max(0, Math.min(0.95, -cur.panX / Math.max(1, pageW)));
-      const y0 = Math.max(0, Math.min(0.95, -cur.panY / Math.max(1, pageH)));
-      const x1 = Math.max(
-        x0 + 0.05,
-        Math.min(1, (viewportSize.width - cur.panX) / Math.max(1, pageW))
-      );
-      const y1 = Math.max(
-        y0 + 0.05,
-        Math.min(1, (viewportSize.height - cur.panY) / Math.max(1, pageH))
-      );
-      const roi: NormalizedRect = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
-
-      const cropW = 1024;
-      const cropH = Math.max(
-        384,
-        Math.min(
-          1280,
-          Math.round(
-            (cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width)
-          )
-        )
-      );
-
-      let snapCanvas: HTMLCanvasElement;
-      if (doc?.sourceType === 'DWG' && activeDwgScene) {
-        snapCanvas = renderDwgSceneToCanvas(
-          activeDwgScene,
-          cropW,
-          cropH,
-          { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
-          1.25,
-          {
-            darkTheme: cadDarkMode,
-            lineWeight: cadLineWeight,
-            hiddenLayerIndices,
-          }
-        );
-      } else {
-        snapCanvas = document.createElement('canvas');
-        snapCanvas.width = cropW;
-        snapCanvas.height = cropH;
-        const sctx = snapCanvas.getContext('2d');
-        if (!sctx) throw new Error('Canvas encoding unavailable');
-        sctx.drawImage(
-          renderedPage.canvas,
-          roi.x * renderedPage.width,
-          roi.y * renderedPage.height,
-          roi.w * renderedPage.width,
-          roi.h * renderedPage.height,
-          0,
-          0,
-          cropW,
-          cropH
-        );
-      }
-
-      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
-      const imageBase64 = dataUrl.split(',')[1] || '';
-      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
-
-      const nearbyHints = renderedPage.textHints
-        .filter(
-          (h) =>
-            h.x >= roi.x &&
-            h.x <= roi.x + roi.w &&
-            h.y >= roi.y &&
-            h.y <= roi.y + roi.h
-        )
-        .slice(0, 50);
-
-      const visibleLayerNames = dwgLayers
-        .filter((l) => !hiddenLayerIndices.has(l.index))
-        .map((l) => l.name)
-        .slice(0, 30);
-
-      const resp = await fetch('/api/ai/recognize-shapes', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: 'image/jpeg',
-          cropRoi: roi,
-          textHints: nearbyHints,
-          layerNames: visibleLayerNames,
-          focusPrompt: aiSelectPrompt,
-          mode,
-          language,
-        }),
-      });
-
-      const payload = (await resp.json()) as AiRecognizedShapesResponse & { error?: string };
-      if (!resp.ok) {
-        throw new Error(payload?.error || `HTTP ${resp.status}`);
-      }
-
-      if (mode !== 'FITTINGS') {
-        const refined = refineAiRecognizedShapes(
-          Array.isArray(payload.shapes) ? payload.shapes : [],
-          renderedPage.vectorSegments,
-          {
-            aspectRatio: aspect,
-            hiddenLayerIndices,
-            spatialIndex: renderedPage.spatialIndex,
-          }
-        );
-        setAiScannedShapes(refined);
-        setAiScannedSummary(payload.summary || null);
-      }
-
-      if (mode !== 'SHAPES' && Array.isArray(payload.fittings) && payload.fittings.length > 0) {
-        const mergedSchedule = mergeAiFittingsIntoSchedule(
-          { fittings: aiRecognizedFittings, groups: [], totalCount: aiRecognizedFittings.length },
-          payload.fittings as AiRecognizedFittingItem[],
-          {
-            layers: dwgLayers,
-            aspectRatio: aspect,
-            language,
-            systemFilter: ductSystemFilter,
-          }
-        );
-        setAiRecognizedFittings(mergedSchedule.fittings);
-        if (mode === 'FITTINGS') {
-          showToast(t.aiFittingsFoundNotice(payload.fittings.length));
-        }
-      }
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI view scan failed';
-      if (mode === 'FITTINGS') {
-        setAiDuctError(msg);
-      } else {
-        setAiSelectError(msg);
-      }
-    } finally {
-      setIsAiViewScanning(false);
-      setIsAiScanningFittings(false);
-    }
-  };
-
-  const handleInspectAiScannedShape = useCallback((shape: AiRecognizedShapeItem) => {
-    setSelectedId(null);
-    setIsScaleSelected(false);
-    setHighlightedEdgeIndex(null);
-    setInspectedTarget({
-      id: shape.id,
-      title: shape.label,
-      sourceKind: shape.closed ? 'POLYGON' : shape.points.length > 2 ? 'POLYLINE' : 'SEGMENT',
-      closed: shape.closed,
-      points: shape.points,
-      layerIndex: shape.layerIndex,
-      aiReason: shape.label,
-      aiConfidence: shape.confidence,
-    });
-  }, []);
-
-  const handleAddAllAiScannedShapes = useCallback(() => {
-    if (aiScannedShapes.length === 0) return;
-    pushUndoSnapshot();
-    const baseTs = Date.now();
-    const added: MeasurementItem[] = [];
-    aiScannedShapes.forEach((shape, idx) => {
-      if (shape.points.length < 2) return;
-      const isArea = shape.closed && shape.points.length >= 3;
-      const color =
-        shape.category === 'DUCT'
-          ? TOOL_COLORS.DUCT
-          : isArea
-            ? TOOL_COLORS.AREA
-            : TOOL_COLORS.DISTANCE;
-      added.push({
-        id: `m-ai-shape-${baseTs}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
-        projectId: project.id,
-        pageIndex: currentPageIndex,
-        type: isArea ? 'AREA' : 'DISTANCE',
-        points: shape.points.map((p) => ({ ...p })),
-        label: shape.label,
-        color,
-        strokeWidth: preferredStrokeWidth,
-        createdAt: baseTs + idx,
-      });
-    });
-    if (added.length > 0) {
-      setMeasurements((prev) => [...prev, ...added]);
-      setSelectedId(added[added.length - 1].id);
-      setIsQuantitiesOpen(true);
-      showToast(t.aiScanViewMatches(added.length));
-    }
-  }, [
-    aiScannedShapes,
-    pushUndoSnapshot,
-    project.id,
-    currentPageIndex,
-    preferredStrokeWidth,
-    showToast,
-    t,
-  ]);
-
-
-
-  const handleRunAiTracePath = async (tapNorm: NormalizedPoint) => {
-    if (!renderedPage) return;
-    setIsAiSelectOpen(true);
-    setAiSelectError(null);
-
-    const segs = collectTraceSegments({
-      vectorSegments: renderedPage.vectorSegments,
-      hiddenLayerIndices,
-      gpuLineCoords: activeDwgScene?.gpuLineCoords,
-      gpuLineLayers: activeDwgScene?.gpuLineLayers,
-      gpuLineVertexCount: activeDwgScene?.gpuLineVertexCount,
-      seedNorm: tapNorm,
-      localRadiusNorm: 0.45,
-    });
-
-    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
-    const traceRes = traceDisjointedPolyline(tapNorm, aspect, segs);
-    if (!traceRes) {
-      setAiSelectResult(null);
-      setAiTraceHypotheses([]);
-      setAiSelectError(t.aiSelectNoMatch);
-      return;
-    }
-
-    const reqSeq = ++traceSeqRef.current;
-    const primary = traceRes.primaryHypothesis;
-    const others = traceRes.hypotheses.slice(1);
-    const sourceKind = primary.closed ? 'POLYGON' : 'POLYLINE';
-
-    setAiTraceHypotheses(traceRes.hypotheses);
-    setAiAltCursor(0);
-    setSelectedId(null);
-    setIsScaleSelected(false);
-    setHighlightedEdgeIndex(null);
-
-    const instantResult: AiSelectLineResult = {
-      matchedCandidateId: primary.id,
-      alternatives: others.map((h) => ({
-        candidateId: h.id,
-        reason: h.label,
-        confidence: h.score,
-      })),
-      points: primary.points,
-      closed: primary.closed,
-      sourceKind,
-      layerIndex: primary.layerIndex,
-      confidence: primary.score,
-      reason: t.aiTraceVerifying,
-      bridgedGaps: primary.bridgedGaps,
-      isTraceResult: true,
-      matchedSegmentsCount: primary.matchedSegmentsCount,
-      traceVerifying: true,
-      traceVerified: false,
-    };
-    setAiSelectResult(instantResult);
-    setInspectedTarget({
-      id: primary.id,
-      title: t.aiTracePathBtn,
-      sourceKind,
-      closed: primary.closed,
-      points: primary.points,
-      layerIndex: primary.layerIndex,
-      aiReason: t.aiTraceVerifying,
-      aiConfidence: primary.score,
-      bridgedGaps: primary.bridgedGaps,
-      isTraceResult: true,
-      matchedSegmentsCount: primary.matchedSegmentsCount,
-      traceVerifying: true,
-      traceVerified: false,
-    });
-
-    // Build bounding crop covering all hypotheses + tap point for async Gemini vision verification
-    try {
-      let minX = tapNorm.x;
-      let maxX = tapNorm.x;
-      let minY = tapNorm.y;
-      let maxY = tapNorm.y;
-      for (const h of traceRes.hypotheses) {
-        for (const p of h.points) {
-          if (p.x < minX) minX = p.x;
-          if (p.x > maxX) maxX = p.x;
-          if (p.y < minY) minY = p.y;
-          if (p.y > maxY) maxY = p.y;
-        }
-      }
-      const padX = Math.max(0.06, (maxX - minX) * 0.28);
-      const padY = Math.max(0.06, (maxY - minY) * 0.28);
-      const rx0 = Math.max(0, minX - padX);
-      const ry0 = Math.max(0, minY - padY);
-      const rx1 = Math.min(1, maxX + padX);
-      const ry1 = Math.min(1, maxY + padY);
-      const roi: NormalizedRect = {
-        x: rx0,
-        y: ry0,
-        w: Math.max(0.12, rx1 - rx0),
-        h: Math.max(0.12, ry1 - ry0),
-      };
-
-      const cropW = 1024;
-      const cropH = Math.max(
-        384,
-        Math.min(
-          1280,
-          Math.round((cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width))
-        )
-      );
-
-      let snapCanvas: HTMLCanvasElement;
-      if (doc?.sourceType === 'DWG' && activeDwgScene) {
-        snapCanvas = renderDwgSceneToCanvas(
-          activeDwgScene,
-          cropW,
-          cropH,
-          { normX: roi.x, normY: roi.y, normW: roi.w, normH: roi.h },
-          1.25,
-          {
-            darkTheme: cadDarkMode,
-            lineWeight: cadLineWeight,
-            hiddenLayerIndices,
-          }
-        );
-      } else {
-        snapCanvas = document.createElement('canvas');
-        snapCanvas.width = cropW;
-        snapCanvas.height = cropH;
-        const sctx = snapCanvas.getContext('2d');
-        if (!sctx) throw new Error('Canvas encoding unavailable');
-        sctx.drawImage(
-          renderedPage.canvas,
-          roi.x * renderedPage.width,
-          roi.y * renderedPage.height,
-          roi.w * renderedPage.width,
-          roi.h * renderedPage.height,
-          0,
-          0,
-          cropW,
-          cropH
-        );
-      }
-
-      // Draw color-coded pathfinder hypotheses & bridged gaps directly on crop so AI can visually verify
-      const sctx = snapCanvas.getContext('2d');
-      if (sctx) {
-        const toCx = (nx: number) => ((nx - roi.x) / Math.max(1e-6, roi.w)) * cropW;
-        const toCy = (ny: number) => ((ny - roi.y) / Math.max(1e-6, roi.h)) * cropH;
-        const palette = ['#00E5FF', '#A78BFA', '#34D399'];
-
-        traceRes.hypotheses.slice(0, 3).forEach((hyp, idx) => {
-          if (hyp.points.length < 2) return;
-          sctx.save();
-          sctx.strokeStyle = palette[idx % palette.length];
-          sctx.lineWidth = idx === 0 ? 3.2 : 2;
-          if (idx > 0) sctx.setLineDash([7, 5]);
-          sctx.beginPath();
-          sctx.moveTo(toCx(hyp.points[0].x), toCy(hyp.points[0].y));
-          for (let k = 1; k < hyp.points.length; k++) {
-            sctx.lineTo(toCx(hyp.points[k].x), toCy(hyp.points[k].y));
-          }
-          if (hyp.closed) sctx.closePath();
-          sctx.stroke();
-          sctx.restore();
-        });
-
-        for (const gap of primary.bridgedGaps) {
-          sctx.save();
-          sctx.strokeStyle = '#F59E0B';
-          sctx.lineWidth = 3;
-          sctx.setLineDash([5, 4]);
-          sctx.beginPath();
-          sctx.moveTo(toCx(gap.p1.x), toCy(gap.p1.y));
-          sctx.lineTo(toCx(gap.p2.x), toCy(gap.p2.y));
-          sctx.stroke();
-          sctx.restore();
-        }
-
-        const tx = toCx(tapNorm.x);
-        const ty = toCy(tapNorm.y);
-        sctx.save();
-        sctx.strokeStyle = '#00E5FF';
-        sctx.lineWidth = 2.5;
-        sctx.beginPath();
-        sctx.arc(tx, ty, 14, 0, Math.PI * 2);
-        sctx.moveTo(tx - 20, ty);
-        sctx.lineTo(tx + 20, ty);
-        sctx.moveTo(tx, ty - 20);
-        sctx.lineTo(tx, ty + 20);
-        sctx.stroke();
-        sctx.restore();
-      }
-
-      const dataUrl = snapCanvas.toDataURL('image/jpeg', 0.88);
-      const imageBase64 = dataUrl.split(',')[1] || '';
-
-      const nearbyHints = renderedPage.textHints
-        .filter(
-          (h) =>
-            h.x >= roi.x &&
-            h.x <= roi.x + roi.w &&
-            h.y >= roi.y &&
-            h.y <= roi.y + roi.h
-        )
-        .slice(0, 18);
-
-      const resp = await fetch('/api/ai/verify-trace-path', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: 'image/jpeg',
-          tapNorm,
-          cropRoi: roi,
-          seedSegment: traceRes.seedSegment,
-          hypotheses: traceRes.hypotheses,
-          textHints: nearbyHints,
-          language,
-        }),
-      });
-      const payload = await resp.json();
-      if (traceSeqRef.current !== reqSeq) return;
-      if (!resp.ok) {
-        throw new Error(payload?.error || `HTTP ${resp.status}`);
-      }
-
-      const verifiedId =
-        typeof payload?.verifiedHypothesisId === 'string'
-          ? payload.verifiedHypothesisId
-          : primary.id;
-      const chosenHyp =
-        traceRes.hypotheses.find((h) => h.id === verifiedId) ?? primary;
-      const finalClosed =
-        typeof payload?.preferClosed === 'boolean' && chosenHyp.points.length >= 3
-          ? payload.preferClosed
-          : chosenHyp.closed;
-      const finalSourceKind = finalClosed ? 'POLYGON' : 'POLYLINE';
-      const finalConf =
-        typeof payload?.confidence === 'number'
-          ? Math.max(0.05, Math.min(1, payload.confidence))
-          : chosenHyp.score;
-      const finalReason =
-        typeof payload?.reason === 'string' && payload.reason.trim()
-          ? payload.reason.trim()
-          : t.aiTraceVerified;
-      const remainingAlts = traceRes.hypotheses
-        .filter((h) => h.id !== chosenHyp.id)
-        .map((h) => ({ candidateId: h.id, reason: h.label, confidence: h.score }));
-
-      setAiAltCursor(0);
-      setAiSelectResult({
-        matchedCandidateId: chosenHyp.id,
-        alternatives: remainingAlts,
-        points: chosenHyp.points,
-        closed: finalClosed,
-        sourceKind: finalSourceKind,
-        layerIndex: chosenHyp.layerIndex,
-        confidence: finalConf,
-        reason: finalReason,
-        bridgedGaps: chosenHyp.bridgedGaps,
-        isTraceResult: true,
-        matchedSegmentsCount: chosenHyp.matchedSegmentsCount,
-        traceVerifying: false,
-        traceVerified: true,
-      });
-      setInspectedTarget((prev) =>
-        prev && prev.isTraceResult
-          ? {
-              ...prev,
-              id: chosenHyp.id,
-              sourceKind: finalSourceKind,
-              closed: finalClosed,
-              points: chosenHyp.points,
-              layerIndex: chosenHyp.layerIndex,
-              aiReason: finalReason,
-              aiConfidence: finalConf,
-              bridgedGaps: chosenHyp.bridgedGaps,
-              matchedSegmentsCount: chosenHyp.matchedSegmentsCount,
-              traceVerifying: false,
-              traceVerified: true,
-            }
-          : prev
-      );
-    } catch (err) {
-      if (traceSeqRef.current !== reqSeq) return;
-      setAiSelectError(err instanceof Error ? err.message : 'AI verification unavailable');
-      setAiSelectResult((prev) =>
-        prev && prev.isTraceResult
-          ? { ...prev, traceVerifying: false, traceVerified: false, reason: t.aiTraceLocalOnly }
-          : prev
-      );
-      setInspectedTarget((prev) =>
-        prev && prev.isTraceResult
-          ? { ...prev, traceVerifying: false, traceVerified: false, aiReason: t.aiTraceLocalOnly }
-          : prev
-      );
-    }
-  };
-
-  const handleCycleAiAlternative = useCallback(() => {
-    if (!aiSelectResult || aiSelectResult.alternatives.length === 0 || !renderedPage) return;
-
-    if (aiSelectResult.isTraceResult && aiTraceHypotheses.length > 1) {
-      const nextIdx = (aiAltCursor + 1) % aiTraceHypotheses.length;
-      const hyp = aiTraceHypotheses[nextIdx];
-      if (!hyp) return;
-      const kind = hyp.closed ? 'POLYGON' : 'POLYLINE';
-      setAiAltCursor(nextIdx);
-      setAiSelectResult((prev) =>
-        prev
-          ? {
-              ...prev,
-              matchedCandidateId: hyp.id,
-              points: hyp.points,
-              closed: hyp.closed,
-              sourceKind: kind,
-              layerIndex: hyp.layerIndex,
-              bridgedGaps: hyp.bridgedGaps,
-              matchedSegmentsCount: hyp.matchedSegmentsCount,
-              confidence: hyp.score,
-              reason: hyp.label,
-            }
-          : null
-      );
-      setInspectedTarget({
-        id: hyp.id,
-        title: t.aiTracePathBtn,
-        sourceKind: kind,
-        closed: hyp.closed,
-        points: hyp.points,
-        layerIndex: hyp.layerIndex,
-        aiReason: hyp.label,
-        aiConfidence: hyp.score,
-        bridgedGaps: hyp.bridgedGaps,
-        isTraceResult: true,
-        matchedSegmentsCount: hyp.matchedSegmentsCount,
-        traceVerifying: false,
-        traceVerified: aiSelectResult.traceVerified,
-      });
-      return;
-    }
-
-    const allIds = [
-      aiSelectResult.matchedCandidateId,
-      ...aiSelectResult.alternatives.map((a) => a.candidateId),
-    ];
-    const nextIdx = (aiAltCursor + 1) % allIds.length;
-    const nextId = allIds[nextIdx];
-    const cand = aiSelectCandidates.find((c) => c.candidateId === nextId);
-    if (!cand) return;
-    const fullShape = renderedPage.vectorShapes?.find((s) => `shape:${s.id}` === cand.candidateId);
-    const pts = fullShape ? fullShape.points : cand.points;
-    setAiAltCursor(nextIdx);
-    const updated: AiSelectLineResult = {
-      ...aiSelectResult,
-      points: pts,
-      closed: cand.closed,
-      sourceKind: cand.sourceKind,
-      layerIndex: cand.layerIndex,
-    };
-    setAiSelectResult(updated);
-    setInspectedTarget({
-      id: cand.candidateId,
-      sourceKind: cand.sourceKind,
-      closed: cand.closed,
-      points: pts,
-      layerIndex: cand.layerIndex,
-      aiReason: aiSelectResult.reason,
-      aiConfidence: aiSelectResult.confidence,
-    });
-  }, [aiSelectResult, aiAltCursor, aiSelectCandidates, aiTraceHypotheses, renderedPage, t.aiTracePathBtn]);
-
-  const handleToggleInspectedClosed = useCallback(() => {
-    setInspectedTarget((prev) => {
-      if (!prev || prev.points.length < 3) return prev;
-      const nextClosed = !prev.closed;
-      const nextKind = nextClosed ? 'POLYGON' : 'POLYLINE';
-      setAiSelectResult((currRes) =>
-        currRes && currRes.matchedCandidateId === prev.id
-          ? { ...currRes, closed: nextClosed, sourceKind: nextKind }
-          : currRes
-      );
-      return {
-        ...prev,
-        closed: nextClosed,
-        sourceKind: nextKind,
-      };
-    });
-  }, []);
-
   const {
     handleDuctToggleFittingGroupHighlight,
     handleDuctFocusFittingOnCanvas,
@@ -6452,158 +5559,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               liveTransformRef={liveTransformRef}
               hdTileWrapperRefs={hdTileWrapperRefs}
             >
-                {/* Hybrid Local + AI Preview Overlay */}
-                {isAiPanelOpen && (
-                  <g opacity={0.85}>
-                    {localPdfMatches.map((m, idx) => (
-                      <line
-                        key={`loc-pv-${idx}`}
-                        x1={m.p1.x * renderedPage.width}
-                        y1={m.p1.y * renderedPage.height}
-                        x2={m.p2.x * renderedPage.width}
-                        y2={m.p2.y * renderedPage.height}
-                        stroke="#00E5FF"
-                        strokeWidth={2.2 * inv}
-                        strokeDasharray={`${5 * inv} ${4 * inv}`}
-                      />
-                    ))}
-                    {aiAnalysis?.suggestedScales.map((s, idx) => (
-                      <line
-                        key={`ai-s-${idx}`}
-                        x1={s.p1.x * renderedPage.width}
-                        y1={s.p1.y * renderedPage.height}
-                        x2={s.p2.x * renderedPage.width}
-                        y2={s.p2.y * renderedPage.height}
-                        stroke="#A78BFA"
-                        strokeWidth={2.5 * inv}
-                        strokeDasharray={`${6 * inv} ${4 * inv}`}
-                      />
-                    ))}
-                  </g>
-                )}
-
-                {/* AI-Selected Line / Trace Path Preview & Inspected Target Overlay */}
-                {aiSelectResult && aiSelectResult.points.length >= 2 && (() => {
-                  const W = renderedPage.width;
-                  const H = renderedPage.height;
-                  const ptsStr = aiSelectResult.points
-                    .map((p) => `${p.x * W},${p.y * H}`)
-                    .join(' ');
-                  const strokeCol = aiSelectResult.isTraceResult ? '#34D399' : '#A78BFA';
-                  return (
-                    <g data-testid="ai-selected-geometry-overlay" className="pointer-events-none">
-                      {aiSelectResult.closed ? (
-                        <polygon
-                          points={ptsStr}
-                          fill={strokeCol}
-                          fillOpacity={0.16}
-                          stroke={strokeCol}
-                          strokeWidth={4 * inv}
-                          strokeLinejoin="round"
-                        />
-                      ) : (
-                        <polyline
-                          points={ptsStr}
-                          fill="none"
-                          stroke={strokeCol}
-                          strokeWidth={4 * inv}
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                        />
-                      )}
-                      {aiSelectResult.bridgedGaps?.map((gap, gi) => (
-                        <g key={`ai-gap-${gi}`} data-testid={`traced-gap-${gi}`}>
-                          <line
-                            x1={gap.p1.x * W}
-                            y1={gap.p1.y * H}
-                            x2={gap.p2.x * W}
-                            y2={gap.p2.y * H}
-                            stroke="#F59E0B"
-                            strokeWidth={3.2 * inv}
-                            strokeDasharray={`${5 * inv} ${4 * inv}`}
-                            strokeLinecap="round"
-                          />
-                          <circle
-                            cx={gap.p1.x * W}
-                            cy={gap.p1.y * H}
-                            r={3.5 * inv}
-                            fill="#0B0F14"
-                            stroke="#F59E0B"
-                            strokeWidth={1.6 * inv}
-                          />
-                          <circle
-                            cx={gap.p2.x * W}
-                            cy={gap.p2.y * H}
-                            r={3.5 * inv}
-                            fill="#0B0F14"
-                            stroke="#F59E0B"
-                            strokeWidth={1.6 * inv}
-                          />
-                        </g>
-                      ))}
-                      {aiSelectResult.points.map((p, idx) => (
-                        <circle
-                          key={`ai-pt-${idx}`}
-                          cx={p.x * W}
-                          cy={p.y * H}
-                          r={4.2 * inv}
-                          fill={strokeCol}
-                          stroke="#0B0F14"
-                          strokeWidth={1.3 * inv}
-                        />
-                      ))}
-                    </g>
-                  );
-                })()}
-
-                {isAiSelectOpen && aiScannedShapes.length > 0 && (
-                  <g data-testid="ai-recognized-shapes-overlay" className="pointer-events-none">
-                    {aiScannedShapes.map((shape) => {
-                      if (shape.points.length < 2) return null;
-                      const W = renderedPage.width;
-                      const H = renderedPage.height;
-                      const ptsStr = shape.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
-                      const col =
-                        shape.category === 'DUCT'
-                          ? '#F59E0B'
-                          : shape.closed
-                            ? '#34D399'
-                            : '#38BDF8';
-                      return (
-                        <g key={shape.id}>
-                          {shape.closed ? (
-                            <polygon
-                              points={ptsStr}
-                              fill={col}
-                              fillOpacity={0.14}
-                              stroke={col}
-                              strokeWidth={2.8 * inv}
-                              strokeLinejoin="round"
-                            />
-                          ) : (
-                            <polyline
-                              points={ptsStr}
-                              fill="none"
-                              stroke={col}
-                              strokeWidth={3.2 * inv}
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                            />
-                          )}
-                          {renderCalloutSvgPrimitive(
-                            inv,
-                            shape.points[0].x * W,
-                            shape.points[0].y * H - 14 * inv,
-                            [shape.label],
-                            col,
-                            false,
-                            0.85
-                          )}
-                        </g>
-                      );
-                    })}
-                  </g>
-                )}
+                <AiSvgOverlays
+                  pageWidth={renderedPage.width}
+                  pageHeight={renderedPage.height}
+                  inv={inv}
+                  isAiPanelOpen={isAiPanelOpen}
+                  localPdfMatches={localPdfMatches}
+                  aiAnalysis={aiAnalysis}
+                  aiSelectResult={aiSelectResult}
+                  isAiSelectOpen={isAiSelectOpen}
+                  aiScannedShapes={aiScannedShapes}
+                />
 
                 {/* Active Confirmed Scale Reference Line & Pending Quick Scale Line */}
                 <CalibrationSvgOverlay
@@ -8208,19 +7174,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           )}
 
-          {/* Floating AI Prompt, Tap-Area & Disjointed Trace Path Selector Bar */}
-          <AiSelectLineBar
-            isOpen={isAiSelectOpen}
+          {/* Floating AI Prompt, Tap-Area & Disjointed Trace Path Selector Bar + Hybrid AI Scan Panel */}
+          <AiFloatingOverlays
             language={language}
-            prompt={aiSelectPrompt}
-            isTapMode={isAiTapMode}
-            isTraceMode={isAiTraceMode}
-            isRunning={isAiSelecting}
-            isScanningView={isAiViewScanning}
-            scannedShapes={aiScannedShapes}
-            scannedSummary={aiScannedSummary}
-            error={aiSelectError}
-            result={aiSelectResult}
+            isAiSelectOpen={isAiSelectOpen}
+            aiSelectPrompt={aiSelectPrompt}
+            isAiTapMode={isAiTapMode}
+            isAiTraceMode={isAiTraceMode}
+            isAiSelecting={isAiSelecting}
+            isAiViewScanning={isAiViewScanning}
+            aiScannedShapes={aiScannedShapes}
+            aiScannedSummary={aiScannedSummary}
+            aiSelectError={aiSelectError}
+            aiSelectResult={aiSelectResult}
             onChangePrompt={setAiSelectPrompt}
             onToggleTapMode={() => {
               setIsAiTraceMode(false);
@@ -8239,35 +7205,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onInspectScannedShape={handleInspectAiScannedShape}
             onAddAllScannedShapes={handleAddAllAiScannedShapes}
             onNextAlternative={handleCycleAiAlternative}
-            onInspectResult={() => {
-              if (!aiSelectResult) return;
-              setInspectedTarget({
-                id: aiSelectResult.matchedCandidateId,
-                title: aiSelectResult.isTraceResult ? t.aiTracePathBtn : undefined,
-                sourceKind: aiSelectResult.sourceKind,
-                closed: aiSelectResult.closed,
-                points: aiSelectResult.points,
-                layerIndex: aiSelectResult.layerIndex,
-                aiReason: aiSelectResult.reason,
-                aiConfidence: aiSelectResult.confidence,
-                bridgedGaps: aiSelectResult.bridgedGaps,
-                isTraceResult: aiSelectResult.isTraceResult,
-                matchedSegmentsCount: aiSelectResult.matchedSegmentsCount,
-                traceVerifying: aiSelectResult.traceVerifying,
-                traceVerified: aiSelectResult.traceVerified,
-              });
-            }}
-            onClose={() => {
-              traceSeqRef.current++;
-              setIsAiSelectOpen(false);
-              setIsAiTapMode(false);
-              setIsAiTraceMode(false);
-              setAiSelectResult(null);
-              setAiTraceHypotheses([]);
-              setAiSelectError(null);
-              setAiScannedShapes([]);
-              setAiScannedSummary(null);
-            }}
+            onInspectResult={handleInspectAiSelectResult}
+            onCloseSelectBar={handleCloseAiSelectBar}
+            isAiPanelOpen={isAiPanelOpen}
+            isAiScanning={isAiScanning}
+            aiError={aiError}
+            localPdfMatches={localPdfMatches}
+            aiAnalysis={aiAnalysis}
+            onApplyScale={handleApplyAiScale}
+            onAddDimension={handleAddAiDimension}
+            onAddAllDimensions={handleAddAllAiDimensions}
+            onCloseAiPanel={() => setIsAiPanelOpen(false)}
           />
 
           {/* Compact Single-Line DWG Revision Comparison Diff Bar */}
@@ -8331,19 +7279,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
           )}
 
-          {/* Hybrid AI + Local PDF Recognition Panel */}
-          <AiScanPanel
-            isOpen={isAiPanelOpen}
-            isScanning={isAiScanning}
-            error={aiError}
-            localMatches={localPdfMatches}
-            analysis={aiAnalysis}
-            language={language}
-            onApplyScale={handleApplyAiScale}
-            onAddDimension={handleAddAiDimension}
-            onAddAllDimensions={handleAddAllAiDimensions}
-            onClose={() => setIsAiPanelOpen(false)}
-          />
+
 
           <FloatingEditBarsOverlay
             language={language}
