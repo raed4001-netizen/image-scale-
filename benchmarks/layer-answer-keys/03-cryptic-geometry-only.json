@@ -1,0 +1,74 @@
+{
+  "drawingId": "03-cryptic-geometry-only",
+  "title": "Unlabelled Contractor CAD Layers Resolved by Geometry",
+  "calibration": {
+    "pageHeightMm": 12000,
+    "aspectRatio": 1.5
+  },
+  "layers": [
+    {
+      "index": 1,
+      "name": "LYR-01",
+      "expected": "Duct",
+      "geometry": {
+        "corridors": [
+          { "x1": 0.1, "y1": 0.2, "x2": 0.55, "y2": 0.2, "widthMm": 500 },
+          { "x1": 0.6, "y1": 0.26, "x2": 0.6, "y2": 0.58, "widthMm": 500 }
+        ],
+        "concentricArcs": [
+          { "cx": 0.55, "cy": 0.25, "rInnerMm": 350, "widthMm": 500, "startDeg": 0, "endDeg": 90 }
+        ]
+      }
+    },
+    {
+      "index": 2,
+      "name": "LYR-02",
+      "expected": "Fittings",
+      "geometry": {
+        "concentricArcs": [
+          { "cx": 0.25, "cy": 0.45, "rInnerMm": 300, "widthMm": 400, "startDeg": 0, "endDeg": 90 },
+          { "cx": 0.72, "cy": 0.45, "rInnerMm": 300, "widthMm": 400, "startDeg": 90, "endDeg": 180 }
+        ]
+      }
+    },
+    {
+      "index": 3,
+      "name": "LYR-03",
+      "expected": "Flex",
+      "geometry": {
+        "flexChains": [{ "startX": 0.2, "startY": 0.65, "steps": 18 }]
+      }
+    },
+    {
+      "index": 4,
+      "name": "LYR-04",
+      "expected": "Diffuser/Equipment",
+      "geometry": {
+        "diffusers": [
+          { "cx": 0.3, "cy": 0.78, "sizeMm": 600, "kind": "SQUARE_X" },
+          { "cx": 0.5, "cy": 0.78, "sizeMm": 400, "kind": "ROUND" }
+        ]
+      }
+    },
+    {
+      "index": 5,
+      "name": "LYR-05",
+      "expected": "Ignore",
+      "geometry": {
+        "hatchStacks": [{ "x1": 0.15, "x2": 0.45, "startY": 0.85, "spacingIso": 0.012, "count": 7 }]
+      }
+    },
+    {
+      "index": 6,
+      "name": "LYR-06",
+      "expected": "Ignore",
+      "geometry": {
+        "texts": [
+          { "text": "500x300" },
+          { "text": "850 CFM" },
+          { "text": "VAV-03" }
+        ]
+      }
+    }
+  ]
+}

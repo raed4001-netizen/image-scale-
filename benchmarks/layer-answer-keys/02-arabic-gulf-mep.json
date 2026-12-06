@@ -1,0 +1,33 @@
+{
+  "drawingId": "02-arabic-gulf-mep",
+  "title": "Arabic & Bilingual MEP HVAC Shop Drawing",
+  "calibration": {
+    "pageHeightMm": 10000,
+    "aspectRatio": 1.4
+  },
+  "layers": [
+    {
+      "index": 1,
+      "name": "دكت التغذية",
+      "expected": "Duct",
+      "geometry": {
+        "corridors": [
+          { "x1": 0.12, "y1": 0.25, "x2": 0.72, "y2": 0.25, "widthMm": 400 }
+        ]
+      }
+    },
+    { "index": 2, "name": "مجاري الهواء الراجع", "expected": "Duct" },
+    { "index": 3, "name": "دكت طرد", "expected": "Duct" },
+    { "index": 4, "name": "كيعان وقطع", "expected": "Fittings" },
+    { "index": 5, "name": "دمبر حريق", "expected": "Fittings" },
+    { "index": 6, "name": "مخمد حريق", "expected": "Fittings" },
+    { "index": 7, "name": "دكت_مرن", "expected": "Flex" },
+    { "index": 8, "name": "فلكس", "expected": "Flex" },
+    { "index": 9, "name": "مخارج هواء دفيوزر", "expected": "Diffuser/Equipment" },
+    { "index": 10, "name": "وحدات مناولة الهواء", "expected": "Diffuser/Equipment" },
+    { "index": 11, "name": "حوائط معماري", "expected": "Ignore" },
+    { "index": 12, "name": "مواسير صرف", "expected": "Ignore" },
+    { "index": 13, "name": "رشاشات حريق", "expected": "Ignore" },
+    { "index": 14, "name": "أبعاد وكتابات", "expected": "Ignore" }
+  ]
+}

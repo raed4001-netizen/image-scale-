@@ -1,0 +1,85 @@
+{
+  "drawingId": "01-ncs-hospital-hvac",
+  "title": "US National CAD Standard (NCS) Hospital Floorplan HVAC",
+  "calibration": {
+    "pageHeightMm": 12000,
+    "aspectRatio": 1.5
+  },
+  "layers": [
+    {
+      "index": 1,
+      "name": "M-SA-DUCT",
+      "expected": "Duct",
+      "geometry": {
+        "corridors": [
+          { "x1": 0.1, "y1": 0.25, "x2": 0.6, "y2": 0.25, "widthMm": 500 }
+        ],
+        "concentricArcs": [
+          { "cx": 0.6, "cy": 0.29, "rInnerMm": 350, "widthMm": 500, "startDeg": 0, "endDeg": 90 }
+        ]
+      }
+    },
+    { "index": 2, "name": "M-RA-DUCT", "expected": "Duct" },
+    { "index": 3, "name": "M-EA-DUCT", "expected": "Duct" },
+    { "index": 4, "name": "M-HVAC-DUCT-MAIN", "expected": "Duct" },
+    {
+      "index": 5,
+      "name": "M-DUCT-FITT",
+      "expected": "Fittings",
+      "geometry": {
+        "concentricArcs": [
+          { "cx": 0.4, "cy": 0.5, "rInnerMm": 300, "widthMm": 400, "startDeg": 90, "endDeg": 180 }
+        ]
+      }
+    },
+    { "index": 6, "name": "M-HVAC-DAMP", "expected": "Fittings" },
+    { "index": 7, "name": "M-HVAC-FSD", "expected": "Fittings" },
+    {
+      "index": 8,
+      "name": "M-HVAC-DFLX",
+      "expected": "Flex",
+      "geometry": {
+        "flexChains": [{ "startX": 0.2, "startY": 0.65, "steps": 16 }]
+      }
+    },
+    { "index": 9, "name": "M-SA-FLEX", "expected": "Flex" },
+    {
+      "index": 10,
+      "name": "M-HVAC-CDFF",
+      "expected": "Diffuser/Equipment",
+      "geometry": {
+        "diffusers": [{ "cx": 0.35, "cy": 0.72, "sizeMm": 600, "kind": "SQUARE_X" }]
+      }
+    },
+    { "index": 11, "name": "M-HVAC-EQPM", "expected": "Diffuser/Equipment" },
+    { "index": 12, "name": "M-SA-TEXT", "expected": "Ignore" },
+    { "index": 13, "name": "M-DUCT-DIM", "expected": "Ignore" },
+    {
+      "index": 14,
+      "name": "A-WALL",
+      "expected": "Ignore",
+      "geometry": {
+        "corridors": [
+          { "x1": 0.05, "y1": 0.08, "x2": 0.95, "y2": 0.08, "widthMm": 200 }
+        ]
+      }
+    },
+    { "index": 15, "name": "P-CW-PIPE", "expected": "Ignore" },
+    { "index": 16, "name": "E-POWR", "expected": "Ignore" },
+    { "index": 17, "name": "DEFPOINTS", "expected": "Ignore" },
+    {
+      "index": 18,
+      "name": "MISC-44",
+      "expected": "Duct",
+      "notes": "Unnamed contractor layer containing supply trunk + elbow arc",
+      "geometry": {
+        "corridors": [
+          { "x1": 0.15, "y1": 0.85, "x2": 0.55, "y2": 0.85, "widthMm": 450 }
+        ],
+        "concentricArcs": [
+          { "cx": 0.55, "cy": 0.885, "rInnerMm": 320, "widthMm": 450, "startDeg": 0, "endDeg": 90 }
+        ]
+      }
+    }
+  ]
+}

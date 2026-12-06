@@ -302,6 +302,7 @@ export function useDuctToolController(params: UseDuctToolControllerParams) {
     eccentricSide: 'CENTER',
   });
   const [ductTargetLayerIndices, setDuctTargetLayerIndices] = useState<number[] | null>(null);
+  const [isPickingDuctLayer, setIsPickingDuctLayer] = useState(false);
 
   const [isDuctBoxScanMode, setIsDuctBoxScanMode] = useState(false);
   const [ductMarqueePurpose, setDuctMarqueePurpose] = useState<'SCAN' | 'ZONE_NETWORK'>('SCAN');

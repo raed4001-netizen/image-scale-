@@ -183,6 +183,9 @@ interface SmartDuctRunHudProps {
   hiddenLayerIndices?: ReadonlySet<number>;
   ductTargetLayerIndices?: number[] | null;
   onChangeDuctTargetLayers?: (indices: number[] | null) => void;
+  isPickingDuctLayer?: boolean;
+  onStartPickDuctLayer?: () => void;
+  onAutoDetectDuctLayers?: () => void;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -384,9 +387,31 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   hiddenLayerIndices,
   ductTargetLayerIndices = null,
   onChangeDuctTargetLayers,
+  isPickingDuctLayer = false,
+  onStartPickDuctLayer,
+  onAutoDetectDuctLayers,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
+  const [isDuctInfoCollapsed, setIsDuctInfoCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('scalemeter:duct-info-collapsed') !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const handleToggleDuctInfoCollapsed = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setIsDuctInfoCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('scalemeter:duct-info-collapsed', String(next));
+      } catch {}
+      return next;
+    });
+  };
+
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [showTargetLayerPicker, setShowTargetLayerPicker] = useState(false);
   const [showMoreControls, setShowMoreControls] = useState<boolean>(() => !isMobileViewport);
@@ -612,6 +637,80 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
           }
           onApplyLineInfo(ductLineInfo);
         };
+        if (isDuctInfoCollapsed) {
+          return (
+            <div
+              data-testid="duct-line-info-card"
+              className="group rounded-lg border border-[#38BDF8]/40 bg-[#0B0F14]/95 px-2.5 py-1.5 text-[11px] transition-colors hover:border-[#38BDF8]"
+            >
+              <div className="flex items-center justify-between gap-1.5">
+                <div
+                  onClick={onApplyLineInfo ? triggerApplyLineInfo : undefined}
+                  role={onApplyLineInfo ? 'button' : undefined}
+                  tabIndex={onApplyLineInfo ? 0 : undefined}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 cursor-pointer"
+                  title={onApplyLineInfo ? t.ductLineApplyBtn : undefined}
+                >
+                  <Info className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
+                  <span className="font-bold text-[#F1F5F9] truncate">{ductLineInfo.sizeLabel}</span>
+                  <span className="font-mono-tabular shrink-0 text-[10px] font-semibold text-[#F59E0B]">
+                    · {t.ductSystems[ductLineInfo.system]}
+                  </span>
+                  {ductLineInfo.corridorLengthDisplayText && (
+                    <span className="font-mono-tabular shrink-0 text-[10px] text-[#38BDF8] hidden xs:inline">
+                      · {ductLineInfo.corridorLengthDisplayText}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1">
+                  {ductLineInfo.layerIndex !== undefined && onChangeDuctTargetLayers && (
+                    <button
+                      type="button"
+                      data-testid="duct-line-info-lock-layer"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onChangeDuctTargetLayers([ductLineInfo.layerIndex!]);
+                      }}
+                      title={t.ductTargetThisLayerBtn}
+                      className="flex items-center gap-1 rounded border border-[#00E5FF]/40 bg-[#00E5FF]/10 px-1.5 py-0.5 text-[9.5px] font-medium text-[#00E5FF] hover:bg-[#00E5FF]/20"
+                    >
+                      <Layers className="h-2.5 w-2.5" />
+                      <span className="max-w-[70px] truncate">{ductLineInfo.layerName ?? `L${ductLineInfo.layerIndex}`}</span>
+                    </button>
+                  )}
+
+                  {onApplyLineInfo && (
+                    <button
+                      type="button"
+                      data-testid="duct-line-info-apply-btn"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerApplyLineInfo();
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded border border-[#38BDF8]/65 bg-[#38BDF8]/20 px-2 py-0.5 text-[10px] font-bold text-[#7DD3FC] hover:bg-[#38BDF8]/35 whitespace-nowrap"
+                    >
+                      <Check className="h-2.5 w-2.5" aria-hidden="true" />
+                      <span>{t.ductLineApplyBtn}</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="duct-line-info-collapse-toggle"
+                    aria-label={t.ductLineInfoExpandBtn}
+                    title={t.ductLineInfoExpandBtn}
+                    onClick={handleToggleDuctInfoCollapsed}
+                    className="flex h-6 w-6 items-center justify-center rounded text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
         return (
           <div
             data-testid="duct-line-info-card"
@@ -645,10 +744,39 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                   </span>
                 )}
               </div>
-              <span className="font-mono-tabular shrink-0 text-[10px] font-semibold text-[#F59E0B]">
-                {t.ductSystems[ductLineInfo.system]}
-                {ductLineInfo.layerName ? ` · ${ductLineInfo.layerName}` : ''}
-              </span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <span className="font-mono-tabular text-[10px] font-semibold text-[#F59E0B]">
+                  {t.ductSystems[ductLineInfo.system]}
+                  {ductLineInfo.layerName ? ` · ${ductLineInfo.layerName}` : ''}
+                </span>
+
+                {ductLineInfo.layerIndex !== undefined && onChangeDuctTargetLayers && (
+                  <button
+                    type="button"
+                    data-testid="duct-line-info-lock-layer"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onChangeDuctTargetLayers([ductLineInfo.layerIndex!]);
+                    }}
+                    title={t.ductTargetThisLayerBtn}
+                    className="flex items-center gap-1 rounded border border-[#00E5FF]/40 bg-[#00E5FF]/10 px-1.5 py-0.5 text-[9.5px] font-medium text-[#00E5FF] hover:bg-[#00E5FF]/20"
+                  >
+                    <Layers className="h-2.5 w-2.5" />
+                    <span>{t.ductTargetThisLayerBtn}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  data-testid="duct-line-info-collapse-toggle"
+                  aria-label={t.ductLineInfoCollapseBtn}
+                  title={t.ductLineInfoCollapseBtn}
+                  onClick={handleToggleDuctInfoCollapsed}
+                  className="flex h-6 w-6 items-center justify-center rounded text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-x-2.5 gap-y-1 text-[10.5px]">
@@ -1056,6 +1184,24 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
             </button>
 
             <div className="flex shrink-0 items-center gap-1">
+              {onStartPickDuctLayer && (
+                <button
+                  type="button"
+                  data-testid="duct-pick-layer-canvas-btn"
+                  aria-pressed={isPickingDuctLayer}
+                  onClick={onStartPickDuctLayer}
+                  title={t.ductPickLayerPrompt}
+                  className={`flex min-h-[28px] items-center gap-1 rounded border px-2 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                    isPickingDuctLayer
+                      ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF] animate-pulse'
+                      : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#00E5FF]/50 hover:text-[#00E5FF]'
+                  }`}
+                >
+                  <CornerUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{t.ductPickLayerFromDrawingBtn}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 data-testid="duct-target-layers-all"
@@ -1079,10 +1225,14 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                     autoDuctLayerIndices.every((idx) => activeTargetLayerSet?.has(idx))
                   }
                   onClick={() => {
-                    onChangeDuctTargetLayers(autoDuctLayerIndices);
+                    if (onAutoDetectDuctLayers) {
+                      onAutoDetectDuctLayers();
+                    } else {
+                      onChangeDuctTargetLayers(autoDuctLayerIndices);
+                    }
                     setShowTargetLayerPicker(true);
                   }}
-                  className={`min-h-[28px] rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                  className={`flex min-h-[28px] items-center gap-1 rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
                     Boolean(activeTargetLayerSet) &&
                     activeTargetLayerSet?.size === autoDuctLayerIndices.length &&
                     autoDuctLayerIndices.every((idx) => activeTargetLayerSet?.has(idx))
@@ -1090,7 +1240,8 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                       : 'border border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#F59E0B] hover:bg-[#F59E0B]/24'
                   }`}
                 >
-                  {t.ductTargetLayersAutoDuct}
+                  <Sparkles className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+                  <span>{t.ductTargetLayersAutoDuct}</span>
                 </button>
               )}
             </div>

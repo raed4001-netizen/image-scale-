@@ -62,6 +62,8 @@ export interface DuctToolTopStripOverlayProps {
   hiddenLayerIndices: ReadonlySet<number>;
   ductTargetLayerIndices: number[] | null;
   onChangeDuctTargetLayers: (indices: number[] | null) => void;
+  isPickingDuctLayer?: boolean;
+  onStartPickDuctLayer?: () => void;
 }
 
 export const DuctToolTopStripOverlay: React.FC<DuctToolTopStripOverlayProps> = React.memo(
@@ -82,6 +84,8 @@ export const DuctToolTopStripOverlay: React.FC<DuctToolTopStripOverlayProps> = R
     hiddenLayerIndices,
     ductTargetLayerIndices,
     onChangeDuctTargetLayers,
+    isPickingDuctLayer = false,
+    onStartPickDuctLayer,
   }) => {
     const t = TRANSLATIONS[language];
     const [layerDropdownOpen, setLayerDropdownOpen] = useState(false);
@@ -309,6 +313,23 @@ export const DuctToolTopStripOverlay: React.FC<DuctToolTopStripOverlayProps> = R
                 {t.ductTargetLayersHint}
               </span>
               <div className="flex shrink-0 items-center gap-1">
+                {onStartPickDuctLayer && (
+                  <button
+                    type="button"
+                    data-testid="desktop-duct-pick-layer-canvas-btn"
+                    aria-pressed={isPickingDuctLayer}
+                    onClick={onStartPickDuctLayer}
+                    title={t.ductPickLayerPrompt}
+                    className={`flex items-center gap-1 rounded px-2 py-0.5 font-semibold transition-colors ${
+                      isPickingDuctLayer
+                        ? 'bg-[#00E5FF] text-[#0B0F14] animate-pulse'
+                        : 'border border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#00E5FF]'
+                    }`}
+                  >
+                    <CornerUpRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>{t.ductPickLayerFromDrawingBtn}</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="desktop-duct-target-layers-all"
@@ -515,6 +536,8 @@ export interface DuctToolWorkspaceOverlaysProps {
   hiddenLayerIndices: ReadonlySet<number>;
   ductTargetLayerIndices: number[] | null;
   onChangeDuctTargetLayers: (indices: number[] | null) => void;
+  isPickingDuctLayer?: boolean;
+  onStartPickDuctLayer?: () => void;
   quickEditSegPopover: { segIdx: number; clientX: number; clientY: number } | null;
   onPickLeaderForQuickEditSegment: (segIdx: number) => void;
   onCloseQuickEditPopover: () => void;
@@ -612,6 +635,8 @@ export const DuctToolWorkspaceOverlays: React.FC<DuctToolWorkspaceOverlaysProps>
     hiddenLayerIndices,
     ductTargetLayerIndices,
     onChangeDuctTargetLayers,
+    isPickingDuctLayer = false,
+    onStartPickDuctLayer,
     quickEditSegPopover,
     onPickLeaderForQuickEditSegment,
     onCloseQuickEditPopover,
@@ -750,6 +775,8 @@ export const DuctToolWorkspaceOverlays: React.FC<DuctToolWorkspaceOverlaysProps>
             hiddenLayerIndices={hiddenLayerIndices}
             ductTargetLayerIndices={ductTargetLayerIndices}
             onChangeDuctTargetLayers={onChangeDuctTargetLayers}
+            isPickingDuctLayer={isPickingDuctLayer}
+            onStartPickDuctLayer={onStartPickDuctLayer}
           />
         )}
 

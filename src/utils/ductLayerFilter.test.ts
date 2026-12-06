@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeEffectiveDuctHiddenLayers,
+  findNearestDuctLayerAtPoint,
   getHiddenLayerSetKey,
   pickAutoDuctTargetLayerIndices,
   toggleDuctTargetLayerIndex,
@@ -53,4 +54,38 @@ test('toggleDuctTargetLayerIndex toggles individual layer indices and clears to 
 test('getHiddenLayerSetKey produces sorted deterministic cache keys', () => {
   assert.equal(getHiddenLayerSetKey(new Set()), '');
   assert.equal(getHiddenLayerSetKey(new Set([4, 0, 2])), '0,2,4');
+});
+
+test('findNearestDuctLayerAtPoint detects the layer of the closest segment within pixel tolerance', () => {
+  const segments = [
+    // Wall segment on layer 0 from (100, 100) to (500, 100)
+    { p1: { x: 0.1, y: 0.1 }, p2: { x: 0.5, y: 0.1 }, lengthNorm: 0.4, layerIndex: 0 },
+    // Duct supply segment on layer 2 from (100, 200) to (500, 200)
+    { p1: { x: 0.1, y: 0.2 }, p2: { x: 0.5, y: 0.2 }, lengthNorm: 0.4, layerIndex: 2 },
+  ];
+
+  // Point right near duct supply at y = 0.205 (5px below line on 1000px page)
+  const hit = findNearestDuctLayerAtPoint(
+    { x: 0.3, y: 0.205 },
+    segments,
+    SAMPLE_LAYERS,
+    1000,
+    1000,
+    20
+  );
+  assert.ok(hit);
+  assert.equal(hit.layerIndex, 2);
+  assert.equal(hit.layerName, 'M-DUCT-SUP');
+  assert.ok(hit.distPx < 6);
+
+  // Point far away (> 50px)
+  const miss = findNearestDuctLayerAtPoint(
+    { x: 0.3, y: 0.6 },
+    segments,
+    SAMPLE_LAYERS,
+    1000,
+    1000,
+    20
+  );
+  assert.equal(miss, null);
 });

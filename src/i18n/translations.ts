@@ -637,6 +637,13 @@ export interface TranslationDict {
   ductTargetLayersActiveCount: (count: number) => string;
   ductTargetLayersHint: string;
   ductTargetLayersNoneMatch: string;
+  ductPickLayerFromDrawingBtn: string;
+  ductPickLayerPrompt: string;
+  ductPickLayerCancel: string;
+  ductLayerPickedNotice: (name: string) => string;
+  ductTargetThisLayerBtn: string;
+  ductLineInfoCollapseBtn: string;
+  ductLineInfoExpandBtn: string;
   ductReducerNextSizeBtn: string;
   ductReducerNextSizeShort: string;
   ductReducerContinuedNotice: (sizeText: string) => string;
@@ -1723,6 +1730,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductTargetLayersActiveCount: (count) => `${count} layer${count === 1 ? '' : 's'}`,
     ductTargetLayersHint: 'Restrict DUCT snap, elbow & trace detection to selected CAD layers',
     ductTargetLayersNoneMatch: 'No HVAC duct layers matched automatically',
+    ductPickLayerFromDrawingBtn: 'Pick from Blueprint',
+    ductPickLayerPrompt: 'Click any duct line on the blueprint to detect its layer',
+    ductPickLayerCancel: 'Cancel Pick',
+    ductLayerPickedNotice: (name) => `Duct layer detected: ${name}. Tool restricted to this layer!`,
+    ductTargetThisLayerBtn: 'Lock to this Layer',
+    ductLineInfoCollapseBtn: 'Collapse Details',
+    ductLineInfoExpandBtn: 'Expand Duct Details',
     ductReducerNextSizeBtn: 'Reducer → Next Size',
     ductReducerNextSizeShort: '→ Next Size',
     ductReducerContinuedNotice: (sizeText) =>
@@ -2838,6 +2852,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductTargetLayersActiveCount: (count) => `\u2066${count}\u2069 ${count === 1 ? 'طبقة' : 'طبقات'}`,
     ductTargetLayersHint: 'حصر التقاط الدكت والكيعان والتتبع على الطبقات المختارة فقط',
     ductTargetLayersNoneMatch: 'لم يتم العثور على طبقات دكت تلقائياً',
+    ductPickLayerFromDrawingBtn: 'التقاط من المخطط',
+    ductPickLayerPrompt: 'انقر على أي خط دكت في المخطط لاكتشاف طبقته',
+    ductPickLayerCancel: 'إلغاء الالتقاط',
+    ductLayerPickedNotice: (name) => `تم اكتشاف طبقة الدكت: ${name}. تم حصر الأداة على هذه الطبقة!`,
+    ductTargetThisLayerBtn: 'حصر على هذه الطبقة',
+    ductLineInfoCollapseBtn: 'طي التفاصيل',
+    ductLineInfoExpandBtn: 'عرض تفاصيل الدكت',
     ductReducerNextSizeBtn: 'نقّاص ← مقاس جديد',
     ductReducerNextSizeShort: 'مقاس جديد',
     ductReducerContinuedNotice: (sizeText) =>

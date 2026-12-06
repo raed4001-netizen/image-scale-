@@ -1,5 +1,55 @@
-import { CadLayerInfo } from '../types/scalemeter';
+import { CadLayerInfo, NormalizedPoint, PdfVectorSegment } from '../types/scalemeter';
 import { isLikelyDuctLayer } from './hvacDuctTakeoff';
+import { pointToSegmentDistancePx } from './geometry';
+
+export interface NearestDuctLayerHit {
+  layerIndex: number;
+  layerName: string;
+  color?: string;
+  distPx: number;
+}
+
+/**
+ * Detects the nearest CAD layer at a given normalized canvas point from visible/candidate segments.
+ * Used by the DUCT tool "Pick Layer from Drawing" mode so users can click on any duct line
+ * to instantly restrict snapping & tracing to that specific duct layer.
+ */
+export function findNearestDuctLayerAtPoint(
+  rawNorm: NormalizedPoint,
+  segments: readonly PdfVectorSegment[],
+  dwgLayers: readonly CadLayerInfo[],
+  pageWidthPx: number,
+  pageHeightPx: number,
+  tolerancePx = 28
+): NearestDuctLayerHit | null {
+  if (segments.length === 0 || dwgLayers.length === 0) return null;
+  const rawX = rawNorm.x * pageWidthPx;
+  const rawY = rawNorm.y * pageHeightPx;
+  let bestDist = tolerancePx;
+  let bestHit: NearestDuctLayerHit | null = null;
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    if (seg.layerIndex === undefined) continue;
+    const x1 = seg.p1.x * pageWidthPx;
+    const y1 = seg.p1.y * pageHeightPx;
+    const x2 = seg.p2.x * pageWidthPx;
+    const y2 = seg.p2.y * pageHeightPx;
+    const d = pointToSegmentDistancePx(rawX, rawY, x1, y1, x2, y2);
+    if (d < bestDist) {
+      bestDist = d;
+      const layerObj = dwgLayers.find((l) => l.index === seg.layerIndex);
+      bestHit = {
+        layerIndex: seg.layerIndex,
+        layerName: layerObj?.name ?? `Layer ${seg.layerIndex}`,
+        color: layerObj?.color,
+        distPx: d,
+      };
+    }
+  }
+
+  return bestHit;
+}
 
 /**
  * Computes the effective hidden-layer set used by the DUCT tool for snapping,
