@@ -48,7 +48,6 @@ import {
   analyzeDuctDraftPath,
   buildSmartDuctMeasurementLabel,
   CadArcElbowHit,
-  CadViewportElbowHighlight,
   centerlineToHeelRadiusMm,
   computeElbowArcLengthMm,
   getEffectiveElbowWidthMm,
@@ -113,7 +112,8 @@ export interface UseDuctRunActionsParams {
   pan: { x: number; y: number };
   zoom: number;
   viewportSize: { width: number; height: number };
-  hoverNorm: NormalizedPoint | null;
+  hoverNorm?: NormalizedPoint | null;
+  getHoverNorm?: () => NormalizedPoint | null;
   currentPageMeasurements: MeasurementItem[];
   editingDuctMeasurement: MeasurementItem | null;
   activeDuctPoints: NormalizedPoint[];
@@ -184,12 +184,7 @@ export interface UseDuctRunActionsParams {
   setFocusedDuctSegmentIndex: React.Dispatch<React.SetStateAction<number | null>>;
   setAiReadingSegmentIndex: React.Dispatch<React.SetStateAction<number | null>>;
   setDraftAttachedSymbols: React.Dispatch<React.SetStateAction<DuctAttachedSymbol[]>>;
-  setHoveredCadArc: React.Dispatch<
-    React.SetStateAction<{ hit: CadArcElbowHit; label: string } | null>
-  >;
-  setHoveredCadElbow: React.Dispatch<
-    React.SetStateAction<{ hit: CadViewportElbowHighlight; label: string } | null>
-  >;
+  onClearElbowHover?: () => void;
   setAiReadDuctSummary: React.Dispatch<React.SetStateAction<string | null>>;
   setAiReadDuctError: React.Dispatch<React.SetStateAction<string | null>>;
   setIsDuctBoxScanMode: React.Dispatch<React.SetStateAction<boolean>>;
@@ -224,6 +219,7 @@ export function useDuctRunActions({
   zoom,
   viewportSize,
   hoverNorm,
+  getHoverNorm,
   currentPageMeasurements,
   editingDuctMeasurement,
   activeDuctPoints,
@@ -273,8 +269,7 @@ export function useDuctRunActions({
   setFocusedDuctSegmentIndex,
   setAiReadingSegmentIndex,
   setDraftAttachedSymbols,
-  setHoveredCadArc,
-  setHoveredCadElbow,
+  onClearElbowHover,
   setAiReadDuctSummary,
   setAiReadDuctError,
   setIsDuctBoxScanMode,
@@ -1169,8 +1164,7 @@ export function useDuctRunActions({
     setPendingArcApex(null);
     setDuctPlacementMode('STRAIGHT');
     setFocusedVertex(null);
-    setHoveredCadArc(null);
-    setHoveredCadElbow(null);
+    onClearElbowHover?.();
     setAiReadDuctSummary(null);
     setAiReadDuctError(null);
     showToast(t.ductSavedNotice(label));
@@ -1204,8 +1198,7 @@ export function useDuctRunActions({
     setDraftAttachedSymbols,
     setPendingArcApex,
     setDuctPlacementMode,
-    setHoveredCadArc,
-    setHoveredCadElbow,
+    onClearElbowHover,
     setAiReadDuctSummary,
     setAiReadDuctError,
   ]);
@@ -1678,6 +1671,7 @@ export function useDuctRunActions({
         calibration: currentCalibration,
         displayUnit,
         segments: renderedPage.vectorSegments,
+        vectorShapes: renderedPage.vectorShapes,
         curvePrimitives: renderedPage.curvePrimitives,
         segmentCurves: hit.segmentCurves,
         layers: dwgLayers,
@@ -1967,7 +1961,7 @@ export function useDuctRunActions({
         x: Math.max(0, Math.min(1, ((viewportSize.width / 2 - pan.x) / zoom) / renderedPage.width)),
         y: Math.max(0, Math.min(1, ((viewportSize.height / 2 - pan.y) / zoom) / renderedPage.height)),
       };
-      const probe = seedPt ?? hoverNorm ?? fallbackCenter;
+      const probe = seedPt ?? getHoverNorm?.() ?? hoverNorm ?? fallbackCenter;
       if (!probe) return;
       const aspect = renderedPage.width / Math.max(1, renderedPage.height);
       const pool = getFastRecognitionPool(probe);
@@ -2004,6 +1998,7 @@ export function useDuctRunActions({
           calibration: currentCalibration,
           displayUnit,
           segments: renderedPage.vectorSegments,
+          vectorShapes: renderedPage.vectorShapes,
           curvePrimitives: renderedPage.curvePrimitives,
           segmentCurves: trace.segmentCurves,
           layers: dwgLayers,
@@ -2128,6 +2123,7 @@ export function useDuctRunActions({
     [
       renderedPage,
       hoverNorm,
+      getHoverNorm,
       viewportSize.width,
       viewportSize.height,
       pan.x,

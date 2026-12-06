@@ -30,6 +30,10 @@ import { FloatingMeasurementEditBar } from '../../components/FloatingMeasurement
 import { QuickScaleBar } from '../../components/QuickScaleBar';
 import { MagnifierLoupe } from '../../components/MagnifierLoupe';
 import {
+  CursorHoverStore,
+  useCursorHoverSelector,
+} from '../canvasViewport/cursorHoverStore';
+import {
   FocusedVertexState,
   LINE_COLOR_PALETTE,
   STROKE_WIDTH_OPTIONS,
@@ -128,6 +132,7 @@ export interface FloatingEditBarsOverlayProps {
   onInspectVectorTarget: (vt: InspectedVectorTarget) => void;
   onRunAiTraceFromContext: (seed: NormalizedPoint) => void;
   // Magnifier Loupe
+  cursorHoverStore?: CursorHoverStore;
   loupeVisible: boolean;
   loupeNormPoint: NormalizedPoint | null;
   loupeSnapInfo: SnapResult | null;
@@ -145,7 +150,7 @@ export interface FloatingEditBarsOverlayProps {
   tShowPolygonCaptured: () => void;
 }
 
-export const FloatingEditBarsOverlay: React.FC<FloatingEditBarsOverlayProps> = ({
+const FloatingEditBarsOverlayComponent: React.FC<FloatingEditBarsOverlayProps> = ({
   language,
   t,
   renderedPageWidth,
@@ -207,6 +212,7 @@ export const FloatingEditBarsOverlay: React.FC<FloatingEditBarsOverlayProps> = (
   onCancelDraft,
   onInspectVectorTarget,
   onRunAiTraceFromContext,
+  cursorHoverStore,
   loupeVisible,
   loupeNormPoint,
   loupeSnapInfo,
@@ -708,7 +714,8 @@ export const FloatingEditBarsOverlay: React.FC<FloatingEditBarsOverlayProps> = (
       )}
 
       {/* Precision Magnifier Loupe */}
-      <MagnifierLoupe
+      <MagnifierLoupeHoverBridge
+        cursorHoverStore={cursorHoverStore}
         visible={loupeVisible}
         sourceCanvas={renderedSourceCanvas}
         hdTile={primaryHdTile}
@@ -749,3 +756,82 @@ export const FloatingEditBarsOverlay: React.FC<FloatingEditBarsOverlayProps> = (
     </>
   );
 };
+
+interface MagnifierLoupeHoverBridgeProps {
+  cursorHoverStore?: CursorHoverStore;
+  visible: boolean;
+  sourceCanvas: HTMLCanvasElement | null;
+  hdTile: HdViewportTile | null;
+  normPoint: NormalizedPoint | null;
+  snapInfo: SnapResult | null;
+  language: AppLanguage;
+  accentColor: string;
+  screenX: number;
+  screenY: number;
+  viewportWidth: number;
+  docked?: boolean;
+  interacting: boolean;
+  isMobileProfile: boolean;
+}
+
+const MagnifierLoupeHoverBridge: React.FC<MagnifierLoupeHoverBridgeProps> = React.memo(
+  ({
+    cursorHoverStore,
+    visible,
+    sourceCanvas,
+    hdTile,
+    normPoint,
+    snapInfo,
+    language,
+    accentColor,
+    screenX,
+    screenY,
+    viewportWidth,
+    docked,
+    interacting,
+    isMobileProfile,
+  }) => {
+    const storeLoupe = useCursorHoverSelector(cursorHoverStore, (s) =>
+      visible
+        ? {
+            normPoint: s.loupeNormPoint,
+            snapInfo: s.loupeSnapInfo,
+            screenX: s.loupeScreenX,
+            screenY: s.loupeScreenY,
+          }
+        : null
+    );
+    const activeNorm =
+      cursorHoverStore && visible ? (storeLoupe?.normPoint ?? normPoint) : normPoint;
+    const activeSnap =
+      cursorHoverStore && visible ? (storeLoupe?.snapInfo ?? snapInfo) : snapInfo;
+    const activeX =
+      cursorHoverStore && visible && (storeLoupe?.screenX ?? 0) > 0
+        ? storeLoupe!.screenX
+        : screenX;
+    const activeY =
+      cursorHoverStore && visible && (storeLoupe?.screenY ?? 0) > 0
+        ? storeLoupe!.screenY
+        : screenY;
+
+    return (
+      <MagnifierLoupe
+        visible={visible}
+        sourceCanvas={sourceCanvas}
+        hdTile={hdTile}
+        normPoint={activeNorm}
+        snapInfo={activeSnap}
+        language={language}
+        accentColor={accentColor}
+        screenX={activeX}
+        screenY={activeY}
+        viewportWidth={viewportWidth}
+        docked={docked}
+        interacting={interacting}
+        isMobileProfile={isMobileProfile}
+      />
+    );
+  }
+);
+
+export const FloatingEditBarsOverlay = React.memo(FloatingEditBarsOverlayComponent);

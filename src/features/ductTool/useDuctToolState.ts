@@ -2,7 +2,6 @@ import React, { useCallback, useRef, useState } from 'react';
 import type {
   DetectedDuctFitting,
   DuctAttachedSymbol,
-  DuctCenterlineSnapResult,
   DuctFittingGroupRow,
   DuctLayerSizeGroupRow,
   DuctLeaderTagLink,
@@ -10,10 +9,8 @@ import type {
   DuctPlacementMode,
   DuctSegmentCurve,
   DuctSegmentSpec,
-  DuctSmartCursorGuide,
   DuctSnapMode,
   DuctVertexEvent,
-  GiantDuctTraceResult,
   HvacSystemCategory,
   NormalizedPoint,
   NormalizedRect,
@@ -28,10 +25,6 @@ import type {
   ReducerEndMetaState,
   SmartDuctDraftMetaState,
 } from '../../components/SmartDuctRunHud';
-import type {
-  CadArcElbowHit,
-  CadViewportElbowHighlight,
-} from '../../utils/smartDuctPathEngine';
 import {
   ActiveDuctZoneState,
   createActiveDuctZoneFromMeta,
@@ -50,12 +43,22 @@ export interface FocusedVertexTarget {
   vertexIndex: number;
 }
 
+export interface DuctHoverClearPatch {
+  giant?: boolean;
+  centerline?: boolean;
+  guide?: boolean;
+  arc?: boolean;
+  elbow?: boolean;
+  symbol?: boolean;
+}
+
 export interface UseDuctToolStateParams {
   onUpdatePreferences: (patch: Partial<UserPreferences>) => void;
   draftPointsLength: number;
   setDraftPoints: React.Dispatch<React.SetStateAction<NormalizedPoint[]>>;
   setFocusedVertex: React.Dispatch<React.SetStateAction<FocusedVertexTarget | null>>;
   setTouchAimState: React.Dispatch<React.SetStateAction<TouchAimSnapshot | null>>;
+  onClearHoverPatch?: (patch: DuctHoverClearPatch) => void;
 }
 
 export function useDuctToolState({
@@ -64,10 +67,10 @@ export function useDuctToolState({
   setDraftPoints,
   setFocusedVertex,
   setTouchAimState,
+  onClearHoverPatch,
 }: UseDuctToolStateParams) {
-  const [hoveredGiantDuct, setHoveredGiantDuct] = useState<GiantDuctTraceResult | null>(null);
-  const [hoveredCenterline, setHoveredCenterline] =
-    useState<DuctCenterlineSnapResult | null>(null);
+  const onClearHoverPatchRef = useRef(onClearHoverPatch);
+  onClearHoverPatchRef.current = onClearHoverPatch;
   const [ductSystemManuallySet, setDuctSystemManuallySet] = useState(false);
 
   const [isDuctOrderOpen, setIsDuctOrderOpen] = useState(false);
@@ -106,16 +109,7 @@ export function useDuctToolState({
     DuctLayerSizeGroupRow[]
   >([]);
   const [latestScanSummaryText, setLatestScanSummaryText] = useState<string | null>(null);
-  const [hoveredCadArc, setHoveredCadArc] = useState<{
-    hit: CadArcElbowHit;
-    label: string;
-  } | null>(null);
-  const [hoveredCadElbow, setHoveredCadElbow] = useState<{
-    hit: CadViewportElbowHighlight;
-    label: string;
-  } | null>(null);
   const [ductStopAtCrossLines, setDuctStopAtCrossLines] = useState(true);
-  const [hoveredDuctGuide, setHoveredDuctGuide] = useState<DuctSmartCursorGuide | null>(null);
   const [editingDuctMeasurementId, setEditingDuctMeasurementId] = useState<string | null>(null);
   const [ductHudSheetSignal, setDuctHudSheetSignal] = useState(0);
   const [focusDuctSizeSignal, setFocusDuctSizeSignal] = useState(0);
@@ -124,12 +118,12 @@ export function useDuctToolState({
     (mode: DuctSnapMode) => {
       onUpdatePreferences({ ductSnapMode: mode });
       if (mode !== 'CAD') {
-        setHoveredCenterline(null);
-        setHoveredDuctGuide(null);
-      }
-      if (mode === 'FREE') {
-        setHoveredCadArc(null);
-        setHoveredCadElbow(null);
+        onClearHoverPatchRef.current?.({
+          centerline: true,
+          guide: true,
+          arc: mode === 'FREE',
+          elbow: mode === 'FREE',
+        });
       }
     },
     [onUpdatePreferences]
@@ -182,9 +176,6 @@ export function useDuctToolState({
     summary?: string;
   } | null>(null);
   const [isSmartAiScanning, setIsSmartAiScanning] = useState(false);
-  const [hoveredSmartSymbol, setHoveredSmartSymbol] = useState<SmartDetectedHvacSymbol | null>(
-    null
-  );
   const [draftAttachedSymbols, setDraftAttachedSymbols] = useState<DuctAttachedSymbol[]>([]);
   const [ductLeaderPickTarget, setDuctLeaderPickTarget] = useState<{
     mode: 'DRAFT_MAIN' | 'DRAFT_SEGMENT' | 'MEASUREMENT_SEGMENT';
@@ -220,8 +211,7 @@ export function useDuctToolState({
     setPendingArcApex(null);
     setDuctPlacementMode('STRAIGHT');
     setFocusedVertex(null);
-    setHoveredCadArc(null);
-    setHoveredDuctGuide(null);
+    onClearHoverPatchRef.current?.({ arc: true, guide: true });
     setAiReadDuctError(null);
     setAiReadDuctSummary(null);
     setEditingDuctMeasurementId(null);
@@ -319,10 +309,6 @@ export function useDuctToolState({
   );
 
   return {
-    hoveredGiantDuct,
-    setHoveredGiantDuct,
-    hoveredCenterline,
-    setHoveredCenterline,
     ductSystemManuallySet,
     setDuctSystemManuallySet,
     isDuctOrderOpen,
@@ -367,14 +353,8 @@ export function useDuctToolState({
     setLatestScanLayerSizeGroups,
     latestScanSummaryText,
     setLatestScanSummaryText,
-    hoveredCadArc,
-    setHoveredCadArc,
-    hoveredCadElbow,
-    setHoveredCadElbow,
     ductStopAtCrossLines,
     setDuctStopAtCrossLines,
-    hoveredDuctGuide,
-    setHoveredDuctGuide,
     editingDuctMeasurementId,
     setEditingDuctMeasurementId,
     ductHudSheetSignal,
@@ -416,8 +396,6 @@ export function useDuctToolState({
     setSmartScanAiOverlay,
     isSmartAiScanning,
     setIsSmartAiScanning,
-    hoveredSmartSymbol,
-    setHoveredSmartSymbol,
     draftAttachedSymbols,
     setDraftAttachedSymbols,
     ductLeaderPickTarget,

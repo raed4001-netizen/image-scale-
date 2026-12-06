@@ -156,6 +156,7 @@ export function useDuctDerivedState({
       calibration: currentCalibration,
       displayUnit,
       segments: renderedPage.vectorSegments,
+      vectorShapes: renderedPage.vectorShapes,
       curvePrimitives: renderedPage.curvePrimitives,
       segmentCurves: activeDuctCurves,
       layers: dwgLayers,

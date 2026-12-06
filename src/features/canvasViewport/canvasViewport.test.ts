@@ -10,6 +10,15 @@ import {
   shouldApplyCssDarkInvertFilter,
   shouldReRenderCpuDwgBase,
 } from './viewportHelpers';
+import {
+  createCursorHoverStore,
+  EMPTY_CURSOR_HOVER_SNAPSHOT,
+  shallowEqualSlice,
+} from './cursorHoverStore';
+import {
+  clampScreenPoint,
+  normToViewportScreen,
+} from './interactiveOverlayRenderer';
 import type { HdViewportTile } from '../../types/scalemeter';
 
 test('live transform coordinate conversion tracks liveTransformRef without React zoom lag', () => {
@@ -127,4 +136,73 @@ test('zoom around cursor keeps anchor point stationary on screen', () => {
 test('getDwgSceneCacheMaxVerts enforces 4M mobile and 6M desktop cache limits', () => {
   assert.equal(getDwgSceneCacheMaxVerts(true), 4_000_000);
   assert.equal(getDwgSceneCacheMaxVerts(false), 6_000_000);
+});
+
+test('createCursorHoverStore deduplicates identical updates and notifies overlay & hud subscribers', () => {
+  const store = createCursorHoverStore();
+  let overlayCalls = 0;
+  let hudCalls = 0;
+  const unsubOverlay = store.subscribeOverlay(() => {
+    overlayCalls++;
+  });
+  const unsubHud = store.subscribeHud(() => {
+    hudCalls++;
+  });
+
+  assert.equal(store.getSnapshot(), EMPTY_CURSOR_HOVER_SNAPSHOT);
+
+  // Setting same field value produces zero notifications
+  store.setSnapshot({ canSnapToStop: false });
+  assert.equal(overlayCalls, 0);
+  assert.equal(hudCalls, 0);
+
+  // Updating fields notifies both overlay and hud once
+  const nextScreen = { x: 120, y: 240 };
+  const nextNorm = { x: 0.4, y: 0.6 };
+  store.setSnapshot({ hoverScreen: nextScreen, hoverNorm: nextNorm, canSnapToStop: true });
+  assert.equal(overlayCalls, 1);
+  assert.equal(hudCalls, 1);
+  assert.deepEqual(store.getSnapshot().hoverScreen, { x: 120, y: 240 });
+  assert.equal(store.getSnapshot().canSnapToStop, true);
+
+  // Setting exact same reference triggers no extra notification
+  store.setSnapshot({ hoverScreen: nextScreen, hoverNorm: nextNorm });
+  assert.equal(overlayCalls, 1);
+  assert.equal(hudCalls, 1);
+
+  // Clearing hover resets snapshot to EMPTY_CURSOR_HOVER_SNAPSHOT and subsequent clear is a no-op
+  store.clearHover();
+  assert.equal(overlayCalls, 2);
+  assert.equal(hudCalls, 2);
+  assert.equal(store.getSnapshot(), EMPTY_CURSOR_HOVER_SNAPSHOT);
+  store.clearHover();
+  assert.equal(overlayCalls, 2);
+  assert.equal(hudCalls, 2);
+
+  unsubOverlay();
+  unsubHud();
+  store.setSnapshot({ loupeScreenX: 50 });
+  assert.equal(overlayCalls, 2);
+  assert.equal(hudCalls, 2);
+});
+
+test('shallowEqualSlice compares primitives and plain slice objects accurately', () => {
+  assert.equal(shallowEqualSlice({ a: 1, b: 'x' }, { a: 1, b: 'x' }), true);
+  assert.equal(shallowEqualSlice({ a: 1, b: 'x' }, { a: 2, b: 'x' }), false);
+  assert.equal(shallowEqualSlice({ a: 1 }, { a: 1, b: 2 } as unknown as { a: number }), false);
+  assert.equal(shallowEqualSlice(null, { a: 1 }), false);
+  assert.equal(shallowEqualSlice(NaN, NaN), true);
+});
+
+test('normToViewportScreen and clampScreenPoint project and clamp overlay callout coordinates', () => {
+  const screen = normToViewportScreen(
+    { x: 0.25, y: 0.5 },
+    { zoom: 2, panX: 30, panY: -20 },
+    1000,
+    600
+  );
+  assert.deepEqual(screen, { x: 530, y: 580 });
+
+  assert.deepEqual(clampScreenPoint(-10, 900, 40, 24, 800, 600), { x: 40, y: 576 });
+  assert.deepEqual(clampScreenPoint(400, 300, 40, 24, 800, 600), { x: 400, y: 300 });
 });

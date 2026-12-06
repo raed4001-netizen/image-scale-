@@ -29,8 +29,6 @@ import {
 } from '../../utils/geometry';
 import {
   buildSmartDuctMeasurementLabel,
-  CadArcElbowHit,
-  CadViewportElbowHighlight,
   centerlineToHeelRadiusMm,
   computeElbowArcLengthMm,
   getEffectiveElbowWidthMm,
@@ -110,12 +108,7 @@ export interface UseDuctMutationsParams {
   >;
   setDraftAttachedSymbols: React.Dispatch<React.SetStateAction<DuctAttachedSymbol[]>>;
   setDuctPlacementMode: React.Dispatch<React.SetStateAction<DuctPlacementMode>>;
-  setHoveredCadArc: React.Dispatch<
-    React.SetStateAction<{ hit: CadArcElbowHit; label: string } | null>
-  >;
-  setHoveredCadElbow: React.Dispatch<
-    React.SetStateAction<{ hit: CadViewportElbowHighlight; label: string } | null>
-  >;
+  onClearElbowHover?: () => void;
   setActiveDuctZone: React.Dispatch<React.SetStateAction<ActiveDuctZoneState>>;
   setReducerEndMeta: React.Dispatch<React.SetStateAction<ReducerEndMetaState>>;
   setFocusDuctSizeSignal: React.Dispatch<React.SetStateAction<number>>;
@@ -172,8 +165,7 @@ export function useDuctMutations({
   setQuickEditSegPopover,
   setDraftAttachedSymbols,
   setDuctPlacementMode,
-  setHoveredCadArc,
-  setHoveredCadElbow,
+  onClearElbowHover,
   setActiveDuctZone,
   setReducerEndMeta,
   setFocusDuctSizeSignal,
@@ -879,8 +871,7 @@ export function useDuctMutations({
     setPendingArcApex(null);
     setDuctPlacementMode('STRAIGHT');
     setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
-    setHoveredCadArc(null);
-    setHoveredCadElbow(null);
+    onClearElbowHover?.();
     setAiReadDuctSummary(null);
     setAiReadDuctError(null);
     setDuctShapeManuallyLocked(true);
@@ -925,8 +916,7 @@ export function useDuctMutations({
     setPendingArcApex,
     setDuctPlacementMode,
     setFocusedVertex,
-    setHoveredCadArc,
-    setHoveredCadElbow,
+    onClearElbowHover,
     setAiReadDuctSummary,
     setAiReadDuctError,
     setDuctShapeManuallyLocked,

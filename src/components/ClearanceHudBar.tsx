@@ -14,6 +14,10 @@ import {
   getClearanceStatusStyle,
   normalizeMinClearanceMm,
 } from '../utils/clearanceMeasureEngine';
+import {
+  CursorHoverStore,
+  useCursorHoverSelector,
+} from '../features/canvasViewport/cursorHoverStore';
 
 interface ClearanceHudBarProps {
   language: AppLanguage;
@@ -21,6 +25,7 @@ interface ClearanceHudBarProps {
   crossDir: 'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W';
   minClearanceMm?: number;
   probe: ClearanceProbeResult | null;
+  cursorHoverStore?: CursorHoverStore;
   lockedSource: LockedClearanceSource | null;
   onChangeMode: (next: ClearanceLaserMode) => void;
   onChangeCrossDir: (dir: 'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W') => void;
@@ -28,12 +33,145 @@ interface ClearanceHudBarProps {
   onUnlockSource: () => void;
 }
 
-export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
+interface ClearanceLiveReadoutProps {
+  language: AppLanguage;
+  mode: ClearanceLaserMode;
+  safeLimitMm: number;
+  probe: ClearanceProbeResult | null;
+  cursorHoverStore?: CursorHoverStore;
+  lockedSource: LockedClearanceSource | null;
+}
+
+const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
+  ({ language, mode, safeLimitMm, probe, cursorHoverStore, lockedSource }) => {
+    const t = TRANSLATIONS[language];
+    const storeProbe = useCursorHoverSelector(
+      cursorHoverStore,
+      (s) => s.clearanceProbe,
+      Object.is
+    );
+    const activeProbe = cursorHoverStore ? (storeProbe ?? probe) : probe;
+    const primary = activeProbe?.primarySpan ?? null;
+
+    const formattedSplit = primary?.formattedText
+      ? (() => {
+          const idx = primary.formattedText.lastIndexOf(' ');
+          if (idx > 0) {
+            return {
+              num: primary.formattedText.slice(0, idx),
+              unit: primary.formattedText.slice(idx + 1),
+            };
+          }
+          return { num: primary.formattedText, unit: '' };
+        })()
+      : null;
+
+    const evalResult = primary
+      ? evaluateClearanceStatus(primary.trueGapMm, safeLimitMm)
+      : null;
+    const statusStyle = evalResult ? getClearanceStatusStyle(evalResult.status) : null;
+
+    const statusLabelText =
+      evalResult?.status === 'PASS'
+        ? t.clearancePassLabel
+        : evalResult?.status === 'WARN'
+          ? t.clearanceWarnLabel
+          : evalResult?.status === 'CLASH'
+            ? t.clearanceClashLabel
+            : null;
+
+    const deltaLabel =
+      evalResult?.status === 'CLASH' && evalResult.deficitMm !== undefined
+        ? t.clearanceDeficitText(`${Math.round(evalResult.deficitMm)} mm`)
+        : evalResult &&
+            (evalResult.status === 'PASS' || evalResult.status === 'WARN') &&
+            evalResult.marginMm !== undefined
+          ? t.clearanceMarginText(`${Math.round(evalResult.marginMm)} mm`)
+          : null;
+
+    const sourceSurfaceText = primary
+      ? t.clearanceSurfaceNames[primary.sourceKind]
+      : null;
+    const targetSurfaceText = primary
+      ? t.clearanceSurfaceNames[primary.targetKind]
+      : null;
+
+    return (
+      <div
+        className={`min-w-0 items-center gap-2 whitespace-nowrap sm:flex sm:border-s sm:border-[#243040] sm:ps-2.5 ${
+          formattedSplit ? 'flex border-s border-[#243040] ps-2' : 'hidden'
+        }`}
+      >
+        {formattedSplit ? (
+          <>
+            <div className="flex items-baseline font-mono tabular-nums" dir="ltr">
+              <span
+                data-testid="clearance-live-value"
+                className={`text-sm font-semibold ${statusStyle ? statusStyle.text : 'text-[#00E5FF]'}`}
+              >
+                {formattedSplit.num}
+              </span>
+              {formattedSplit.unit && (
+                <span className="ms-1 text-[10px] font-medium uppercase text-[#94A3B8]">
+                  {formattedSplit.unit}
+                </span>
+              )}
+            </div>
+
+            {statusLabelText && evalResult && statusStyle && evalResult.status !== 'UNRATED' && (
+              <span
+                data-testid="clearance-live-status-badge"
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-bold ${statusStyle.bg} ${statusStyle.border} ${statusStyle.text}`}
+              >
+                {evalResult.status === 'PASS' && (
+                  <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
+                {evalResult.status === 'WARN' && (
+                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
+                {evalResult.status === 'CLASH' && (
+                  <XCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
+                )}
+                <span>{statusLabelText}</span>
+                {deltaLabel && (
+                  <span dir="ltr" className="font-mono-tabular opacity-90">
+                    · {deltaLabel}
+                  </span>
+                )}
+              </span>
+            )}
+
+            {sourceSurfaceText && targetSurfaceText && (
+              <div className="hidden items-center gap-1.5 text-[11px] text-[#94A3B8] lg:flex">
+                <span className={primary?.sourceKind === 'DUCT_OUTER' ? 'text-[#34D399]' : undefined}>
+                  {sourceSurfaceText}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span className={primary?.targetKind === 'CAD_WALL' ? 'text-[#F59E0B]' : undefined}>
+                  {targetSurfaceText}
+                </span>
+              </div>
+            )}
+          </>
+        ) : (
+          <span className="text-[11px] text-[#64748B]">
+            {mode === 'PICK_SOURCE' && lockedSource
+              ? t.clearancePickTargetHint
+              : t.clearanceNoTargetHint}
+          </span>
+        )}
+      </div>
+    );
+  }
+);
+
+const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
   language,
   mode,
   crossDir,
   minClearanceMm = DEFAULT_MIN_CLEARANCE_MM,
   probe,
+  cursorHoverStore,
   lockedSource,
   onChangeMode,
   onChangeCrossDir,
@@ -43,50 +181,6 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
   const t = TRANSLATIONS[language];
   const [limitMenuOpen, setLimitMenuOpen] = useState(false);
   const safeLimitMm = normalizeMinClearanceMm(minClearanceMm);
-  const primary = probe?.primarySpan ?? null;
-
-  const formattedSplit = primary?.formattedText
-    ? (() => {
-        const idx = primary.formattedText.lastIndexOf(' ');
-        if (idx > 0) {
-          return {
-            num: primary.formattedText.slice(0, idx),
-            unit: primary.formattedText.slice(idx + 1),
-          };
-        }
-        return { num: primary.formattedText, unit: '' };
-      })()
-    : null;
-
-  const evalResult = primary
-    ? evaluateClearanceStatus(primary.trueGapMm, safeLimitMm)
-    : null;
-  const statusStyle = evalResult ? getClearanceStatusStyle(evalResult.status) : null;
-
-  const statusLabelText =
-    evalResult?.status === 'PASS'
-      ? t.clearancePassLabel
-      : evalResult?.status === 'WARN'
-        ? t.clearanceWarnLabel
-        : evalResult?.status === 'CLASH'
-          ? t.clearanceClashLabel
-          : null;
-
-  const deltaLabel =
-    evalResult?.status === 'CLASH' && evalResult.deficitMm !== undefined
-      ? t.clearanceDeficitText(`${Math.round(evalResult.deficitMm)} mm`)
-      : evalResult &&
-          (evalResult.status === 'PASS' || evalResult.status === 'WARN') &&
-          evalResult.marginMm !== undefined
-        ? t.clearanceMarginText(`${Math.round(evalResult.marginMm)} mm`)
-        : null;
-
-  const sourceSurfaceText = primary
-    ? t.clearanceSurfaceNames[primary.sourceKind]
-    : null;
-  const targetSurfaceText = primary
-    ? t.clearanceSurfaceNames[primary.targetKind]
-    : null;
 
   return (
     <div
@@ -239,70 +333,16 @@ export const ClearanceHudBar: React.FC<ClearanceHudBarProps> = ({
       )}
 
       {/* Live Calibrated Readout + Pass/Warn/Clash Verdict */}
-      <div
-        className={`min-w-0 items-center gap-2 whitespace-nowrap sm:flex sm:border-s sm:border-[#243040] sm:ps-2.5 ${
-          formattedSplit ? 'flex border-s border-[#243040] ps-2' : 'hidden'
-        }`}
-      >
-        {formattedSplit ? (
-          <>
-            <div className="flex items-baseline font-mono tabular-nums" dir="ltr">
-              <span
-                data-testid="clearance-live-value"
-                className={`text-sm font-semibold ${statusStyle ? statusStyle.text : 'text-[#00E5FF]'}`}
-              >
-                {formattedSplit.num}
-              </span>
-              {formattedSplit.unit && (
-                <span className="ms-1 text-[10px] font-medium uppercase text-[#94A3B8]">
-                  {formattedSplit.unit}
-                </span>
-              )}
-            </div>
-
-            {statusLabelText && evalResult && statusStyle && evalResult.status !== 'UNRATED' && (
-              <span
-                data-testid="clearance-live-status-badge"
-                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-bold ${statusStyle.bg} ${statusStyle.border} ${statusStyle.text}`}
-              >
-                {evalResult.status === 'PASS' && (
-                  <CheckCircle2 className="h-3 w-3 shrink-0" aria-hidden="true" />
-                )}
-                {evalResult.status === 'WARN' && (
-                  <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                )}
-                {evalResult.status === 'CLASH' && (
-                  <XCircle className="h-3 w-3 shrink-0" aria-hidden="true" />
-                )}
-                <span>{statusLabelText}</span>
-                {deltaLabel && (
-                  <span dir="ltr" className="font-mono-tabular opacity-90">
-                    · {deltaLabel}
-                  </span>
-                )}
-              </span>
-            )}
-
-            {sourceSurfaceText && targetSurfaceText && (
-              <div className="hidden items-center gap-1.5 text-[11px] text-[#94A3B8] lg:flex">
-                <span className={primary?.sourceKind === 'DUCT_OUTER' ? 'text-[#34D399]' : undefined}>
-                  {sourceSurfaceText}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className={primary?.targetKind === 'CAD_WALL' ? 'text-[#F59E0B]' : undefined}>
-                  {targetSurfaceText}
-                </span>
-              </div>
-            )}
-          </>
-        ) : (
-          <span className="text-[11px] text-[#64748B]">
-            {mode === 'PICK_SOURCE' && lockedSource
-              ? t.clearancePickTargetHint
-              : t.clearanceNoTargetHint}
-          </span>
-        )}
-      </div>
+      <ClearanceLiveReadout
+        language={language}
+        mode={mode}
+        safeLimitMm={safeLimitMm}
+        probe={probe}
+        cursorHoverStore={cursorHoverStore}
+        lockedSource={lockedSource}
+      />
     </div>
   );
 };
+
+export const ClearanceHudBar = React.memo(ClearanceHudBarInner);

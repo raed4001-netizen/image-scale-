@@ -1,6 +1,7 @@
 import {
   AppLanguage,
   CadCurvePrimitive,
+  CadDetectedShape,
   CadLayerInfo,
   CadTextAnnotation,
   DuctElbowRadiusRef,
@@ -20,6 +21,7 @@ import {
 } from '../types/scalemeter';
 import {
   getScaleFactorPerHeight,
+  isPointInPolygonNorm,
   isotropicDistance,
   resolveMinorCadArcAngles,
   solveCircularArcFromThreePoints,
@@ -31,6 +33,7 @@ import {
   getActiveDuctLayersContext,
   getActiveProjectLayerRolesContext,
   hasConfiguredDuctLayers,
+  isDiffuserGrilleLayer,
   isDuctLayer,
 } from './hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from './ductCenterlineEngine';
@@ -601,6 +604,147 @@ function getCachedCurveCenterSpatialIndex(
   const index = buildCurveCenterSpatialIndex(curvePrimitives, aspect, 0.04);
   curveCenterIndexCache.set(curvePrimitives, { aspect, index });
   return index;
+}
+
+const MAX_PAIRED_ARC_RADIUS_TO_GAP_RATIO = 4;
+
+function isPairedArcRadiusExcessive(hit: {
+  heelRole?: CadArcElbowHit['heelRole'];
+  inferredWidthIso?: number;
+  radiusIso: number;
+}): boolean {
+  return (
+    hit.heelRole === 'CONCENTRIC_PAIR' &&
+    hit.inferredWidthIso !== undefined &&
+    hit.inferredWidthIso > 0 &&
+    hit.radiusIso > hit.inferredWidthIso * MAX_PAIRED_ARC_RADIUS_TO_GAP_RATIO
+  );
+}
+
+interface DiffuserShapeSpatialGrid {
+  gridSize: number;
+  cells: Map<number, number[]>;
+  oversized: number[];
+}
+
+const diffuserShapeGridCache = new WeakMap<CadDetectedShape[], DiffuserShapeSpatialGrid>();
+
+function getDiffuserShapeSpatialGrid(vectorShapes: CadDetectedShape[]): DiffuserShapeSpatialGrid {
+  const cached = diffuserShapeGridCache.get(vectorShapes);
+  if (cached) return cached;
+
+  const gridSize = 64;
+  const cells = new Map<number, number[]>();
+  const oversized: number[] = [];
+  const clampCell = (v: number) =>
+    !Number.isFinite(v) ? 0 : Math.max(0, Math.min(gridSize - 1, Math.floor(v * gridSize)));
+
+  for (let i = 0; i < vectorShapes.length; i++) {
+    const s = vectorShapes[i];
+    if (!s.closed || s.points.length < 3 || s.layerIndex === undefined) continue;
+    if (!Number.isFinite(s.minX) || !Number.isFinite(s.maxX) || !Number.isFinite(s.minY) || !Number.isFinite(s.maxY)) {
+      oversized.push(i);
+      continue;
+    }
+    const minCx = clampCell(s.minX);
+    const maxCx = clampCell(s.maxX);
+    const minCy = clampCell(s.minY);
+    const maxCy = clampCell(s.maxY);
+    const spanCells = (maxCx - minCx + 1) * (maxCy - minCy + 1);
+    if (spanCells > 196) {
+      oversized.push(i);
+      continue;
+    }
+    for (let cy = minCy; cy <= maxCy; cy++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = cy * gridSize + cx;
+        let bucket = cells.get(key);
+        if (!bucket) {
+          bucket = [];
+          cells.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+    }
+  }
+
+  const built: DiffuserShapeSpatialGrid = { gridSize, cells, oversized };
+  diffuserShapeGridCache.set(vectorShapes, built);
+  return built;
+}
+
+function isPointInsideDiffuserGrilleShape(
+  pt: NormalizedPoint | undefined,
+  vectorShapes: CadDetectedShape[] | undefined,
+  layers: readonly CadLayerInfo[],
+  layerRoles: ProjectLayerRolesMap,
+  hiddenLayerIndices?: ReadonlySet<number>
+): boolean {
+  if (!pt || !vectorShapes || vectorShapes.length === 0) return false;
+
+  const matchesShape = (sh: CadDetectedShape): boolean => {
+    if (!sh.closed || sh.points.length < 3 || sh.layerIndex === undefined) return false;
+    if (hiddenLayerIndices && hiddenLayerIndices.has(sh.layerIndex)) return false;
+    if (!isDiffuserGrilleLayer(sh.layerIndex, layers, layerRoles)) return false;
+    if (
+      Number.isFinite(sh.minX) &&
+      Number.isFinite(sh.maxX) &&
+      Number.isFinite(sh.minY) &&
+      Number.isFinite(sh.maxY) &&
+      (pt.x < sh.minX || pt.x > sh.maxX || pt.y < sh.minY || pt.y > sh.maxY)
+    ) {
+      return false;
+    }
+    return isPointInPolygonNorm(pt, sh.points);
+  };
+
+  if (vectorShapes.length < 48) {
+    for (let i = 0; i < vectorShapes.length; i++) {
+      if (matchesShape(vectorShapes[i])) return true;
+    }
+    return false;
+  }
+
+  const grid = getDiffuserShapeSpatialGrid(vectorShapes);
+  const clampCell = (v: number) =>
+    !Number.isFinite(v) ? 0 : Math.max(0, Math.min(grid.gridSize - 1, Math.floor(v * grid.gridSize)));
+  const key = clampCell(pt.y) * grid.gridSize + clampCell(pt.x);
+  const bucket = grid.cells.get(key);
+  if (bucket) {
+    for (let i = 0; i < bucket.length; i++) {
+      if (matchesShape(vectorShapes[bucket[i]])) return true;
+    }
+  }
+  for (let i = 0; i < grid.oversized.length; i++) {
+    if (matchesShape(vectorShapes[grid.oversized[i]])) return true;
+  }
+  return false;
+}
+
+function isArcElbowInsideDiffuserShape(
+  hit: Pick<CadArcElbowHit, 'centerPoint' | 'snapPoint'>,
+  vectorShapes: CadDetectedShape[] | undefined,
+  layers: readonly CadLayerInfo[],
+  layerRoles: ProjectLayerRolesMap,
+  hiddenLayerIndices?: ReadonlySet<number>
+): boolean {
+  if (!vectorShapes || vectorShapes.length === 0) return false;
+  return (
+    isPointInsideDiffuserGrilleShape(
+      hit.centerPoint,
+      vectorShapes,
+      layers,
+      layerRoles,
+      hiddenLayerIndices
+    ) ||
+    isPointInsideDiffuserGrilleShape(
+      hit.snapPoint,
+      vectorShapes,
+      layers,
+      layerRoles,
+      hiddenLayerIndices
+    )
+  );
 }
 
 const arcMateMemo = new WeakMap<
@@ -1186,6 +1330,7 @@ export function findNearestCadArcElbow(
     ductWidthMm?: number;
     radiusRef?: DuctElbowRadiusRef;
     vectorSegments?: PdfVectorSegment[];
+    vectorShapes?: CadDetectedShape[];
     fallbackElbows?: CadViewportElbowHighlight[];
     layers?: readonly CadLayerInfo[];
     layerRoles?: ProjectLayerRolesMap;
@@ -1244,6 +1389,24 @@ export function findNearestCadArcElbow(
         aspect,
         curveCenterSpatial
       );
+      if (mateMatch) {
+        const pairGap = Math.abs(mateMatch.mateRIso - rIso);
+        const pairRadius = (rIso + mateMatch.mateRIso) * 0.5;
+        if (pairGap > 0 && pairRadius > pairGap * MAX_PAIRED_ARC_RADIUS_TO_GAP_RATIO) {
+          continue;
+        }
+      }
+      if (
+        isPointInsideDiffuserGrilleShape(
+          { x: c.cx, y: c.cy },
+          options.vectorShapes,
+          resolvedLayers,
+          resolvedLayerRoles,
+          hidden
+        )
+      ) {
+        continue;
+      }
       const maxPairR = mateMatch ? Math.max(rIso, mateMatch.mateRIso) : rIso;
 
       // Allow tangent-apex overshoot for sharper miter-to-arc bends up to 110 deg & wide heel walls
@@ -1348,6 +1511,19 @@ export function findNearestCadArcElbow(
         }
 
         if (
+          isPairedArcRadiusExcessive(resolved) ||
+          isArcElbowInsideDiffuserShape(
+            resolved,
+            options.vectorShapes,
+            resolvedLayers,
+            resolvedLayerRoles,
+            hidden
+          )
+        ) {
+          continue;
+        }
+
+        if (
           effectiveDist < bestDist &&
           (!options.candidateFilter || options.candidateFilter(resolved))
         ) {
@@ -1360,11 +1536,20 @@ export function findNearestCadArcElbow(
 
   // Fallback to pre-scanned viewport elbows (includes fitted tessellated & PDF Bezier curved elbows)
   if (!best && options.fallbackElbows && options.fallbackElbows.length > 0) {
-    const filteredFallbacks = options.candidateFilter
-      ? options.fallbackElbows.filter(
-          (e) => e.kind === 'ARC' && e.arcHit && options.candidateFilter!(e.arcHit)
-        )
-      : options.fallbackElbows;
+    const filteredFallbacks = options.fallbackElbows.filter(
+      (e) =>
+        e.kind === 'ARC' &&
+        Boolean(e.arcHit) &&
+        !isPairedArcRadiusExcessive(e.arcHit!) &&
+        !isArcElbowInsideDiffuserShape(
+          e.arcHit!,
+          options.vectorShapes,
+          resolvedLayers,
+          resolvedLayerRoles,
+          hidden
+        ) &&
+        (!options.candidateFilter || options.candidateFilter(e.arcHit!))
+    );
     if (filteredFallbacks.length > 0) {
       const vpHit = findNearestCadElbowFromHighlights(pt, filteredFallbacks, aspect, bestDist);
       if (vpHit?.kind === 'ARC' && vpHit.arcHit) {
@@ -1378,6 +1563,7 @@ export function findNearestCadArcElbow(
     const roi = Math.max(0.09, maxDist * 3.5);
     const localElbows = scanCadElbowsInViewport({
       vectorSegments: options.vectorSegments,
+      vectorShapes: options.vectorShapes,
       layers: resolvedLayers,
       layerRoles: resolvedLayerRoles,
       hiddenLayerIndices: hidden,
@@ -1396,6 +1582,14 @@ export function findNearestCadArcElbow(
       (e) =>
         e.kind === 'ARC' &&
         Boolean(e.arcHit) &&
+        !isPairedArcRadiusExcessive(e.arcHit!) &&
+        !isArcElbowInsideDiffuserShape(
+          e.arcHit!,
+          options.vectorShapes,
+          resolvedLayers,
+          resolvedLayerRoles,
+          hidden
+        ) &&
         (!options.candidateFilter || options.candidateFilter(e.arcHit!))
     );
     if (localElbows.length > 0) {
@@ -1416,6 +1610,7 @@ export function findNearestCadArcElbow(
 export function scanCadElbowsInViewport(input: {
   curvePrimitives?: CadCurvePrimitive[];
   vectorSegments?: PdfVectorSegment[];
+  vectorShapes?: CadDetectedShape[];
   layers?: readonly CadLayerInfo[];
   layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices?: ReadonlySet<number>;
@@ -1429,6 +1624,7 @@ export function scanCadElbowsInViewport(input: {
   const {
     curvePrimitives = [],
     vectorSegments = [],
+    vectorShapes,
     layers = [],
     layerRoles,
     hiddenLayerIndices,
@@ -1551,6 +1747,19 @@ export function scanCadElbowsInViewport(input: {
       seenArcIdx.add(arcHit.mateIdx);
     }
     seenArcIdx.add(i);
+
+    if (
+      isPairedArcRadiusExcessive(arcHit) ||
+      isArcElbowInsideDiffuserShape(
+        arcHit,
+        vectorShapes,
+        resolvedLayers,
+        resolvedLayerRoles,
+        hiddenLayerIndices
+      )
+    ) {
+      continue;
+    }
 
     // Reject unpaired architectural/decorative arcs on dense drawings without tangent duct walls or concentric mates
     const isPairedOrWalled = arcHit.heelRole !== 'SINGLE_ARC';
@@ -2114,6 +2323,19 @@ export function scanCadElbowsInViewport(input: {
         }
         usedTessIdx.add(ti);
 
+        if (
+          isPairedArcRadiusExcessive(tHit) ||
+          isArcElbowInsideDiffuserShape(
+            tHit,
+            vectorShapes,
+            resolvedLayers,
+            resolvedLayerRoles,
+            hiddenLayerIndices
+          )
+        ) {
+          continue;
+        }
+
         const tessKey = buildCadArcCanonicalKey(tc, tHit.concentricMate, tHit.sweepDeg, aspect);
         if (seenArcKeys.has(tessKey)) continue;
         seenArcKeys.add(tessKey);
@@ -2216,6 +2438,17 @@ export function scanCadElbowsInViewport(input: {
           x: (a.pt.x + b.pt.x) * 0.5,
           y: (a.pt.y + b.pt.y) * 0.5,
         };
+        if (
+          isPointInsideDiffuserGrilleShape(
+            centerPt,
+            vectorShapes,
+            resolvedLayers,
+            resolvedLayerRoles,
+            hiddenLayerIndices
+          )
+        ) {
+          continue;
+        }
         const armStart: NormalizedPoint = {
           x: (a.armStart.x + b.armStart.x) * 0.5,
           y: (a.armStart.y + b.armStart.y) * 0.5,
@@ -2267,7 +2500,16 @@ export function scanCadElbowsInViewport(input: {
             isDuctLayer(a.layerIndex, resolvedLayers, resolvedLayerRoles)))
       ) {
         // Single-line CAD miter corner (when on named HVAC layer or prominent corner leg)
-        if (a.minLegLen >= 0.008) {
+        if (
+          a.minLegLen >= 0.008 &&
+          !isPointInsideDiffuserGrilleShape(
+            a.pt,
+            vectorShapes,
+            resolvedLayers,
+            resolvedLayerRoles,
+            hiddenLayerIndices
+          )
+        ) {
           results.push({
             id: `cad-miter-single-${i}`,
             kind: 'MITER',
@@ -2513,6 +2755,7 @@ export function deleteVertexFromDuctRun(
 export function analyzeDuctDraftPath(input: {
   points: NormalizedPoint[];
   segments: PdfVectorSegment[];
+  vectorShapes?: CadDetectedShape[];
   curvePrimitives?: CadCurvePrimitive[];
   textAnnotations?: CadTextAnnotation[];
   layers?: readonly CadLayerInfo[];
@@ -2529,6 +2772,7 @@ export function analyzeDuctDraftPath(input: {
   const {
     points,
     segments,
+    vectorShapes,
     curvePrimitives = [],
     textAnnotations = [],
     layers = [],
@@ -2594,6 +2838,7 @@ export function analyzeDuctDraftPath(input: {
         hiddenLayerIndices,
         maxDistIso: 0.04,
         vectorSegments: segments,
+        vectorShapes,
       });
       if (preHit) {
         seenCadArcKeys.add(
@@ -2623,6 +2868,7 @@ export function analyzeDuctDraftPath(input: {
           hiddenLayerIndices,
           maxDistIso: 0.04,
           vectorSegments: segments,
+          vectorShapes,
         });
         if (mHit) {
           seenCadArcKeys.add(
@@ -2700,6 +2946,7 @@ export function analyzeDuctDraftPath(input: {
         ductWidthMm: preEffectiveW,
         radiusRef: manualMeta?.elbowRadiusMode,
         vectorSegments: segments,
+        vectorShapes,
       });
       if (arcHit) {
         const arcKey = buildCadArcCanonicalKey(
@@ -3722,6 +3969,7 @@ export function refineDuctRunWithCadGeometry(input: {
   segmentCurves?: DuctSegmentCurve[];
   events?: DuctVertexEvent[];
   segments: PdfVectorSegment[];
+  vectorShapes?: CadDetectedShape[];
   curvePrimitives?: CadCurvePrimitive[];
   layers?: readonly CadLayerInfo[];
   layerRoles?: ProjectLayerRolesMap;
@@ -3744,6 +3992,7 @@ export function refineDuctRunWithCadGeometry(input: {
     segmentCurves = [],
     events = [],
     segments,
+    vectorShapes,
     curvePrimitives = [],
     layers,
     layerRoles,
@@ -3836,6 +4085,7 @@ export function refineDuctRunWithCadGeometry(input: {
         ductWidthMm: workingWidthMm,
         radiusRef,
         vectorSegments: segments,
+        vectorShapes,
       });
       if (arcHit && !inferredWidthMm && arcHit.inferredWidthMm) {
         inferredWidthMm = arcHit.inferredWidthMm;

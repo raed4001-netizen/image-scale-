@@ -218,6 +218,106 @@ import { useMeasureAndSnapController } from '../features/measureTools/useMeasure
 import { AiFloatingOverlays } from '../features/aiTools/AiFloatingOverlays';
 import { AiSvgOverlays } from '../features/aiTools/AiSvgOverlays';
 import { useAiToolsController } from '../features/aiTools/useAiToolsController';
+import {
+  createCursorHoverStore,
+  type CursorHoverStore,
+  useCursorHoverSelector,
+} from '../features/canvasViewport/cursorHoverStore';
+import {
+  type InteractiveOverlayStaticState,
+  renderInteractiveOverlayCanvas,
+} from '../features/canvasViewport/interactiveOverlayRenderer';
+import {
+  computeDuctLiveReadout,
+  computeDuctSpanLengthText,
+} from '../features/ductTool/useDuctLiveReadout';
+import { resolveStopBoundaryBadgeLabel } from '../features/ductTool/useDuctStopGuide';
+import type { DuctHoverClearPatch } from '../features/ductTool/useDuctToolState';
+
+const ZERO_SCREEN_POS = { x: 0, y: 0 };
+
+interface DuctSnapToStopQuickButtonProps {
+  cursorHoverStore: CursorHoverStore;
+  activeTool: ToolMode;
+  ductDrawMode: 'P2P' | 'AUTO';
+  draftPointsLength: number;
+  propCanSnap: boolean;
+  captureLabel: string;
+  snapLabel: string;
+  onSnapToStopLine: () => void;
+}
+
+const DuctSnapToStopQuickButton: React.FC<DuctSnapToStopQuickButtonProps> = React.memo(
+  ({
+    cursorHoverStore,
+    activeTool,
+    ductDrawMode,
+    draftPointsLength,
+    propCanSnap,
+    captureLabel,
+    snapLabel,
+    onSnapToStopLine,
+  }) => {
+    const storeCanSnap = useCursorHoverSelector(cursorHoverStore, (s) => s.canSnapToStop);
+    if (activeTool !== 'DUCT' || ductDrawMode !== 'P2P' || !(storeCanSnap || propCanSnap)) {
+      return null;
+    }
+    return (
+      <button
+        type="button"
+        data-testid="crosshair-snap-stop-btn"
+        onClick={onSnapToStopLine}
+        className="flex min-h-[44px] items-center gap-1 rounded-xl border border-[#38BDF8]/65 bg-[#38BDF8]/15 px-3 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25 whitespace-nowrap shrink-0"
+      >
+        <Check className="h-3.5 w-3.5" aria-hidden="true" />
+        <span>{draftPointsLength === 0 ? captureLabel : snapLabel}</span>
+      </button>
+    );
+  }
+);
+
+interface DesktopFloatingDuctStopDockProps {
+  cursorHoverStore: CursorHoverStore;
+  activeTool: ToolMode;
+  ductDrawMode: 'P2P' | 'AUTO';
+  draftPointsLength: number;
+  captureLabel: string;
+  snapLabel: string;
+  onSnapToStopLine: () => void;
+}
+
+const DesktopFloatingDuctStopDock: React.FC<DesktopFloatingDuctStopDockProps> = React.memo(
+  ({
+    cursorHoverStore,
+    activeTool,
+    ductDrawMode,
+    draftPointsLength,
+    captureLabel,
+    snapLabel,
+    onSnapToStopLine,
+  }) => {
+    const storeCanSnap = useCursorHoverSelector(cursorHoverStore, (s) => s.canSnapToStop);
+    if (activeTool !== 'DUCT' || ductDrawMode !== 'P2P' || !storeCanSnap) {
+      return null;
+    }
+    return (
+      <div
+        onPointerDown={(e) => e.stopPropagation()}
+        className="no-scrollbar absolute bottom-3 left-1/2 z-30 flex max-w-[96vw] -translate-x-1/2 items-center gap-1.5 overflow-x-auto rounded-2xl border border-[#243040] bg-[#131A22]/96 px-2 py-1.5 shadow-2xl sm:backdrop-blur-sm sm:bottom-4 sm:px-2.5 sm:py-2"
+      >
+        <button
+          type="button"
+          data-testid="crosshair-snap-stop-btn"
+          onClick={onSnapToStopLine}
+          className="flex min-h-[44px] items-center gap-1 rounded-xl border border-[#38BDF8]/65 bg-[#38BDF8]/15 px-3 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25 whitespace-nowrap shrink-0"
+        >
+          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>{draftPointsLength === 0 ? captureLabel : snapLabel}</span>
+        </button>
+      </div>
+    );
+  }
+);
 
 interface MeasurementCanvasWorkspaceProps {
   project: Project;
@@ -332,15 +432,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isScaleSelected, setIsScaleSelected] = useState(false);
   const [draftPoints, setDraftPoints] = useState<NormalizedPoint[]>([]);
-  const [hoverNorm, setHoverNorm] = useState<NormalizedPoint | null>(null);
-  const [snapInfo, setSnapInfo] = useState<SnapResult | null>(null);
-  const [hoveredSegment, setHoveredSegment] = useState<{
-    segment: PdfVectorSegment;
-    distPx: number;
-    t: number;
-    recognizedChain?: FastRecognizedLineResult | null;
-  } | null>(null);
-  const [hoverScreen, setHoverScreen] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [cursorHoverStore] = useState<CursorHoverStore>(() => createCursorHoverStore());
+  const clearCursorHoverRef = useRef<() => void>(() => {});
+  const clearDuctHoverPatchRef = useRef<(patch: DuctHoverClearPatch) => void>(() => {});
   const [isPointerDownOnCanvas, setIsPointerDownOnCanvas] = useState(false);
   const [isDraggingAnyHandle, setIsDraggingAnyHandle] = useState(false);
   const [isPanningGesture, setIsPanningGesture] = useState(false);
@@ -364,7 +458,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     screenX: number;
     screenY: number;
   } | null>(null);
-  touchAimStateRef.current = touchAimState;
+  const touchAimHoldInitRef = useRef<typeof touchAimState>(null);
+  if (touchAimState !== touchAimHoldInitRef.current) {
+    touchAimHoldInitRef.current = touchAimState;
+    touchAimStateRef.current = touchAimState;
+  }
   const clearTouchHoldTimer = useCallback(() => {
     if (touchHoldTimerRef.current !== null) {
       clearTimeout(touchHoldTimerRef.current);
@@ -396,8 +494,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
   const [isMarkDuctLayerActive, setIsMarkDuctLayerActive] = useState(false);
   const [drawerHoveredMeasurementId, setDrawerHoveredMeasurementId] = useState<string | null>(null);
-  const [canvasHoveredMeasurementId, setCanvasHoveredMeasurementId] = useState<string | null>(null);
-  const activeHoveredMeasurementId = drawerHoveredMeasurementId ?? canvasHoveredMeasurementId;
+  const activeHoveredMeasurementId = drawerHoveredMeasurementId;
   const [canReturnToQuantities, setCanReturnToQuantities] = useState(false);
   const [jumpBeacon, setJumpBeacon] = useState<{
     pageIndex: number;
@@ -423,10 +520,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [symbolMatchResult, setSymbolMatchResult] = useState<SymbolMatchResult | null>(null);
 
   const {
-    hoveredGiantDuct,
-    setHoveredGiantDuct,
-    hoveredCenterline,
-    setHoveredCenterline,
     ductSystemManuallySet,
     setDuctSystemManuallySet,
     isDuctOrderOpen,
@@ -469,14 +562,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setLatestScanLayerSizeGroups,
     latestScanSummaryText,
     setLatestScanSummaryText,
-    hoveredCadArc,
-    setHoveredCadArc,
-    hoveredCadElbow,
-    setHoveredCadElbow,
     ductStopAtCrossLines,
     setDuctStopAtCrossLines,
-    hoveredDuctGuide,
-    setHoveredDuctGuide,
     editingDuctMeasurementId,
     setEditingDuctMeasurementId,
     ductHudSheetSignal,
@@ -518,8 +605,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setSmartScanAiOverlay,
     isSmartAiScanning,
     setIsSmartAiScanning,
-    hoveredSmartSymbol,
-    setHoveredSmartSymbol,
     draftAttachedSymbols,
     setDraftAttachedSymbols,
     ductLeaderPickTarget,
@@ -543,6 +628,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setDraftPoints,
     setFocusedVertex,
     setTouchAimState,
+    onClearHoverPatch: (patch) => clearDuctHoverPatchRef.current(patch),
   });
 
   // Export modal & toast
@@ -563,8 +649,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     useOrtho: boolean;
   } | null>(null);
   const runHoverDetectionsAtRef = useRef<
-    (rawNorm: NormalizedPoint, isTouchOrPen: boolean, useOrtho: boolean) => unknown
-  >(() => undefined);
+    (
+      rawNorm: NormalizedPoint,
+      isTouchOrPen: boolean,
+      useOrtho: boolean,
+      screenPos?: { x: number; y: number }
+    ) => { point: NormalizedPoint; snap: SnapResult | null; arcHit: CadArcElbowHit | null }
+  >((rawNorm) => ({ point: rawNorm, snap: null, arcHit: null }));
 
   useEffect(() => {
     return () => {
@@ -645,13 +736,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     resetPendingQuickScaleRef.current();
     resetAiPageStateRef.current();
     setSmartScanAiOverlay(null);
-    setHoveredSmartSymbol(null);
-  }, [setSmartScanAiOverlay, setHoveredSmartSymbol]);
+    clearCursorHoverRef.current();
+  }, [setSmartScanAiOverlay]);
 
   const handleWheelGesture = useCallback(() => {
     if (pendingGestureRef.current) {
       pendingGestureRef.current.moved = true;
     }
+  }, []);
+
+  const handleResetCanvasHover = useCallback(() => {
+    clearCursorHoverRef.current();
   }, []);
 
   const {
@@ -669,6 +764,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     webglCanvasRef,
     cadTextCanvasRef,
     layerSpotlightCanvasRef,
+    interactiveOverlayCanvasRef,
+    interactiveOverlayDrawFnRef,
     webglCtrlRef,
     isWebGLCadActive,
     hdTileWrapperRefs,
@@ -686,8 +783,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setPickedLayerIndex,
     hoveredLayerIndex,
     setHoveredLayerIndex,
-    hoveredShape,
-    setHoveredShape,
     visibleLayersCount,
     shapeCountByLayer,
     getLayerLabel,
@@ -750,8 +845,62 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     isCoarsePointer,
     onDocumentDataLoaded: handleDocumentDataLoaded,
     onPageSwitchReset: handlePageSwitchReset,
+    onResetHover: handleResetCanvasHover,
     onWheelGesture: handleWheelGesture,
   });
+
+  const syncViewportSnapDataset = useCallback((snap: SnapResult | null) => {
+    const el = viewportRef.current;
+    if (!el) return;
+    el.dataset.snapKind = snap?.kind ?? '';
+    el.dataset.commonAngleDeg =
+      snap?.kind === 'COMMON_ANGLE' && snap.commonAngleDeg !== undefined
+        ? String(formatVisualPolarAngleDeg(snap.commonAngleDeg))
+        : '';
+  }, []);
+
+  const clearCursorHover = useCallback(() => {
+    cursorHoverStore.clearHover();
+    syncViewportSnapDataset(null);
+  }, [cursorHoverStore, syncViewportSnapDataset]);
+  clearCursorHoverRef.current = clearCursorHover;
+
+  const handleClearDuctHoverPatch = useCallback(
+    (patch: DuctHoverClearPatch) => {
+      cursorHoverStore.setSnapshot({
+        ...(patch.giant ? { hoveredGiantDuct: null } : {}),
+        ...(patch.centerline ? { hoveredCenterline: null } : {}),
+        ...(patch.guide ? { hoveredDuctGuide: null } : {}),
+        ...(patch.arc ? { hoveredCadArc: null } : {}),
+        ...(patch.elbow ? { hoveredCadElbow: null } : {}),
+        ...(patch.symbol ? { hoveredSmartSymbol: null } : {}),
+      });
+    },
+    [cursorHoverStore]
+  );
+  clearDuctHoverPatchRef.current = handleClearDuctHoverPatch;
+
+  const handleClearElbowHover = useCallback(() => {
+    cursorHoverStore.setSnapshot({
+      hoveredCadArc: null,
+      hoveredCadElbow: null,
+    });
+  }, [cursorHoverStore]);
+
+  const handleClearSmartSymbolHover = useCallback(() => {
+    cursorHoverStore.setSnapshot({
+      hoveredSmartSymbol: null,
+    });
+  }, [cursorHoverStore]);
+
+  const getStoreHoverNorm = useCallback(
+    () => cursorHoverStore.getSnapshot().hoverNorm,
+    [cursorHoverStore]
+  );
+  const getStoreHoveredDuctGuide = useCallback(
+    () => cursorHoverStore.getSnapshot().hoveredDuctGuide,
+    [cursorHoverStore]
+  );
 
   useEffect(() => {
     setProjectLayerRoles(project.layerRoles ?? {});
@@ -1379,8 +1528,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setQuickEditSegPopover,
     setDraftAttachedSymbols,
     setDuctPlacementMode,
-    setHoveredCadArc,
-    setHoveredCadElbow,
+    onClearElbowHover: handleClearElbowHover,
     setActiveDuctZone,
     setReducerEndMeta,
     setFocusDuctSizeSignal,
@@ -1416,7 +1564,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     smartViewportScan,
     setSmartViewportScan,
     smartScanAiOverlay,
-    setHoveredSmartSymbol,
+    onClearSmartSymbolHover: handleClearSmartSymbolHover,
   });
 
   const {
@@ -1452,7 +1600,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     pan,
     zoom,
     viewportSize,
-    hoverNorm,
+    hoverNorm: null,
+    getHoverNorm: getStoreHoverNorm,
     currentPageMeasurements,
     editingDuctMeasurement,
     activeDuctPoints,
@@ -1502,8 +1651,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setFocusedDuctSegmentIndex,
     setAiReadingSegmentIndex,
     setDraftAttachedSymbols,
-    setHoveredCadArc,
-    setHoveredCadElbow,
+    onClearElbowHover: handleClearElbowHover,
     setAiReadDuctSummary,
     setAiReadDuctError,
     setIsDuctBoxScanMode,
@@ -1806,6 +1954,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     lockedClearanceSource,
     setLockedClearanceSource,
     activeClearanceProbe,
+    runClearanceProbeAt,
     handleClearanceActionAt,
     handleChangeClearanceLaserMode,
     handleUnlockClearanceSource,
@@ -1831,7 +1980,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     isAiTapMode,
     isAiTraceMode,
     pendingQuickScale: Boolean(pendingQuickScale),
-    hoverNorm,
+    hoverNorm: null,
     touchAimNorm: touchAimState?.norm ?? null,
     isDesktopMouseAiming,
     isCrosshairActive,
@@ -1948,6 +2097,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       pool,
       poolSpatial,
       curvePrimitives: renderedPage.curvePrimitives,
+      vectorShapes: renderedPage.vectorShapes,
       sourceCanvas: renderedPage.canvas,
       currentCalibration,
       layers: dwgLayers,
@@ -2174,8 +2324,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
   const handleCommitCrosshairPoint = useCallback(() => {
     if (!renderedPage || !isCrosshairActive) return;
+    const snapHover = cursorHoverStore.getSnapshot();
     const pt = isDesktopMouseAiming
-      ? hoverNorm
+      ? snapHover.hoverNorm
       : (crosshairResolved.point ?? crosshairNorm);
     if (!pt) return;
 
@@ -2193,16 +2344,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       activeTool === 'DUCT' &&
       ductDrawMode === 'AUTO' &&
       draftPoints.length === 0 &&
-      (isDesktopMouseAiming ? hoveredGiantDuct : crosshairResolved.giantDuctHit)
+      (isDesktopMouseAiming ? snapHover.hoveredGiantDuct : crosshairResolved.giantDuctHit)
     ) {
-      const gHit = isDesktopMouseAiming ? hoveredGiantDuct : crosshairResolved.giantDuctHit;
+      const gHit = isDesktopMouseAiming ? snapHover.hoveredGiantDuct : crosshairResolved.giantDuctHit;
       if (gHit) {
         commitTracedGiantDuct(gHit);
         return;
       }
     }
 
-    const cl = isDesktopMouseAiming ? hoveredCenterline : crosshairResolved.centerlineHit;
+    const cl = isDesktopMouseAiming ? snapHover.hoveredCenterline : crosshairResolved.centerlineHit;
     if (
       geometrySnapEnabled &&
       draftPoints.length === 0 &&
@@ -2241,36 +2392,32 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
 
-    const desktopArcHit = isDesktopMouseAiming ? (hoveredCadArc?.hit ?? null) : (crosshairResolved.arcElbowHit ?? null);
+    const desktopArcHit = isDesktopMouseAiming
+      ? (snapHover.hoveredCadArc?.hit ?? null)
+      : (crosshairResolved.arcElbowHit ?? null);
     const desktopMiterSnap =
-      isDesktopMouseAiming && !desktopArcHit && hoveredCadElbow?.hit.kind === 'MITER'
-        ? hoveredCadElbow.hit.snapPoint
+      isDesktopMouseAiming && !desktopArcHit && snapHover.hoveredCadElbow?.hit.kind === 'MITER'
+        ? snapHover.hoveredCadElbow.hit.snapPoint
         : null;
     const commitPt = desktopArcHit?.snapPoint ?? desktopMiterSnap ?? pt;
 
     commitToolPointAt(commitPt, {
       arcHit: desktopArcHit,
-      centerlineWidthIso: cl?.widthNormIso ?? snapInfo?.centerlineResult?.widthNormIso,
+      centerlineWidthIso: cl?.widthNormIso ?? snapHover.snapInfo?.centerlineResult?.widthNormIso,
       stopBoundary: shouldSuppressStopBoundaryForArc(
         desktopArcHit,
         isDesktopMouseAiming
-          ? (hoveredDuctGuide?.upcomingStop ?? snapInfo?.stopBoundary ?? null)
+          ? (snapHover.hoveredDuctGuide?.upcomingStop ?? snapHover.snapInfo?.stopBoundary ?? null)
           : (crosshairResolved.snap?.stopBoundary ?? null)
       ),
     });
   }, [
     renderedPage,
     isCrosshairActive,
+    cursorHoverStore,
     isDesktopMouseAiming,
-    hoverNorm,
     crosshairResolved,
     crosshairNorm,
-    hoveredGiantDuct,
-    hoveredCenterline,
-    hoveredCadArc,
-    hoveredCadElbow,
-    hoveredDuctGuide,
-    snapInfo,
     geometrySnapEnabled,
     activeTool,
     ductDrawMode,
@@ -2300,7 +2447,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     activeTool,
     ductDrawMode,
     language,
-    hoveredDuctGuide,
+    hoveredDuctGuide: null,
+    getHoveredDuctGuide: getStoreHoveredDuctGuide,
     crosshairSmartGuide: crosshairResolved.ductSmartGuide,
     draftPointsLength: draftPoints.length,
     ductDraftMeta,
@@ -2472,9 +2620,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setIsQuantitiesOpen(false);
         setIsLayersOpen(false);
         setIsDuctOrderOpen(false);
-        setHoveredGiantDuct(null);
-        setHoveredCenterline(null);
-        setHoveredDuctGuide(null);
+        clearCursorHover();
         setLockedClearanceSource(null);
         dismissAllAiOverlays();
         setDuctLeaderPickTarget(null);
@@ -2485,7 +2631,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         e.key === 'Tab' &&
         activeTool === 'DUCT' &&
         ductDrawMode === 'P2P' &&
-        activeDuctSmartGuide
+        (activeDuctSmartGuide || cursorHoverStore.getSnapshot().hoveredDuctGuide)
       ) {
         e.preventDefault();
         handleSnapDuctToStopLine();
@@ -2664,9 +2810,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   ]);
 
   const runHoverDetectionsAt = useCallback(
-    (rawNorm: NormalizedPoint, isTouchOrPen: boolean, useOrtho: boolean) => {
+    (
+      rawNorm: NormalizedPoint,
+      isTouchOrPen: boolean,
+      useOrtho: boolean,
+      screenPos?: { x: number; y: number }
+    ) => {
       if (!renderedPage) {
-        return { point: rawNorm, snap: null as SnapResult | null, arcHit: null as CadArcElbowHit | null };
+        return {
+          point: rawNorm,
+          snap: null as SnapResult | null,
+          arcHit: null as CadArcElbowHit | null,
+        };
       }
       const anchor = draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
       const pageScreenW = renderedPage.width * zoom;
@@ -2690,7 +2845,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         rawNorm,
         anchor,
         shouldSnap,
-        activeTool !== 'PAN' && activeTool !== 'CLEARANCE' && (ductPolicy ? ductPolicy.useOrtho : useOrtho)
+        activeTool !== 'PAN' &&
+          activeTool !== 'CLEARANCE' &&
+          (ductPolicy ? ductPolicy.useOrtho : useOrtho)
       );
 
       const hoverShapeAllowed =
@@ -2703,20 +2860,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ((hoverMeasureEnabled && activeTool === 'PAN') ||
           activeTool === 'DISTANCE' ||
           activeTool === 'AREA');
-      if (hoverShapeAllowed) {
-        const sHit = findHoveredVectorShape(
-          rawNorm,
-          renderedPage.vectorShapes,
-          pageScreenW,
-          pageScreenH,
-          isTouchOrPen ? 18 : 12,
-          hiddenLayerIndices,
-          activeTool === 'AREA' || activeTool === 'PAN'
-        );
-        setHoveredShape(sHit);
-      } else {
-        setHoveredShape(null);
-      }
+      const nextShape = hoverShapeAllowed
+        ? findHoveredVectorShape(
+            rawNorm,
+            renderedPage.vectorShapes,
+            pageScreenW,
+            pageScreenH,
+            isTouchOrPen ? 18 : 12,
+            hiddenLayerIndices,
+            activeTool === 'AREA' || activeTool === 'PAN'
+          )
+        : null;
 
       const needLinePool =
         hoverMeasureEnabled ||
@@ -2761,6 +2915,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         fastPool,
         fastSpatial,
         curvePrimitives: renderedPage.curvePrimitives,
+        vectorShapes: renderedPage.vectorShapes,
         sourceCanvas: renderedPage.canvas,
         currentCalibration,
         layers: dwgLayers,
@@ -2775,8 +2930,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         elbowRadiusMode: ductDraftMeta.elbowRadiusMode,
       });
 
-      setHoveredGiantDuct(giantHit);
-      setHoveredSmartSymbol(activeTool === 'DUCT' ? closestSymbol : null);
       if (
         activeTool === 'DUCT' &&
         giantHit?.detectedShape &&
@@ -2791,11 +2944,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             : { ...prev, shape: giantHit.detectedShape! }
         );
       }
-      setHoveredCenterline(nextCenterline);
-      setHoveredDuctGuide(nextGuide);
-      setHoveredCadArc(nextCadArc);
-      setHoveredCadElbow(nextCadElbow);
 
+      let nextSegment: {
+        segment: PdfVectorSegment;
+        distPx: number;
+        t: number;
+        recognizedChain?: FastRecognizedLineResult | null;
+      } | null = null;
       if (
         (hoverMeasureEnabled || activeTool === 'DISTANCE' || activeTool === 'SCALE') &&
         fastPool.length > 0 &&
@@ -2817,14 +2972,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             hiddenLayerIndices,
             spatialIndex: fastSpatial,
           });
-          setHoveredSegment({ ...segHit, recognizedChain });
-        } else {
-          setHoveredSegment(null);
+          nextSegment = { ...segHit, recognizedChain };
         }
-      } else {
-        setHoveredSegment(null);
       }
 
+      let nextHoveredMeasurementId: string | null = null;
       if (
         activeTool === 'PAN' &&
         !isDraggingAnyHandle &&
@@ -2840,13 +2992,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           currentPageMeasurements,
           isTouchOrPen ? 18 : 12
         );
-        setCanvasHoveredMeasurementId(
+        nextHoveredMeasurementId =
           mHit && (mHit.kind === 'MEASUREMENT_BODY' || mHit.kind === 'MEASUREMENT_HANDLE')
             ? mHit.itemId
-            : null
-        );
-      } else {
-        setCanvasHoveredMeasurementId(null);
+            : null;
       }
 
       const resolvedPoint = arcHit
@@ -2875,8 +3024,124 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               snappedArcSweepDeg: Math.round(miterElbowHit.sweepDeg),
             }
           : snap;
-      setHoverNorm(resolvedPoint);
-      setSnapInfo(resolvedSnap);
+
+      syncViewportSnapDataset(resolvedSnap);
+
+      const nextClearanceProbe =
+        activeTool === 'CLEARANCE' &&
+        !isPanningGestureRef.current &&
+        !isDraggingAnyHandle &&
+        !isAnyLayerPickActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        !pendingQuickScale
+          ? runClearanceProbeAt(resolvedPoint)
+          : null;
+
+      const isDuctLiveTool =
+        (activeTool === 'DUCT' || editingDuctMeasurement !== null) &&
+        !isPanningGestureRef.current &&
+        !pendingQuickScale &&
+        !isDuctBoxScanMode;
+
+      const nextTargetNorm =
+        activeTool === 'DUCT' &&
+        ductDrawMode === 'P2P' &&
+        !pendingArcApex &&
+        ductSnapMode !== 'FREE' &&
+        (ductPlacementMode === 'ELBOW_ARC' ||
+          (ductSnapMode === 'CAD' && ductPlacementMode === 'STRAIGHT'))
+          ? (nextCadArc?.hit.snapPoint ?? nextCadElbow?.hit.snapPoint ?? resolvedPoint)
+          : resolvedPoint;
+
+      const nextGuideLabel =
+        activeTool === 'DUCT' && ductDrawMode === 'P2P'
+          ? resolveStopBoundaryBadgeLabel(nextGuide, t)
+          : null;
+      const nextCanSnapToStop =
+        activeTool === 'DUCT' &&
+        ductDrawMode === 'P2P' &&
+        Boolean(nextGuide) &&
+        (draftPoints.length === 0 || Boolean(nextGuide?.upcomingStop));
+
+      const nextLineInfo = isDuctLiveTool
+        ? computeDuctLiveReadout({
+            renderedPage,
+            activeTool,
+            editingDuctMeasurement,
+            isPanningGesture: false,
+            pendingQuickScale: Boolean(pendingQuickScale),
+            isDuctBoxScanMode,
+            probeNorm: resolvedPoint,
+            activeDuctPoints,
+            activeDuctCurves,
+            mergedDuctEvents,
+            activeDuctSmartGuide: nextGuide,
+            centerlineHit: nextCenterline,
+            giantDuctHit: giantHit,
+            arcElbowHit: nextCadArc?.hit ?? null,
+            dwgLayers,
+            cadTextAnnotationsList,
+            currentCalibration,
+            displayUnit,
+            language,
+            ductDraftMeta,
+            ductSystemManuallySet,
+            ductShapeManuallyLocked,
+            mergedSmartSymbols: mergedSmartViewport.symbols,
+            smartDuctAnalysis,
+            getFastRecognitionPool,
+            hiddenLayerIndices,
+            ductGaugeGuideline,
+            ductInsulationEnabled,
+            ductInsulationThicknessMm,
+            ductSheetWidthM,
+            ductSheetLengthM,
+          })
+        : null;
+      liveDuctLineInfoRef.current = nextLineInfo;
+
+      const nextSpanLengthText = isDuctLiveTool
+        ? computeDuctSpanLengthText({
+            renderedPage,
+            activeTool,
+            editingDuctMeasurement,
+            activeDuctPoints,
+            activeTargetNorm: nextTargetNorm,
+            currentCalibration,
+            displayUnit,
+            language,
+            smartDuctAnalysis,
+            activeDuctCurves,
+          })
+        : null;
+
+      cursorHoverStore.setSnapshot({
+        rawNorm,
+        hoverNorm: resolvedPoint,
+        ...(screenPos ? { hoverScreen: screenPos } : {}),
+        snapInfo: resolvedSnap,
+        hoveredSegment: nextSegment,
+        hoveredShape: nextShape,
+        hoveredGiantDuct: giantHit,
+        hoveredCenterline: nextCenterline,
+        hoveredDuctGuide: nextGuide,
+        hoveredCadArc: nextCadArc,
+        hoveredCadElbow: nextCadElbow,
+        hoveredSmartSymbol: activeTool === 'DUCT' ? closestSymbol : null,
+        canvasHoveredMeasurementId: nextHoveredMeasurementId,
+        clearanceProbe: nextClearanceProbe,
+        liveDuctLineInfo: nextLineInfo,
+        activeDuctSpanLengthText: nextSpanLengthText,
+        activeUpcomingStopLabel: nextGuideLabel,
+        canSnapToStop: nextCanSnapToStop,
+        activeTargetNorm: nextTargetNorm,
+        activeRawAimNorm: rawNorm,
+        loupeNormPoint: resolvedPoint,
+        loupeSnapInfo: resolvedSnap,
+        ...(screenPos ? { loupeScreenX: screenPos.x, loupeScreenY: screenPos.y } : {}),
+      });
+
       return { point: resolvedPoint, snap: resolvedSnap, arcHit };
     },
     [
@@ -2897,21 +3162,37 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       geometrySnapEnabled,
       ductSnapMode,
       ductPlacementMode,
+      pendingArcApex,
       shiftHeld,
       getFastRecognitionPool,
       viewportCadElbows,
       ductDrawMode,
       currentCalibration,
       ductStopAtCrossLines,
-      ductDraftMeta.shape,
-      ductDraftMeta.widthMm,
-      ductDraftMeta.diameterMm,
-      ductDraftMeta.elbowRadiusMode,
+      ductDraftMeta,
+      ductSystemManuallySet,
+      ductShapeManuallyLocked,
       isDraggingAnyHandle,
       currentPageMeasurements,
       mergedSmartViewport.symbols,
-      ductShapeManuallyLocked,
       editingDuctMeasurement,
+      isDuctBoxScanMode,
+      activeDuctPoints,
+      activeDuctCurves,
+      mergedDuctEvents,
+      cadTextAnnotationsList,
+      displayUnit,
+      language,
+      smartDuctAnalysis,
+      ductGaugeGuideline,
+      ductInsulationEnabled,
+      ductInsulationThicknessMm,
+      ductSheetWidthM,
+      ductSheetLengthM,
+      t,
+      syncViewportSnapDataset,
+      runClearanceProbeAt,
+      cursorHoverStore,
     ]
   );
   runHoverDetectionsAtRef.current = runHoverDetectionsAt;
@@ -2977,7 +3258,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const pageScreenH = renderedPage.height * liveTransformRef.current.zoom;
 
     if (rawNorm && (!isTouchOrPen || activeTool !== 'PAN')) {
-      setHoverScreen({ x: e.clientX, y: e.clientY });
+      cursorHoverStore.setSnapshot({ hoverScreen: { x: e.clientX, y: e.clientY } });
     }
     setIsPointerDownOnCanvas(true);
 
@@ -3344,14 +3625,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
         pendingGestureRef.current = null;
         const holdRaw = clientToNorm(startClientX, startClientY) ?? rawNorm;
-        const probe = runHoverDetectionsAt(holdRaw, true, orthoEnabled || shiftHeld);
+        const probe = runHoverDetectionsAt(
+          holdRaw,
+          true,
+          orthoEnabled || shiftHeld,
+          { x: startClientX, y: startClientY }
+        );
         setTouchAimState({
           norm: probe.point,
           snap: probe.snap,
           screenX: startClientX,
           screenY: startClientY,
         });
-        setHoverScreen({ x: startClientX, y: startClientY });
       }, 220);
     }
   };
@@ -3400,15 +3685,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         const probe = runHoverDetectionsAt(
           aimRaw,
           true,
-          orthoEnabled || shiftHeld || e.shiftKey
+          orthoEnabled || shiftHeld || e.shiftKey,
+          { x: e.clientX, y: e.clientY }
         );
-        setTouchAimState({
+        touchAimStateRef.current = {
           norm: probe.point,
           snap: probe.snap,
           screenX: e.clientX,
           screenY: e.clientY,
-        });
-        setHoverScreen({ x: e.clientX, y: e.clientY });
+        };
       }
       return;
     }
@@ -3428,13 +3713,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         pendingGestureRef.current.moved = true;
         isPanningGestureRef.current = true;
         setIsPanningGesture(true);
-        setHoveredSegment(null);
-        setHoveredShape(null);
-        setHoveredGiantDuct(null);
-        setHoveredCenterline(null);
-        setHoveredDuctGuide(null);
-        setHoveredCadArc(null);
-        setHoveredCadElbow(null);
+        clearCursorHover();
       }
       if (pendingGestureRef.current.moved) {
         commitViewportTransform(
@@ -3451,7 +3730,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     // Dragging Box Scan marquee selection
     if (ductBoxMarqueeRef.current && rawNorm) {
-      setHoverScreen({ x: e.clientX, y: e.clientY });
+      cursorHoverStore.setSnapshot({ hoverScreen: { x: e.clientX, y: e.clientY } });
       const s = ductBoxMarqueeRef.current.startNorm;
       setDuctBoxMarqueeRect({
         x: Math.min(s.x, rawNorm.x),
@@ -3464,7 +3743,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     // Dragging Tag/Arrow Read ROI box selection
     if (tagReadMarqueeRef.current && rawNorm) {
-      setHoverScreen({ x: e.clientX, y: e.clientY });
       const dragDistPx = Math.hypot(
         e.clientX - tagReadMarqueeRef.current.startClientX,
         e.clientY - tagReadMarqueeRef.current.startClientY
@@ -3480,21 +3758,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       } else {
         setTagReadMarqueeRect(null);
       }
-      setHoverNorm(rawNorm);
+      cursorHoverStore.setSnapshot({
+        hoverScreen: { x: e.clientX, y: e.clientY },
+        hoverNorm: rawNorm,
+        activeRawAimNorm: rawNorm,
+        activeTargetNorm: rawNorm,
+      });
       return;
     }
 
     // Lightweight Tag/Arrow Pick crosshair aim — skip heavy CAD snap/trace detections
     if (ductLeaderPickTarget && rawNorm) {
-      setHoverScreen((prev) =>
-        prev && Math.hypot(prev.x - e.clientX, prev.y - e.clientY) < 0.5
-          ? prev
-          : { x: e.clientX, y: e.clientY }
-      );
-      setHoverNorm((prev) =>
-        prev && Math.hypot(prev.x - rawNorm.x, prev.y - rawNorm.y) < 1e-5 ? prev : rawNorm
-      );
-      setSnapInfo(null);
+      cursorHoverStore.setSnapshot({
+        hoverScreen: { x: e.clientX, y: e.clientY },
+        hoverNorm: rawNorm,
+        snapInfo: null,
+        activeRawAimNorm: rawNorm,
+        activeTargetNorm: rawNorm,
+        loupeSnapInfo: null,
+      });
       return;
     }
 
@@ -3502,7 +3784,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     // Dragging pending QuickScale endpoint before confirmation
     if (dragPendingScaleRef.current && rawNorm && pendingQuickScale) {
-      setHoverScreen({ x: e.clientX, y: e.clientY });
       const idx = dragPendingScaleRef.current.endpointIndex;
       const otherPt = idx === 0 ? pendingQuickScale.p2 : pendingQuickScale.p1;
       const { point: snappedPt, snap } = resolveSmartPoint(
@@ -3511,8 +3792,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         snapEnabled,
         useOrtho
       );
-      setHoverNorm(snappedPt);
-      setSnapInfo(snap);
+      syncViewportSnapDataset(snap);
+      cursorHoverStore.setSnapshot({
+        hoverScreen: { x: e.clientX, y: e.clientY },
+        hoverNorm: snappedPt,
+        snapInfo: snap,
+        activeRawAimNorm: rawNorm,
+        activeTargetNorm: snappedPt,
+        loupeNormPoint: snappedPt,
+        loupeSnapInfo: snap,
+        loupeScreenX: e.clientX,
+        loupeScreenY: e.clientY,
+      });
       setPendingQuickScale({
         p1: idx === 0 ? snappedPt : pendingQuickScale.p1,
         p2: idx === 1 ? snappedPt : pendingQuickScale.p2,
@@ -3522,7 +3813,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     // Dragging draft vertex, draft arc apex, committed measurement vertex, arc apex, or calibration endpoint
     if (dragHandleRef.current && rawNorm) {
-      setHoverScreen({ x: e.clientX, y: e.clientY });
       if (!dragHandleRef.current.moved && dragHandleRef.current.downScreen) {
         const movePx = Math.hypot(
           e.clientX - dragHandleRef.current.downScreen.x,
@@ -3634,8 +3924,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         snapEnabled,
         useOrtho
       );
-      setHoverNorm(snappedPt);
-      setSnapInfo(snap);
+      syncViewportSnapDataset(snap);
+      cursorHoverStore.setSnapshot({
+        hoverScreen: { x: e.clientX, y: e.clientY },
+        hoverNorm: snappedPt,
+        snapInfo: snap,
+        activeRawAimNorm: rawNorm,
+        activeTargetNorm: snappedPt,
+        loupeNormPoint: snappedPt,
+        loupeSnapInfo: snap,
+        loupeScreenX: e.clientX,
+        loupeScreenY: e.clientY,
+      });
 
       const aspect = renderedPage.width / Math.max(1, renderedPage.height);
 
@@ -3741,12 +4041,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           const probe = latestHoverProbeRef.current;
           latestHoverProbeRef.current = null;
           if (!probe || isPanningGestureRef.current || isGesturingFastRef.current) return;
-          setHoverScreen((prev) =>
-            prev && Math.hypot(prev.x - probe.clientX, prev.y - probe.clientY) < 0.4
-              ? prev
-              : { x: probe.clientX, y: probe.clientY }
+          runHoverDetectionsAtRef.current(
+            probe.rawNorm,
+            probe.isTouchOrPen,
+            probe.useOrtho,
+            { x: probe.clientX, y: probe.clientY }
           );
-          runHoverDetectionsAtRef.current(probe.rawNorm, probe.isTouchOrPen, probe.useOrtho);
         });
       }
     }
@@ -3760,6 +4060,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
     latestHoverProbeRef.current = null;
     setTouchAimState(null);
+    clearCursorHover();
     activePointersRef.current.delete(e.pointerId);
     const shouldSyncTransform = wasPinchingRef.current || Boolean(pendingGestureRef.current?.moved);
     if (activePointersRef.current.size < 2) {
@@ -3935,19 +4236,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     // Touch Press-Drag Loupe commit on finger lift
     if (touchAimStateRef.current) {
       const aimed = touchAimStateRef.current;
+      const snapHover = cursorHoverStore.getSnapshot();
       setTouchAimState(null);
+      clearCursorHover();
       pendingGestureRef.current = null;
       if (activeTool === 'CLEARANCE') {
         handleClearanceActionAt(aimed.norm);
         return;
       }
       if (activeTool === 'DUCT' && ductDrawMode === 'AUTO' && draftPoints.length === 0) {
-        if (hoveredGiantDuct) {
-          commitTracedGiantDuct(hoveredGiantDuct);
+        if (snapHover.hoveredGiantDuct) {
+          commitTracedGiantDuct(snapHover.hoveredGiantDuct);
           return;
         }
-        if (hoveredCenterline) {
-          const cl = hoveredCenterline;
+        if (snapHover.hoveredCenterline) {
+          const cl = snapHover.hoveredCenterline;
           const layerLabel = getLayerLabel(cl.layerIndex);
           const widthText = formatWidthNormText(cl.widthNormIso);
           const itemLabel = layerLabel
@@ -3966,18 +4269,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           return;
         }
       }
-      const touchArcHit = hoveredCadArc?.hit ?? null;
+      const touchArcHit = snapHover.hoveredCadArc?.hit ?? null;
       const touchMiterSnap =
-        !touchArcHit && hoveredCadElbow?.hit.kind === 'MITER'
-          ? hoveredCadElbow.hit.snapPoint
+        !touchArcHit && snapHover.hoveredCadElbow?.hit.kind === 'MITER'
+          ? snapHover.hoveredCadElbow.hit.snapPoint
           : null;
       commitToolPointAt(touchArcHit?.snapPoint ?? touchMiterSnap ?? (aimed.snap?.point ?? aimed.norm), {
         arcHit: touchArcHit,
         centerlineWidthIso:
-          hoveredCenterline?.widthNormIso ?? aimed.snap?.centerlineResult?.widthNormIso,
+          snapHover.hoveredCenterline?.widthNormIso ?? aimed.snap?.centerlineResult?.widthNormIso,
         stopBoundary: shouldSuppressStopBoundaryForArc(
           touchArcHit,
-          hoveredDuctGuide?.upcomingStop ?? aimed.snap?.stopBoundary ?? null
+          snapHover.hoveredDuctGuide?.upcomingStop ?? aimed.snap?.stopBoundary ?? null
         ),
       });
       return;
@@ -4174,6 +4477,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           viewportCadElbows,
           curvePrimitives: renderedPage.curvePrimitives,
           vectorSegments: renderedPage.vectorSegments,
+          vectorShapes: renderedPage.vectorShapes,
           currentCalibration,
           layers: dwgLayers,
           layerRoles: projectLayerRoles,
@@ -4723,28 +5027,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
   };
 
-  // Unified active aiming target:
-  // - Touch press-and-drag aiming: tracks touchAimState above finger
-  // - Desktop mouse aiming: follows live cursor directly (hoverNorm)
-  // - Fallback (mobile tap / keyboard): uses viewport center crosshair
+  // Unified active aiming target (desktop hover & touch drag aim are driven by cursorHoverStore + interactive overlay canvas):
   const crosshairTargetNorm = crosshairResolved.point ?? crosshairNorm;
-  const activeRawAimNorm = isTouchPressAiming
-    ? (touchAimState?.norm ?? null)
-    : isDesktopMouseAiming
-      ? hoverNorm
-      : crosshairNorm;
-  const activeTargetNorm: NormalizedPoint | null = isTouchPressAiming
-    ? (touchAimState?.snap?.point ?? touchAimState?.norm ?? null)
-    : isDesktopMouseAiming
-      ? (activeTool === 'DUCT' &&
-        ductDrawMode === 'P2P' &&
-        !pendingArcApex &&
-        ductSnapMode !== 'FREE' &&
-        (ductPlacementMode === 'ELBOW_ARC' ||
-          (ductSnapMode === 'CAD' && ductPlacementMode === 'STRAIGHT'))
-          ? (hoveredCadArc?.hit.snapPoint ?? hoveredCadElbow?.hit.snapPoint ?? hoverNorm)
-          : hoverNorm)
-      : crosshairTargetNorm;
+  const activeRawAimNorm =
+    isTouchPressAiming || isDesktopMouseAiming ? null : crosshairNorm;
+  const activeTargetNorm: NormalizedPoint | null =
+    isTouchPressAiming || isDesktopMouseAiming ? null : crosshairTargetNorm;
 
   const { liveDuctLineInfo, activeDuctSpanLengthText } = useDuctLiveReadout({
     renderedPage,
@@ -4753,22 +5041,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     isPanningGesture,
     pendingQuickScale: Boolean(pendingQuickScale),
     isDuctBoxScanMode,
-    isTouchPressAiming,
-    touchAimState,
+    isTouchPressAiming: false,
+    touchAimState: null,
     isDesktopMouseAiming,
-    hoverNorm,
+    hoverNorm: null,
     crosshairNorm,
     activeTargetNorm,
     activeDuctPoints,
     activeDuctCurves,
     mergedDuctEvents,
     activeDuctSmartGuide,
-    hoveredCenterline,
+    hoveredCenterline: null,
     crosshairCenterlineHit: crosshairResolved.centerlineHit,
-    hoveredGiantDuct,
+    hoveredGiantDuct: null,
     crosshairGiantDuctHit: crosshairResolved.giantDuctHit,
-    hoveredCadArc,
-    hoveredCadElbow,
+    hoveredCadArc: null,
+    hoveredCadElbow: null,
     crosshairArcElbowHit: crosshairResolved.arcElbowHit,
     dwgLayers,
     cadTextAnnotationsList,
@@ -4798,38 +5086,141 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     (isDraggingAnyHandle || isTouchPressAiming);
 
   const loupeDocked = false;
-  const loupeNormPoint = isTouchPressAiming
-    ? (touchAimState?.norm ?? null)
-    : (hoverNorm ?? crosshairTargetNorm);
-  const baseLoupeSnap = isTouchPressAiming
-    ? (touchAimState?.snap ?? null)
-    : isDraggingAnyHandle || isDesktopMouseAiming
-      ? snapInfo
-      : crosshairResolved.snap;
+  const loupeNormPoint = touchAimState?.norm ?? crosshairTargetNorm;
   const loupeSnapInfo: SnapResult | null =
-    (isDraggingAnyHandle || isTouchPressAiming || isDesktopMouseAiming) && hoveredCadArc
-      ? {
-          point: hoveredCadArc.hit.snapPoint,
-          kind: baseLoupeSnap?.kind ?? 'EDGE',
-          snappedSegment: baseLoupeSnap?.snappedSegment,
-          centerlineResult: baseLoupeSnap?.centerlineResult,
-          snappedArcSamples: hoveredCadArc.hit.arcSamples,
-          snappedArcSweepDeg: Math.round(hoveredCadArc.hit.sweepDeg),
-        }
-      : (isDraggingAnyHandle || isTouchPressAiming || isDesktopMouseAiming) && hoveredCadElbow
-        ? {
-            point: hoveredCadElbow.hit.snapPoint,
-            kind: 'INTERSECTION',
-            snappedSegment: baseLoupeSnap?.snappedSegment,
-            centerlineResult: baseLoupeSnap?.centerlineResult,
-            snappedArcSamples: hoveredCadElbow.hit.arcSamples,
-            snappedArcSweepDeg: Math.round(hoveredCadElbow.hit.sweepDeg),
-          }
-        : baseLoupeSnap;
-  const loupeScreenX = isTouchPressAiming ? (touchAimState?.screenX ?? hoverScreen.x) : hoverScreen.x;
-  const loupeScreenY = isTouchPressAiming ? (touchAimState?.screenY ?? hoverScreen.y) : hoverScreen.y;
+    isTouchPressAiming
+      ? (touchAimState?.snap ?? null)
+      : isDraggingAnyHandle || isDesktopMouseAiming
+        ? null
+        : crosshairResolved.snap;
+  const loupeScreenX = touchAimState?.screenX ?? 0;
+  const loupeScreenY = touchAimState?.screenY ?? 0;
   const loupeAccent = isDraggingAnyHandle && pendingQuickScale ? '#FFB300' : TOOL_COLORS[activeTool];
   const inv = 1 / Math.max(0.08, zoom);
+
+  const liveTransformMemo = useMemo(
+    () => ({ zoom, panX: pan.x, panY: pan.y }),
+    [zoom, pan.x, pan.y]
+  );
+
+  const exportProjectMemo = useMemo(
+    () => ({ ...project, pageCount: effectivePageCount }),
+    [project, effectivePageCount]
+  );
+
+  const interactiveOverlayStaticState = useMemo<InteractiveOverlayStaticState>(
+    () => ({
+      renderedPage,
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      activeTool,
+      language,
+      displayUnit,
+      preferredStrokeColor,
+      currentCalibration,
+      currentPageMeasurements,
+      draftPoints,
+      draftSegmentCurves,
+      activeDuctSegments,
+      ductDraftSegments,
+      ductDraftMeta,
+      reducerEndMeta,
+      activeDuctZone,
+      smartDuctAnalysis,
+      editingDuctMeasurement,
+      ductDrawMode,
+      ductPlacementMode,
+      ductSnapMode,
+      pendingArcApex,
+      ductLeaderPickTargetActive: Boolean(ductLeaderPickTarget),
+      tagReadMarqueeRect,
+      hasActiveLeaderTether: Boolean(activeLeaderTether),
+      lockedClearanceSource,
+      minClearanceMm,
+      geometrySnapEnabled,
+      hoverMeasureEnabled,
+      isDesktopMouseAiming,
+      isTouchPressAiming,
+      isDraggingAnyHandle,
+      isPanningGesture,
+      isGesturingFast,
+      pendingQuickScale: Boolean(pendingQuickScale),
+      isAnyLayerPickActive,
+      isAiTapMode,
+      isAiTraceMode,
+      getLayerLabel,
+      formatWidthNormText,
+    }),
+    [
+      renderedPage,
+      viewportSize.width,
+      viewportSize.height,
+      activeTool,
+      language,
+      displayUnit,
+      preferredStrokeColor,
+      currentCalibration,
+      currentPageMeasurements,
+      draftPoints,
+      draftSegmentCurves,
+      activeDuctSegments,
+      ductDraftSegments,
+      ductDraftMeta,
+      reducerEndMeta,
+      activeDuctZone,
+      smartDuctAnalysis,
+      editingDuctMeasurement,
+      ductDrawMode,
+      ductPlacementMode,
+      ductSnapMode,
+      pendingArcApex,
+      ductLeaderPickTarget,
+      tagReadMarqueeRect,
+      activeLeaderTether,
+      lockedClearanceSource,
+      minClearanceMm,
+      geometrySnapEnabled,
+      hoverMeasureEnabled,
+      isDesktopMouseAiming,
+      isTouchPressAiming,
+      isDraggingAnyHandle,
+      isPanningGesture,
+      isGesturingFast,
+      pendingQuickScale,
+      isAnyLayerPickActive,
+      isAiTapMode,
+      isAiTraceMode,
+      getLayerLabel,
+      formatWidthNormText,
+    ]
+  );
+
+  const interactiveOverlayStaticStateRef = useRef<InteractiveOverlayStaticState>(
+    interactiveOverlayStaticState
+  );
+  interactiveOverlayStaticStateRef.current = interactiveOverlayStaticState;
+
+  const drawInteractiveOverlay = useCallback(() => {
+    const canvas = interactiveOverlayCanvasRef.current;
+    if (!canvas) return;
+    renderInteractiveOverlayCanvas({
+      canvas,
+      dpr: typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
+      transform: liveTransformRef.current,
+      staticState: interactiveOverlayStaticStateRef.current,
+      hover: cursorHoverStore.getSnapshot(),
+    });
+  }, [cursorHoverStore, interactiveOverlayCanvasRef, liveTransformRef]);
+
+  interactiveOverlayDrawFnRef.current = drawInteractiveOverlay;
+
+  useEffect(() => {
+    return cursorHoverStore.subscribeOverlay(drawInteractiveOverlay);
+  }, [cursorHoverStore, drawInteractiveOverlay]);
+
+  useEffect(() => {
+    drawInteractiveOverlay();
+  }, [interactiveOverlayStaticState, drawInteractiveOverlay]);
 
   const BackIcon = isRtl ? ArrowRight : ArrowLeft;
 
@@ -5552,12 +5943,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           data-zoom-percent={zoomPercent}
           data-cad-ready={renderedPage?.cadReady ? 'true' : 'false'}
           data-vector-count={renderedPage?.vectorSegments.length ?? 0}
-          data-snap-kind={snapInfo?.kind ?? ''}
-          data-common-angle-deg={
-            snapInfo?.kind === 'COMMON_ANGLE' && snapInfo.commonAngleDeg !== undefined
-              ? formatVisualPolarAngleDeg(snapInfo.commonAngleDeg)
-              : ''
-          }
           data-geometry-snap={geometrySnapEnabled ? 'true' : 'false'}
           data-hd-tile={visibleHdTiles.length > 0 ? 'active' : 'idle'}
           data-hd-tile-count={visibleHdTiles.length}
@@ -5578,16 +5963,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             }
             latestHoverProbeRef.current = null;
             setTouchAimState(null);
-            setHoverNorm(null);
-            setSnapInfo(null);
-            setHoveredSegment(null);
-            setHoveredShape(null);
-            setHoveredGiantDuct(null);
-            setHoveredCenterline(null);
-            setHoveredDuctGuide(null);
-            setHoveredCadArc(null);
-            setHoveredSmartSymbol(null);
-            setCanvasHoveredMeasurementId(null);
+            clearCursorHover();
             setIsPointerDownOnCanvas(false);
             isPanningGestureRef.current = false;
             setIsPanningGesture(false);
@@ -5640,6 +6016,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               webglCanvasRef={webglCanvasRef}
               cadTextCanvasRef={cadTextCanvasRef}
               layerSpotlightCanvasRef={layerSpotlightCanvasRef}
+              interactiveOverlayCanvasRef={interactiveOverlayCanvasRef}
               webglCtrlRef={webglCtrlRef}
               liveTransformRef={liveTransformRef}
               hdTileWrapperRefs={hdTileWrapperRefs}
@@ -5701,12 +6078,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   pendingQuickScale={Boolean(pendingQuickScale)}
                   geometrySnapEnabled={geometrySnapEnabled}
                   hoverMeasureEnabled={hoverMeasureEnabled}
-                  hoveredCenterline={hoveredCenterline}
-                  crosshairCenterlineHit={crosshairResolved.centerlineHit}
-                  hoveredShape={hoveredShape}
-                  crosshairShapeHit={crosshairResolved.shapeHit}
-                  hoveredSegment={hoveredSegment}
-                  crosshairSegmentHit={crosshairResolved.segmentHit}
+                  hoveredCenterline={null}
+                  crosshairCenterlineHit={
+                    isDesktopMouseAiming || isTouchPressAiming ? null : crosshairResolved.centerlineHit
+                  }
+                  hoveredShape={null}
+                  crosshairShapeHit={
+                    isDesktopMouseAiming || isTouchPressAiming ? null : crosshairResolved.shapeHit
+                  }
+                  hoveredSegment={null}
+                  crosshairSegmentHit={
+                    isDesktopMouseAiming || isTouchPressAiming ? null : crosshairResolved.segmentHit
+                  }
                   loupeSnapInfo={loupeSnapInfo}
                   getLayerLabel={getLayerLabel}
                   formatWidthNormText={formatWidthNormText}
@@ -5714,9 +6097,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
                 {/* Live Smart Duct Corridor & CAD Arc Draft Overlay */}
                 {activeTool === 'DUCT' &&
-                  (draftPoints.length >= 2 ||
-                    ((draftPoints.length > 0 || ductDrawMode === 'P2P') &&
-                      Boolean(activeTargetNorm))) && (
+                  (draftPoints.length >= 1 ||
+                    (ductDrawMode === 'P2P' &&
+                      !isDesktopMouseAiming &&
+                      !isTouchPressAiming &&
+                      Boolean(crosshairTargetNorm))) && (
                     <DuctDraftOverlayLayer
                       renderedPage={renderedPage}
                       inv={inv}
@@ -5743,11 +6128,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       focusedDuctSegmentIndex={focusedDuctSegmentIndex}
                       editingDuctMeasurement={editingDuctMeasurement}
                       ductLeaderPickTargetActive={Boolean(ductLeaderPickTarget)}
-                      hoveredCadArc={hoveredCadArc}
-                      crosshairArcElbowHit={crosshairResolved.arcElbowHit}
-                      hoveredCadElbow={hoveredCadElbow}
-                      activeDuctSmartGuide={activeDuctSmartGuide}
-                      activeStopBadgeText={activeUpcomingStopLabel}
+                      hoveredCadArc={null}
+                      crosshairArcElbowHit={
+                        isDesktopMouseAiming || isTouchPressAiming
+                          ? null
+                          : crosshairResolved.arcElbowHit
+                      }
+                      hoveredCadElbow={null}
+                      activeDuctSmartGuide={
+                        isDesktopMouseAiming || isTouchPressAiming ? null : activeDuctSmartGuide
+                      }
+                      activeStopBadgeText={
+                        isDesktopMouseAiming || isTouchPressAiming ? null : activeUpcomingStopLabel
+                      }
                       focusDuctSegmentForQuickEdit={focusDuctSegmentForQuickEdit}
                     />
                   )}
@@ -5786,8 +6179,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       inv={inv}
                       viewportWidth={viewportSize.width}
                       viewportCadElbows={viewportCadElbows}
-                      hoveredCadElbow={hoveredCadElbow}
-                      hoveredCadArc={hoveredCadArc}
+                      hoveredCadElbow={null}
+                      hoveredCadArc={null}
                     />
                   )}
 
@@ -5805,24 +6198,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       viewportWidth={viewportSize.width}
                       mergedSmartViewport={mergedSmartViewport}
                       smartOverlayFilters={smartOverlayFilters}
-                      hoveredSmartSymbol={hoveredSmartSymbol}
+                      hoveredSmartSymbol={null}
                     />
                   )}
 
-                {/* Live Giant Duct Line Trace Highlight (in DUCT mode on pointer hover or crosshair aim) */}
+                {/* Live Giant Duct Line Trace Highlight (crosshair aim mode only; pointer hover renders on canvas) */}
                 {activeTool === 'DUCT' &&
                   draftPoints.length === 0 &&
                   !isDraggingAnyHandle &&
                   !pendingQuickScale &&
                   !isPanningGesture &&
-                  (hoveredGiantDuct ?? crosshairResolved.giantDuctHit) && (
+                  !isDesktopMouseAiming &&
+                  !isTouchPressAiming &&
+                  crosshairResolved.giantDuctHit && (
                     <DuctGiantTraceHoverLayer
                       renderedPage={renderedPage}
                       inv={inv}
                       language={language}
                       displayUnit={displayUnit}
                       currentCalibration={currentCalibration}
-                      activeTrace={(hoveredGiantDuct ?? crosshairResolved.giantDuctHit)!}
+                      activeTrace={crosshairResolved.giantDuctHit}
                       getLayerLabel={getLayerLabel}
                     />
                   )}
@@ -5833,7 +6228,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   !isDraggingAnyHandle &&
                   !pendingQuickScale && (
                     <ClearanceSvgOverlay
-                      probe={activeClearanceProbe}
+                      probe={
+                        isDesktopMouseAiming || isTouchPressAiming ? null : activeClearanceProbe
+                      }
                       lockedSource={lockedClearanceSource}
                       pageWidthPx={renderedPage.width}
                       pageHeightPx={renderedPage.height}
@@ -5843,9 +6240,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     />
                   )}
 
-                {/* Live Magnetic Snap Visual Highlight (on active cursor, touch press-drag aim, or dragged handle) */}
+                {/* Live Magnetic Snap Visual Highlight (center-crosshair mode; pointer hover / drag renders on canvas) */}
                 <SnapGlyphSvgOverlay
-                  loupeSnapInfo={loupeSnapInfo}
+                  loupeSnapInfo={
+                    isDesktopMouseAiming || isTouchPressAiming || isDraggingAnyHandle
+                      ? null
+                      : loupeSnapInfo
+                  }
                   isCrosshairActive={isCrosshairActive}
                   isDraggingAnyHandle={isDraggingAnyHandle}
                   isTouchPressAiming={isTouchPressAiming}
@@ -5904,18 +6305,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
           {/* Live Floating Duct Line Info Readout + 1-Click Hover Actions */}
           {activeTool === 'DUCT' &&
-            (liveDuctLineInfo || hoveredSmartSymbol) &&
+            (isDesktopMouseAiming || isTouchPressAiming || Boolean(liveDuctLineInfo)) &&
             !isPanningGesture &&
             !isDraggingAnyHandle &&
             !pendingQuickScale && (
               <DuctFloatingLineInfoReadout
                 language={language}
-                hoverScreen={hoverScreen}
+                cursorHoverStore={cursorHoverStore}
+                hoverScreen={ZERO_SCREEN_POS}
                 viewportSize={viewportSize}
                 isTouchPressAiming={isTouchPressAiming}
                 liveDuctLineInfo={liveDuctLineInfo}
-                hoveredSmartSymbol={hoveredSmartSymbol}
-                hoveredGiantDuct={hoveredGiantDuct}
+                hoveredSmartSymbol={null}
+                hoveredGiantDuct={null}
                 draftPointsLength={draftPoints.length}
                 activeDuctPointsLength={activeDuctPoints.length}
                 ductPlacementMode={ductPlacementMode}
@@ -6075,24 +6477,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 );
               })()}
 
-              {activeTool === 'DUCT' &&
-                ductDrawMode === 'P2P' &&
-                activeDuctSmartGuide &&
-                (draftPoints.length === 0 || Boolean(activeDuctSmartGuide.upcomingStop)) && (
-                  <button
-                    type="button"
-                    data-testid="crosshair-snap-stop-btn"
-                    onClick={handleSnapDuctToStopLine}
-                    className="flex min-h-[44px] items-center gap-1 rounded-xl border border-[#38BDF8]/65 bg-[#38BDF8]/15 px-3 text-xs font-semibold text-[#38BDF8] transition-colors hover:bg-[#38BDF8]/25 whitespace-nowrap shrink-0"
-                  >
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>
-                      {draftPoints.length === 0
-                        ? t.ductCaptureBoundedSegBtn
-                        : t.ductSnapToStopBtn}
-                    </span>
-                  </button>
+              <DuctSnapToStopQuickButton
+                cursorHoverStore={cursorHoverStore}
+                activeTool={activeTool}
+                ductDrawMode={ductDrawMode}
+                draftPointsLength={draftPoints.length}
+                propCanSnap={Boolean(
+                  activeDuctSmartGuide &&
+                    (draftPoints.length === 0 || activeDuctSmartGuide.upcomingStop)
                 )}
+                captureLabel={t.ductCaptureBoundedSegBtn}
+                snapLabel={t.ductSnapToStopBtn}
+                onSnapToStopLine={handleSnapDuctToStopLine}
+              />
 
               {activeTool === 'DUCT' && draftPoints.length >= 2 && (
                 <button
@@ -6234,6 +6631,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               </button>
             </div>
           )}
+
+          {isCrosshairActive &&
+            (!selectedMeasurement || draftPoints.length > 0) &&
+            isDesktopMouseAiming &&
+            draftPoints.length === 0 && (
+              <DesktopFloatingDuctStopDock
+                cursorHoverStore={cursorHoverStore}
+                activeTool={activeTool}
+                ductDrawMode={ductDrawMode}
+                draftPointsLength={draftPoints.length}
+                captureLabel={t.ductCaptureBoundedSegBtn}
+                snapLabel={t.ductSnapToStopBtn}
+                onSnapToStopLine={handleSnapDuctToStopLine}
+              />
+            )}
 
           {/* Shared Top HUD Stack: Row 1 = Contextual Hint; Row 2 = Live Isolated Layer & Measurements HUD (Desktop Zoom sits at top-end, Mobile Zoom docks bottom-end) */}
           <div
@@ -6740,6 +7152,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 activeDuctPoints.length > 0)) ||
               editingDuctMeasurement !== null) && (
               <SmartDuctRunHud
+                cursorHoverStore={cursorHoverStore}
                 language={language}
                 drawMode={ductDrawMode}
                 onChangeDrawMode={setDuctDrawMode}
@@ -6955,8 +7368,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 }}
                 events={mergedDuctEvents}
                 onUpdateVertexEvent={handleUpdateDuctVertexEvent}
-                hoveredArcLabel={hoveredCadArc?.label ?? hoveredCadElbow?.label ?? null}
-                hoveredElbowKind={hoveredCadArc ? 'ARC' : (hoveredCadElbow?.hit.kind ?? null)}
+                hoveredArcLabel={null}
+                hoveredElbowKind={null}
                 isAiReading={isAiReadingDuctRun}
                 aiReadError={aiReadDuctError}
                 aiReadSummary={aiReadDuctSummary}
@@ -6997,14 +7410,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 openSheetSignal={ductHudSheetSignal}
                 stopAtCrossLines={ductStopAtCrossLines}
                 onToggleStopAtCrossLines={() => setDuctStopAtCrossLines((v) => !v)}
-                upcomingStopLabel={activeUpcomingStopLabel}
+                upcomingStopLabel={
+                  isDesktopMouseAiming || isTouchPressAiming ? null : activeUpcomingStopLabel
+                }
                 canSnapToStop={Boolean(
-                  ductDrawMode === 'P2P' &&
+                  !isDesktopMouseAiming &&
+                    !isTouchPressAiming &&
+                    ductDrawMode === 'P2P' &&
                     activeDuctSmartGuide &&
                     (draftPoints.length === 0 || activeDuctSmartGuide.upcomingStop)
                 )}
                 onSnapToStopLine={handleSnapDuctToStopLine}
-                ductLineInfo={liveDuctLineInfo}
+                ductLineInfo={
+                  isDesktopMouseAiming || isTouchPressAiming ? null : liveDuctLineInfo
+                }
                 shapeManuallyLocked={ductShapeManuallyLocked}
                 onToggleShapeLock={() => setDuctShapeManuallyLocked((v) => !v)}
                 onTraceLineWithBranches={() => handleTraceFullLineWithBranches()}
@@ -7065,7 +7484,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 }}
                 autoReducerOnZoneChange={autoReducerOnDuctZoneChange}
                 onToggleAutoReducerOnZoneChange={() => setAutoReducerOnDuctZoneChange((v) => !v)}
-                activeSegmentLengthText={activeDuctSpanLengthText}
+                activeSegmentLengthText={
+                  isDesktopMouseAiming || isTouchPressAiming ? null : activeDuctSpanLengthText
+                }
                 onNudgeVertex={(vIdx, dxPx, dyPx) =>
                   handleNudgeVertex(
                     editingDuctMeasurement ? 'MEASUREMENT' : 'DRAFT',
@@ -7202,10 +7623,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
           {activeTool === 'CLEARANCE' && !pendingQuickScale && (
             <ClearanceHudBar
+              cursorHoverStore={cursorHoverStore}
               language={language}
               mode={clearanceLaserMode}
               crossDir={clearanceCrossDir}
-              probe={activeClearanceProbe}
+              probe={isDesktopMouseAiming || isTouchPressAiming ? null : activeClearanceProbe}
               lockedSource={lockedClearanceSource}
               minClearanceMm={minClearanceMm}
               onChangeMinClearanceMm={(mm) => onUpdatePreferences({ minClearanceMm: mm })}
@@ -7433,7 +7855,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onToggleApplyScaleToAll={(val) => onUpdatePreferences({ applyScaleToAllPages: val })}
             onApplyScaleValues={applyScaleValues}
             closestPdfHint={closestPdfHint}
-            liveTransform={{ zoom, panX: pan.x, panY: pan.y }}
+            liveTransform={liveTransformMemo}
             viewportWidth={viewportSize.width}
             viewportHeight={viewportSize.height}
             isCommandsOpen={isCommandsOpen}
@@ -7455,6 +7877,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               setIsAiTraceMode(true);
               void handleRunAiTracePath(mid);
             }}
+            cursorHoverStore={cursorHoverStore}
             loupeVisible={isActivelyPlacingOrDragging}
             loupeNormPoint={loupeNormPoint}
             loupeSnapInfo={loupeSnapInfo}
@@ -8201,7 +8624,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       <ExportModal
         isOpen={isExportOpen}
         language={language}
-        project={{ ...project, pageCount: effectivePageCount }}
+        project={exportProjectMemo}
         currentPageIndex={currentPageIndex}
         displayUnit={displayUnit}
         hiddenLayerIndices={hiddenLayerIndices}

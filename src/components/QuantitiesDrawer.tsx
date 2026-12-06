@@ -101,7 +101,7 @@ interface QuantitiesDrawerProps {
   onClose: () => void;
 }
 
-export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
+const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   isOpen,
   language,
   project,
@@ -2181,3 +2181,5 @@ export const QuantitiesDrawer: React.FC<QuantitiesDrawerProps> = ({
     </>
   );
 };
+
+export const QuantitiesDrawer = React.memo(QuantitiesDrawerComponent);

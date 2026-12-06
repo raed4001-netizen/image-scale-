@@ -11,12 +11,17 @@ import type {
 } from '../../types/scalemeter';
 import { TRANSLATIONS } from '../../i18n/translations';
 import type {
+  CursorHoverStore,
+} from '../canvasViewport/cursorHoverStore';
+import { useCursorHoverSelector } from '../canvasViewport/cursorHoverStore';
+import type {
   MergedSmartViewportState,
   SmartScanAiOverlayState,
 } from './useDuctViewportScanners';
 
 export interface DuctFloatingLineInfoReadoutProps {
   language: AppLanguage;
+  cursorHoverStore?: CursorHoverStore;
   hoverScreen: { x: number; y: number };
   viewportSize: { width: number; height: number };
   isTouchPressAiming: boolean;
@@ -34,14 +39,15 @@ export interface DuctFloatingLineInfoReadoutProps {
   onTraceFullLineWithBranches: (seedPoint?: NormalizedPoint) => void;
 }
 
-export const DuctFloatingLineInfoReadout: React.FC<DuctFloatingLineInfoReadoutProps> = ({
+const DuctFloatingLineInfoReadoutInner: React.FC<DuctFloatingLineInfoReadoutProps> = ({
   language,
-  hoverScreen,
+  cursorHoverStore,
+  hoverScreen: propHoverScreen,
   viewportSize,
   isTouchPressAiming,
-  liveDuctLineInfo,
-  hoveredSmartSymbol,
-  hoveredGiantDuct,
+  liveDuctLineInfo: propLiveDuctLineInfo,
+  hoveredSmartSymbol: propHoveredSmartSymbol,
+  hoveredGiantDuct: propHoveredGiantDuct,
   draftPointsLength,
   activeDuctPointsLength,
   ductPlacementMode,
@@ -53,6 +59,27 @@ export const DuctFloatingLineInfoReadout: React.FC<DuctFloatingLineInfoReadoutPr
   onTraceFullLineWithBranches,
 }) => {
   const t = TRANSLATIONS[language];
+  const storeHover = useCursorHoverSelector(cursorHoverStore, (s) => ({
+    hoverScreen: s.hoverScreen,
+    liveDuctLineInfo: s.liveDuctLineInfo,
+    hoveredSmartSymbol: s.hoveredSmartSymbol,
+    hoveredGiantDuct: s.hoveredGiantDuct,
+  }));
+
+  const hoverScreen = cursorHoverStore ? storeHover.hoverScreen : propHoverScreen;
+  const liveDuctLineInfo = cursorHoverStore
+    ? (storeHover.liveDuctLineInfo ?? propLiveDuctLineInfo)
+    : propLiveDuctLineInfo;
+  const hoveredSmartSymbol = cursorHoverStore
+    ? storeHover.hoveredSmartSymbol
+    : propHoveredSmartSymbol;
+  const hoveredGiantDuct = cursorHoverStore
+    ? storeHover.hoveredGiantDuct
+    : propHoveredGiantDuct;
+
+  if (!liveDuctLineInfo && !hoveredSmartSymbol) {
+    return null;
+  }
 
   return (
     <>
@@ -231,6 +258,8 @@ export const DuctFloatingLineInfoReadout: React.FC<DuctFloatingLineInfoReadoutPr
   );
 };
 
+export const DuctFloatingLineInfoReadout = React.memo(DuctFloatingLineInfoReadoutInner);
+
 export interface DuctSmartDetectStripProps {
   language: AppLanguage;
   mergedSmartViewport: MergedSmartViewportState;
@@ -247,7 +276,7 @@ export interface DuctSmartDetectStripProps {
   onRunSmartAiViewportAssist: () => void | Promise<void>;
 }
 
-export const DuctSmartDetectStrip: React.FC<DuctSmartDetectStripProps> = ({
+const DuctSmartDetectStripInner: React.FC<DuctSmartDetectStripProps> = ({
   language,
   mergedSmartViewport,
   smartOverlayFilters,
@@ -420,3 +449,5 @@ export const DuctSmartDetectStrip: React.FC<DuctSmartDetectStripProps> = ({
     </div>
   );
 };
+
+export const DuctSmartDetectStrip = React.memo(DuctSmartDetectStripInner);

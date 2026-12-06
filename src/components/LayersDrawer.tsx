@@ -51,7 +51,7 @@ interface LayersDrawerProps {
   onClose: () => void;
 }
 
-export const LayersDrawer: React.FC<LayersDrawerProps> = ({
+const LayersDrawerComponent: React.FC<LayersDrawerProps> = ({
   isOpen,
   language,
   layers,
@@ -666,3 +666,5 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
     </>
   );
 };
+
+export const LayersDrawer = React.memo(LayersDrawerComponent);

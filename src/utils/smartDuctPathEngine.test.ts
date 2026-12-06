@@ -21,6 +21,7 @@ import {
 import { tessellateCubicBezierNorm } from './geometry';
 import {
   CadCurvePrimitive,
+  CadDetectedShape,
   CadLayerInfo,
   CadTextAnnotation,
   PageCalibration,
@@ -1377,6 +1378,120 @@ describe('smartDuctPathEngine', () => {
     assert.equal(updatedElbows.length, 2);
     assert.ok(updatedElbows.some((e) => e.kind === 'ARC' && Math.abs((e.centerPoint?.x ?? 0) - 0.45) < 0.01));
     assert.ok(updatedElbows.some((e) => e.kind === 'MITER'));
+  });
+
+  it('ignores elbows whose center is inside a Diffuser/Grille shape and rejects paired arcs with radius > 4x gap', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 20 },
+      { index: 2, name: 'M-DIFF-GRILLE', color: '#FFB300', defaultVisible: true, entityCount: 10 },
+    ];
+    const layerRoles = {
+      'M-Supply': 'DUCT' as const,
+      'M-DIFF-GRILLE': 'DIFFUSER' as const,
+    };
+
+    const vectorShapes: CadDetectedShape[] = [
+      {
+        id: 'diff-box-1',
+        kind: 'POLYGON',
+        closed: true,
+        layerIndex: 2,
+        points: [
+          { x: 0.14, y: 0.14 },
+          { x: 0.26, y: 0.14 },
+          { x: 0.26, y: 0.26 },
+          { x: 0.14, y: 0.26 },
+        ],
+        totalLengthNorm: 0.48,
+        minX: 0.14,
+        minY: 0.14,
+        maxX: 0.26,
+        maxY: 0.26,
+      },
+    ];
+
+    const curves: CadCurvePrimitive[] = [
+      // 1) Paired arc on M-Supply whose center & arc sit INSIDE the Diffuser/Grille box (must be ignored)
+      { kind: 'ARC', cx: 0.20, cy: 0.20, rx: 0.02, ry: 0.02, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.20, cy: 0.20, rx: 0.035, ry: 0.035, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      // 2) Paired arc with radius > 4x gap (rIn=0.045, rOut=0.055 -> gap=0.010, R_CL=0.050 -> 5x gap, must be rejected)
+      { kind: 'ARC', cx: 0.50, cy: 0.20, rx: 0.045, ry: 0.045, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.50, cy: 0.20, rx: 0.055, ry: 0.055, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      // 3) Valid paired duct elbow outside Diffuser/Grille shape with radius <= 4x gap (rIn=0.03, rOut=0.06 -> gap=0.03, R_CL=0.045 -> 1.5x)
+      { kind: 'ARC', cx: 0.72, cy: 0.20, rx: 0.03, ry: 0.03, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.72, cy: 0.20, rx: 0.06, ry: 0.06, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+    ];
+
+    // Miter elbow on M-Supply whose center sits INSIDE the Diffuser/Grille box (must be ignored)
+    const vectorSegments: PdfVectorSegment[] = [
+      { p1: { x: 0.16, y: 0.18 }, p2: { x: 0.21, y: 0.18 }, lengthNorm: 0.05, layerIndex: 1 },
+      { p1: { x: 0.21, y: 0.18 }, p2: { x: 0.21, y: 0.23 }, lengthNorm: 0.05, layerIndex: 1 },
+      { p1: { x: 0.16, y: 0.22 }, p2: { x: 0.19, y: 0.22 }, lengthNorm: 0.03, layerIndex: 1 },
+      { p1: { x: 0.19, y: 0.22 }, p2: { x: 0.19, y: 0.25 }, lengthNorm: 0.03, layerIndex: 1 },
+    ];
+
+    const scanned = scanCadElbowsInViewport({
+      curvePrimitives: curves,
+      vectorSegments,
+      vectorShapes,
+      layers,
+      layerRoles,
+      aspectRatio: 1,
+      calibration: cal,
+      boundsNorm: { minX: 0, minY: 0, maxX: 1, maxY: 1 },
+    });
+    assert.equal(scanned.length, 1, `Expected only valid elbow, got ${JSON.stringify(scanned.map((s) => s.id))}`);
+    assert.equal(scanned[0].kind, 'ARC');
+    assert.ok(Math.abs((scanned[0].centerPoint?.x ?? 0) - 0.72) < 0.01);
+
+    // Direct findNearestCadArcElbow inside Diffuser/Grille box -> null
+    const insideDiffHit = findNearestCadArcElbow(
+      { x: 0.20 + Math.cos(Math.PI / 4) * 0.0275, y: 0.20 - Math.sin(Math.PI / 4) * 0.0275 },
+      curves,
+      {
+        aspectRatio: 1,
+        calibration: cal,
+        vectorSegments,
+        vectorShapes,
+        layers,
+        layerRoles,
+        maxDistIso: 0.025,
+      }
+    );
+    assert.equal(insideDiffHit, null);
+
+    // Direct findNearestCadArcElbow on >4x radius/gap paired arc -> null
+    const slimPairHit = findNearestCadArcElbow(
+      { x: 0.50 + Math.cos(Math.PI / 4) * 0.05, y: 0.20 - Math.sin(Math.PI / 4) * 0.05 },
+      curves,
+      {
+        aspectRatio: 1,
+        calibration: cal,
+        vectorSegments,
+        vectorShapes,
+        layers,
+        layerRoles,
+        maxDistIso: 0.025,
+      }
+    );
+    assert.equal(slimPairHit, null);
+
+    // Direct findNearestCadArcElbow on valid paired elbow -> succeeds
+    const validHit = findNearestCadArcElbow(
+      { x: 0.72 + Math.cos(Math.PI / 4) * 0.045, y: 0.20 - Math.sin(Math.PI / 4) * 0.045 },
+      curves,
+      {
+        aspectRatio: 1,
+        calibration: cal,
+        vectorSegments,
+        vectorShapes,
+        layers,
+        layerRoles,
+        maxDistIso: 0.025,
+      }
+    );
+    assert.ok(validHit);
+    assert.ok(Math.abs((validHit.centerPoint?.x ?? 0) - 0.72) < 0.01);
   });
 });
 

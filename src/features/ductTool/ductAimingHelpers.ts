@@ -1,5 +1,6 @@
 import type {
   CadCurvePrimitive,
+  CadDetectedShape,
   CadLayerInfo,
   DuctCenterlineSnapResult,
   DuctCorridorBoundary,
@@ -190,7 +191,7 @@ export function isConfidentCadArcElbowHit(
   if (!Number.isFinite(rIso) || rIso < 0.0015 || rIso > 0.25) {
     return false;
   }
-  if (rIso < wIso * 0.45 || rIso > wIso * 4.5) {
+  if (rIso < wIso * 0.45 || rIso > wIso * 4) {
     return false;
   }
 
@@ -272,7 +273,7 @@ export function isConfidentCadViewportElbow(
       rIso > 0.25 ||
       wIso <= 0.0005 ||
       rIso < wIso * 0.45 ||
-      rIso > wIso * 4.5 ||
+      rIso > wIso * 4 ||
       !elbow.heelSamples ||
       elbow.heelSamples.length < 2 ||
       !elbow.throatSamples ||
@@ -308,6 +309,7 @@ export interface ResolveDuctElbowSnapTargetParams {
   viewportCadElbows: CadViewportElbowHighlight[];
   curvePrimitives: CadCurvePrimitive[] | undefined;
   vectorSegments: PdfVectorSegment[];
+  vectorShapes?: CadDetectedShape[];
   currentCalibration: PageCalibration | undefined;
   layers?: readonly CadLayerInfo[];
   layerRoles?: ProjectLayerRolesMap;
@@ -343,6 +345,7 @@ export function resolveDuctElbowSnapTarget({
   viewportCadElbows,
   curvePrimitives,
   vectorSegments,
+  vectorShapes,
   currentCalibration,
   layers,
   layerRoles,
@@ -427,6 +430,7 @@ export function resolveDuctElbowSnapTarget({
         ductWidthMm: effW,
         radiusRef: elbowRadiusMode,
         vectorSegments,
+        vectorShapes,
         fallbackElbows: confidentViewportElbows,
         candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, confidenceCtx),
       });
@@ -458,6 +462,7 @@ export function resolveDuctElbowSnapTarget({
       ductWidthMm: effW,
       radiusRef: elbowRadiusMode,
       vectorSegments,
+      vectorShapes,
       fallbackElbows: confidentViewportElbows,
       candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, confidenceCtx),
     });
@@ -575,6 +580,7 @@ export interface ResolveDuctHoverAimingParams {
   fastPool: PdfVectorSegment[];
   fastSpatial: SpatialIndexLike | undefined;
   curvePrimitives: CadCurvePrimitive[] | undefined;
+  vectorShapes?: CadDetectedShape[];
   sourceCanvas: HTMLCanvasElement;
   currentCalibration: PageCalibration | undefined;
   layers?: readonly CadLayerInfo[];
@@ -622,6 +628,7 @@ export function resolveDuctHoverAiming({
   fastPool,
   fastSpatial,
   curvePrimitives,
+  vectorShapes,
   sourceCanvas,
   currentCalibration,
   layers,
@@ -751,6 +758,7 @@ export function resolveDuctHoverAiming({
           viewportCadElbows,
           curvePrimitives,
           vectorSegments: fastPool,
+          vectorShapes,
           currentCalibration,
           layers,
           layerRoles,
@@ -802,6 +810,7 @@ export interface ResolveDuctCrosshairAimingParams {
   pool: PdfVectorSegment[];
   poolSpatial: SpatialIndexLike | undefined;
   curvePrimitives: CadCurvePrimitive[] | undefined;
+  vectorShapes?: CadDetectedShape[];
   sourceCanvas: HTMLCanvasElement;
   currentCalibration: PageCalibration | undefined;
   layers?: readonly CadLayerInfo[];
@@ -844,6 +853,7 @@ export function resolveDuctCrosshairAiming({
   pool,
   poolSpatial,
   curvePrimitives,
+  vectorShapes,
   sourceCanvas,
   currentCalibration,
   layers,
@@ -874,6 +884,7 @@ export function resolveDuctCrosshairAiming({
           viewportCadElbows,
           curvePrimitives,
           vectorSegments: pool,
+          vectorShapes,
           currentCalibration,
           layers,
           layerRoles,

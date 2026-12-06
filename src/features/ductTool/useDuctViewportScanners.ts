@@ -68,7 +68,7 @@ export interface UseDuctViewportScannersParams {
   smartViewportScan: SmartViewportDuctScan | null;
   setSmartViewportScan: React.Dispatch<React.SetStateAction<SmartViewportDuctScan | null>>;
   smartScanAiOverlay: SmartScanAiOverlayState | null;
-  setHoveredSmartSymbol: React.Dispatch<React.SetStateAction<SmartDetectedHvacSymbol | null>>;
+  onClearSmartSymbolHover?: () => void;
 }
 
 export function useDuctViewportScanners({
@@ -97,8 +97,10 @@ export function useDuctViewportScanners({
   smartViewportScan,
   setSmartViewportScan,
   smartScanAiOverlay,
-  setHoveredSmartSymbol,
+  onClearSmartSymbolHover,
 }: UseDuctViewportScannersParams) {
+  const onClearSmartSymbolHoverRef = React.useRef(onClearSmartSymbolHover);
+  onClearSmartSymbolHoverRef.current = onClearSmartSymbolHover;
   // Merged live viewport smart detection (local vector/geometry scan + optional AI overlay)
   const mergedSmartViewport = useMemo<MergedSmartViewportState>(() => {
     const baseLines = smartViewportScan?.ductLines ?? [];
@@ -124,7 +126,7 @@ export function useDuctViewportScanners({
     ) {
       if (activeTool !== 'DUCT') {
         setSmartViewportScan(null);
-        setHoveredSmartSymbol(null);
+        onClearSmartSymbolHoverRef.current?.();
       }
       return;
     }
@@ -198,7 +200,6 @@ export function useDuctViewportScanners({
     language,
     cadHydrationRev,
     setSmartViewportScan,
-    setHoveredSmartSymbol,
   ]);
 
   const [viewportCadElbows, setViewportCadElbows] = useState<CadViewportElbowHighlight[]>([]);
@@ -251,6 +252,7 @@ export function useDuctViewportScanners({
       const scanned = scanCadElbowsInViewport({
         curvePrimitives: renderedPage.curvePrimitives,
         vectorSegments: elbowSegs,
+        vectorShapes: renderedPage.vectorShapes,
         layers: dwgLayers,
         layerRoles,
         hiddenLayerIndices,

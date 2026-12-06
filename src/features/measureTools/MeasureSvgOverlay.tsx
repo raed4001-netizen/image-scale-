@@ -261,7 +261,7 @@ export function renderSnapGlyphSvg(
   );
 }
 
-export const MeasureSavedAndHoverOverlay: React.FC<MeasureSvgOverlayProps> = ({
+const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = ({
   renderedPage,
   inv,
   language,
@@ -1878,6 +1878,8 @@ export const MeasureSavedAndHoverOverlay: React.FC<MeasureSvgOverlayProps> = ({
   );
 };
 
+export const MeasureSavedAndHoverOverlay = React.memo(MeasureSavedAndHoverOverlayComponent);
+
 export interface SnapGlyphSvgOverlayProps {
   loupeSnapInfo: SnapResult | null;
   isCrosshairActive: boolean;
@@ -1890,7 +1892,7 @@ export interface SnapGlyphSvgOverlayProps {
   inv: number;
 }
 
-export const SnapGlyphSvgOverlay: React.FC<SnapGlyphSvgOverlayProps> = ({
+const SnapGlyphSvgOverlayComponent: React.FC<SnapGlyphSvgOverlayProps> = ({
   loupeSnapInfo,
   isCrosshairActive,
   isDraggingAnyHandle,
@@ -1926,3 +1928,5 @@ export const SnapGlyphSvgOverlay: React.FC<SnapGlyphSvgOverlayProps> = ({
     </>
   );
 };
+
+export const SnapGlyphSvgOverlay = React.memo(SnapGlyphSvgOverlayComponent);

@@ -28,7 +28,7 @@ const DESKTOP_LOUPE_SIZE = 148;
 const MOBILE_LOUPE_SIZE = 104;
 const MAGNIFICATION = 3.5;
 
-export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
+const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
   visible,
   sourceCanvas,
   hdTile,
@@ -416,3 +416,5 @@ export const MagnifierLoupe: React.FC<MagnifierLoupeProps> = ({
     </div>
   );
 };
+
+export const MagnifierLoupe = React.memo(MagnifierLoupeComponent);

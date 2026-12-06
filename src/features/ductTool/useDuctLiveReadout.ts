@@ -78,6 +78,196 @@ export interface UseDuctLiveReadoutParams {
   liveDuctLineInfoRef: React.MutableRefObject<DuctLineInfoSnapshot | null>;
 }
 
+export interface ComputeDuctLiveReadoutParams {
+  renderedPage: RenderedPage | null;
+  activeTool: ToolMode;
+  editingDuctMeasurement: MeasurementItem | null;
+  isPanningGesture: boolean;
+  pendingQuickScale: boolean;
+  isDuctBoxScanMode: boolean;
+  probeNorm: NormalizedPoint | null;
+  activeDuctPoints: NormalizedPoint[];
+  activeDuctCurves: DuctSegmentCurve[];
+  mergedDuctEvents: DuctVertexEvent[];
+  activeDuctSmartGuide: DuctSmartCursorGuide | null;
+  centerlineHit: DuctCenterlineSnapResult | null;
+  giantDuctHit: GiantDuctTraceResult | null;
+  arcElbowHit: CadArcElbowHit | null;
+  dwgLayers: CadLayerInfo[];
+  cadTextAnnotationsList: CadTextAnnotation[];
+  currentCalibration: PageCalibration | undefined;
+  displayUnit: MeasurementUnit;
+  language: AppLanguage;
+  ductDraftMeta: SmartDuctDraftMetaState;
+  ductSystemManuallySet: boolean;
+  ductShapeManuallyLocked: boolean;
+  mergedSmartSymbols: SmartDetectedHvacSymbol[];
+  smartDuctAnalysis: SmartDuctDraftAnalysis | null;
+  getFastRecognitionPool: (probe: NormalizedPoint) => PdfVectorSegment[];
+  hiddenLayerIndices: ReadonlySet<number>;
+  ductGaugeGuideline: DuctGaugeGuidelineConfig | null | undefined;
+  ductInsulationEnabled: boolean;
+  ductInsulationThicknessMm: number;
+  ductSheetWidthM: number | undefined;
+  ductSheetLengthM: number | undefined;
+}
+
+export function computeDuctLiveReadout({
+  renderedPage,
+  activeTool,
+  editingDuctMeasurement,
+  isPanningGesture,
+  pendingQuickScale,
+  isDuctBoxScanMode,
+  probeNorm,
+  activeDuctPoints,
+  activeDuctCurves,
+  mergedDuctEvents,
+  activeDuctSmartGuide,
+  centerlineHit,
+  giantDuctHit,
+  arcElbowHit,
+  dwgLayers,
+  cadTextAnnotationsList,
+  currentCalibration,
+  displayUnit,
+  language,
+  ductDraftMeta,
+  ductSystemManuallySet,
+  ductShapeManuallyLocked,
+  mergedSmartSymbols,
+  smartDuctAnalysis,
+  getFastRecognitionPool,
+  hiddenLayerIndices,
+  ductGaugeGuideline,
+  ductInsulationEnabled,
+  ductInsulationThicknessMm,
+  ductSheetWidthM,
+  ductSheetLengthM,
+}: ComputeDuctLiveReadoutParams): DuctLineInfoSnapshot | null {
+  if (!renderedPage) return null;
+  if (activeTool !== 'DUCT' && editingDuctMeasurement === null) return null;
+  if (isPanningGesture || pendingQuickScale || isDuctBoxScanMode) return null;
+
+  const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+  const widthNum = Number(ductDraftMeta.widthMm);
+  const heightNum = Number(ductDraftMeta.heightMm);
+  const diaNum = Number(ductDraftMeta.diameterMm);
+  const elevNum = Number(ductDraftMeta.elevationMm);
+  const cfmNum = Number(ductDraftMeta.cfm);
+
+  const resolvedSegments =
+    renderedPage.vectorSegments.length > 0
+      ? renderedPage.vectorSegments
+      : probeNorm
+        ? getFastRecognitionPool(probeNorm)
+        : [];
+  const resolvedSpatialIndex =
+    renderedPage.vectorSegments.length > 0 ? renderedPage.spatialIndex : undefined;
+
+  return resolveDuctLineInfo({
+    cursorNorm: probeNorm,
+    draftPoints: activeDuctPoints,
+    draftCurves: activeDuctCurves,
+    draftEvents: mergedDuctEvents,
+    corridorGuide: activeDuctSmartGuide,
+    centerlineHit,
+    giantDuctHit,
+    arcElbowHit,
+    layers: dwgLayers,
+    textAnnotations: cadTextAnnotationsList,
+    calibration: currentCalibration,
+    displayUnit,
+    aspectRatio: aspect,
+    language,
+    manualMeta: {
+      system: ductDraftMeta.system,
+      shape: ductDraftMeta.shape,
+      widthMm: Number.isFinite(widthNum) && widthNum > 0 ? widthNum : undefined,
+      heightMm: Number.isFinite(heightNum) && heightNum > 0 ? heightNum : undefined,
+      diameterMm: Number.isFinite(diaNum) && diaNum > 0 ? diaNum : undefined,
+      elevationMm:
+        ductDraftMeta.elevationMm.trim() !== '' && Number.isFinite(elevNum)
+          ? elevNum
+          : undefined,
+      elevationRef: ductDraftMeta.elevationRef,
+      cfm: Number.isFinite(cfmNum) && cfmNum > 0 ? cfmNum : undefined,
+      sizeTagSource: ductDraftMeta.sizeTagSource,
+    },
+    systemManuallySet: ductSystemManuallySet,
+    shapeManuallyLocked: ductShapeManuallyLocked,
+    nearbySymbols: mergedSmartSymbols,
+    analysis: smartDuctAnalysis,
+    segments: resolvedSegments,
+    spatialIndex: resolvedSpatialIndex,
+    hiddenLayerIndices,
+    gaugeGuideline: ductGaugeGuideline,
+    insulationEnabled: ductInsulationEnabled,
+    insulationThicknessMm: ductInsulationThicknessMm,
+    sheetWidthM: ductSheetWidthM,
+    sheetLengthM: ductSheetLengthM,
+  });
+}
+
+export function computeDuctSpanLengthText({
+  renderedPage,
+  activeTool,
+  editingDuctMeasurement,
+  activeDuctPoints,
+  activeTargetNorm,
+  currentCalibration,
+  displayUnit,
+  language,
+  smartDuctAnalysis,
+  activeDuctCurves,
+}: {
+  renderedPage: RenderedPage | null;
+  activeTool: ToolMode;
+  editingDuctMeasurement: MeasurementItem | null;
+  activeDuctPoints: NormalizedPoint[];
+  activeTargetNorm: NormalizedPoint | null;
+  currentCalibration: PageCalibration | undefined;
+  displayUnit: MeasurementUnit;
+  language: AppLanguage;
+  smartDuctAnalysis: SmartDuctDraftAnalysis | null;
+  activeDuctCurves: DuctSegmentCurve[];
+}): string | null {
+  if (!renderedPage || activeTool !== 'DUCT' || editingDuctMeasurement) return null;
+  if (activeDuctPoints.length === 0) return null;
+  const lastPt = activeDuctPoints[activeDuctPoints.length - 1];
+  const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+  const aimingDist = activeTargetNorm
+    ? Math.hypot((activeTargetNorm.x - lastPt.x) * aspect, activeTargetNorm.y - lastPt.y)
+    : 0;
+  if (activeTargetNorm && aimingDist > 0.002) {
+    return computePolylineMetrics(
+      [lastPt, activeTargetNorm],
+      renderedPage.width,
+      renderedPage.height,
+      currentCalibration,
+      displayUnit,
+      language
+    ).text;
+  }
+  if (activeDuctPoints.length >= 2) {
+    const lastSec = smartDuctAnalysis?.sections?.[smartDuctAnalysis.sections.length - 1];
+    if (lastSec && lastSec.totalLengthMeters > 0) {
+      const t = TRANSLATIONS[language];
+      return `${formatNumeric(convertLength(lastSec.totalLengthMeters, 'm', displayUnit))} ${t.units[displayUnit].short}`;
+    }
+    return computePolylineMetrics(
+      activeDuctPoints.slice(-2),
+      renderedPage.width,
+      renderedPage.height,
+      currentCalibration,
+      displayUnit,
+      language,
+      activeDuctCurves.filter((c) => c.segmentIndex === activeDuctPoints.length - 2)
+    ).text;
+  }
+  return null;
+}
+
 export function useDuctLiveReadout({
   renderedPage,
   activeTool,
@@ -121,41 +311,25 @@ export function useDuctLiveReadout({
   ductSheetLengthM,
   liveDuctLineInfoRef,
 }: UseDuctLiveReadoutParams) {
-  const t = TRANSLATIONS[language];
-
   const liveDuctLineInfo = useMemo<DuctLineInfoSnapshot | null>(() => {
-    if (!renderedPage) return null;
-    if (activeTool !== 'DUCT' && editingDuctMeasurement === null) return null;
-    if (isPanningGesture || pendingQuickScale || isDuctBoxScanMode) return null;
-
-    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
     const probeNorm = isTouchPressAiming
       ? (touchAimState?.norm ?? null)
       : isDesktopMouseAiming
         ? hoverNorm
         : (hoverNorm ?? crosshairNorm);
 
-    const widthNum = Number(ductDraftMeta.widthMm);
-    const heightNum = Number(ductDraftMeta.heightMm);
-    const diaNum = Number(ductDraftMeta.diameterMm);
-    const elevNum = Number(ductDraftMeta.elevationMm);
-    const cfmNum = Number(ductDraftMeta.cfm);
-
-    const resolvedSegments =
-      renderedPage.vectorSegments.length > 0
-        ? renderedPage.vectorSegments
-        : probeNorm
-          ? getFastRecognitionPool(probeNorm)
-          : [];
-    const resolvedSpatialIndex =
-      renderedPage.vectorSegments.length > 0 ? renderedPage.spatialIndex : undefined;
-
-    return resolveDuctLineInfo({
-      cursorNorm: probeNorm,
-      draftPoints: activeDuctPoints,
-      draftCurves: activeDuctCurves,
-      draftEvents: mergedDuctEvents,
-      corridorGuide: activeDuctSmartGuide,
+    return computeDuctLiveReadout({
+      renderedPage,
+      activeTool,
+      editingDuctMeasurement,
+      isPanningGesture,
+      pendingQuickScale,
+      isDuctBoxScanMode,
+      probeNorm,
+      activeDuctPoints,
+      activeDuctCurves,
+      mergedDuctEvents,
+      activeDuctSmartGuide,
       centerlineHit: hoveredCenterline ?? crosshairCenterlineHit ?? null,
       giantDuctHit: hoveredGiantDuct ?? crosshairGiantDuctHit ?? null,
       arcElbowHit:
@@ -163,38 +337,23 @@ export function useDuctLiveReadout({
         (hoveredCadElbow?.hit.kind === 'ARC' ? hoveredCadElbow.hit.arcHit : undefined) ??
         crosshairArcElbowHit ??
         null,
-      layers: dwgLayers,
-      textAnnotations: cadTextAnnotationsList,
-      calibration: currentCalibration,
+      dwgLayers,
+      cadTextAnnotationsList,
+      currentCalibration,
       displayUnit,
-      aspectRatio: aspect,
       language,
-      manualMeta: {
-        system: ductDraftMeta.system,
-        shape: ductDraftMeta.shape,
-        widthMm: Number.isFinite(widthNum) && widthNum > 0 ? widthNum : undefined,
-        heightMm: Number.isFinite(heightNum) && heightNum > 0 ? heightNum : undefined,
-        diameterMm: Number.isFinite(diaNum) && diaNum > 0 ? diaNum : undefined,
-        elevationMm:
-          ductDraftMeta.elevationMm.trim() !== '' && Number.isFinite(elevNum)
-            ? elevNum
-            : undefined,
-        elevationRef: ductDraftMeta.elevationRef,
-        cfm: Number.isFinite(cfmNum) && cfmNum > 0 ? cfmNum : undefined,
-        sizeTagSource: ductDraftMeta.sizeTagSource,
-      },
-      systemManuallySet: ductSystemManuallySet,
-      shapeManuallyLocked: ductShapeManuallyLocked,
-      nearbySymbols: mergedSmartSymbols,
-      analysis: smartDuctAnalysis,
-      segments: resolvedSegments,
-      spatialIndex: resolvedSpatialIndex,
+      ductDraftMeta,
+      ductSystemManuallySet,
+      ductShapeManuallyLocked,
+      mergedSmartSymbols,
+      smartDuctAnalysis,
+      getFastRecognitionPool,
       hiddenLayerIndices,
-      gaugeGuideline: ductGaugeGuideline,
-      insulationEnabled: ductInsulationEnabled,
-      insulationThicknessMm: ductInsulationThicknessMm,
-      sheetWidthM: ductSheetWidthM,
-      sheetLengthM: ductSheetLengthM,
+      ductGaugeGuideline,
+      ductInsulationEnabled,
+      ductInsulationThicknessMm,
+      ductSheetWidthM,
+      ductSheetLengthM,
     });
   }, [
     renderedPage,
@@ -239,53 +398,33 @@ export function useDuctLiveReadout({
   ]);
   liveDuctLineInfoRef.current = liveDuctLineInfo;
 
-  const activeDuctSpanLengthText = useMemo(() => {
-    if (!renderedPage || activeTool !== 'DUCT' || editingDuctMeasurement) return null;
-    if (activeDuctPoints.length === 0) return null;
-    const lastPt = activeDuctPoints[activeDuctPoints.length - 1];
-    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
-    const aimingDist = activeTargetNorm
-      ? Math.hypot((activeTargetNorm.x - lastPt.x) * aspect, activeTargetNorm.y - lastPt.y)
-      : 0;
-    if (activeTargetNorm && aimingDist > 0.002) {
-      return computePolylineMetrics(
-        [lastPt, activeTargetNorm],
-        renderedPage.width,
-        renderedPage.height,
-        currentCalibration,
-        displayUnit,
-        language
-      ).text;
-    }
-    if (activeDuctPoints.length >= 2) {
-      const lastSec = smartDuctAnalysis?.sections?.[smartDuctAnalysis.sections.length - 1];
-      if (lastSec && lastSec.totalLengthMeters > 0) {
-        return `${formatNumeric(convertLength(lastSec.totalLengthMeters, 'm', displayUnit))} ${t.units[displayUnit].short}`;
-      }
-      return computePolylineMetrics(
-        activeDuctPoints.slice(-2),
-        renderedPage.width,
-        renderedPage.height,
+  const activeDuctSpanLengthText = useMemo(
+    () =>
+      computeDuctSpanLengthText({
+        renderedPage,
+        activeTool,
+        editingDuctMeasurement,
+        activeDuctPoints,
+        activeTargetNorm,
         currentCalibration,
         displayUnit,
         language,
-        activeDuctCurves.filter((c) => c.segmentIndex === activeDuctPoints.length - 2)
-      ).text;
-    }
-    return null;
-  }, [
-    renderedPage,
-    activeTool,
-    editingDuctMeasurement,
-    activeDuctPoints,
-    activeTargetNorm,
-    currentCalibration,
-    displayUnit,
-    language,
-    smartDuctAnalysis,
-    activeDuctCurves,
-    t.units,
-  ]);
+        smartDuctAnalysis,
+        activeDuctCurves,
+      }),
+    [
+      renderedPage,
+      activeTool,
+      editingDuctMeasurement,
+      activeDuctPoints,
+      activeTargetNorm,
+      currentCalibration,
+      displayUnit,
+      language,
+      smartDuctAnalysis,
+      activeDuctCurves,
+    ]
+  );
 
   return {
     liveDuctLineInfo,

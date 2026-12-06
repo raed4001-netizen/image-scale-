@@ -415,6 +415,7 @@ export function useDuctAiAndLeaderActions({
       segmentCurves: activeDuctCurves,
       events: mergedDuctEvents,
       segments: refinePool,
+      vectorShapes: renderedPage.vectorShapes,
       curvePrimitives: renderedPage.curvePrimitives,
       layers: dwgLayers,
       layerRoles,

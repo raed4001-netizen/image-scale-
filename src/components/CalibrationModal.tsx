@@ -22,7 +22,7 @@ interface CalibrationModalProps {
 
 const UNITS: MeasurementUnit[] = ['mm', 'cm', 'm', 'in', 'ft'];
 
-export const CalibrationModal: React.FC<CalibrationModalProps> = ({
+const CalibrationModalComponent: React.FC<CalibrationModalProps> = ({
   isOpen,
   language,
   pageCount,
@@ -218,3 +218,5 @@ export const CalibrationModal: React.FC<CalibrationModalProps> = ({
     </div>
   );
 };
+
+export const CalibrationModal = React.memo(CalibrationModalComponent);

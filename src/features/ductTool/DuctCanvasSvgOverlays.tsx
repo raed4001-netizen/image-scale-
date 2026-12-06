@@ -129,7 +129,7 @@ export interface DuctDraftOverlayLayerProps {
   focusDuctSegmentForQuickEdit: (segIdx: number, clientPos: { x: number; y: number }) => void;
 }
 
-export const DuctDraftOverlayLayer: React.FC<DuctDraftOverlayLayerProps> = ({
+const DuctDraftOverlayLayerComponent: React.FC<DuctDraftOverlayLayerProps> = ({
   renderedPage,
   inv,
   language,
@@ -937,6 +937,8 @@ export const DuctDraftOverlayLayer: React.FC<DuctDraftOverlayLayerProps> = ({
   );
 };
 
+export const DuctDraftOverlayLayer = React.memo(DuctDraftOverlayLayerComponent);
+
 export interface DuctLeaderTetherAndMarqueeLayerProps {
   renderedPage: RenderedPage;
   inv: number;
@@ -948,7 +950,7 @@ export interface DuctLeaderTetherAndMarqueeLayerProps {
   activeTargetNorm: NormalizedPoint | null;
 }
 
-export const DuctLeaderTetherAndMarqueeLayer: React.FC<
+const DuctLeaderTetherAndMarqueeLayerComponent: React.FC<
   DuctLeaderTetherAndMarqueeLayerProps
 > = ({
   renderedPage,
@@ -1085,6 +1087,10 @@ export const DuctLeaderTetherAndMarqueeLayer: React.FC<
   );
 };
 
+export const DuctLeaderTetherAndMarqueeLayer = React.memo(
+  DuctLeaderTetherAndMarqueeLayerComponent
+);
+
 export interface DuctFittingsOverlayLayerProps {
   renderedPage: RenderedPage;
   inv: number;
@@ -1098,7 +1104,7 @@ export interface DuctFittingsOverlayLayerProps {
   isFastPanOrZoom: boolean;
 }
 
-export const DuctFittingsOverlayLayer: React.FC<DuctFittingsOverlayLayerProps> = ({
+const DuctFittingsOverlayLayerComponent: React.FC<DuctFittingsOverlayLayerProps> = ({
   renderedPage,
   inv,
   highlightedFittingGroup,
@@ -1206,6 +1212,8 @@ export const DuctFittingsOverlayLayer: React.FC<DuctFittingsOverlayLayerProps> =
   );
 };
 
+export const DuctFittingsOverlayLayer = React.memo(DuctFittingsOverlayLayerComponent);
+
 export interface DuctViewportCadElbowsLayerProps {
   renderedPage: RenderedPage;
   inv: number;
@@ -1215,7 +1223,7 @@ export interface DuctViewportCadElbowsLayerProps {
   hoveredCadArc: { hit: CadArcElbowHit; label: string } | null;
 }
 
-export const DuctViewportCadElbowsLayer: React.FC<DuctViewportCadElbowsLayerProps> = ({
+const DuctViewportCadElbowsLayerComponent: React.FC<DuctViewportCadElbowsLayerProps> = ({
   renderedPage,
   inv,
   viewportWidth,
@@ -1338,6 +1346,8 @@ export const DuctViewportCadElbowsLayer: React.FC<DuctViewportCadElbowsLayerProp
   );
 };
 
+export const DuctViewportCadElbowsLayer = React.memo(DuctViewportCadElbowsLayerComponent);
+
 export interface DuctSmartViewportLayerProps {
   renderedPage: RenderedPage;
   inv: number;
@@ -1348,7 +1358,7 @@ export interface DuctSmartViewportLayerProps {
   hoveredSmartSymbol: SmartDetectedHvacSymbol | null;
 }
 
-export const DuctSmartViewportLayer: React.FC<DuctSmartViewportLayerProps> = ({
+const DuctSmartViewportLayerComponent: React.FC<DuctSmartViewportLayerProps> = ({
   renderedPage,
   inv,
   language,
@@ -1587,6 +1597,8 @@ export const DuctSmartViewportLayer: React.FC<DuctSmartViewportLayerProps> = ({
   );
 };
 
+export const DuctSmartViewportLayer = React.memo(DuctSmartViewportLayerComponent);
+
 export interface DuctGiantTraceHoverLayerProps {
   renderedPage: RenderedPage;
   inv: number;
@@ -1597,7 +1609,7 @@ export interface DuctGiantTraceHoverLayerProps {
   getLayerLabel: (layerIndex?: number) => string;
 }
 
-export const DuctGiantTraceHoverLayer: React.FC<DuctGiantTraceHoverLayerProps> = ({
+const DuctGiantTraceHoverLayerComponent: React.FC<DuctGiantTraceHoverLayerProps> = ({
   renderedPage,
   inv,
   language,
@@ -1683,3 +1695,5 @@ export const DuctGiantTraceHoverLayer: React.FC<DuctGiantTraceHoverLayerProps> =
     </g>
   );
 };
+
+export const DuctGiantTraceHoverLayer = React.memo(DuctGiantTraceHoverLayerComponent);

@@ -21,7 +21,7 @@ interface PageNavigatorModalProps {
   onClose: () => void;
 }
 
-export const PageNavigatorModal: React.FC<PageNavigatorModalProps> = ({
+const PageNavigatorModalComponent: React.FC<PageNavigatorModalProps> = ({
   isOpen,
   doc,
   pageCount,
@@ -272,3 +272,5 @@ export const PageNavigatorModal: React.FC<PageNavigatorModalProps> = ({
     </div>
   );
 };
+
+export const PageNavigatorModal = React.memo(PageNavigatorModalComponent);

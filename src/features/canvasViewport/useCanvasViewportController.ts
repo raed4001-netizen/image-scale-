@@ -47,7 +47,6 @@ import {
   mergeHdTileCache,
   pickVisibleHdTiles,
 } from '../../utils/spatialIndex';
-import { HoveredVectorShapeHit } from '../../utils/snapEngine';
 import { getProjectData, getProjectFileBlob, saveProjectDwgSceneCache } from '../../utils/storage';
 import {
   createWebGLCadViewport,
@@ -78,6 +77,7 @@ export interface UseCanvasViewportControllerOptions {
     measurements: MeasurementItem[];
   }) => void;
   onPageSwitchReset: () => void;
+  onResetHover?: () => void;
   onPageRendered?: (page: RenderedPage) => void;
   onWheelGesture?: () => void;
 }
@@ -92,6 +92,7 @@ export function useCanvasViewportController({
   isCoarsePointer,
   onDocumentDataLoaded,
   onPageSwitchReset,
+  onResetHover,
   onPageRendered,
   onWheelGesture,
 }: UseCanvasViewportControllerOptions) {
@@ -113,6 +114,10 @@ export function useCanvasViewportController({
   const webglCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cadTextCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const layerSpotlightCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const interactiveOverlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const interactiveOverlayDrawFnRef = useRef<(() => void) | null>(null);
+  const onResetHoverRef = useRef(onResetHover);
+  onResetHoverRef.current = onResetHover;
   const webglCtrlRef = useRef<WebGLCadViewportController | null>(null);
   const [isWebGLCadActive, setIsWebGLCadActive] = useState(false);
   const renderedSizeRef = useRef<{ width: number; height: number } | null>(null);
@@ -139,7 +144,6 @@ export function useCanvasViewportController({
   const [isLayerPickerActive, setIsLayerPickerActive] = useState(false);
   const [pickedLayerIndex, setPickedLayerIndex] = useState<number | null>(null);
   const [hoveredLayerIndex, setHoveredLayerIndex] = useState<number | null>(null);
-  const [hoveredShape, setHoveredShape] = useState<HoveredVectorShapeHit | null>(null);
 
   // SHX updates & DWG revision diff
   const [cadHydrationRev, setCadHydrationRev] = useState(0);
@@ -495,6 +499,7 @@ export function useCanvasViewportController({
       drawLiveWebGLFrame();
       drawCadTextFrame();
       drawSpotlightFrame();
+      interactiveOverlayDrawFnRef.current?.();
     });
   }, [drawLiveWebGLFrame, drawCadTextFrame, drawSpotlightFrame]);
 
@@ -520,6 +525,7 @@ export function useCanvasViewportController({
       drawLiveWebGLFrame();
       drawCadTextFrame();
       drawSpotlightFrame();
+      interactiveOverlayDrawFnRef.current?.();
 
       if (!rafCoalesce) {
         if (rafTransformRef.current !== null) {
@@ -915,7 +921,7 @@ export function useCanvasViewportController({
     setIsLayerPickerActive(false);
     setPickedLayerIndex(null);
     setHoveredLayerIndex(null);
-    setHoveredShape(null);
+    onResetHoverRef.current?.();
   }, [doc, activeDwgScene]);
 
   useEffect(() => {
@@ -1627,6 +1633,8 @@ export function useCanvasViewportController({
     webglCanvasRef,
     cadTextCanvasRef,
     layerSpotlightCanvasRef,
+    interactiveOverlayCanvasRef,
+    interactiveOverlayDrawFnRef,
     webglCtrlRef,
     isWebGLCadActive,
     hdTileWrapperRefs,
@@ -1646,8 +1654,6 @@ export function useCanvasViewportController({
     setPickedLayerIndex,
     hoveredLayerIndex,
     setHoveredLayerIndex,
-    hoveredShape,
-    setHoveredShape,
     visibleLayersCount,
     shapeCountByLayer,
     getLayerLabel,

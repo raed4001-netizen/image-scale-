@@ -24,7 +24,7 @@ export interface ClearanceSvgOverlayProps {
   language: AppLanguage;
 }
 
-export const ClearanceSvgOverlay: React.FC<ClearanceSvgOverlayProps> = ({
+const ClearanceSvgOverlayComponent: React.FC<ClearanceSvgOverlayProps> = ({
   probe,
   lockedSource,
   pageWidthPx,
@@ -192,3 +192,5 @@ export const ClearanceSvgOverlay: React.FC<ClearanceSvgOverlayProps> = ({
     </g>
   );
 };
+
+export const ClearanceSvgOverlay = React.memo(ClearanceSvgOverlayComponent);

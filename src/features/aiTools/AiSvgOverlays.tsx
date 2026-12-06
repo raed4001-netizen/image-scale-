@@ -19,7 +19,7 @@ export interface AiSvgOverlaysProps {
   aiScannedShapes: AiRecognizedShapeItem[];
 }
 
-export const AiSvgOverlays: React.FC<AiSvgOverlaysProps> = ({
+const AiSvgOverlaysComponent: React.FC<AiSvgOverlaysProps> = ({
   pageWidth,
   pageHeight,
   inv,
@@ -181,3 +181,5 @@ export const AiSvgOverlays: React.FC<AiSvgOverlaysProps> = ({
     </>
   );
 };
+
+export const AiSvgOverlays = React.memo(AiSvgOverlaysComponent);

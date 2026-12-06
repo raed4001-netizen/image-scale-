@@ -24,13 +24,14 @@ export interface CanvasViewportStageProps {
   webglCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   cadTextCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   layerSpotlightCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  interactiveOverlayCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   webglCtrlRef: React.MutableRefObject<WebGLCadViewportController | null>;
   liveTransformRef: React.MutableRefObject<LiveViewportTransform>;
   hdTileWrapperRefs: React.MutableRefObject<Map<HdViewportTile, HTMLDivElement>>;
   children: React.ReactNode;
 }
 
-export const CanvasViewportStage: React.FC<CanvasViewportStageProps> = ({
+const CanvasViewportStageInner: React.FC<CanvasViewportStageProps> = ({
   projectTitle,
   sourceType,
   renderedPage,
@@ -46,6 +47,7 @@ export const CanvasViewportStage: React.FC<CanvasViewportStageProps> = ({
   webglCanvasRef,
   cadTextCanvasRef,
   layerSpotlightCanvasRef,
+  interactiveOverlayCanvasRef,
   webglCtrlRef,
   liveTransformRef,
   hdTileWrapperRefs,
@@ -128,6 +130,14 @@ export const CanvasViewportStage: React.FC<CanvasViewportStageProps> = ({
         className="pointer-events-none absolute inset-0 z-[6] h-full w-full"
       />
 
+      {interactiveOverlayCanvasRef && (
+        <canvas
+          ref={interactiveOverlayCanvasRef}
+          data-testid="interactive-overlay-canvas"
+          className="pointer-events-none absolute inset-0 z-[7] h-full w-full"
+        />
+      )}
+
       <div
         ref={stageTransformRef}
         className="pointer-events-none absolute left-0 top-0 z-[8] origin-top-left"
@@ -149,3 +159,5 @@ export const CanvasViewportStage: React.FC<CanvasViewportStageProps> = ({
     </>
   );
 };
+
+export const CanvasViewportStage = React.memo(CanvasViewportStageInner);

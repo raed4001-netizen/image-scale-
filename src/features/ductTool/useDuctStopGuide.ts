@@ -12,7 +12,7 @@ import type {
   RenderedPage,
   ToolMode,
 } from '../../types/scalemeter';
-import { TRANSLATIONS } from '../../i18n/translations';
+import { TRANSLATIONS, TranslationDict } from '../../i18n/translations';
 import type { SmartDuctDraftMetaState } from '../../components/SmartDuctRunHud';
 import { getScaleFactorPerHeight } from '../../utils/geometry';
 import type { CadArcElbowHit } from '../../utils/smartDuctPathEngine';
@@ -29,6 +29,7 @@ export interface UseDuctStopGuideParams {
   ductDrawMode: 'P2P' | 'AUTO';
   language: AppLanguage;
   hoveredDuctGuide: DuctSmartCursorGuide | null;
+  getHoveredDuctGuide?: () => DuctSmartCursorGuide | null;
   crosshairSmartGuide: DuctSmartCursorGuide | null | undefined;
   draftPointsLength: number;
   ductDraftMeta: SmartDuctDraftMetaState;
@@ -63,12 +64,29 @@ export interface UseDuctStopGuideParams {
   >;
 }
 
+export function resolveStopBoundaryBadgeLabel(
+  guide: DuctSmartCursorGuide | null,
+  t: TranslationDict
+): string | null {
+  const stop = guide?.upcomingStop;
+  if (!stop) return null;
+  if (stop.kind === 'OFFSET_STEP') {
+    const shiftMm = guide?.offsetJogPreview?.shiftMm;
+    return shiftMm ? `${t.ductOffsetStopBadge} ${shiftMm}mm` : t.ductOffsetStopBadge;
+  }
+  if (stop.kind === 'END_CAP') return t.ductEndCapStopBadge;
+  if (stop.kind === 'DAMPER_OR_SEAM') return t.ductDamperStopBadge;
+  if (stop.kind === 'CROSS_WALL') return t.ductCrossWallStopBadge;
+  return t.ductStopLineBadge;
+}
+
 export function useDuctStopGuide({
   renderedPage,
   activeTool,
   ductDrawMode,
   language,
   hoveredDuctGuide,
+  getHoveredDuctGuide,
   crosshairSmartGuide,
   draftPointsLength,
   ductDraftMeta,
@@ -95,29 +113,20 @@ export function useDuctStopGuide({
   );
 
   const getStopBoundaryBadgeLabel = useCallback(
-    (guide: DuctSmartCursorGuide | null): string | null => {
-      const stop = guide?.upcomingStop;
-      if (!stop) return null;
-      if (stop.kind === 'OFFSET_STEP') {
-        const shiftMm = guide?.offsetJogPreview?.shiftMm;
-        return shiftMm ? `${t.ductOffsetStopBadge} ${shiftMm}mm` : t.ductOffsetStopBadge;
-      }
-      if (stop.kind === 'END_CAP') return t.ductEndCapStopBadge;
-      if (stop.kind === 'DAMPER_OR_SEAM') return t.ductDamperStopBadge;
-      if (stop.kind === 'CROSS_WALL') return t.ductCrossWallStopBadge;
-      return t.ductStopLineBadge;
-    },
+    (guide: DuctSmartCursorGuide | null): string | null =>
+      resolveStopBoundaryBadgeLabel(guide, t),
     [t]
   );
 
   const activeUpcomingStopLabel = useMemo(
-    () => getStopBoundaryBadgeLabel(activeDuctSmartGuide),
-    [activeDuctSmartGuide, getStopBoundaryBadgeLabel]
+    () => resolveStopBoundaryBadgeLabel(activeDuctSmartGuide, t),
+    [activeDuctSmartGuide, t]
   );
 
   const handleSnapDuctToStopLine = useCallback(() => {
     if (!renderedPage || activeTool !== 'DUCT' || ductDrawMode !== 'P2P') return;
-    const guide = activeDuctSmartGuide;
+    const guide =
+      hoveredDuctGuide ?? getHoveredDuctGuide?.() ?? crosshairSmartGuide ?? null;
     const advance = resolveOneClickCorridorAdvance(guide, draftPointsLength > 0);
     if (!guide || !advance) return;
 
@@ -186,7 +195,9 @@ export function useDuctStopGuide({
     renderedPage,
     activeTool,
     ductDrawMode,
-    activeDuctSmartGuide,
+    hoveredDuctGuide,
+    getHoveredDuctGuide,
+    crosshairSmartGuide,
     draftPointsLength,
     ductDraftMeta.widthMm,
     ductDraftMeta.sizeTagSource,

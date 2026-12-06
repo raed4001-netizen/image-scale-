@@ -162,7 +162,7 @@ const SectionHeader: React.FC<{
   </div>
 );
 
-export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
+const WorkspaceSettingsPanelComponent: React.FC<WorkspaceSettingsPanelProps> = ({
   isOpen,
   activeTab,
   onChangeTab,
@@ -1840,3 +1840,5 @@ export const WorkspaceSettingsPanel: React.FC<WorkspaceSettingsPanelProps> = ({
     </div>
   );
 };
+
+export const WorkspaceSettingsPanel = React.memo(WorkspaceSettingsPanelComponent);

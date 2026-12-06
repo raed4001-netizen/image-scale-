@@ -17,7 +17,7 @@ interface ExportModalProps {
   onClose: () => void;
 }
 
-export const ExportModal: React.FC<ExportModalProps> = ({
+const ExportModalComponent: React.FC<ExportModalProps> = ({
   isOpen,
   language,
   project,
@@ -263,3 +263,5 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     </div>
   );
 };
+
+export const ExportModal = React.memo(ExportModalComponent);

@@ -17,7 +17,7 @@ export interface CalibrationSvgOverlayProps {
   t: TranslationDict;
 }
 
-export const CalibrationSvgOverlay: React.FC<CalibrationSvgOverlayProps> = ({
+const CalibrationSvgOverlayComponent: React.FC<CalibrationSvgOverlayProps> = ({
   pageWidth,
   pageHeight,
   inv,
@@ -144,3 +144,5 @@ export const CalibrationSvgOverlay: React.FC<CalibrationSvgOverlayProps> = ({
     </>
   );
 };
+
+export const CalibrationSvgOverlay = React.memo(CalibrationSvgOverlayComponent);
