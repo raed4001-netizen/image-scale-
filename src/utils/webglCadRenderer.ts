@@ -832,6 +832,7 @@ export interface WebGLCadViewportFrame {
 export interface WebGLCadViewportController {
   isReady: () => boolean;
   isInstancedAAActive: () => boolean;
+  invalidateFrame: () => void;
   uploadGeometry: (
     lineCoords: Float32Array,
     lineColors: Uint8Array,
@@ -845,6 +846,24 @@ export interface WebGLCadViewportController {
   ) => void;
   renderFrame: (frame: WebGLCadViewportFrame) => void;
   dispose: () => void;
+}
+
+export function shouldDeferWebGlFrame(params: {
+  canvasClientWidth: number;
+  canvasClientHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  stageWidth: number;
+  stageHeight: number;
+}): boolean {
+  return (
+    params.canvasClientWidth <= 0 ||
+    params.canvasClientHeight <= 0 ||
+    params.viewportWidth <= 0 ||
+    params.viewportHeight <= 0 ||
+    params.stageWidth <= 0 ||
+    params.stageHeight <= 0
+  );
 }
 
 interface PackedBlockTemplateRanges {
@@ -876,7 +895,8 @@ interface PackedBlockDrawBatch {
 export function createWebGLCadViewport(
   canvas: HTMLCanvasElement,
   preserveDrawingBuffer = false,
-  onContextRestored?: () => void
+  onContextRestored?: () => void,
+  allowSpatialBuckets = !preserveDrawingBuffer
 ): WebGLCadViewportController | null {
   const acquired = acquireWebGLContext(canvas, preserveDrawingBuffer);
   if (!acquired) return null;
@@ -1331,6 +1351,7 @@ export function createWebGLCadViewport(
 
   const handleContextRestored = () => {
     if (disposed) return;
+    lastRenderSig = '';
     res = buildResources();
     if (res) {
       pushGeometryBuffers(res);
@@ -1686,6 +1707,9 @@ export function createWebGLCadViewport(
   return {
     isReady: () => !disposed && !gl.isContextLost() && res !== null,
     isInstancedAAActive: () => Boolean(res?.instanced && res?.instancedVao),
+    invalidateFrame: () => {
+      lastRenderSig = '';
+    },
 
     uploadGeometry: (
       lineCoords,
@@ -1709,6 +1733,7 @@ export function createWebGLCadViewport(
         lastDashesRef !== (lineDashes ?? null) ||
         uploadedVertexCount !== safeLineCount
       ) {
+        changed = true;
         lastCoordsRef = lineCoords;
         lastColorsRef = lineColors;
         lastDashesRef = lineDashes ?? null;
@@ -1725,7 +1750,7 @@ export function createWebGLCadViewport(
           }
         }
 
-        if (segmentCount >= 16_000 && !preserveDrawingBuffer) {
+        if (segmentCount >= 16_000 && allowSpatialBuckets) {
           spatialBuckets = buildSpatialLineBuckets(lineCoords, lineColors, segmentCount, lineDashes);
           uploadedGpuCoords = spatialBuckets.packedCoords;
           uploadedGpuColors = spatialBuckets.packedColors;
@@ -1813,6 +1838,7 @@ export function createWebGLCadViewport(
         lastFillCoordsRef === (fillCoords ?? null)
       ) {
         geometryRev++;
+        lastRenderSig = '';
       }
     },
 
@@ -1832,7 +1858,22 @@ export function createWebGLCadViewport(
       fastOverview = false,
     }) => {
       if (disposed || gl.isContextLost() || !res) return;
-      if (viewportWidth <= 0 || viewportHeight <= 0 || stageWidth <= 0 || stageHeight <= 0) return;
+      // Never draw or latch lastRenderSig while a live canvas is CSS-hidden (`display: none`).
+      const clientW = !preserveDrawingBuffer || canvas.isConnected ? canvas.clientWidth : viewportWidth;
+      const clientH = !preserveDrawingBuffer || canvas.isConnected ? canvas.clientHeight : viewportHeight;
+      if (
+        shouldDeferWebGlFrame({
+          canvasClientWidth: clientW,
+          canvasClientHeight: clientH,
+          viewportWidth,
+          viewportHeight,
+          stageWidth,
+          stageHeight,
+        })
+      ) {
+        lastRenderSig = '';
+        return;
+      }
 
       const segmentCountTotal = uploadedVertexCount >> 1;
       const safeDpr = computeInteractiveWebGlDpr({

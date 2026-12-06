@@ -631,6 +631,12 @@ export interface TranslationDict {
   ductSnapFreeShort: string;
   ductSnapStraightShort: string;
   ductSnapCadShort: string;
+  ductTargetLayersLabel: string;
+  ductTargetLayersAllVisible: string;
+  ductTargetLayersAutoDuct: string;
+  ductTargetLayersActiveCount: (count: number) => string;
+  ductTargetLayersHint: string;
+  ductTargetLayersNoneMatch: string;
   ductReducerNextSizeBtn: string;
   ductReducerNextSizeShort: string;
   ductReducerContinuedNotice: (sizeText: string) => string;
@@ -1711,6 +1717,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductSnapFreeShort: 'No Snap',
     ductSnapStraightShort: '90°/45°',
     ductSnapCadShort: 'CAD',
+    ductTargetLayersLabel: 'Target Layers',
+    ductTargetLayersAllVisible: 'All Visible',
+    ductTargetLayersAutoDuct: 'Duct Layers',
+    ductTargetLayersActiveCount: (count) => `${count} layer${count === 1 ? '' : 's'}`,
+    ductTargetLayersHint: 'Restrict DUCT snap, elbow & trace detection to selected CAD layers',
+    ductTargetLayersNoneMatch: 'No HVAC duct layers matched automatically',
     ductReducerNextSizeBtn: 'Reducer → Next Size',
     ductReducerNextSizeShort: '→ Next Size',
     ductReducerContinuedNotice: (sizeText) =>
@@ -2820,6 +2832,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductSnapFreeShort: 'حر',
     ductSnapStraightShort: '90°/45°',
     ductSnapCadShort: 'CAD',
+    ductTargetLayersLabel: 'طبقات الدكت',
+    ductTargetLayersAllVisible: 'كل المرئي',
+    ductTargetLayersAutoDuct: 'تلقائي (دكت)',
+    ductTargetLayersActiveCount: (count) => `\u2066${count}\u2069 ${count === 1 ? 'طبقة' : 'طبقات'}`,
+    ductTargetLayersHint: 'حصر التقاط الدكت والكيعان والتتبع على الطبقات المختارة فقط',
+    ductTargetLayersNoneMatch: 'لم يتم العثور على طبقات دكت تلقائياً',
     ductReducerNextSizeBtn: 'نقّاص ← مقاس جديد',
     ductReducerNextSizeShort: 'مقاس جديد',
     ductReducerContinuedNotice: (sizeText) =>

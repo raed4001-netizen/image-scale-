@@ -13,6 +13,7 @@ import {
   Gauge,
   GitBranch,
   Info,
+  Layers,
   Loader2,
   SlidersHorizontal,
   Sparkles,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import {
   AppLanguage,
+  CadLayerInfo,
   DuctEccentricSide,
   DuctElbowRadiusRef,
   DuctElevationRef,
@@ -63,11 +65,11 @@ import {
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
 import { DuctLineCounterSummary } from '../utils/ductOrderGroups';
-import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 import {
-  type CursorHoverStore,
-  useCursorHoverSelector,
-} from '../features/canvasViewport/cursorHoverStore';
+  pickAutoDuctTargetLayerIndices,
+  toggleDuctTargetLayerIndex,
+} from '../utils/ductLayerFilter';
+import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 
 export interface SmartDuctDraftMetaState {
   mainLineName: string;
@@ -177,7 +179,10 @@ interface SmartDuctRunHudProps {
   focusSegmentScrollSignal?: number;
   lineCounter?: DuctLineCounterSummary;
   existingOptionGroups?: string[];
-  cursorHoverStore?: CursorHoverStore;
+  dwgLayers?: CadLayerInfo[];
+  hiddenLayerIndices?: ReadonlySet<number>;
+  ductTargetLayerIndices?: number[] | null;
+  onChangeDuctTargetLayers?: (indices: number[] | null) => void;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -242,7 +247,7 @@ interface DimNumberInputProps {
   className?: string;
 }
 
-const DimNumberInputComponent: React.FC<DimNumberInputProps> = ({
+export const DimNumberInput: React.FC<DimNumberInputProps> = ({
   valueMm,
   dimUnit,
   onChangeMm,
@@ -299,481 +304,7 @@ const DimNumberInputComponent: React.FC<DimNumberInputProps> = ({
   );
 };
 
-export const DimNumberInput = React.memo(DimNumberInputComponent);
-
-interface DuctHudCompactSizeTextProps {
-  manualSize: string | null;
-  fallbackLabel: string;
-  propDuctLineInfo?: DuctLineInfoSnapshot | null;
-  cursorHoverStore?: CursorHoverStore;
-}
-
-const DuctHudCompactSizeText: React.FC<DuctHudCompactSizeTextProps> = React.memo(
-  ({ manualSize, fallbackLabel, propDuctLineInfo, cursorHoverStore }) => {
-    const storeSizeLabel = useCursorHoverSelector(
-      manualSize ? undefined : cursorHoverStore,
-      (s) => s.liveDuctLineInfo?.sizeLabel ?? null
-    );
-    if (manualSize) return <>{manualSize}</>;
-    const resolvedLabel =
-      (propDuctLineInfo && propDuctLineInfo.sizeLabel !== '—'
-        ? propDuctLineInfo.sizeLabel
-        : null) ??
-      (storeSizeLabel && storeSizeLabel !== '—' ? storeSizeLabel : null);
-    return <>{resolvedLabel ? resolvedLabel.replace(/\s*mm$/i, '') : fallbackLabel}</>;
-  }
-);
-
-interface DuctHudLiveLengthBadgeProps {
-  variant: 'mobileHeader' | 'desktopSpan' | 'zoneSpan';
-  draftPointsLength: number;
-  lengthText: string;
-  propActiveSegmentLengthText?: string | null;
-  zoneSpanLabel?: string;
-  cursorHoverStore?: CursorHoverStore;
-}
-
-const DuctHudLiveLengthBadge: React.FC<DuctHudLiveLengthBadgeProps> = React.memo(
-  ({
-    variant,
-    draftPointsLength,
-    lengthText,
-    propActiveSegmentLengthText = null,
-    zoneSpanLabel,
-    cursorHoverStore,
-  }) => {
-    const storeSpanText = useCursorHoverSelector(
-      cursorHoverStore,
-      (s) => s.activeDuctSpanLengthText
-    );
-    const activeLen = storeSpanText ?? propActiveSegmentLengthText;
-    if (variant === 'mobileHeader') {
-      return (
-        <span
-          data-testid="smart-duct-live-length"
-          className="font-mono-tabular shrink-0 rounded-md bg-[#F59E0B]/15 px-2 py-1 text-[10.5px] font-bold text-[#F59E0B] whitespace-nowrap"
-        >
-          {activeLen
-            ? activeLen
-            : draftPointsLength >= 2
-              ? lengthText
-              : `P${draftPointsLength}`}
-        </span>
-      );
-    }
-    if (!activeLen) return null;
-    if (variant === 'zoneSpan') {
-      return (
-        <span
-          dir="ltr"
-          data-testid="duct-active-zone-span-length"
-          className="font-mono-tabular rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#7DD3FC]"
-        >
-          {zoneSpanLabel}: {activeLen}
-        </span>
-      );
-    }
-    return (
-      <span
-        dir="ltr"
-        data-testid="smart-duct-span-length"
-        className="font-mono-tabular whitespace-nowrap rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#7DD3FC]"
-      >
-        S{Math.max(1, draftPointsLength)}: {activeLen}
-      </span>
-    );
-  }
-);
-
-interface DuctHudArcSnapBadgeProps {
-  propHoveredArcLabel: string | null;
-  propHoveredElbowKind: 'ARC' | 'MITER' | null;
-  arcDetectedTag: string;
-  miterDetectedTag: string;
-  cursorHoverStore?: CursorHoverStore;
-}
-
-const DuctHudArcSnapBadge: React.FC<DuctHudArcSnapBadgeProps> = React.memo(
-  ({
-    propHoveredArcLabel,
-    propHoveredElbowKind,
-    arcDetectedTag,
-    miterDetectedTag,
-    cursorHoverStore,
-  }) => {
-    const storeElbow = useCursorHoverSelector(cursorHoverStore, (s) => ({
-      label: s.hoveredCadArc?.label ?? s.hoveredCadElbow?.label ?? null,
-      kind: s.hoveredCadArc ? ('ARC' as const) : (s.hoveredCadElbow?.hit.kind ?? null),
-    }));
-    const activeLabel = storeElbow.label ?? propHoveredArcLabel;
-    const activeKind = storeElbow.kind ?? propHoveredElbowKind;
-    if (!activeLabel) return null;
-    return (
-      <div
-        data-testid="smart-duct-arc-snap-badge"
-        className="flex items-center gap-1.5 rounded-md border border-[#34D399]/50 bg-[#34D399]/12 px-2 py-1 text-[11px] font-semibold text-[#34D399]"
-      >
-        <CornerUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">
-          {activeKind === 'MITER' ? miterDetectedTag : arcDetectedTag}: {activeLabel}
-        </span>
-      </div>
-    );
-  }
-);
-
-interface DuctHudStopBadgeProps {
-  propUpcomingStopLabel: string | null;
-  propCanSnapToStop: boolean;
-  draftPointsLength: number;
-  captureBoundedLabel: string;
-  snapToStopLabel: string;
-  onSnapToStopLine?: () => void;
-  cursorHoverStore?: CursorHoverStore;
-}
-
-const DuctHudStopBadge: React.FC<DuctHudStopBadgeProps> = React.memo(
-  ({
-    propUpcomingStopLabel,
-    propCanSnapToStop,
-    draftPointsLength,
-    captureBoundedLabel,
-    snapToStopLabel,
-    onSnapToStopLine,
-    cursorHoverStore,
-  }) => {
-    const storeStop = useCursorHoverSelector(cursorHoverStore, (s) => ({
-      upcomingStopLabel: s.activeUpcomingStopLabel,
-      canSnapToStop: s.canSnapToStop,
-    }));
-    const activeStopLabel = storeStop.upcomingStopLabel ?? propUpcomingStopLabel;
-    const activeCanSnap = storeStop.canSnapToStop || propCanSnapToStop;
-    if (!activeStopLabel) return null;
-    return (
-      <div
-        data-testid="smart-duct-stop-badge"
-        className="flex items-center justify-between gap-2 rounded-md border border-[#38BDF8]/50 bg-[#38BDF8]/12 px-2 py-1 text-[11px] font-semibold text-[#38BDF8]"
-      >
-        <span className="truncate">⊥ {activeStopLabel}</span>
-        {activeCanSnap && onSnapToStopLine && (
-          <button
-            type="button"
-            data-testid="duct-snap-to-stop-btn"
-            onClick={onSnapToStopLine}
-            className="shrink-0 rounded bg-[#38BDF8] px-2 py-0.5 text-[10px] font-bold text-[#0B0F14] transition-colors hover:bg-[#7DD3FC]"
-          >
-            {draftPointsLength === 0 ? captureBoundedLabel : snapToStopLabel}
-          </button>
-        )}
-      </div>
-    );
-  }
-);
-
-interface DuctHudLineInfoCardProps {
-  t: (typeof TRANSLATIONS)[AppLanguage];
-  propDuctLineInfo: DuctLineInfoSnapshot | null;
-  cursorHoverStore?: CursorHoverStore;
-  draftPointsLength: number;
-  nearbySymbolsCount: number;
-  onApplyLineInfo?: (info: DuctLineInfoSnapshot) => void;
-  onAppliedFlowUnit: (unit: 'CFM' | 'LS', lps?: number) => void;
-  onTraceLineWithBranches?: () => void;
-  onAttachNearbySymbols?: () => void;
-}
-
-const DuctHudLineInfoCard: React.FC<DuctHudLineInfoCardProps> = React.memo(
-  ({
-    t,
-    propDuctLineInfo,
-    cursorHoverStore,
-    draftPointsLength,
-    nearbySymbolsCount,
-    onApplyLineInfo,
-    onAppliedFlowUnit,
-    onTraceLineWithBranches,
-    onAttachNearbySymbols,
-  }) => {
-    const storeLineInfo = useCursorHoverSelector(
-      cursorHoverStore,
-      (s) => s.liveDuctLineInfo
-    );
-    const activeInfo = storeLineInfo ?? propDuctLineInfo;
-    if (!activeInfo) return null;
-
-    const sizeSourceLabel =
-      activeInfo.sizeSource === 'CAD_TAG'
-        ? t.ductSizeSourceTag
-        : activeInfo.sizeSource === 'WALL_WIDTH'
-          ? t.ductSizeSourceWall
-          : activeInfo.sizeSource === 'MANUAL'
-            ? t.ductSizeSourceManual
-            : null;
-
-    const triggerApplyLineInfo = () => {
-      if (!onApplyLineInfo) return;
-      if (
-        activeInfo.matchedCfmTag &&
-        /\b(?:L\s*[\/.\\]\s*S(?:EC)?|LPS|LS|M[³3]\s*\/\s*S|CMS)\b/i.test(
-          activeInfo.matchedCfmTag
-        )
-      ) {
-        onAppliedFlowUnit('LS', activeInfo.lps);
-      } else if (activeInfo.cfm) {
-        onAppliedFlowUnit('CFM');
-      }
-      onApplyLineInfo(activeInfo);
-    };
-
-    return (
-      <div
-        data-testid="duct-line-info-card"
-        onClick={onApplyLineInfo ? triggerApplyLineInfo : undefined}
-        role={onApplyLineInfo ? 'button' : undefined}
-        tabIndex={onApplyLineInfo ? 0 : undefined}
-        onKeyDown={
-          onApplyLineInfo
-            ? (e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  triggerApplyLineInfo();
-                }
-              }
-            : undefined
-        }
-        className={`space-y-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#0B0F14]/95 p-2 text-[11px] transition-colors ${
-          onApplyLineInfo ? 'cursor-pointer hover:border-[#38BDF8] hover:bg-[#0F1722]' : ''
-        }`}
-      >
-        <div className="flex items-center justify-between gap-2 border-b border-[#243040] pb-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <Info className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
-            <span className="font-semibold text-[#F1F5F9] truncate">{t.ductLineInfoTitle}</span>
-            {activeInfo.leaderTagLink && (
-              <span
-                data-testid="duct-leader-tag-badge"
-                className="shrink-0 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#00E5FF]"
-              >
-                {t.ductLeaderTagBadge}
-              </span>
-            )}
-          </div>
-          <span className="font-mono-tabular shrink-0 text-[10px] font-semibold text-[#F59E0B]">
-            {t.ductSystems[activeInfo.system]}
-            {activeInfo.layerName ? ` · ${activeInfo.layerName}` : ''}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-x-2.5 gap-y-1 text-[10.5px]">
-          <div className="flex items-baseline justify-between gap-1">
-            <span className="text-[#94A3B8] shrink-0">{t.ductLineSizeLabel}</span>
-            <span className="font-mono-tabular truncate font-bold text-[#F1F5F9]">
-              {activeInfo.sizeLabel}
-              {activeInfo.equivalentRoundMm
-                ? ` · ${t.ductEqDiaLabel}${activeInfo.equivalentRoundMm}`
-                : ''}
-              {sizeSourceLabel ? ` · ${sizeSourceLabel}` : ''}
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between gap-1">
-            <span className="text-[#94A3B8] shrink-0">{t.ductGaugeShort}</span>
-            <span className="font-mono-tabular truncate font-semibold text-[#38BDF8]">
-              {activeInfo.gaugeLabel} · {activeInfo.giAreaSqM.toFixed(2)} m²
-            </span>
-          </div>
-
-          <div className="flex items-baseline justify-between gap-1">
-            <span className="text-[#94A3B8] shrink-0">{t.ductLineSegTotalLabel}</span>
-            <span className="font-mono-tabular font-semibold text-[#F59E0B]">
-              {activeInfo.corridorLengthDisplayText}
-              {activeInfo.totalRunLengthMeters > 0 &&
-              Math.abs(activeInfo.totalRunLengthMeters - activeInfo.corridorLengthMeters) > 0.02
-                ? ` · ${activeInfo.totalRunLengthDisplayText}`
-                : ''}
-            </span>
-          </div>
-          <div className="flex items-baseline justify-between gap-1">
-            <span className="text-[#94A3B8] shrink-0">{t.ductFlowUnitLabel}</span>
-            <span dir="ltr" className="font-mono-tabular truncate font-semibold text-[#A78BFA]">
-              {activeInfo.cfm
-                ? [
-                    `${activeInfo.lps ?? cfmToLps(activeInfo.cfm)} L/s`,
-                    `${activeInfo.cfm} CFM`,
-                    activeInfo.velocityMs ? `${activeInfo.velocityMs.toFixed(1)} m/s` : null,
-                    activeInfo.frictionPaPerM !== undefined
-                      ? `${activeInfo.frictionPaPerM.toFixed(1)} ${t.ductFrictionLabel}`
-                      : null,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                : '—'}
-            </span>
-          </div>
-
-          {(activeInfo.estimatedWeightKg !== undefined ||
-            activeInfo.estimatedSheetsCount !== undefined ||
-            activeInfo.insulationAreaSqM !== undefined ||
-            activeInfo.aspectRatio !== undefined) && (
-            <div
-              data-testid="duct-line-info-engineering-row"
-              className="col-span-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-[#243040]/70 pt-1 text-[10px]"
-            >
-              <div dir="ltr" className="font-mono-tabular flex flex-wrap items-center gap-x-1.5 text-[#CBD5E1]">
-                {activeInfo.estimatedWeightKg !== undefined && activeInfo.estimatedWeightKg > 0 && (
-                  <span>
-                    <span className="text-[#94A3B8]">{t.ductWeightShort}</span>{' '}
-                    <strong className="text-[#F1F5F9]">{activeInfo.estimatedWeightKg.toFixed(1)} kg</strong>
-                  </span>
-                )}
-                {activeInfo.estimatedSheetsCount !== undefined && activeInfo.estimatedSheetsCount > 0 && (
-                  <>
-                    <span aria-hidden="true" className="text-[#475569]">·</span>
-                    <span>
-                      <span className="text-[#94A3B8]">{t.ductSheetsShort}</span>{' '}
-                      <strong className="text-[#38BDF8]">{activeInfo.estimatedSheetsCount}</strong>
-                    </span>
-                  </>
-                )}
-                {activeInfo.insulationAreaSqM !== undefined && activeInfo.insulationAreaSqM > 0 && (
-                  <>
-                    <span aria-hidden="true" className="text-[#475569]">·</span>
-                    <span className="text-[#34D399]">
-                      {t.ductInsulLabel} {activeInfo.insulationAreaSqM.toFixed(2)} m²
-                      {activeInfo.insulationThicknessMm !== undefined
-                        ? ` (${activeInfo.insulationThicknessMm}mm)`
-                        : ''}
-                    </span>
-                  </>
-                )}
-              </div>
-              {activeInfo.aspectRatio !== undefined && (
-                <span
-                  dir="ltr"
-                  data-testid="duct-line-info-aspect-ratio"
-                  className={`font-mono-tabular inline-flex items-center gap-1 font-semibold ${
-                    activeInfo.aspectRatioWarning ? 'text-[#F59E0B]' : 'text-[#94A3B8]'
-                  }`}
-                >
-                  {activeInfo.aspectRatioWarning && (
-                    <AlertTriangle className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-                  )}
-                  <span>
-                    AR {activeInfo.aspectRatio.toFixed(1)}:1
-                    {activeInfo.aspectRatioWarning ? ` · ${t.ductAspectAlertLabel}` : ''}
-                  </span>
-                </span>
-              )}
-            </div>
-          )}
-
-          {(activeInfo.matchedSizeTag ||
-            activeInfo.elevationMm !== undefined ||
-            activeInfo.matchedCfmTag ||
-            activeInfo.mainLineName) && (
-            <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#243040]/70 pt-1">
-              <span className="text-[#94A3B8] shrink-0">{t.ductLineTagsLabel}</span>
-              <span dir="ltr" className="font-mono-tabular truncate text-[#CBD5E1]">
-                {[
-                  activeInfo.mainLineName,
-                  activeInfo.matchedSizeTag,
-                  activeInfo.elevationMm !== undefined
-                    ? `${activeInfo.matchedElevationPrefix ?? activeInfo.elevationRef ?? 'EL'} ${activeInfo.elevationMm >= 0 ? '+' : ''}${activeInfo.elevationMm} mm`
-                    : null,
-                  activeInfo.matchedCfmTag,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            </div>
-          )}
-
-          {(activeInfo.detectedFittingsSummary ||
-            activeInfo.arcElbow ||
-            activeInfo.stopLabel ||
-            activeInfo.nearbySymbolSummary) && (
-            <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#243040]/70 pt-1">
-              <span className="text-[#94A3B8] shrink-0">{t.ductLineAheadLabel}</span>
-              <span className="font-mono-tabular truncate font-semibold text-[#34D399]">
-                {[
-                  activeInfo.detectedFittingsSummary ??
-                    activeInfo.stopLabel ??
-                    (activeInfo.arcElbow
-                      ? [
-                          `${activeInfo.arcElbow.sweepDeg}°`,
-                          activeInfo.arcElbow.radiusMm
-                            ? `R${activeInfo.arcElbow.radiusMm}`
-                            : null,
-                          activeInfo.arcElbow.heelRadiusMm
-                            ? `RH${activeInfo.arcElbow.heelRadiusMm}`
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : null),
-                  activeInfo.nearbySymbolSummary,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-          {draftPointsLength === 0 && (
-            <span className="text-[10px] text-[#7DD3FC]">
-              {t.smartShapeShort[activeInfo.shape]} · {t.ductLineAutoFillHint}
-            </span>
-          )}
-          <div className="ms-auto flex flex-wrap items-center gap-1">
-            {onApplyLineInfo && (
-              <button
-                type="button"
-                data-testid="duct-line-info-apply-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  triggerApplyLineInfo();
-                }}
-                className="inline-flex items-center gap-1 rounded border border-[#38BDF8]/65 bg-[#38BDF8]/18 px-2 py-0.5 text-[10px] font-bold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/30 whitespace-nowrap"
-              >
-                <Check className="h-3 w-3" aria-hidden="true" />
-                <span>{t.ductLineApplyBtn}</span>
-              </button>
-            )}
-            {onTraceLineWithBranches && draftPointsLength === 0 && (
-              <button
-                type="button"
-                data-testid="smart-duct-line-branches-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onTraceLineWithBranches();
-                }}
-                className="rounded border border-[#00E5FF]/55 bg-[#00E5FF]/15 px-2 py-0.5 text-[10px] font-bold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/25 whitespace-nowrap"
-              >
-                {t.smartTraceLineBranchesBtn}
-              </button>
-            )}
-            {onAttachNearbySymbols && nearbySymbolsCount > 0 && draftPointsLength >= 2 && (
-              <button
-                type="button"
-                data-testid="smart-duct-attach-symbols-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onAttachNearbySymbols();
-                }}
-                className="rounded border border-[#34D399]/55 bg-[#34D399]/15 px-2 py-0.5 text-[10px] font-bold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap"
-              >
-                {t.smartAttachSymbolsBtn(nearbySymbolsCount)}
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
-    );
-  }
-);
-
-const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
+export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   language,
   drawMode,
   onChangeDrawMode,
@@ -849,21 +380,19 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
   focusSegmentScrollSignal = 0,
   lineCounter,
   existingOptionGroups = [],
-  cursorHoverStore,
+  dwgLayers = [],
+  hiddenLayerIndices,
+  ductTargetLayerIndices = null,
+  onChangeDuctTargetLayers,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [showTargetLayerPicker, setShowTargetLayerPicker] = useState(false);
   const [showMoreControls, setShowMoreControls] = useState<boolean>(() => !isMobileViewport);
   const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5>(1);
   const [flowUnit, setFlowUnit] = useState<'CFM' | 'LS'>('CFM');
   const [lpsInputStr, setLpsInputStr] = useState<string>('');
-  const handleAppliedFlowUnit = React.useCallback((unit: 'CFM' | 'LS', lps?: number) => {
-    setFlowUnit(unit);
-    if (lps !== undefined) {
-      setLpsInputStr(String(lps));
-    }
-  }, []);
   const lpsInputFocusedRef = useRef(false);
   const lastExactLpsRef = useRef<{ lps: number; cfm: number } | null>(null);
   const [localSelectedVertexIdx, setLocalSelectedVertexIdx] = useState<number | null>(null);
@@ -873,6 +402,25 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
   const widthInputRef = useRef<HTMLInputElement | null>(null);
   const diameterInputRef = useRef<HTMLInputElement | null>(null);
   const segmentRowRefs = useRef<Record<number, HTMLDivElement | null>>({});
+
+  const visibleDwgLayers = useMemo(
+    () =>
+      hiddenLayerIndices
+        ? dwgLayers.filter((l) => !hiddenLayerIndices.has(l.index))
+        : dwgLayers,
+    [dwgLayers, hiddenLayerIndices]
+  );
+  const autoDuctLayerIndices = useMemo(
+    () => pickAutoDuctTargetLayerIndices(dwgLayers, hiddenLayerIndices ?? new Set()),
+    [dwgLayers, hiddenLayerIndices]
+  );
+  const activeTargetLayerSet = useMemo(
+    () =>
+      ductTargetLayerIndices && ductTargetLayerIndices.length > 0
+        ? new Set(ductTargetLayerIndices)
+        : null,
+    [ductTargetLayerIndices]
+  );
 
   useEffect(() => {
     if (!detectedFlowUnitSignal || detectedFlowUnitSignal.seq <= 0) return;
@@ -1006,7 +554,7 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
     );
   }, [draftMeta.shape, draftMeta.widthMm, draftMeta.heightMm, draftMeta.diameterMm, draftMeta.cfm]);
 
-  const manualCompactSize = useMemo(() => {
+  const compactSizeSummary = useMemo(() => {
     if (!isEditingExisting && activeZone) {
       const zRound = activeZone.shape === 'ROUND' || activeZone.shape === 'FLEX';
       if (zRound && activeZone.diameterMm) return `Ø${activeZone.diameterMm}`;
@@ -1020,7 +568,10 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
       return `${draftMeta.widthMm}×${draftMeta.heightMm}`;
     }
     if (!isRoundOrFlex && draftMeta.widthMm) return `${draftMeta.widthMm}`;
-    return null;
+    if (ductLineInfo && ductLineInfo.sizeLabel !== '—') {
+      return ductLineInfo.sizeLabel.replace(/\s*mm$/i, '');
+    }
+    return t.ductSpecsShort;
   }, [
     isEditingExisting,
     activeZone,
@@ -1028,22 +579,285 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
     draftMeta.diameterMm,
     draftMeta.widthMm,
     draftMeta.heightMm,
+    ductLineInfo,
+    t.ductSpecsShort,
   ]);
+
+  const sizeSourceLabel = useMemo(() => {
+    if (!ductLineInfo) return null;
+    if (ductLineInfo.sizeSource === 'CAD_TAG') return t.ductSizeSourceTag;
+    if (ductLineInfo.sizeSource === 'WALL_WIDTH') return t.ductSizeSourceWall;
+    if (ductLineInfo.sizeSource === 'MANUAL') return t.ductSizeSourceManual;
+    return null;
+  }, [ductLineInfo, t.ductSizeSourceTag, t.ductSizeSourceWall, t.ductSizeSourceManual]);
 
   const renderDuctFormBody = () => (
     <div className="space-y-2 p-2.5 sm:p-2.5">
       {/* Instant Duct Line Info Card */}
-      <DuctHudLineInfoCard
-        t={t}
-        propDuctLineInfo={ductLineInfo}
-        cursorHoverStore={cursorHoverStore}
-        draftPointsLength={draftPoints.length}
-        nearbySymbolsCount={nearbySymbolsCount}
-        onApplyLineInfo={onApplyLineInfo}
-        onAppliedFlowUnit={handleAppliedFlowUnit}
-        onTraceLineWithBranches={onTraceLineWithBranches}
-        onAttachNearbySymbols={onAttachNearbySymbols}
-      />
+      {ductLineInfo && (() => {
+        const triggerApplyLineInfo = () => {
+          if (!onApplyLineInfo) return;
+          if (
+            ductLineInfo.matchedCfmTag &&
+            /\b(?:L\s*[\/.\\]\s*S(?:EC)?|LPS|LS|M[³3]\s*\/\s*S|CMS)\b/i.test(
+              ductLineInfo.matchedCfmTag
+            )
+          ) {
+            setFlowUnit('LS');
+            if (ductLineInfo.lps !== undefined) {
+              setLpsInputStr(String(ductLineInfo.lps));
+            }
+          } else if (ductLineInfo.cfm) {
+            setFlowUnit('CFM');
+          }
+          onApplyLineInfo(ductLineInfo);
+        };
+        return (
+          <div
+            data-testid="duct-line-info-card"
+            onClick={onApplyLineInfo ? triggerApplyLineInfo : undefined}
+            role={onApplyLineInfo ? 'button' : undefined}
+            tabIndex={onApplyLineInfo ? 0 : undefined}
+            onKeyDown={
+              onApplyLineInfo
+                ? (e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      triggerApplyLineInfo();
+                    }
+                  }
+                : undefined
+            }
+            className={`space-y-1.5 rounded-lg border border-[#38BDF8]/40 bg-[#0B0F14]/95 p-2 text-[11px] transition-colors ${
+              onApplyLineInfo ? 'cursor-pointer hover:border-[#38BDF8] hover:bg-[#0F1722]' : ''
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-[#243040] pb-1">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <Info className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" aria-hidden="true" />
+                <span className="font-semibold text-[#F1F5F9] truncate">{t.ductLineInfoTitle}</span>
+                {ductLineInfo.leaderTagLink && (
+                  <span
+                    data-testid="duct-leader-tag-badge"
+                    className="shrink-0 rounded border border-[#00E5FF]/45 bg-[#00E5FF]/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#00E5FF]"
+                  >
+                    {t.ductLeaderTagBadge}
+                  </span>
+                )}
+              </div>
+              <span className="font-mono-tabular shrink-0 text-[10px] font-semibold text-[#F59E0B]">
+                {t.ductSystems[ductLineInfo.system]}
+                {ductLineInfo.layerName ? ` · ${ductLineInfo.layerName}` : ''}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-x-2.5 gap-y-1 text-[10.5px]">
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-[#94A3B8] shrink-0">{t.ductLineSizeLabel}</span>
+                <span className="font-mono-tabular truncate font-bold text-[#F1F5F9]">
+                  {ductLineInfo.sizeLabel}
+                  {ductLineInfo.equivalentRoundMm
+                    ? ` · ${t.ductEqDiaLabel}${ductLineInfo.equivalentRoundMm}`
+                    : ''}
+                  {sizeSourceLabel ? ` · ${sizeSourceLabel}` : ''}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-[#94A3B8] shrink-0">{t.ductGaugeShort}</span>
+                <span className="font-mono-tabular truncate font-semibold text-[#38BDF8]">
+                  {ductLineInfo.gaugeLabel} · {ductLineInfo.giAreaSqM.toFixed(2)} m²
+                </span>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-[#94A3B8] shrink-0">{t.ductLineSegTotalLabel}</span>
+                <span className="font-mono-tabular font-semibold text-[#F59E0B]">
+                  {ductLineInfo.corridorLengthDisplayText}
+                  {ductLineInfo.totalRunLengthMeters > 0 &&
+                  Math.abs(ductLineInfo.totalRunLengthMeters - ductLineInfo.corridorLengthMeters) > 0.02
+                    ? ` · ${ductLineInfo.totalRunLengthDisplayText}`
+                    : ''}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-[#94A3B8] shrink-0">{t.ductFlowUnitLabel}</span>
+                <span dir="ltr" className="font-mono-tabular truncate font-semibold text-[#A78BFA]">
+                  {ductLineInfo.cfm
+                    ? [
+                        `${ductLineInfo.lps ?? cfmToLps(ductLineInfo.cfm)} L/s`,
+                        `${ductLineInfo.cfm} CFM`,
+                        ductLineInfo.velocityMs ? `${ductLineInfo.velocityMs.toFixed(1)} m/s` : null,
+                        ductLineInfo.frictionPaPerM !== undefined
+                          ? `${ductLineInfo.frictionPaPerM.toFixed(1)} ${t.ductFrictionLabel}`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
+                    : '—'}
+                </span>
+              </div>
+
+              {(ductLineInfo.estimatedWeightKg !== undefined ||
+                ductLineInfo.estimatedSheetsCount !== undefined ||
+                ductLineInfo.insulationAreaSqM !== undefined ||
+                ductLineInfo.aspectRatio !== undefined) && (
+                <div
+                  data-testid="duct-line-info-engineering-row"
+                  className="col-span-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-[#243040]/70 pt-1 text-[10px]"
+                >
+                  <div dir="ltr" className="font-mono-tabular flex flex-wrap items-center gap-x-1.5 text-[#CBD5E1]">
+                    {ductLineInfo.estimatedWeightKg !== undefined && ductLineInfo.estimatedWeightKg > 0 && (
+                      <span>
+                        <span className="text-[#94A3B8]">{t.ductWeightShort}</span>{' '}
+                        <strong className="text-[#F1F5F9]">{ductLineInfo.estimatedWeightKg.toFixed(1)} kg</strong>
+                      </span>
+                    )}
+                    {ductLineInfo.estimatedSheetsCount !== undefined && ductLineInfo.estimatedSheetsCount > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-[#475569]">·</span>
+                        <span>
+                          <span className="text-[#94A3B8]">{t.ductSheetsShort}</span>{' '}
+                          <strong className="text-[#38BDF8]">{ductLineInfo.estimatedSheetsCount}</strong>
+                        </span>
+                      </>
+                    )}
+                    {ductLineInfo.insulationAreaSqM !== undefined && ductLineInfo.insulationAreaSqM > 0 && (
+                      <>
+                        <span aria-hidden="true" className="text-[#475569]">·</span>
+                        <span className="text-[#34D399]">
+                          {t.ductInsulLabel} {ductLineInfo.insulationAreaSqM.toFixed(2)} m²
+                          {ductLineInfo.insulationThicknessMm !== undefined
+                            ? ` (${ductLineInfo.insulationThicknessMm}mm)`
+                            : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  {ductLineInfo.aspectRatio !== undefined && (
+                    <span
+                      dir="ltr"
+                      data-testid="duct-line-info-aspect-ratio"
+                      className={`font-mono-tabular inline-flex items-center gap-1 font-semibold ${
+                        ductLineInfo.aspectRatioWarning ? 'text-[#F59E0B]' : 'text-[#94A3B8]'
+                      }`}
+                    >
+                      {ductLineInfo.aspectRatioWarning && (
+                        <AlertTriangle className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
+                      )}
+                      <span>
+                        AR {ductLineInfo.aspectRatio.toFixed(1)}:1
+                        {ductLineInfo.aspectRatioWarning ? ` · ${t.ductAspectAlertLabel}` : ''}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {(ductLineInfo.matchedSizeTag ||
+                ductLineInfo.elevationMm !== undefined ||
+                ductLineInfo.matchedCfmTag ||
+                ductLineInfo.mainLineName) && (
+                <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#243040]/70 pt-1">
+                  <span className="text-[#94A3B8] shrink-0">{t.ductLineTagsLabel}</span>
+                  <span dir="ltr" className="font-mono-tabular truncate text-[#CBD5E1]">
+                    {[
+                      ductLineInfo.mainLineName,
+                      ductLineInfo.matchedSizeTag,
+                      ductLineInfo.elevationMm !== undefined
+                        ? `${ductLineInfo.matchedElevationPrefix ?? ductLineInfo.elevationRef ?? 'EL'} ${ductLineInfo.elevationMm >= 0 ? '+' : ''}${ductLineInfo.elevationMm} mm`
+                        : null,
+                      ductLineInfo.matchedCfmTag,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+              )}
+
+              {(ductLineInfo.detectedFittingsSummary ||
+                ductLineInfo.arcElbow ||
+                ductLineInfo.stopLabel ||
+                ductLineInfo.nearbySymbolSummary) && (
+                <div className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-[#243040]/70 pt-1">
+                  <span className="text-[#94A3B8] shrink-0">{t.ductLineAheadLabel}</span>
+                  <span className="font-mono-tabular truncate font-semibold text-[#34D399]">
+                    {[
+                      ductLineInfo.detectedFittingsSummary ??
+                        ductLineInfo.stopLabel ??
+                        (ductLineInfo.arcElbow
+                          ? [
+                              `${ductLineInfo.arcElbow.sweepDeg}°`,
+                              ductLineInfo.arcElbow.radiusMm
+                                ? `R${ductLineInfo.arcElbow.radiusMm}`
+                                : null,
+                              ductLineInfo.arcElbow.heelRadiusMm
+                                ? `RH${ductLineInfo.arcElbow.heelRadiusMm}`
+                                : null,
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : null),
+                      ductLineInfo.nearbySymbolSummary,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+              {draftPoints.length === 0 && (
+                <span className="text-[10px] text-[#7DD3FC]">
+                  {t.smartShapeShort[ductLineInfo.shape]} · {t.ductLineAutoFillHint}
+                </span>
+              )}
+              <div className="ms-auto flex flex-wrap items-center gap-1">
+                {onApplyLineInfo && (
+                  <button
+                    type="button"
+                    data-testid="duct-line-info-apply-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      triggerApplyLineInfo();
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-[#38BDF8]/65 bg-[#38BDF8]/18 px-2 py-0.5 text-[10px] font-bold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/30 whitespace-nowrap"
+                  >
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    <span>{t.ductLineApplyBtn}</span>
+                  </button>
+                )}
+                {onTraceLineWithBranches && draftPoints.length === 0 && (
+                  <button
+                    type="button"
+                    data-testid="smart-duct-line-branches-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onTraceLineWithBranches();
+                    }}
+                    className="rounded border border-[#00E5FF]/55 bg-[#00E5FF]/15 px-2 py-0.5 text-[10px] font-bold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/25 whitespace-nowrap"
+                  >
+                    {t.smartTraceLineBranchesBtn}
+                  </button>
+                )}
+                {onAttachNearbySymbols && nearbySymbolsCount > 0 && draftPoints.length >= 2 && (
+                  <button
+                    type="button"
+                    data-testid="smart-duct-attach-symbols-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onAttachNearbySymbols();
+                    }}
+                    className="rounded border border-[#34D399]/55 bg-[#34D399]/15 px-2 py-0.5 text-[10px] font-bold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap"
+                  >
+                    {t.smartAttachSymbolsBtn(nearbySymbolsCount)}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Main Line Name */}
       <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -1206,6 +1020,121 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
         </div>
       )}
 
+      {/* CAD Target Layer Filter for DUCT Detection & Tracing */}
+      {dwgLayers.length > 0 && onChangeDuctTargetLayers && (
+        <div
+          data-testid="duct-target-layer-bar"
+          className="space-y-1.5 rounded-lg border border-[#243040] bg-[#0B0F14]/90 px-2 py-1.5 text-[10px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <button
+              type="button"
+              data-testid="duct-target-layers-expand-btn"
+              onClick={() => setShowTargetLayerPicker((v) => !v)}
+              title={t.ductTargetLayersHint}
+              className="flex min-w-0 items-center gap-1 text-start font-semibold text-[#CBD5E1] hover:text-[#00E5FF]"
+            >
+              <Layers className="h-3 w-3 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+              <span className="truncate">{t.ductTargetLayersLabel}</span>
+              <span
+                data-testid="duct-target-layers-status"
+                className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                  activeTargetLayerSet
+                    ? 'bg-[#00E5FF]/18 text-[#00E5FF]'
+                    : 'bg-[#1B2430] text-[#94A3B8]'
+                }`}
+              >
+                {activeTargetLayerSet
+                  ? t.ductTargetLayersActiveCount(activeTargetLayerSet.size)
+                  : t.ductTargetLayersAllVisible}
+              </span>
+              {showTargetLayerPicker ? (
+                <ChevronUp className="h-3 w-3 shrink-0 text-[#64748B]" />
+              ) : (
+                <ChevronDown className="h-3 w-3 shrink-0 text-[#64748B]" />
+              )}
+            </button>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-testid="duct-target-layers-all"
+                aria-pressed={!activeTargetLayerSet}
+                onClick={() => onChangeDuctTargetLayers(null)}
+                className={`min-h-[28px] rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                  !activeTargetLayerSet
+                    ? 'bg-[#38BDF8] text-[#0B0F14]'
+                    : 'border border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {t.ductTargetLayersAllVisible}
+              </button>
+              {autoDuctLayerIndices.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="duct-target-layers-auto"
+                  aria-pressed={
+                    Boolean(activeTargetLayerSet) &&
+                    activeTargetLayerSet?.size === autoDuctLayerIndices.length &&
+                    autoDuctLayerIndices.every((idx) => activeTargetLayerSet?.has(idx))
+                  }
+                  onClick={() => {
+                    onChangeDuctTargetLayers(autoDuctLayerIndices);
+                    setShowTargetLayerPicker(true);
+                  }}
+                  className={`min-h-[28px] rounded px-1.5 py-0.5 font-semibold transition-colors sm:min-h-0 ${
+                    Boolean(activeTargetLayerSet) &&
+                    activeTargetLayerSet?.size === autoDuctLayerIndices.length &&
+                    autoDuctLayerIndices.every((idx) => activeTargetLayerSet?.has(idx))
+                      ? 'bg-[#F59E0B] text-[#0B0F14]'
+                      : 'border border-[#F59E0B]/40 bg-[#F59E0B]/12 text-[#F59E0B] hover:bg-[#F59E0B]/24'
+                  }`}
+                >
+                  {t.ductTargetLayersAutoDuct}
+                </button>
+              )}
+            </div>
+          </div>
+
+          {showTargetLayerPicker && (
+            <div
+              data-testid="duct-target-layers-list"
+              className="max-h-[112px] flex flex-wrap gap-1 overflow-y-auto pt-0.5"
+            >
+              {(visibleDwgLayers.length > 0 ? visibleDwgLayers : dwgLayers).map((layer) => {
+                const isSelected = activeTargetLayerSet?.has(layer.index) ?? false;
+                return (
+                  <button
+                    key={layer.index}
+                    type="button"
+                    data-testid={`duct-target-layer-chip-${layer.index}`}
+                    aria-pressed={isSelected}
+                    onClick={() =>
+                      onChangeDuctTargetLayers(
+                        toggleDuctTargetLayerIndex(ductTargetLayerIndices, layer.index)
+                      )
+                    }
+                    className={`flex max-w-[165px] items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
+                      isSelected
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/18 text-[#F1F5F9]'
+                        : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:border-[#38BDF8]/50 hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    <span
+                      className="h-2 w-2 shrink-0 rounded-full border border-white/25"
+                      style={{ backgroundColor: layer.color || '#94A3B8' }}
+                    />
+                    <span className="truncate" dir="ltr">
+                      {layer.name}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Segment Placement Mode Selector: Straight | Elbow Arc | Conical Reducer | Offset */}
       {(drawMode === 'P2P' || isEditingExisting) && (
         <div
@@ -1253,14 +1182,15 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
                 {t.ductActiveZoneTitle(fromPt, toPt, fromPt)}
               </span>
               <div className="flex items-center gap-1">
-                <DuctHudLiveLengthBadge
-                  variant="zoneSpan"
-                  draftPointsLength={draftPoints.length}
-                  lengthText={lengthText}
-                  propActiveSegmentLengthText={activeSegmentLengthText}
-                  zoneSpanLabel={t.ductActiveZoneSpanLabel}
-                  cursorHoverStore={cursorHoverStore}
-                />
+                {activeSegmentLengthText && (
+                  <span
+                    dir="ltr"
+                    data-testid="duct-active-zone-span-length"
+                    className="font-mono-tabular rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#7DD3FC]"
+                  >
+                    {t.ductActiveZoneSpanLabel}: {activeSegmentLengthText}
+                  </span>
+                )}
                 {draftPoints.length >= 2 && onToggleAutoReducerOnZoneChange && (
                   <button
                     type="button"
@@ -1723,24 +1653,37 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
       })()}
 
       {/* Live CAD Arc Snap Indicator */}
-      <DuctHudArcSnapBadge
-        propHoveredArcLabel={hoveredArcLabel}
-        propHoveredElbowKind={hoveredElbowKind}
-        arcDetectedTag={t.ductArcDetectedTag}
-        miterDetectedTag={t.ductMiterDetectedTag}
-        cursorHoverStore={cursorHoverStore}
-      />
+      {hoveredArcLabel && (
+        <div
+          data-testid="smart-duct-arc-snap-badge"
+          className="flex items-center gap-1.5 rounded-md border border-[#34D399]/50 bg-[#34D399]/12 px-2 py-1 text-[11px] font-semibold text-[#34D399]"
+        >
+          <CornerUpRight className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            {hoveredElbowKind === 'MITER' ? t.ductMiterDetectedTag : t.ductArcDetectedTag}: {hoveredArcLabel}
+          </span>
+        </div>
+      )}
 
       {/* Live Transverse Stop-Line / Offset Recognition Indicator + 1-Click Advance */}
-      <DuctHudStopBadge
-        propUpcomingStopLabel={upcomingStopLabel}
-        propCanSnapToStop={canSnapToStop}
-        draftPointsLength={draftPoints.length}
-        captureBoundedLabel={t.ductCaptureBoundedSegBtn}
-        snapToStopLabel={t.ductSnapToStopBtn}
-        onSnapToStopLine={onSnapToStopLine}
-        cursorHoverStore={cursorHoverStore}
-      />
+      {upcomingStopLabel && (
+        <div
+          data-testid="smart-duct-stop-badge"
+          className="flex items-center justify-between gap-2 rounded-md border border-[#38BDF8]/50 bg-[#38BDF8]/12 px-2 py-1 text-[11px] font-semibold text-[#38BDF8]"
+        >
+          <span className="truncate">⊥ {upcomingStopLabel}</span>
+          {canSnapToStop && onSnapToStopLine && (
+            <button
+              type="button"
+              data-testid="duct-snap-to-stop-btn"
+              onClick={onSnapToStopLine}
+              className="shrink-0 rounded bg-[#38BDF8] px-2 py-0.5 text-[10px] font-bold text-[#0B0F14] transition-colors hover:bg-[#7DD3FC]"
+            >
+              {draftPoints.length === 0 ? t.ductCaptureBoundedSegBtn : t.ductSnapToStopBtn}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* System & Shape Quick Row + AI Read Run */}
       <div className="flex flex-wrap items-center gap-1.5">
@@ -3556,13 +3499,16 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
           >
             {/* Row 1: Live Badge + Full-Label Placement Mode Bar + Finish/Close */}
             <div className="flex items-center justify-between gap-1">
-              <DuctHudLiveLengthBadge
-                variant="mobileHeader"
-                draftPointsLength={draftPoints.length}
-                lengthText={lengthText}
-                propActiveSegmentLengthText={activeSegmentLengthText}
-                cursorHoverStore={cursorHoverStore}
-              />
+              <span
+                data-testid="smart-duct-live-length"
+                className="font-mono-tabular shrink-0 rounded-md bg-[#F59E0B]/15 px-2 py-1 text-[10.5px] font-bold text-[#F59E0B] whitespace-nowrap"
+              >
+                {activeSegmentLengthText
+                  ? activeSegmentLengthText
+                  : draftPoints.length >= 2
+                    ? lengthText
+                    : `P${draftPoints.length}`}
+              </span>
 
               <div
                 data-testid="duct-placement-mode-bar"
@@ -3702,14 +3648,7 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
                 }`}
               >
                 <SlidersHorizontal className="h-3 w-3 shrink-0 text-[#F59E0B]" aria-hidden="true" />
-                <span className="truncate">
-                  <DuctHudCompactSizeText
-                    manualSize={manualCompactSize}
-                    fallbackLabel={t.ductSpecsShort}
-                    propDuctLineInfo={ductLineInfo}
-                    cursorHoverStore={cursorHoverStore}
-                  />
-                </span>
+                <span className="truncate">{compactSizeSummary}</span>
               </button>
 
               {!isEditingExisting && draftPoints.length >= 2 && onReducerContinueNewSize && (
@@ -4106,13 +4045,15 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
           >
             {draftPoints.length >= 2 ? lengthText : `P${draftPoints.length}`}
           </span>
-          <DuctHudLiveLengthBadge
-            variant="desktopSpan"
-            draftPointsLength={draftPoints.length}
-            lengthText={lengthText}
-            propActiveSegmentLengthText={activeSegmentLengthText}
-            cursorHoverStore={cursorHoverStore}
-          />
+          {activeSegmentLengthText && (
+            <span
+              dir="ltr"
+              data-testid="smart-duct-span-length"
+              className="font-mono-tabular whitespace-nowrap rounded bg-[#38BDF8]/15 px-1.5 py-0.5 text-[10px] font-bold text-[#7DD3FC]"
+            >
+              S{Math.max(1, draftPoints.length)}: {activeSegmentLengthText}
+            </span>
+          )}
           {giAreaSqM > 0 && (
             <span
               dir="ltr"
@@ -4186,6 +4127,5 @@ const SmartDuctRunHudComponent: React.FC<SmartDuctRunHudProps> = ({
       {!collapsed && renderDuctFormBody()}
     </section>
   );
-};
-
-export const SmartDuctRunHud = React.memo(SmartDuctRunHudComponent);
+});
+SmartDuctRunHud.displayName = 'SmartDuctRunHud';

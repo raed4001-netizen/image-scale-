@@ -40,7 +40,7 @@ interface DuctSegmentQuickEditPopoverProps {
   onClose: () => void;
 }
 
-export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverProps> = ({
+export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverProps> = React.memo(({
   language,
   dimUnit,
   segIdx,
@@ -718,4 +718,5 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
     </div>
     </>
   );
-};
+});
+DuctSegmentQuickEditPopover.displayName = 'DuctSegmentQuickEditPopover';
