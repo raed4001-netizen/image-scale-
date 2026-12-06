@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type {
   CadCurvePrimitive,
+  CadLayerInfo,
   DuctCorridorBoundary,
   DuctLineInfoSnapshot,
   DuctSegmentCurve,
@@ -9,16 +10,27 @@ import type {
   DuctSmartCursorGuide,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
 } from '../../types/scalemeter';
 import type { SmartDuctDraftMetaState } from '../../components/SmartDuctRunHud';
-import { createActiveDuctZoneFromMeta } from '../../utils/ductSnapAndReducer';
-import { findNearestCadArcElbow } from '../../utils/smartDuctPathEngine';
+import {
+  createActiveDuctZoneFromMeta,
+  resolveDuctSnapPolicy,
+} from '../../utils/ductSnapAndReducer';
+import {
+  type CadViewportElbowHighlight,
+  findNearestCadArcElbow,
+} from '../../utils/smartDuctPathEngine';
 import { traceLeaderChainFromPoint, detectLeaderTagForDuctSegment } from '../../utils/hvacLeaderTagEngine';
 import { resolveAssumedDuctHeightMm, resolveDuctLineInfo } from '../../utils/ductLineInfoEngine';
 import {
+  applyConfidentElbowOverrideToBaseSnap,
   buildCenterlineAutoDuctMeta,
   canForceFirstSegmentMainEdit,
   findElbowArcCurveForVertex,
+  isConfidentCadArcElbowHit,
+  isConfidentCadMiterElbowHit,
+  resolveDuctElbowSnapTarget,
   resolveFirstClickDuctAutoFill,
   shouldSuppressStopBoundaryForArc,
   undoLastDuctDraftPointState,
@@ -373,3 +385,324 @@ test('shouldSuppressStopBoundaryForArc, buildCenterlineAutoDuctMeta, and canForc
     true
   );
 });
+
+test('Step 3: smart elbow snap replaces base findMagneticSnap ONLY when both walls found, on a Duct layer, and sensible radius', () => {
+  const layers: CadLayerInfo[] = [
+    { index: 1, name: 'M-SA-DUCT', color: '#00E5FF', defaultVisible: true, entityCount: 10 },
+    { index: 2, name: 'M-DIFF', color: '#34D399', defaultVisible: true, entityCount: 10 },
+    { index: 3, name: 'M-DFLX', color: '#A78BFA', defaultVisible: true, entityCount: 10 },
+  ];
+  const layerRoles: ProjectLayerRolesMap = {
+    'M-SA-DUCT': 'DUCT',
+    'M-DIFF': 'DIFFUSER',
+    'M-DFLX': 'FLEX',
+  };
+
+  // Concentric pair on Duct layer (R_in = 0.04 -> 400mm, R_out = 0.08 -> 800mm => W = 400mm, R_cl = 600mm)
+  const ductOuter: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: 0.3,
+    cy: 0.4,
+    rx: 0.08,
+    ry: 0.08,
+    startAngle: 0,
+    endAngle: Math.PI / 2,
+    layerIndex: 1,
+  };
+  const ductInner: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: 0.3,
+    cy: 0.4,
+    rx: 0.04,
+    ry: 0.04,
+    startAngle: 0,
+    endAngle: Math.PI / 2,
+    layerIndex: 1,
+  };
+  // Closer unconfident SINGLE_ARC on Duct layer (only 1 wall!)
+  const closerSingleWallArc: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: 0.3,
+    cy: 0.4,
+    rx: 0.06,
+    ry: 0.06,
+    startAngle: 0,
+    endAngle: Math.PI / 2,
+    layerIndex: 1,
+  };
+  // Paired arc on Diffuser layer (non-Duct)
+  const diffuserOuter: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: 0.7,
+    cy: 0.4,
+    rx: 0.08,
+    ry: 0.08,
+    startAngle: 0,
+    endAngle: Math.PI / 2,
+    layerIndex: 2,
+  };
+  const diffuserInner: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: 0.7,
+    cy: 0.4,
+    rx: 0.04,
+    ry: 0.04,
+    startAngle: 0,
+    endAngle: Math.PI / 2,
+    layerIndex: 2,
+  };
+  // Paired arc on Duct layer with absurd pinhole / ultra-thin radius relative to width (rIso = 0.025, wIso = 0.002 -> R/W = 12.5x!)
+  const absurdRatioOuter: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: 0.3,
+    cy: 0.75,
+    rx: 0.026,
+    ry: 0.026,
+    startAngle: 0,
+    endAngle: Math.PI / 2,
+    layerIndex: 1,
+  };
+  const absurdRatioInner: CadCurvePrimitive = {
+    kind: 'ARC',
+    cx: 0.3,
+    cy: 0.75,
+    rx: 0.024,
+    ry: 0.024,
+    startAngle: 0,
+    endAngle: Math.PI / 2,
+    layerIndex: 1,
+  };
+
+  const baseSnapPt = { x: 0.341, y: 0.359 };
+  const baseSnap = { point: baseSnapPt, kind: 'EDGE' as const };
+  const ductPolicy = resolveDuctSnapPolicy({
+    ductSnapMode: 'STRAIGHT',
+    ductPlacementMode: 'STRAIGHT',
+    shiftHeld: false,
+    globalOrthoEnabled: false,
+    pageScreenH: 1000,
+    isCoarsePointer: false,
+  });
+
+  // 1. Confident concentric elbow on Duct layer succeeds even when an unconfident SINGLE_ARC is closer, and overrides in default STRAIGHT mode
+  const probeConfident = {
+    x: 0.3 + 0.06 * Math.cos(Math.PI / 4),
+    y: 0.4 - 0.06 * Math.sin(Math.PI / 4),
+  };
+  // Deliberately pass only the concentric pair + single wall at different offset so single wall sits 1px closer if unchecked
+  const singleWallOffset: CadCurvePrimitive = {
+    ...closerSingleWallArc,
+    cx: 0.301,
+    cy: 0.399,
+  };
+  const resConfident = resolveDuctElbowSnapTarget({
+    probe: probeConfident,
+    aspect: 1,
+    pageScreenH: 1000,
+    isCoarse: false,
+    coarsePx: 28,
+    ductSnapMode: 'STRAIGHT',
+    ductPlacementMode: 'STRAIGHT',
+    ductPolicy,
+    viewportCadElbows: [],
+    curvePrimitives: [singleWallOffset, ductOuter, ductInner],
+    vectorSegments: [],
+    currentCalibration: TEST_CAL,
+    layers,
+    layerRoles,
+    hiddenLayerIndices: new Set<number>(),
+    ductShape: 'RECTANGULAR',
+    ductWidthMmStr: '400',
+    ductDiameterMmStr: '',
+    elbowRadiusMode: 'CENTERLINE',
+    allowNon90MiterFallback: true,
+    directArcMaxDistIso: 0.025,
+    includeStraightHoverHighlight: false,
+  });
+
+  assert.ok(resConfident.arcHit, 'expected confident concentric Duct elbow to be selected');
+  assert.equal(resConfident.arcHit.heelRole, 'CONCENTRIC_PAIR');
+  assert.equal(
+    isConfidentCadArcElbowHit(resConfident.arcHit, { layers, layerRoles, calibration: TEST_CAL }),
+    true
+  );
+
+  const appliedConfident = applyConfidentElbowOverrideToBaseSnap({
+    basePoint: baseSnapPt,
+    baseSnap,
+    arcHit: resConfident.arcHit,
+    miterElbowHit: resConfident.miterElbowHit,
+    confidenceCtx: { layers, layerRoles, calibration: TEST_CAL },
+  });
+  assert.deepEqual(appliedConfident.point, resConfident.arcHit.snapPoint);
+  assert.ok(appliedConfident.snap?.snappedArcSamples?.length);
+
+  // 2. Single-wall arc alone (even on Duct layer) must NOT override base findMagneticSnap
+  const resSingleOnly = resolveDuctElbowSnapTarget({
+    probe: probeConfident,
+    aspect: 1,
+    pageScreenH: 1000,
+    isCoarse: false,
+    coarsePx: 28,
+    ductSnapMode: 'CAD',
+    ductPlacementMode: 'ELBOW_ARC',
+    ductPolicy,
+    viewportCadElbows: [],
+    curvePrimitives: [closerSingleWallArc],
+    vectorSegments: [],
+    currentCalibration: TEST_CAL,
+    layers,
+    layerRoles,
+    hiddenLayerIndices: new Set<number>(),
+    ductShape: 'RECTANGULAR',
+    ductWidthMmStr: '400',
+    ductDiameterMmStr: '',
+    elbowRadiusMode: 'CENTERLINE',
+    allowNon90MiterFallback: true,
+    directArcMaxDistIso: 0.025,
+    includeStraightHoverHighlight: true,
+  });
+  assert.equal(resSingleOnly.arcHit, null);
+  assert.equal(resSingleOnly.nextCadArc, null);
+
+  const fallbackSingle = applyConfidentElbowOverrideToBaseSnap({
+    basePoint: baseSnapPt,
+    baseSnap,
+    arcHit: findNearestCadArcElbow(probeConfident, [closerSingleWallArc], {
+      aspectRatio: 1,
+      calibration: TEST_CAL,
+      layers,
+      layerRoles,
+      ductWidthMm: 400,
+      radiusRef: 'HEEL',
+      maxDistIso: 0.025,
+    }),
+    miterElbowHit: null,
+    confidenceCtx: { layers, layerRoles, calibration: TEST_CAL },
+  });
+  assert.deepEqual(fallbackSingle.point, baseSnapPt);
+  assert.equal(fallbackSingle.confidentArcHit, null);
+
+  // 3. Concentric pair on DIFFUSER layer must NOT override base findMagneticSnap
+  const probeDiffuser = {
+    x: 0.7 + 0.06 * Math.cos(Math.PI / 4),
+    y: 0.4 - 0.06 * Math.sin(Math.PI / 4),
+  };
+  const resDiffuser = resolveDuctElbowSnapTarget({
+    probe: probeDiffuser,
+    aspect: 1,
+    pageScreenH: 1000,
+    isCoarse: false,
+    coarsePx: 28,
+    ductSnapMode: 'CAD',
+    ductPlacementMode: 'ELBOW_ARC',
+    ductPolicy,
+    viewportCadElbows: [],
+    curvePrimitives: [diffuserOuter, diffuserInner],
+    vectorSegments: [],
+    currentCalibration: TEST_CAL,
+    layers,
+    layerRoles,
+    hiddenLayerIndices: new Set<number>(),
+    ductShape: 'RECTANGULAR',
+    ductWidthMmStr: '400',
+    ductDiameterMmStr: '',
+    elbowRadiusMode: 'CENTERLINE',
+    allowNon90MiterFallback: true,
+    directArcMaxDistIso: 0.025,
+  });
+  assert.equal(resDiffuser.arcHit, null);
+
+  // 4. Unsensible radius (e.g. 20mm wall gap vs 250mm radius => R/W > 4.5x, width < 50mm) must NOT override base snap
+  const probeAbsurd = {
+    x: 0.3 + 0.025 * Math.cos(Math.PI / 4),
+    y: 0.75 - 0.025 * Math.sin(Math.PI / 4),
+  };
+  const resAbsurdRadius = resolveDuctElbowSnapTarget({
+    probe: probeAbsurd,
+    aspect: 1,
+    pageScreenH: 1000,
+    isCoarse: false,
+    coarsePx: 28,
+    ductSnapMode: 'CAD',
+    ductPlacementMode: 'ELBOW_ARC',
+    ductPolicy,
+    viewportCadElbows: [],
+    curvePrimitives: [absurdRatioOuter, absurdRatioInner],
+    vectorSegments: [],
+    currentCalibration: TEST_CAL,
+    layers,
+    layerRoles,
+    hiddenLayerIndices: new Set<number>(),
+    ductShape: 'RECTANGULAR',
+    ductWidthMmStr: '400',
+    ductDiameterMmStr: '',
+    elbowRadiusMode: 'CENTERLINE',
+    allowNon90MiterFallback: true,
+    directArcMaxDistIso: 0.025,
+  });
+  assert.equal(resAbsurdRadius.arcHit, null);
+
+  // 5. Miter elbow confidence: paired Duct miter succeeds, single-line miter is rejected
+  const pairedMiter: CadViewportElbowHighlight = {
+    id: 'cad-miter-0-1',
+    kind: 'MITER',
+    sweepDeg: 90,
+    snapPoint: { x: 0.5, y: 0.5 },
+    startPoint: { x: 0.45, y: 0.5 },
+    endPoint: { x: 0.5, y: 0.45 },
+    arcSamples: [{ x: 0.45, y: 0.5 }, { x: 0.5, y: 0.5 }, { x: 0.5, y: 0.45 }],
+    heelSamples: [{ x: 0.44, y: 0.52 }, { x: 0.52, y: 0.52 }, { x: 0.52, y: 0.44 }],
+    throatSamples: [{ x: 0.46, y: 0.48 }, { x: 0.48, y: 0.48 }, { x: 0.48, y: 0.46 }],
+    heelCorner: { x: 0.52, y: 0.52 },
+    throatCorner: { x: 0.48, y: 0.48 },
+    inferredWidthIso: 0.04,
+    inferredWidthMm: 400,
+    layerIndex: 1,
+  };
+  const singleLineMiter: CadViewportElbowHighlight = {
+    id: 'cad-miter-single-2',
+    kind: 'MITER',
+    sweepDeg: 90,
+    snapPoint: { x: 0.501, y: 0.501 },
+    startPoint: { x: 0.46, y: 0.5 },
+    endPoint: { x: 0.5, y: 0.46 },
+    arcSamples: [{ x: 0.46, y: 0.5 }, { x: 0.501, y: 0.501 }, { x: 0.5, y: 0.46 }],
+    layerIndex: 1,
+  };
+
+  assert.equal(
+    isConfidentCadMiterElbowHit(pairedMiter, { layers, layerRoles, calibration: TEST_CAL }),
+    true
+  );
+  assert.equal(
+    isConfidentCadMiterElbowHit(singleLineMiter, { layers, layerRoles, calibration: TEST_CAL }),
+    false
+  );
+
+  const miterRes = resolveDuctElbowSnapTarget({
+    probe: { x: 0.5, y: 0.5 },
+    aspect: 1,
+    pageScreenH: 1000,
+    isCoarse: false,
+    coarsePx: 28,
+    ductSnapMode: 'CAD',
+    ductPlacementMode: 'ELBOW_ARC',
+    ductPolicy,
+    viewportCadElbows: [singleLineMiter, pairedMiter],
+    curvePrimitives: undefined,
+    vectorSegments: [],
+    currentCalibration: TEST_CAL,
+    layers,
+    layerRoles,
+    hiddenLayerIndices: new Set<number>(),
+    ductShape: 'RECTANGULAR',
+    ductWidthMmStr: '400',
+    ductDiameterMmStr: '',
+    elbowRadiusMode: 'CENTERLINE',
+    allowNon90MiterFallback: true,
+    directArcMaxDistIso: 0.025,
+  });
+  assert.equal(miterRes.miterElbowHit?.id, 'cad-miter-0-1');
+});
+

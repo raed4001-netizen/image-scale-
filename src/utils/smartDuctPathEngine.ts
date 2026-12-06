@@ -15,6 +15,7 @@ import {
   NormalizedPoint,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SpatialIndexLike,
 } from '../types/scalemeter';
 import {
@@ -24,7 +25,14 @@ import {
   solveCircularArcFromThreePoints,
 } from './geometry';
 export { resolveMinorCadArcAngles };
-import { classifyHvacLayerSystem, isLikelyDuctLayer } from './hvacDuctTakeoff';
+import {
+  autoClassifyProjectLayerRole,
+  classifyHvacLayerSystem,
+  getActiveDuctLayersContext,
+  getActiveProjectLayerRolesContext,
+  hasConfiguredDuctLayers,
+  isDuctLayer,
+} from './hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from './ductCenterlineEngine';
 import { getSmacnaGaugeLabel, parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
@@ -263,7 +271,7 @@ const NON_DUCT_ARC_LAYER_RE =
 export function isExplicitNonDuctArcLayer(layerName: string): boolean {
   const upper = (layerName || '').trim().toUpperCase();
   if (!upper) return false;
-  if (isLikelyDuctLayer(upper)) return false;
+  if (autoClassifyProjectLayerRole(upper) === 'DUCT') return false;
   return NON_DUCT_ARC_LAYER_RE.test(upper);
 }
 
@@ -1179,11 +1187,18 @@ export function findNearestCadArcElbow(
     radiusRef?: DuctElbowRadiusRef;
     vectorSegments?: PdfVectorSegment[];
     fallbackElbows?: CadViewportElbowHighlight[];
+    layers?: readonly CadLayerInfo[];
+    layerRoles?: ProjectLayerRolesMap;
+    candidateFilter?: (hit: CadArcElbowHit) => boolean;
   }
 ): CadArcElbowHit | null {
   const aspect = Math.max(0.1, options.aspectRatio || 1);
   const maxDist = options.maxDistIso ?? 0.025;
   const hidden = options.hiddenLayerIndices;
+  const resolvedLayers = options.layers ?? getActiveDuctLayersContext();
+  const resolvedLayerRoles = options.layerRoles ?? getActiveProjectLayerRolesContext();
+  const layerByIndex = new Map<number, CadLayerInfo>();
+  for (const l of resolvedLayers) layerByIndex.set(l.index, l);
   const mmPerHeight = options.calibration
     ? getScaleFactorPerHeight(options.calibration, 'mm')
     : null;
@@ -1197,6 +1212,14 @@ export function findNearestCadArcElbow(
       const c = curvePrimitives[i];
       if (c.kind !== 'ARC') continue;
       if (hidden && c.layerIndex !== undefined && hidden.has(c.layerIndex)) continue;
+      if (
+        resolvedLayers.length > 0 &&
+        c.layerIndex !== undefined &&
+        layerByIndex.has(c.layerIndex) &&
+        !isDuctLayer(c.layerIndex, resolvedLayers, resolvedLayerRoles)
+      ) {
+        continue;
+      }
 
       const rIso = (c.rx * aspect + c.ry) * 0.5;
       if (rIso < 0.00045 || rIso > 0.35) continue;
@@ -1324,7 +1347,10 @@ export function findNearestCadArcElbow(
           }
         }
 
-        if (effectiveDist < bestDist) {
+        if (
+          effectiveDist < bestDist &&
+          (!options.candidateFilter || options.candidateFilter(resolved))
+        ) {
           bestDist = effectiveDist;
           best = resolved;
         }
@@ -1334,9 +1360,16 @@ export function findNearestCadArcElbow(
 
   // Fallback to pre-scanned viewport elbows (includes fitted tessellated & PDF Bezier curved elbows)
   if (!best && options.fallbackElbows && options.fallbackElbows.length > 0) {
-    const vpHit = findNearestCadElbowFromHighlights(pt, options.fallbackElbows, aspect, bestDist);
-    if (vpHit?.kind === 'ARC' && vpHit.arcHit) {
-      best = vpHit.arcHit;
+    const filteredFallbacks = options.candidateFilter
+      ? options.fallbackElbows.filter(
+          (e) => e.kind === 'ARC' && e.arcHit && options.candidateFilter!(e.arcHit)
+        )
+      : options.fallbackElbows;
+    if (filteredFallbacks.length > 0) {
+      const vpHit = findNearestCadElbowFromHighlights(pt, filteredFallbacks, aspect, bestDist);
+      if (vpHit?.kind === 'ARC' && vpHit.arcHit) {
+        best = vpHit.arcHit;
+      }
     }
   }
 
@@ -1345,6 +1378,8 @@ export function findNearestCadArcElbow(
     const roi = Math.max(0.09, maxDist * 3.5);
     const localElbows = scanCadElbowsInViewport({
       vectorSegments: options.vectorSegments,
+      layers: resolvedLayers,
+      layerRoles: resolvedLayerRoles,
       hiddenLayerIndices: hidden,
       aspectRatio: aspect,
       calibration: options.calibration,
@@ -1357,7 +1392,12 @@ export function findNearestCadArcElbow(
         maxY: pt.y + roi,
       },
       maxCount: 24,
-    }).filter((e) => e.kind === 'ARC' && Boolean(e.arcHit));
+    }).filter(
+      (e) =>
+        e.kind === 'ARC' &&
+        Boolean(e.arcHit) &&
+        (!options.candidateFilter || options.candidateFilter(e.arcHit!))
+    );
     if (localElbows.length > 0) {
       const vpHit = findNearestCadElbowFromHighlights(pt, localElbows, aspect, bestDist);
       if (vpHit?.arcHit) {
@@ -1376,7 +1416,8 @@ export function findNearestCadArcElbow(
 export function scanCadElbowsInViewport(input: {
   curvePrimitives?: CadCurvePrimitive[];
   vectorSegments?: PdfVectorSegment[];
-  layers?: CadLayerInfo[];
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices?: ReadonlySet<number>;
   aspectRatio: number;
   calibration?: PageCalibration;
@@ -1389,6 +1430,7 @@ export function scanCadElbowsInViewport(input: {
     curvePrimitives = [],
     vectorSegments = [],
     layers = [],
+    layerRoles,
     hiddenLayerIndices,
     aspectRatio,
     calibration,
@@ -1400,8 +1442,10 @@ export function scanCadElbowsInViewport(input: {
 
   const aspect = Math.max(0.1, aspectRatio || 1);
   const mmPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'mm') : null;
+  const resolvedLayers = layers.length > 0 ? layers : getActiveDuctLayersContext();
+  const resolvedLayerRoles = layerRoles ?? getActiveProjectLayerRolesContext();
   const layerByIndex = new Map<number, CadLayerInfo>();
-  for (const l of layers) layerByIndex.set(l.index, l);
+  for (const l of resolvedLayers) layerByIndex.set(l.index, l);
 
   const inBounds = (p: NormalizedPoint, pad = 0.04) => {
     if (!boundsNorm) return true;
@@ -1416,11 +1460,7 @@ export function scanCadElbowsInViewport(input: {
   const results: CadViewportElbowHighlight[] = [];
   const seenArcIdx = new Set<number>();
   const seenArcKeys = new Set<string>();
-  const hasDuctNamedLayer = layers.some((l) => {
-    if (isLikelyDuctLayer(l.name)) return true;
-    const n = l.name.toLowerCase();
-    return /duct|hvac|supply|return|exhaust|fresh|ahu|sa|ra|ea|fa|mep|mech/.test(n);
-  });
+  const hasDuctNamedLayer = hasConfiguredDuctLayers(resolvedLayers, resolvedLayerRoles);
 
   const vecSpatial =
     curvePrimitives.length > 0 && vectorSegments.length > 0
@@ -1428,7 +1468,7 @@ export function scanCadElbowsInViewport(input: {
       : null;
   const curveCenterSpatial = getCachedCurveCenterSpatialIndex(curvePrimitives, aspect);
 
-  // 1. Collect deduplicated CAD ARC elbows ONLY (strictly exclude door swings, architectural curves & non-duct layers)
+  // 1. Collect deduplicated CAD ARC elbows ONLY (strictly exclude non-Duct layers, door swings & decorative curves)
   for (let i = 0; i < curvePrimitives.length && results.length < maxCount; i++) {
     if (seenArcIdx.has(i)) continue;
     const c = curvePrimitives[i];
@@ -1438,13 +1478,11 @@ export function scanCadElbowsInViewport(input: {
     }
 
     const lName = c.layerIndex !== undefined ? layerByIndex.get(c.layerIndex)?.name ?? '' : '';
-    if (layers.length > 0 && c.layerIndex !== undefined) {
-      if (isExplicitNonDuctArcLayer(lName)) continue;
-      if (hasDuctNamedLayer && lName) {
-        const isDuctOrGenericZero =
-          isLikelyDuctLayer(lName) ||
-          /duct|hvac|supply|return|exhaust|fresh|ahu|sa|ra|ea|fa|mep|mech/i.test(lName);
-        if (!isDuctOrGenericZero && lName.trim() !== '0') continue;
+    if (resolvedLayers.length > 0 && c.layerIndex !== undefined) {
+      if (layerByIndex.has(c.layerIndex)) {
+        if (!isDuctLayer(c.layerIndex, resolvedLayers, resolvedLayerRoles)) continue;
+      } else if (isExplicitNonDuctArcLayer(lName)) {
+        continue;
       }
     }
 
@@ -1518,7 +1556,7 @@ export function scanCadElbowsInViewport(input: {
     const isPairedOrWalled = arcHit.heelRole !== 'SINGLE_ARC';
     if (!isPairedOrWalled) {
       if (rIso > 0.14) continue;
-      const isVerifiedDuctLayer = Boolean(lName && isLikelyDuctLayer(lName));
+      const isVerifiedDuctLayer = isDuctLayer(c.layerIndex, resolvedLayers, resolvedLayerRoles);
       if (!isVerifiedDuctLayer && vectorSegments.length >= 24) {
         const hasTangentLeg = hasTangentDuctWallNearArc(
           c,
@@ -1600,11 +1638,13 @@ export function scanCadElbowsInViewport(input: {
         continue;
       }
       if (!inBounds(s.p1, 0.06) && !inBounds(s.p2, 0.06)) continue;
-      if (hasDuctNamedLayer && s.layerIndex !== undefined) {
-        const lName = layerByIndex.get(s.layerIndex)?.name ?? '';
-        if (lName && !/duct|hvac|supply|return|exhaust|fresh|ahu|sa|ra|ea|fa|mep|mech/i.test(lName)) {
-          continue;
-        }
+      if (
+        resolvedLayers.length > 0 &&
+        s.layerIndex !== undefined &&
+        layerByIndex.has(s.layerIndex) &&
+        !isDuctLayer(s.layerIndex, resolvedLayers, resolvedLayerRoles)
+      ) {
+        continue;
       }
       const len = isotropicDistance(s.p1, s.p2, aspect);
       if (len < 0.00065) continue;
@@ -2220,7 +2260,12 @@ export function scanCadElbowsInViewport(input: {
           inferredWidthMm,
           layerIndex: a.layerIndex,
         });
-      } else if (!hasDuctNamedLayer || a.layerIndex !== undefined) {
+      } else if (
+        !hasDuctNamedLayer ||
+        (a.layerIndex !== undefined &&
+          (!layerByIndex.has(a.layerIndex) ||
+            isDuctLayer(a.layerIndex, resolvedLayers, resolvedLayerRoles)))
+      ) {
         // Single-line CAD miter corner (when on named HVAC layer or prominent corner leg)
         if (a.minLegLen >= 0.008) {
           results.push({
@@ -2470,7 +2515,8 @@ export function analyzeDuctDraftPath(input: {
   segments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
   textAnnotations?: CadTextAnnotation[];
-  layers?: CadLayerInfo[];
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices?: ReadonlySet<number>;
   spatialIndex?: SpatialIndexLike;
   calibration?: PageCalibration;
@@ -2486,6 +2532,7 @@ export function analyzeDuctDraftPath(input: {
     curvePrimitives = [],
     textAnnotations = [],
     layers = [],
+    layerRoles,
     hiddenLayerIndices,
     spatialIndex,
     calibration,
@@ -2500,8 +2547,10 @@ export function analyzeDuctDraftPath(input: {
   const mmPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'mm') : null;
   const unitPerHeight = calibration ? getScaleFactorPerHeight(calibration, displayUnit) : null;
 
+  const resolvedLayers = layers.length > 0 ? layers : getActiveDuctLayersContext();
+  const resolvedLayerRoles = layerRoles ?? getActiveProjectLayerRolesContext();
   const layerByIndex = new Map<number, CadLayerInfo>();
-  for (const l of layers) layerByIndex.set(l.index, l);
+  for (const l of resolvedLayers) layerByIndex.set(l.index, l);
 
   const manualByVertex = new Map<number, DuctVertexEvent>();
   for (const ev of manualEvents) {
@@ -2540,6 +2589,8 @@ export function analyzeDuctDraftPath(input: {
       const preHit = findNearestCadArcElbow(probePt, curvePrimitives, {
         aspectRatio: aspect,
         calibration,
+        layers: resolvedLayers,
+        layerRoles: resolvedLayerRoles,
         hiddenLayerIndices,
         maxDistIso: 0.04,
         vectorSegments: segments,
@@ -2567,6 +2618,8 @@ export function analyzeDuctDraftPath(input: {
         const mHit = findNearestCadArcElbow(probePt, curvePrimitives, {
           aspectRatio: aspect,
           calibration,
+          layers: resolvedLayers,
+          layerRoles: resolvedLayerRoles,
           hiddenLayerIndices,
           maxDistIso: 0.04,
           vectorSegments: segments,
@@ -2640,6 +2693,8 @@ export function analyzeDuctDraftPath(input: {
       const arcHit = findNearestCadArcElbow(pt, curvePrimitives, {
         aspectRatio: aspect,
         calibration,
+        layers: resolvedLayers,
+        layerRoles: resolvedLayerRoles,
         hiddenLayerIndices,
         maxDistIso: 0.032,
         ductWidthMm: preEffectiveW,
@@ -3668,6 +3723,8 @@ export function refineDuctRunWithCadGeometry(input: {
   events?: DuctVertexEvent[];
   segments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices?: ReadonlySet<number>;
   spatialIndex?: SpatialIndexLike;
   calibration?: PageCalibration;
@@ -3688,6 +3745,8 @@ export function refineDuctRunWithCadGeometry(input: {
     events = [],
     segments,
     curvePrimitives = [],
+    layers,
+    layerRoles,
     hiddenLayerIndices,
     spatialIndex,
     calibration,
@@ -3706,6 +3765,8 @@ export function refineDuctRunWithCadGeometry(input: {
     };
   }
 
+  const resolvedLayers = layers ?? getActiveDuctLayersContext();
+  const resolvedLayerRoles = layerRoles ?? getActiveProjectLayerRolesContext();
   const aspect = Math.max(0.1, aspectRatio || 1);
   const mmPerHeight = calibration ? getScaleFactorPerHeight(calibration, 'mm') : null;
   const curveByInSeg = new Map<number, DuctSegmentCurve>();
@@ -3726,6 +3787,9 @@ export function refineDuctRunWithCadGeometry(input: {
     if (segments.length === 0) return pt;
     const cl = detectVectorDuctCenterline(segments, pt, {
       aspectRatio: aspect,
+      layers: resolvedLayers,
+      layerRoles: resolvedLayerRoles,
+      ductLayersOnly: true,
       hiddenLayerIndices,
       spatialIndex,
       maxSearchIso: 0.045,
@@ -3765,6 +3829,8 @@ export function refineDuctRunWithCadGeometry(input: {
       const arcHit = findNearestCadArcElbow(rawPt, curvePrimitives, {
         aspectRatio: aspect,
         calibration,
+        layers: resolvedLayers,
+        layerRoles: resolvedLayerRoles,
         hiddenLayerIndices,
         maxDistIso: 0.028,
         ductWidthMm: workingWidthMm,

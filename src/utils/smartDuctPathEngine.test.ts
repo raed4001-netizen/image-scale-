@@ -1302,5 +1302,82 @@ describe('smartDuctPathEngine', () => {
     assert.equal(hitA.inferredWidthMm, 200);
     assert.equal(hitB.inferredWidthMm, hitA.inferredWidthMm);
   });
+
+  it('restricts CAD elbow detection exclusively to layers marked as Duct (rejects Flex, Diffuser/Grille, and Ignore)', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 10 },
+      { index: 2, name: 'M-FLEX', color: '#A78BFA', defaultVisible: true, entityCount: 10 },
+      { index: 3, name: 'M-CDFF', color: '#FFB300', defaultVisible: true, entityCount: 10 },
+      { index: 4, name: 'CUSTOM-ARCH', color: '#94A3B8', defaultVisible: true, entityCount: 10 },
+    ];
+    const layerRoles = {
+      'M-Supply': 'DUCT' as const,
+      'M-FLEX': 'FLEX' as const,
+      'M-CDFF': 'DIFFUSER' as const,
+      'CUSTOM-ARCH': 'IGNORE' as const,
+    };
+
+    const arcs: CadCurvePrimitive[] = [
+      // Rigid Duct arc on M-Supply (layer 1)
+      { kind: 'ARC', cx: 0.20, cy: 0.25, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      { kind: 'ARC', cx: 0.20, cy: 0.25, rx: 0.07, ry: 0.07, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 1 },
+      // Flex arc on M-FLEX (layer 2) -> must NOT detect as elbow
+      { kind: 'ARC', cx: 0.45, cy: 0.25, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 2 },
+      { kind: 'ARC', cx: 0.45, cy: 0.25, rx: 0.07, ry: 0.07, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 2 },
+      // Diffuser arc on M-CDFF (layer 3) -> must NOT detect as elbow
+      { kind: 'ARC', cx: 0.70, cy: 0.25, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 3 },
+      { kind: 'ARC', cx: 0.70, cy: 0.25, rx: 0.07, ry: 0.07, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 3 },
+      // Arc on CUSTOM-ARCH (layer 4)
+      { kind: 'ARC', cx: 0.45, cy: 0.65, rx: 0.04, ry: 0.04, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 4 },
+      { kind: 'ARC', cx: 0.45, cy: 0.65, rx: 0.07, ry: 0.07, startAngle: 0, endAngle: Math.PI / 2, layerIndex: 4 },
+    ];
+
+    const miterOnCustom: PdfVectorSegment[] = [
+      { p1: { x: 0.65, y: 0.60 }, p2: { x: 0.80, y: 0.60 }, lengthNorm: 0.15, layerIndex: 4 },
+      { p1: { x: 0.80, y: 0.60 }, p2: { x: 0.80, y: 0.75 }, lengthNorm: 0.15, layerIndex: 4 },
+      { p1: { x: 0.65, y: 0.64 }, p2: { x: 0.76, y: 0.64 }, lengthNorm: 0.11, layerIndex: 4 },
+      { p1: { x: 0.76, y: 0.64 }, p2: { x: 0.76, y: 0.75 }, lengthNorm: 0.11, layerIndex: 4 },
+    ];
+
+    const initialElbows = scanCadElbowsInViewport({
+      curvePrimitives: arcs,
+      vectorSegments: miterOnCustom,
+      layers,
+      layerRoles,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    assert.equal(initialElbows.length, 1);
+    assert.ok(Math.abs((initialElbows[0].centerPoint?.x ?? 0) - 0.20) < 0.01);
+
+    // Direct hover probe over M-FLEX arc must return null
+    const flexProbe = {
+      x: 0.45 + Math.cos(Math.PI / 4) * 0.055,
+      y: 0.25 - Math.sin(Math.PI / 4) * 0.055,
+    };
+    const flexHit = findNearestCadArcElbow(flexProbe, arcs, {
+      aspectRatio: 1,
+      calibration: cal,
+      layers,
+      layerRoles,
+      maxDistIso: 0.025,
+    });
+    assert.equal(flexHit, null);
+
+    // Marking CUSTOM-ARCH as 'DUCT' enables both the arc elbow and miter elbow on layer 4
+    const updatedRoles = { ...layerRoles, 'CUSTOM-ARCH': 'DUCT' as const, 'M-Supply': 'IGNORE' as const };
+    const updatedElbows = scanCadElbowsInViewport({
+      curvePrimitives: arcs,
+      vectorSegments: miterOnCustom,
+      layers,
+      layerRoles: updatedRoles,
+      aspectRatio: 1,
+      calibration: cal,
+    });
+    assert.equal(updatedElbows.length, 2);
+    assert.ok(updatedElbows.some((e) => e.kind === 'ARC' && Math.abs((e.centerPoint?.x ?? 0) - 0.45) < 0.01));
+    assert.ok(updatedElbows.some((e) => e.kind === 'MITER'));
+  });
 });
+
 

@@ -30,6 +30,7 @@ import { ProjectsHub } from './components/ProjectsHub';
 import { MeasurementCanvasWorkspace } from './components/MeasurementCanvasWorkspace';
 import { useAndroidBackHandler } from './hooks/useAndroidBackButton';
 import { subscribeIncomingBlueprintFiles } from './utils/incomingFileBridge';
+import { getDwgSceneCacheMaxVerts } from './features/canvasViewport/viewportHelpers';
 
 export default function App() {
   const [preferences, setPreferences] = useState<UserPreferences>(DEFAULT_PREFERENCES);
@@ -231,7 +232,7 @@ export default function App() {
         if (sourceType === 'DWG' && hasRenderableDwgGeometry(loadedDoc.dwgScene)) {
           // Persist GPU buffers + spatial snap vectors once post-paint hydration completes,
           // deferred and size-capped so mega-DWGs never stall UI opening or mobile storage.
-          const maxCacheVerts = isMobileProfile ? 1_250_000 : 4_000_000;
+          const maxCacheVerts = getDwgSceneCacheMaxVerts(isMobileProfile);
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
             const totalVerts =
               (hydratedScene.gpuLineVertexCount ?? 0) +

@@ -5,6 +5,7 @@ import type {
   CadTextAnnotation,
   DuctElbowRadiusRef,
   PageCalibration,
+  ProjectLayerRolesMap,
   RenderedPage,
   SmartDetectedDuctLine,
   SmartDetectedHvacSymbol,
@@ -52,6 +53,7 @@ export interface UseDuctViewportScannersParams {
   viewportSize: { width: number; height: number };
   activeDwgScene: DwgScene | undefined;
   dwgLayers: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   cadTextAnnotationsList: CadTextAnnotation[];
   hiddenLayerIndices: ReadonlySet<number>;
   currentCalibration: PageCalibration | undefined;
@@ -80,6 +82,7 @@ export function useDuctViewportScanners({
   viewportSize,
   activeDwgScene,
   dwgLayers,
+  layerRoles,
   cadTextAnnotationsList,
   hiddenLayerIndices,
   currentCalibration,
@@ -164,6 +167,7 @@ export function useDuctViewportScanners({
         curvePrimitives: renderedPage.curvePrimitives,
         blockInstances: activeDwgScene?.blockInstances,
         layers: dwgLayers,
+        layerRoles,
         textAnnotations: cadTextAnnotationsList,
         hiddenLayerIndices,
         calibration: currentCalibration,
@@ -187,6 +191,7 @@ export function useDuctViewportScanners({
     viewportSize.height,
     activeDwgScene,
     dwgLayers,
+    layerRoles,
     cadTextAnnotationsList,
     hiddenLayerIndices,
     currentCalibration,
@@ -247,6 +252,7 @@ export function useDuctViewportScanners({
         curvePrimitives: renderedPage.curvePrimitives,
         vectorSegments: elbowSegs,
         layers: dwgLayers,
+        layerRoles,
         hiddenLayerIndices,
         aspectRatio: aspect,
         calibration: currentCalibration,
@@ -272,6 +278,7 @@ export function useDuctViewportScanners({
     viewportSize.height,
     activeDwgScene,
     dwgLayers,
+    layerRoles,
     hiddenLayerIndices,
     currentCalibration,
     ductShape,

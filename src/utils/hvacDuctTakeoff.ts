@@ -16,6 +16,8 @@ import {
   NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRole,
+  ProjectLayerRolesMap,
   SpatialIndexLike,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -46,6 +48,9 @@ export function classifyHvacLayerSystem(layerName: string): HvacSystemCategory {
 const NON_DUCT_ACCESSORY_RE =
   /(CDFF|DIFF|GRILL|EQPT|EQUIP|\bTEXT\b|\bTXT\b|ANNO|NOTE|\bDIM\b|TAG|VAV|FCU|AHU|CHILLER|PUMP|VALVE|STAT|THERM|BORDER|TITLE|FRAME|DEFPOINTS|VIEWPORT|GRID|AXIS|FURN|ARCH|WALL|DOOR|WIND)/;
 
+const DIFFUSER_GRILLE_LAYER_RE =
+  /(CDFF|DIFF|GRILL|REGIST|\bSAD\b|\bRAD\b|\bFAD\b|\bEAD\b|SWIRL|SLOT)/i;
+
 export function isLikelyDuctLayer(layerName: string): boolean {
   const upper = (layerName || '').toUpperCase();
   if (!upper) return false;
@@ -53,6 +58,122 @@ export function isLikelyDuctLayer(layerName: string): boolean {
   const sys = classifyHvacLayerSystem(upper);
   if (sys !== 'OTHER') return true;
   return /\bM-(SA|RA|EA|FA|OA|HVAC)\b/.test(upper);
+}
+
+/**
+ * Classifies a CAD layer name into one of the four project layer roles:
+ * Duct, Flex duct, Diffuser/Grille, or Ignore (using `isLikelyDuctLayer` for duct detection).
+ */
+export function autoClassifyProjectLayerRole(layerName: string): ProjectLayerRole {
+  const trimmed = (layerName || '').trim();
+  if (!trimmed) return 'IGNORE';
+  if (DIFFUSER_GRILLE_LAYER_RE.test(trimmed)) return 'DIFFUSER';
+  if (isLikelyDuctLayer(trimmed)) {
+    return classifyHvacLayerSystem(trimmed) === 'FLEX' ? 'FLEX' : 'DUCT';
+  }
+  return 'IGNORE';
+}
+
+/**
+ * Populates missing entries in `existing` from CAD `layers` without overwriting user overrides.
+ */
+export function autoFillProjectLayerRoles(
+  layers: readonly CadLayerInfo[],
+  existing?: ProjectLayerRolesMap
+): { layerRoles: ProjectLayerRolesMap; changed: boolean } {
+  const next: ProjectLayerRolesMap = existing ? { ...existing } : {};
+  let changed = false;
+  for (const layer of layers) {
+    if (!layer || !layer.name) continue;
+    if (next[layer.name] === undefined) {
+      next[layer.name] = autoClassifyProjectLayerRole(layer.name);
+      changed = true;
+    }
+  }
+  return { layerRoles: next, changed };
+}
+
+let activeDuctLayersContext: readonly CadLayerInfo[] = [];
+let activeProjectLayerRolesContext: ProjectLayerRolesMap = {};
+
+export function setActiveDuctLayerContext(
+  layers: readonly CadLayerInfo[],
+  layerRoles: ProjectLayerRolesMap = {}
+): void {
+  activeDuctLayersContext = layers;
+  activeProjectLayerRolesContext = layerRoles;
+}
+
+export function getActiveDuctLayersContext(): readonly CadLayerInfo[] {
+  return activeDuctLayersContext;
+}
+
+export function getActiveProjectLayerRolesContext(): ProjectLayerRolesMap {
+  return activeProjectLayerRolesContext;
+}
+
+export function getLayerRole(
+  layerIndex: number | undefined,
+  layers?: readonly CadLayerInfo[],
+  layerRoles?: ProjectLayerRolesMap
+): ProjectLayerRole | null {
+  if (layerIndex === undefined || layerIndex < 0) return null;
+  const resolvedLayers = layers ?? activeDuctLayersContext;
+  const resolvedRoles = layerRoles ?? activeProjectLayerRolesContext;
+  const meta = resolvedLayers.find((l) => l.index === layerIndex);
+  if (!meta) {
+    return resolvedRoles?.[String(layerIndex)] ?? null;
+  }
+  const explicit = resolvedRoles?.[meta.name] ?? resolvedRoles?.[String(layerIndex)];
+  return explicit ?? autoClassifyProjectLayerRole(meta.name);
+}
+
+/**
+ * Canonical check returning true ONLY when `layerIndex` is classified as a rigid `Duct` layer
+ * in the active project setting (or provided `layers` + `layerRoles`).
+ */
+export function isDuctLayer(
+  layerIndex: number | undefined,
+  layers?: readonly CadLayerInfo[],
+  layerRoles?: ProjectLayerRolesMap
+): boolean {
+  return getLayerRole(layerIndex, layers, layerRoles) === 'DUCT';
+}
+
+export function isFlexDuctLayer(
+  layerIndex: number | undefined,
+  layers?: readonly CadLayerInfo[],
+  layerRoles?: ProjectLayerRolesMap
+): boolean {
+  return getLayerRole(layerIndex, layers, layerRoles) === 'FLEX';
+}
+
+export function isDiffuserGrilleLayer(
+  layerIndex: number | undefined,
+  layers?: readonly CadLayerInfo[],
+  layerRoles?: ProjectLayerRolesMap
+): boolean {
+  return getLayerRole(layerIndex, layers, layerRoles) === 'DIFFUSER';
+}
+
+export function isDuctOrFlexLayer(
+  layerIndex: number | undefined,
+  layers?: readonly CadLayerInfo[],
+  layerRoles?: ProjectLayerRolesMap
+): boolean {
+  const role = getLayerRole(layerIndex, layers, layerRoles);
+  return role === 'DUCT' || role === 'FLEX';
+}
+
+export function hasConfiguredDuctLayers(
+  layers?: readonly CadLayerInfo[],
+  layerRoles?: ProjectLayerRolesMap
+): boolean {
+  const resolvedLayers = layers ?? activeDuctLayersContext;
+  for (let i = 0; i < resolvedLayers.length; i++) {
+    if (isDuctLayer(resolvedLayers[i].index, resolvedLayers, layerRoles)) return true;
+  }
+  return false;
 }
 
 function pointToSegDistIso(
@@ -406,6 +527,8 @@ export interface TraceGiantDuctOptions {
   maxSteps?: number;
   /** Stop cleanly at horizontal/transverse cross-lines (end caps, dampers, offset transitions) instead of bridging past them. Default true. */
   stopAtCrossLines?: boolean;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
 }
 
 interface IndexedArcInfo {
@@ -574,7 +697,8 @@ function findNearestVisibleSegment(
   aspect: number,
   maxPickDistIso: number,
   hidden?: ReadonlySet<number>,
-  spatialIndex?: SpatialIndexLike
+  spatialIndex?: SpatialIndexLike,
+  allowedLayerFilter?: (layerIndex: number | undefined) => boolean
 ): { seg: PdfVectorSegment; dist: number } | null {
   const seedIsoX = seedNorm.x * aspect;
   const seedIsoY = seedNorm.y;
@@ -610,6 +734,7 @@ function findNearestVisibleSegment(
   for (let i = 0; i < searchPool.length; i++) {
     const s = searchPool[i];
     if (hidden && s.layerIndex !== undefined && hidden.has(s.layerIndex)) continue;
+    if (allowedLayerFilter && !allowedLayerFilter(s.layerIndex)) continue;
     const d = pointToSegDistIso(
       seedIsoX,
       seedIsoY,
@@ -731,6 +856,21 @@ function findOpposingWallPairIndex(
     : null;
 }
 
+export interface TraceGiantDuctOptions {
+  aspectRatio: number;
+  hiddenLayerIndices?: ReadonlySet<number>;
+  spatialIndex?: SpatialIndexLike;
+  maxPickDistIso?: number;
+  maxGapIso?: number;
+  maxSteps?: number;
+  curvePrimitives?: CadCurvePrimitive[];
+  calibration?: PageCalibration;
+  preferCenterline?: boolean;
+  stopAtCrossLines?: boolean;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
+}
+
 /**
  * Traces a continuous giant duct run starting from the CAD duct nearest `seedNorm`.
  * Follows double-wall centerlines, concentric/single CAD `ARC` elbows, and tessellated curves,
@@ -747,6 +887,9 @@ export function traceGiantDuctLine(
   const maxGapIso = options.maxGapIso ?? 0.008;
   const maxSteps = options.maxSteps ?? 180;
   const hidden = options.hiddenLayerIndices;
+  const resolvedLayers = options.layers ?? activeDuctLayersContext;
+  const resolvedLayerRoles = options.layerRoles ?? activeProjectLayerRolesContext;
+  const knownLayerIndices = new Set<number>(resolvedLayers.map((l) => l.index));
   const preferCenterline = options.preferCenterline !== false;
   const stopAtCrossLines = options.stopAtCrossLines !== false;
   const mmPerHeight = options.calibration
@@ -766,13 +909,23 @@ export function traceGiantDuctLine(
     return { x: dx / len, y: dy / len };
   };
 
+  const enforceConfiguredDuctLayer =
+    knownLayerIndices.size > 0 && hasConfiguredDuctLayers(resolvedLayers, resolvedLayerRoles);
+  const allowedSeedLayerFilter = enforceConfiguredDuctLayer
+    ? (layerIdx: number | undefined): boolean =>
+        layerIdx === undefined ||
+        !knownLayerIndices.has(layerIdx) ||
+        isDuctOrFlexLayer(layerIdx, resolvedLayers, resolvedLayerRoles)
+    : undefined;
+
   let segHit = findNearestVisibleSegment(
     allSegments,
     seedNorm,
     aspect,
     maxPickDistIso,
     hidden,
-    options.spatialIndex
+    options.spatialIndex,
+    allowedSeedLayerFilter
   );
 
   // If clicking dead-center inside a wide double-wall duct, widen search to catch its enclosing walls
@@ -783,7 +936,8 @@ export function traceGiantDuctLine(
       aspect,
       Math.max(maxPickDistIso * 2.4, 0.042),
       hidden,
-      options.spatialIndex
+      options.spatialIndex,
+      allowedSeedLayerFilter
     );
     if (wideHit) {
       const wg = getCachedLayerGraph(allSegments, wideHit.seg.layerIndex, aspect);
@@ -804,13 +958,21 @@ export function traceGiantDuctLine(
     }
   }
 
-  // Also check if cursor is hovering directly on a CAD ARC elbow or its outer heel arc
+  // Also check if cursor is hovering directly on a CAD ARC elbow or its outer heel arc (Duct layers only)
   let seedArc: { info: IndexedArcInfo; dist: number } | null = null;
   if (curveGrid && curveGrid.arcs.length > 0) {
     const arcSearchTol = Math.max(maxPickDistIso * 1.4, 0.024);
     for (let i = 0; i < curveGrid.arcs.length; i++) {
       const a = curveGrid.arcs[i];
       if (hidden && a.curve.layerIndex !== undefined && hidden.has(a.curve.layerIndex)) continue;
+      if (
+        knownLayerIndices.size > 0 &&
+        a.curve.layerIndex !== undefined &&
+        knownLayerIndices.has(a.curve.layerIndex) &&
+        !isDuctLayer(a.curve.layerIndex, resolvedLayers, resolvedLayerRoles)
+      ) {
+        continue;
+      }
       let d = Math.min(
         isotropicDistance(seedNorm, a.midPt, aspect),
         isotropicDistance(seedNorm, a.startPt, aspect),
@@ -2747,6 +2909,7 @@ export interface ComputeDuctBuySummaryInput {
   stickLengthMeters: number;
   includeAllLayers: boolean;
   selectedLayerIndices?: ReadonlySet<number>;
+  layerRoles?: ProjectLayerRolesMap;
 }
 
 export function computeDuctBuySummary(input: ComputeDuctBuySummaryInput): DuctBuySummary {
@@ -2764,6 +2927,7 @@ export function computeDuctBuySummary(input: ComputeDuctBuySummaryInput): DuctBu
     stickLengthMeters,
     includeAllLayers,
     selectedLayerIndices,
+    layerRoles,
   } = input;
 
   const aspect = pageWidthPx / Math.max(1, pageHeightPx);
@@ -2807,7 +2971,7 @@ export function computeDuctBuySummary(input: ComputeDuctBuySummaryInput): DuctBu
       meta?.name ?? (lIdx === -1 ? (language === 'ar' ? 'خطوط المخطط' : 'Drawing Vectors') : `Layer ${lIdx}`);
     const system = classifyHvacLayerSystem(layerName);
 
-    if (!includeAllLayers && lIdx !== -1 && !isLikelyDuctLayer(layerName)) {
+    if (!includeAllLayers && lIdx !== -1 && !isDuctOrFlexLayer(lIdx, layers, layerRoles)) {
       continue;
     }
 

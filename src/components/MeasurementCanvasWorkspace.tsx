@@ -65,6 +65,8 @@ import {
   PageCalibration,
   PdfVectorSegment,
   Project,
+  ProjectLayerRole,
+  ProjectLayerRolesMap,
   SnapResult,
   SymbolMatchResult,
   ToolMode,
@@ -111,7 +113,9 @@ import {
   computeLayerDetectedSummary,
 } from '../utils/cadGeometry';
 import {
+  autoFillProjectLayerRoles,
   recognizeFastLineChain,
+  setActiveDuctLayerContext,
   traceGiantDuctLine,
 } from '../utils/hvacDuctTakeoff';
 import { resolveSnapToGeometryCenterline } from '../utils/ductCenterlineEngine';
@@ -129,7 +133,7 @@ import {
   detectLocalSegmentDuctInfo,
 } from '../utils/ductMainLineSegments';
 import type { ParsedHvacCalloutInfo } from '../utils/hvacLeaderTagEngine';
-import { saveWorkspaceState } from '../utils/storage';
+import { saveWorkspaceState, updateProjectLayerRoles } from '../utils/storage';
 import { buildExportFile, ExportOptions, triggerBlobDownload } from '../utils/exportEngine';
 import { CalibrationModal } from './CalibrationModal';
 import { DuctOrderDrawer } from './DuctOrderDrawer';
@@ -387,6 +391,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   // Quantities Drawer, DWG Layers Drawer & Shape Info
   const [isQuantitiesOpen, setIsQuantitiesOpen] = useState(false);
   const [isLayersOpen, setIsLayersOpen] = useState(false);
+  const [projectLayerRoles, setProjectLayerRoles] = useState<ProjectLayerRolesMap>(
+    () => project.layerRoles ?? {}
+  );
+  const [isMarkDuctLayerActive, setIsMarkDuctLayerActive] = useState(false);
   const [drawerHoveredMeasurementId, setDrawerHoveredMeasurementId] = useState<string | null>(null);
   const [canvasHoveredMeasurementId, setCanvasHoveredMeasurementId] = useState<string | null>(null);
   const activeHoveredMeasurementId = drawerHoveredMeasurementId ?? canvasHoveredMeasurementId;
@@ -614,9 +622,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
   const handleDocumentDataLoaded = useCallback(
     (data: {
+      project?: Project;
       calibrations: Record<number, PageCalibration | undefined>;
       measurements: MeasurementItem[];
     }) => {
+      if (data.project?.layerRoles) {
+        setProjectLayerRoles(data.project.layerRoles);
+      }
       setCalibrations(data.calibrations);
       setMeasurements(data.measurements);
       setUndoStack([]);
@@ -740,6 +752,47 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     onPageSwitchReset: handlePageSwitchReset,
     onWheelGesture: handleWheelGesture,
   });
+
+  useEffect(() => {
+    setProjectLayerRoles(project.layerRoles ?? {});
+    setIsMarkDuctLayerActive(false);
+  }, [project.id, project.layerRoles]);
+
+  useEffect(() => {
+    if (dwgLayers.length === 0) return;
+    setProjectLayerRoles((prev) => {
+      const filled = autoFillProjectLayerRoles(dwgLayers, prev);
+      if (!filled.changed) return prev;
+      void updateProjectLayerRoles(project.id, filled.layerRoles);
+      return filled.layerRoles;
+    });
+  }, [project.id, dwgLayers]);
+
+  useEffect(() => {
+    setActiveDuctLayerContext(dwgLayers, projectLayerRoles);
+    return () => {
+      setActiveDuctLayerContext([], {});
+    };
+  }, [dwgLayers, projectLayerRoles]);
+
+  const handleChangeLayerRole = useCallback(
+    (layerIndex: number, role: ProjectLayerRole) => {
+      const layerObj = dwgLayers.find((l) => l.index === layerIndex);
+      if (!layerObj) return;
+      setProjectLayerRoles((prev) => {
+        const next: ProjectLayerRolesMap = {
+          ...prev,
+          [layerObj.name]: role,
+        };
+        setActiveDuctLayerContext(dwgLayers, next);
+        void updateProjectLayerRoles(project.id, next);
+        return next;
+      });
+    },
+    [dwgLayers, project.id]
+  );
+
+  const isAnyLayerPickActive = isLayerPickerActive || isMarkDuctLayerActive;
 
   const showToast = useCallback(
     (msg: string, action?: { label: string; layerIndex: number } | null) => {
@@ -1003,6 +1056,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     preferredStrokeWidth,
     hiddenLayerIndices,
     dwgLayers,
+    projectLayerRoles,
     ductSnapMode,
     ductPlacementMode,
     ductStopAtCrossLines,
@@ -1157,7 +1211,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   useAndroidBackHandler(
-    Boolean(ductLeaderPickTarget || isDuctBoxScanMode),
+    Boolean(
+      ductLeaderPickTarget || isDuctBoxScanMode || isLayerPickerActive || isMarkDuctLayerActive
+    ),
     () => {
       if (ductLeaderPickTarget) {
         tagReadMarqueeRef.current = null;
@@ -1170,6 +1226,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ductBoxMarqueeRef.current = null;
         setDuctBoxMarqueeRect(null);
       }
+      if (isLayerPickerActive) setIsLayerPickerActive(false);
+      if (isMarkDuctLayerActive) setIsMarkDuctLayerActive(false);
     },
     20
   );
@@ -1259,6 +1317,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     displayUnit,
     language,
     dwgLayers,
+    layerRoles: projectLayerRoles,
     cadTextAnnotationsList,
     hiddenLayerIndices,
     activeDuctZone,
@@ -1342,6 +1401,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     viewportSize,
     activeDwgScene,
     dwgLayers,
+    layerRoles: projectLayerRoles,
     cadTextAnnotationsList,
     hiddenLayerIndices,
     currentCalibration,
@@ -1379,6 +1439,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     renderedPage,
     activeDwgScene,
     dwgLayers,
+    layerRoles: projectLayerRoles,
     cadTextAnnotationsList,
     hiddenLayerIndices,
     currentCalibration,
@@ -1471,6 +1532,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     renderedPage,
     activeDwgScene,
     dwgLayers,
+    layerRoles: projectLayerRoles,
     cadTextAnnotationsList,
     hiddenLayerIndices,
     calibrations,
@@ -1765,7 +1827,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     isCoarsePointer,
     isPanningGesture,
     isDraggingAnyHandle,
-    isLayerPickerActive,
+    isLayerPickerActive: isAnyLayerPickActive,
     isAiTapMode,
     isAiTraceMode,
     pendingQuickScale: Boolean(pendingQuickScale),
@@ -1873,7 +1935,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       aspect,
       pageH,
       isCoarsePointer,
-      isLayerPickerActive,
+      isLayerPickerActive: isAnyLayerPickActive,
       isAiTapMode,
       isAiTraceMode,
       activeTool,
@@ -1888,6 +1950,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       curvePrimitives: renderedPage.curvePrimitives,
       sourceCanvas: renderedPage.canvas,
       currentCalibration,
+      layers: dwgLayers,
+      layerRoles: projectLayerRoles,
       hiddenLayerIndices,
       ductPolicy,
       viewportCadElbows,
@@ -1922,7 +1986,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     const preferInterior = activeTool === 'AREA';
     const shapeHit =
-      !isLayerPickerActive &&
+      !isAnyLayerPickActive &&
       !isAiTapMode &&
       !isAiTraceMode &&
       draftPoints.length === 0 &&
@@ -1999,8 +2063,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ductDraftMeta.elbowRadiusMode,
     hoverMeasureEnabled,
     hiddenLayerIndices,
+    dwgLayers,
+    projectLayerRoles,
     currentCalibration,
-    isLayerPickerActive,
+    isAnyLayerPickActive,
     isAiTapMode,
     isAiTraceMode,
     isGesturingFast,
@@ -2618,7 +2684,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           : null;
       const shouldSnap =
         activeTool === 'DUCT'
-          ? Boolean(ductPolicy?.allowBackgroundCadSnap || ductPolicy?.allowUserVertexSnap)
+          ? ductSnapMode !== 'FREE' && snapEnabled
           : activeTool !== 'PAN' && activeTool !== 'CLEARANCE' && snapEnabled;
       const { point: smartPt, snap } = resolveSmartPoint(
         rawNorm,
@@ -2626,11 +2692,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         shouldSnap,
         activeTool !== 'PAN' && activeTool !== 'CLEARANCE' && (ductPolicy ? ductPolicy.useOrtho : useOrtho)
       );
-      setHoverNorm(smartPt);
-      setSnapInfo(snap);
 
       const hoverShapeAllowed =
-        !isLayerPickerActive &&
+        !isAnyLayerPickActive &&
         !isAiTapMode &&
         !isAiTraceMode &&
         draftPoints.length === 0 &&
@@ -2682,7 +2746,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         aspect,
         pageScreenH,
         isTouchOrPen,
-        isLayerPickerActive,
+        isLayerPickerActive: isAnyLayerPickActive,
         isAiTapMode,
         isAiTraceMode,
         pendingQuickScale: Boolean(pendingQuickScale),
@@ -2699,6 +2763,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         curvePrimitives: renderedPage.curvePrimitives,
         sourceCanvas: renderedPage.canvas,
         currentCalibration,
+        layers: dwgLayers,
+        layerRoles: projectLayerRoles,
         hiddenLayerIndices,
         ductPolicy,
         viewportCadElbows,
@@ -2809,6 +2875,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               snappedArcSweepDeg: Math.round(miterElbowHit.sweepDeg),
             }
           : snap;
+      setHoverNorm(resolvedPoint);
+      setSnapInfo(resolvedSnap);
       return { point: resolvedPoint, snap: resolvedSnap, arcHit };
     },
     [
@@ -2818,11 +2886,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       snapEnabled,
       resolveSmartPoint,
       zoom,
-      isLayerPickerActive,
+      isAnyLayerPickActive,
       isAiTapMode,
       isAiTraceMode,
       pendingQuickScale,
       hoverMeasureEnabled,
+      dwgLayers,
+      projectLayerRoles,
       hiddenLayerIndices,
       geometrySnapEnabled,
       ductSnapMode,
@@ -2961,7 +3031,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
 
     const canEditHandles =
-      !isLayerPickerActive && !isSymbolMatchMode && !isAiTapMode && !isAiTraceMode;
+      !isAnyLayerPickActive && !isSymbolMatchMode && !isAiTapMode && !isAiTraceMode;
 
     // PRIORITY 2: Active draftPoints vertex drag, ELBOW_ARC apex drag, or midpoint '+' insertion across ALL tools
     if (canEditHandles && rawNorm && draftPoints.length >= 1) {
@@ -3255,7 +3325,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       activeTool !== 'PAN' &&
       !pendingQuickScale &&
       !isDuctBoxScanMode &&
-      !isLayerPickerActive &&
+      !isAnyLayerPickActive &&
       !isSymbolMatchMode &&
       !isAiTapMode &&
       !isAiTraceMode &&
@@ -3940,8 +4010,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const pageScreenH = renderedPage ? renderedPage.height * zoom : 1;
       const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
 
-      // Canvas Layer Picker Mode: resolve clicked layer and focus it in LayersDrawer
-      if (isLayerPickerActive && renderedPage) {
+      // Canvas Layer Picker or Tap-a-Duct-Line Mode: resolve clicked layer and focus/mark it
+      if (isAnyLayerPickActive && renderedPage) {
         const picked = findLayerAtCanvasPoint(rawNorm, pageScreenW, pageScreenH, {
           vectorSegments: renderedPage.vectorSegments,
           vectorShapes: renderedPage.vectorShapes,
@@ -3956,11 +4026,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           gpuFillVertexCount: doc?.dwgScene?.gpuFillVertexCount,
         });
         if (picked) {
-          setPickedLayerIndex(picked.layerIndex);
-          setIsLayerPickerActive(false);
-          setIsLayersOpen(true);
           const layerObj = dwgLayers.find((l) => l.index === picked.layerIndex);
-          showToast(t.layerPickedNotice(layerObj?.name ?? String(picked.layerIndex)));
+          if (isMarkDuctLayerActive && layerObj) {
+            handleChangeLayerRole(picked.layerIndex, 'DUCT');
+            setPickedLayerIndex(picked.layerIndex);
+            setIsMarkDuctLayerActive(false);
+            setIsLayersOpen(true);
+            showToast(t.layerMarkedDuctNotice(layerObj.name));
+          } else {
+            setPickedLayerIndex(picked.layerIndex);
+            setIsLayerPickerActive(false);
+            setIsLayersOpen(true);
+            showToast(t.layerPickedNotice(layerObj?.name ?? String(picked.layerIndex)));
+          }
         } else {
           showToast(t.layerNotFoundAtTap);
         }
@@ -4097,6 +4175,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           curvePrimitives: renderedPage.curvePrimitives,
           vectorSegments: renderedPage.vectorSegments,
           currentCalibration,
+          layers: dwgLayers,
+          layerRoles: projectLayerRoles,
           hiddenLayerIndices,
           ductShape: ductDraftMeta.shape,
           ductWidthMmStr: ductDraftMeta.widthMm,
@@ -4110,7 +4190,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         const { point: snappedPt, snap } = resolveSmartPoint(
           rawNorm,
           anchor,
-          ductPolicy.allowBackgroundCadSnap || ductPolicy.allowUserVertexSnap,
+          ductSnapMode !== 'FREE' && (snapEnabled || geometrySnapEnabled),
           ductPolicy.useOrtho
         );
         const finalPt = arcHit ? arcHit.snapPoint : (miterSnapPt ?? snappedPt);
@@ -4147,6 +4227,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         if (ductPool.length > 0) {
           const giantHit = traceGiantDuctLine(ductPool, rawNorm, {
             aspectRatio: renderedPage.width / Math.max(1, renderedPage.height),
+            layers: dwgLayers,
+            layerRoles: projectLayerRoles,
             hiddenLayerIndices,
             spatialIndex: ductSpatial,
             maxPickDistIso: Math.max(0.012, (isTouchOrPen ? 26 : 18) / Math.max(1, pageScreenH)),
@@ -4176,6 +4258,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           clPool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
         const clHit = resolveSnapToGeometryCenterline(clPool, rawNorm, {
           aspectRatio: renderedPage.width / Math.max(1, renderedPage.height),
+          layers: dwgLayers,
+          layerRoles: projectLayerRoles,
+          ductLayersOnly: activeTool === 'DUCT',
           hiddenLayerIndices,
           spatialIndex: clSpatial,
           sourceCanvas: renderedPage.canvas,
@@ -5512,7 +5597,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           className={`cad-grid-bg no-select relative flex-1 touch-none overflow-hidden ${
             isPanningGesture
               ? 'cursor-grabbing'
-              : isLayerPickerActive ||
+              : isAnyLayerPickActive ||
                   isAiTapMode ||
                   isAiTraceMode ||
                   isDuctBoxScanMode ||
@@ -7397,10 +7482,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             isOpen={isLayersOpen}
             language={language}
             layers={dwgLayers}
+            layerRoles={projectLayerRoles}
             cadStyles={activeDwgScene?.cadStyles}
             hiddenLayerIndices={hiddenLayerIndices}
             isolatedLayerIndex={isolatedLayerIndex}
             isLayerPickerActive={isLayerPickerActive}
+            isMarkDuctLayerActive={isMarkDuctLayerActive}
             pickedLayerIndex={pickedLayerIndex}
             hoveredLayerIndex={hoveredLayerIndex}
             shapeCountByLayer={shapeCountByLayer}
@@ -7409,16 +7496,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onToggleHighlightLayerShapes={() =>
               onUpdatePreferences({ highlightLayerShapes: !highlightLayerShapes })
             }
+            onChangeLayerRole={handleChangeLayerRole}
             onToggleLayer={handleToggleLayerVisibility}
             onIsolateLayer={handleIsolateLayer}
             onTakeoffLayer={handleTakeoffLayer}
             onShowAll={handleShowAllLayers}
             onHideAll={handleHideAllLayers}
-            onToggleLayerPicker={() => setIsLayerPickerActive((v) => !v)}
+            onToggleLayerPicker={() => {
+              setIsMarkDuctLayerActive(false);
+              setIsLayerPickerActive((v) => !v);
+            }}
+            onToggleMarkDuctLayer={() => {
+              setIsLayerPickerActive(false);
+              setIsMarkDuctLayerActive((v) => {
+                const next = !v;
+                if (next && viewportSize.width < 640) {
+                  setIsLayersOpen(false);
+                }
+                return next;
+              });
+            }}
             onHoverLayer={setHoveredLayerIndex}
             onClose={() => {
               setIsLayersOpen(false);
               setIsLayerPickerActive(false);
+              setIsMarkDuctLayerActive(false);
               setHoveredLayerIndex(null);
             }}
           />
@@ -7431,6 +7533,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             language={language}
             projectTitle={project.title}
             layers={dwgLayers}
+            layerRoles={projectLayerRoles}
             vectorSegments={renderedPage.vectorSegments}
             curvePrimitives={renderedPage.curvePrimitives}
             blockInstances={activeDwgScene?.blockInstances}

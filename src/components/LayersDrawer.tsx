@@ -5,9 +5,12 @@ import {
   CadLayerFilterTab,
   CadLayerInfo,
   CadStyleFontInfo,
+  ProjectLayerRole,
+  ProjectLayerRolesMap,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { filterLayersByCriteria, LayerDetectedSummary } from '../utils/cadGeometry';
+import { autoClassifyProjectLayerRole } from '../utils/hvacDuctTakeoff';
 import {
   listRegisteredShxFonts,
   normalizeShxFontKey,
@@ -18,26 +21,32 @@ import {
 } from '../utils/shxFontRegistry';
 import { deleteShxFontFile, saveShxFontFile } from '../utils/storage';
 
+const LAYER_ROLE_OPTIONS: readonly ProjectLayerRole[] = ['DUCT', 'FLEX', 'DIFFUSER', 'IGNORE'];
+
 interface LayersDrawerProps {
   isOpen: boolean;
   language: AppLanguage;
   layers: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   cadStyles?: CadStyleFontInfo[];
   hiddenLayerIndices: ReadonlySet<number>;
   isolatedLayerIndex: number | null;
   isLayerPickerActive: boolean;
+  isMarkDuctLayerActive?: boolean;
   pickedLayerIndex: number | null;
   hoveredLayerIndex: number | null;
   shapeCountByLayer?: ReadonlyMap<number, number>;
   isolatedLayerSummary?: LayerDetectedSummary | null;
   highlightLayerShapes?: boolean;
   onToggleHighlightLayerShapes?: () => void;
+  onChangeLayerRole?: (layerIndex: number, role: ProjectLayerRole) => void;
   onToggleLayer: (layerIndex: number) => void;
   onIsolateLayer: (layerIndex: number) => void;
   onTakeoffLayer?: (layerIndex: number) => void;
   onShowAll: () => void;
   onHideAll: () => void;
   onToggleLayerPicker: () => void;
+  onToggleMarkDuctLayer?: () => void;
   onHoverLayer: (layerIndex: number | null) => void;
   onClose: () => void;
 }
@@ -46,22 +55,26 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
   isOpen,
   language,
   layers,
+  layerRoles,
   cadStyles,
   hiddenLayerIndices,
   isolatedLayerIndex,
   isLayerPickerActive,
+  isMarkDuctLayerActive = false,
   pickedLayerIndex,
   hoveredLayerIndex,
   shapeCountByLayer,
   isolatedLayerSummary,
   highlightLayerShapes = true,
   onToggleHighlightLayerShapes,
+  onChangeLayerRole,
   onToggleLayer,
   onIsolateLayer,
   onTakeoffLayer,
   onShowAll,
   onHideAll,
   onToggleLayerPicker,
+  onToggleMarkDuctLayer,
   onHoverLayer,
   onClose,
 }) => {
@@ -265,6 +278,29 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
             </div>
           )}
 
+          {onToggleMarkDuctLayer && (
+            <button
+              type="button"
+              data-testid="layers-mark-duct-line-btn"
+              aria-pressed={isMarkDuctLayerActive}
+              onClick={onToggleMarkDuctLayer}
+              className={`flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors sm:min-h-[32px] ${
+                isMarkDuctLayerActive
+                  ? 'border-[#38BDF8] bg-[#38BDF8]/20 text-[#38BDF8]'
+                  : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#38BDF8]/60 hover:text-[#38BDF8]'
+              }`}
+            >
+              <Pipette className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="truncate">{t.markDuctLayerBtn}</span>
+            </button>
+          )}
+
+          {isMarkDuctLayerActive && (
+            <div className="rounded-lg border border-[#38BDF8]/35 bg-[#38BDF8]/10 px-2.5 py-1.5 text-[11px] font-medium text-[#38BDF8]">
+              {t.markDuctLayerActiveHint}
+            </div>
+          )}
+
           {/* Segmented Filter Tabs */}
           <div
             role="tablist"
@@ -389,6 +425,18 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
               const detectedShapes = shapeCountByLayer?.get(layer.index) ?? 0;
               const swatchColor =
                 layer.color.toLowerCase() === '#111827' ? '#F1F5F9' : layer.color;
+              const currentRole: ProjectLayerRole =
+                layerRoles?.[layer.name] ??
+                layerRoles?.[String(layer.index)] ??
+                autoClassifyProjectLayerRole(layer.name);
+              const roleBadgeTone =
+                currentRole === 'DUCT'
+                  ? 'border-[#38BDF8]/55 bg-[#38BDF8]/12 text-[#38BDF8]'
+                  : currentRole === 'FLEX'
+                    ? 'border-[#A78BFA]/55 bg-[#A78BFA]/12 text-[#C4B5FD]'
+                    : currentRole === 'DIFFUSER'
+                      ? 'border-[#FFB300]/55 bg-[#FFB300]/12 text-[#FCD34D]'
+                      : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8]';
 
               return (
                 <div
@@ -400,7 +448,7 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
                   data-testid={`layer-row-${layer.index}`}
                   onMouseEnter={() => onHoverLayer(layer.index)}
                   onFocus={() => onHoverLayer(layer.index)}
-                  className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                  className={`flex flex-col gap-1.5 px-3 py-2 transition-colors ${
                     isPicked
                       ? 'bg-[#00E5FF]/15 ring-1 ring-inset ring-[#00E5FF]/60'
                       : isIsolated
@@ -412,79 +460,108 @@ export const LayersDrawer: React.FC<LayersDrawerProps> = ({
                             : 'bg-[#0B0F14]/45 opacity-65 hover:bg-[#1B2430]/40'
                   }`}
                 >
-                  <button
-                    type="button"
-                    onClick={() => onToggleLayer(layer.index)}
-                    className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
-                    title={layer.name}
-                  >
-                    <span
-                      className="h-3.5 w-3.5 shrink-0 rounded-sm border border-white/25"
-                      style={{ backgroundColor: swatchColor }}
-                      aria-hidden="true"
-                    />
-                    <span
-                      className={`truncate text-xs font-medium ${
-                        isVisible ? 'text-[#F1F5F9]' : 'text-[#64748B] line-through'
-                      }`}
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onToggleLayer(layer.index)}
+                      className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
+                      title={layer.name}
                     >
-                      {layer.name}
-                    </span>
-                    <span className="font-mono-tabular ms-auto shrink-0 text-[11px] text-[#64748B]">
-                      {detectedShapes > 0 ? `${detectedShapes}/${layer.entityCount}` : layer.entityCount}
-                    </span>
-                  </button>
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded-sm border border-white/25"
+                        style={{ backgroundColor: swatchColor }}
+                        aria-hidden="true"
+                      />
+                      <span
+                        className={`truncate text-xs font-medium ${
+                          isVisible ? 'text-[#F1F5F9]' : 'text-[#64748B] line-through'
+                        }`}
+                      >
+                        {layer.name}
+                      </span>
+                      <span className="font-mono-tabular ms-auto shrink-0 text-[11px] text-[#64748B]">
+                        {detectedShapes > 0 ? `${detectedShapes}/${layer.entityCount}` : layer.entityCount}
+                      </span>
+                    </button>
 
-                  <div className="flex shrink-0 items-center gap-1">
-                    {onTakeoffLayer && (layer.entityCount > 0 || detectedShapes > 0) && (
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onTakeoffLayer && (layer.entityCount > 0 || detectedShapes > 0) && (
+                        <button
+                          type="button"
+                          data-testid={`layer-takeoff-${layer.index}`}
+                          aria-label={t.layerTakeoffLayerTitle(layer.name, detectedShapes || layer.entityCount)}
+                          title={t.layerTakeoffLayerTitle(layer.name, detectedShapes || layer.entityCount)}
+                          onClick={() => onTakeoffLayer(layer.index)}
+                          className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] px-1.5 text-[#34D399] transition-colors hover:border-[#34D399]/60 hover:bg-[#34D399]/15 sm:min-h-[30px] sm:min-w-[30px]"
+                        >
+                          <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        data-testid={`layer-takeoff-${layer.index}`}
-                        aria-label={t.layerTakeoffLayerTitle(layer.name, detectedShapes || layer.entityCount)}
-                        title={t.layerTakeoffLayerTitle(layer.name, detectedShapes || layer.entityCount)}
-                        onClick={() => onTakeoffLayer(layer.index)}
-                        className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-[#243040] bg-[#0B0F14] px-1.5 text-[#34D399] transition-colors hover:border-[#34D399]/60 hover:bg-[#34D399]/15 sm:min-h-[30px] sm:min-w-[30px]"
+                        data-testid={`layer-isolate-${layer.index}`}
+                        aria-pressed={isIsolated}
+                        aria-label={isIsolated ? t.layersIsolated : t.layersIsolate}
+                        title={isIsolated ? t.layersIsolated : t.layersIsolate}
+                        onClick={() => onIsolateLayer(layer.index)}
+                        className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[30px] sm:min-w-[30px] sm:px-1.5 ${
+                          isIsolated
+                            ? 'border-[#FFB300] bg-[#FFB300]/20 text-[#FFB300]'
+                            : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF]/60 hover:text-[#F1F5F9]'
+                        }`}
                       >
-                        <ListPlus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <Focus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        {isIsolated && <span className="hidden sm:inline">{t.layersIsolated}</span>}
                       </button>
-                    )}
 
-                    <button
-                      type="button"
-                      data-testid={`layer-isolate-${layer.index}`}
-                      aria-pressed={isIsolated}
-                      aria-label={isIsolated ? t.layersIsolated : t.layersIsolate}
-                      title={isIsolated ? t.layersIsolated : t.layersIsolate}
-                      onClick={() => onIsolateLayer(layer.index)}
-                      className={`flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 rounded-lg border px-2 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[30px] sm:min-w-[30px] sm:px-1.5 ${
-                        isIsolated
-                          ? 'border-[#FFB300] bg-[#FFB300]/20 text-[#FFB300]'
-                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#00E5FF]/60 hover:text-[#F1F5F9]'
-                      }`}
-                    >
-                      <Focus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      {isIsolated && <span className="hidden sm:inline">{t.layersIsolated}</span>}
-                    </button>
-
-                    <button
-                      type="button"
-                      data-testid={`layer-toggle-${layer.index}`}
-                      aria-pressed={isVisible}
-                      aria-label={`${layer.name}: ${isVisible ? t.layersHideAll : t.layersShowAll}`}
-                      onClick={() => onToggleLayer(layer.index)}
-                      className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border transition-colors sm:min-h-[30px] sm:min-w-[30px] ${
-                        isVisible
-                          ? 'border-[#243040] bg-[#1B2430] text-[#00E5FF] hover:border-[#00E5FF]/60'
-                          : 'border-[#243040] bg-[#0B0F14] text-[#64748B] hover:text-[#F1F5F9]'
-                      }`}
-                    >
-                      {isVisible ? (
-                        <Eye className="h-3.5 w-3.5" aria-hidden="true" />
-                      ) : (
-                        <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                    </button>
+                      <button
+                        type="button"
+                        data-testid={`layer-toggle-${layer.index}`}
+                        aria-pressed={isVisible}
+                        aria-label={`${layer.name}: ${isVisible ? t.layersHideAll : t.layersShowAll}`}
+                        onClick={() => onToggleLayer(layer.index)}
+                        className={`flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border transition-colors sm:min-h-[30px] sm:min-w-[30px] ${
+                          isVisible
+                            ? 'border-[#243040] bg-[#1B2430] text-[#00E5FF] hover:border-[#00E5FF]/60'
+                            : 'border-[#243040] bg-[#0B0F14] text-[#64748B] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {isVisible ? (
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
                   </div>
+
+                  {onChangeLayerRole && (
+                    <div className="flex items-center justify-between gap-2 ps-6">
+                      <span className="text-[10px] font-medium text-[#64748B]">
+                        {t.layerRoleLabel}
+                      </span>
+                      <select
+                        data-testid={`layer-role-select-${layer.index}`}
+                        aria-label={`${layer.name} ${t.layerRoleLabel}`}
+                        value={currentRole}
+                        onChange={(e) =>
+                          onChangeLayerRole(layer.index, e.target.value as ProjectLayerRole)
+                        }
+                        className={`min-h-[30px] rounded-md border px-2 py-0.5 text-[11px] font-semibold outline-none focus:border-[#00E5FF] sm:min-h-[24px] ${roleBadgeTone}`}
+                      >
+                        {LAYER_ROLE_OPTIONS.map((roleOpt) => (
+                          <option
+                            key={roleOpt}
+                            value={roleOpt}
+                            className="bg-[#131A22] text-[#F1F5F9]"
+                          >
+                            {t.layerRoles[roleOpt]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               );
             })

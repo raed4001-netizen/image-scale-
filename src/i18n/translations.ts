@@ -266,6 +266,11 @@ export interface TranslationDict {
   layersFilterNonEmpty: string;
   pickLayerFromCanvas: string;
   pickLayerActiveHint: string;
+  markDuctLayerBtn: string;
+  markDuctLayerActiveHint: string;
+  layerMarkedDuctNotice: (name: string) => string;
+  layerRoleLabel: string;
+  layerRoles: Record<'DUCT' | 'FLEX' | 'DIFFUSER' | 'IGNORE', string>;
   layerPickedNotice: (name: string) => string;
   layerNotFoundAtTap: string;
   layerTagLabel: string;
@@ -1286,6 +1291,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     layersFilterNonEmpty: 'Non-Empty',
     pickLayerFromCanvas: 'Pick from Canvas',
     pickLayerActiveHint: 'Tap any line or shape on the drawing to pick its layer',
+    markDuctLayerBtn: 'Tap a duct line to mark its layer',
+    markDuctLayerActiveHint: 'Tap any rigid duct line on the drawing to mark its layer as Duct',
+    layerMarkedDuctNotice: (name) => `Marked layer "${name}" as Duct`,
+    layerRoleLabel: 'Layer Type',
+    layerRoles: {
+      DUCT: 'Duct',
+      FLEX: 'Flex duct',
+      DIFFUSER: 'Diffuser/Grille',
+      IGNORE: 'Ignore',
+    },
     layerPickedNotice: (name) => `Picked layer: ${name}`,
     layerNotFoundAtTap: 'No CAD geometry at that spot — zoom in or tap directly on a line',
     layerTagLabel: 'CAD Layer',
@@ -2381,6 +2396,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     layersFilterNonEmpty: 'غير الفارغة',
     pickLayerFromCanvas: 'التقاط من الرسم',
     pickLayerActiveHint: 'انقر على أي خط أو شكل في المخطط لتحديد طبقته',
+    markDuctLayerBtn: 'انقر على خط دكت لتحديد طبقته',
+    markDuctLayerActiveHint: 'انقر على أي خط دكت صلب في المخطط لتعيين طبقته كـ دكت',
+    layerMarkedDuctNotice: (name) => `تم تعيين الطبقة "${name}" كطبقة دكت`,
+    layerRoleLabel: 'نوع الطبقة',
+    layerRoles: {
+      DUCT: 'دكت',
+      FLEX: 'دكت مرن',
+      DIFFUSER: 'دفيوزر / جريل',
+      IGNORE: 'تجاهل',
+    },
     layerPickedNotice: (name) => `تم تحديد الطبقة: ${name}`,
     layerNotFoundAtTap: 'لا يوجد عنصر CAD في هذه النقطة — قرّب العرض أو انقر على الخط مباشرة',
     layerTagLabel: 'طبقة CAD',

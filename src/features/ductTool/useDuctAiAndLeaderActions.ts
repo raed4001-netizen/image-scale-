@@ -16,6 +16,7 @@ import type {
   NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   RenderedPage,
 } from '../../types/scalemeter';
 import { TRANSLATIONS } from '../../i18n/translations';
@@ -35,7 +36,7 @@ import {
   SmartDuctDraftAnalysis,
   solveArcApexFromRadius,
 } from '../../utils/smartDuctPathEngine';
-import { isLikelyDuctLayer } from '../../utils/hvacDuctTakeoff';
+import { isDuctLayer } from '../../utils/hvacDuctTakeoff';
 import { detectVectorDuctCenterline } from '../../utils/ductCenterlineEngine';
 import {
   ActiveDuctZoneState,
@@ -70,6 +71,7 @@ export interface UseDuctAiAndLeaderActionsParams {
   renderedPage: RenderedPage | null;
   activeDwgScene: DwgScene | undefined;
   dwgLayers: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   cadTextAnnotationsList: CadTextAnnotation[];
   hiddenLayerIndices: ReadonlySet<number>;
   calibrations: Record<number, PageCalibration | undefined>;
@@ -138,6 +140,7 @@ export function useDuctAiAndLeaderActions({
   renderedPage,
   activeDwgScene,
   dwgLayers,
+  layerRoles,
   cadTextAnnotationsList,
   hiddenLayerIndices,
   calibrations,
@@ -279,6 +282,9 @@ export function useDuctAiAndLeaderActions({
           };
           const hit = detectVectorDuctCenterline(pool, probe, {
             aspectRatio: aspect,
+            layers: dwgLayers,
+            layerRoles,
+            ductLayersOnly: true,
             hiddenLayerIndices,
             spatialIndex:
               pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
@@ -313,7 +319,7 @@ export function useDuctAiAndLeaderActions({
         .slice(0, 60);
 
       const ductLayerNames = dwgLayers
-        .filter((l) => isLikelyDuctLayer(l.name))
+        .filter((l) => isDuctLayer(l.index, dwgLayers, layerRoles))
         .map((l) => l.name)
         .slice(0, 30);
 
@@ -410,6 +416,8 @@ export function useDuctAiAndLeaderActions({
       events: mergedDuctEvents,
       segments: refinePool,
       curvePrimitives: renderedPage.curvePrimitives,
+      layers: dwgLayers,
+      layerRoles,
       hiddenLayerIndices,
       spatialIndex: refineSpatial,
       calibration: currentCalibration,
@@ -475,6 +483,8 @@ export function useDuctAiAndLeaderActions({
     smartDuctAnalysis?.suggestedSize.widthMm,
     smartDuctAnalysis?.suggestedSize.diameterMm,
     getFastRecognitionPool,
+    dwgLayers,
+    layerRoles,
     hiddenLayerIndices,
     currentCalibration,
     editingDuctMeasurement,

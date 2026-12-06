@@ -1,11 +1,13 @@
 import {
   CadCurvePrimitive,
+  CadLayerInfo,
   DuctSegmentCurve,
   MeasurementItem,
   MeasurementType,
   NormalizedPoint,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SnapResult,
   SpatialIndexLike,
   ToolMode,
@@ -336,6 +338,12 @@ export function resolveNonDuctSmartPoint(params: {
   geometrySnapEnabled: boolean;
   centerlinePool?: PdfVectorSegment[];
   stopAtCrossLines: boolean;
+  ductLayerOptions?: {
+    ductLayersOnly?: boolean;
+    layers?: readonly CadLayerInfo[];
+    layerRoles?: ProjectLayerRolesMap;
+  };
+  orthoAnglesDeg?: readonly number[];
   commonAngleSnapEnabled: boolean;
   angleSnapThreshold90Deg: number;
   angleSnapThreshold45Deg: number;
@@ -360,6 +368,8 @@ export function resolveNonDuctSmartPoint(params: {
     geometrySnapEnabled,
     centerlinePool,
     stopAtCrossLines,
+    ductLayerOptions,
+    orthoAnglesDeg,
     commonAngleSnapEnabled,
     angleSnapThreshold90Deg,
     angleSnapThreshold45Deg,
@@ -386,7 +396,9 @@ export function resolveNonDuctSmartPoint(params: {
       curvePrimitives,
       geometrySnapEnabled,
       geometrySnapEnabled ? centerlinePool : undefined,
-      stopAtCrossLines
+      stopAtCrossLines,
+      undefined,
+      ductLayerOptions
     );
     if (snap) {
       working = snap.point;
@@ -404,7 +416,7 @@ export function resolveNonDuctSmartPoint(params: {
         snap.kind !== 'TANGENT' &&
         snap.kind !== 'CENTERLINE')
     ) {
-      working = applyOrthoLock(anchor, working, aspect);
+      working = applyOrthoLock(anchor, working, aspect, orthoAnglesDeg);
     }
   } else if (
     commonAngleSnapEnabled &&

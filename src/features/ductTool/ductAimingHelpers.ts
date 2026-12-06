@@ -1,5 +1,6 @@
 import type {
   CadCurvePrimitive,
+  CadLayerInfo,
   DuctCenterlineSnapResult,
   DuctCorridorBoundary,
   DuctElbowRadiusRef,
@@ -15,6 +16,7 @@ import type {
   NormalizedPoint,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SmartDetectedHvacSymbol,
   SnapResult,
   SpatialIndexLike,
@@ -28,7 +30,12 @@ import {
   findNearestCadElbowFromHighlights,
   getEffectiveElbowWidthMm,
 } from '../../utils/smartDuctPathEngine';
-import { traceGiantDuctLine } from '../../utils/hvacDuctTakeoff';
+import {
+  getActiveDuctLayersContext,
+  getActiveProjectLayerRolesContext,
+  isDuctLayer,
+  traceGiantDuctLine,
+} from '../../utils/hvacDuctTakeoff';
 import { resolveSnapToGeometryCenterline } from '../../utils/ductCenterlineEngine';
 import { resolveDuctSmartGuide } from '../../utils/hvacSmartSnapGuide';
 import {
@@ -126,8 +133,167 @@ export function buildCadViewportElbowFromArcHit(
     inferredWidthMm: arcHit.inferredWidthMm,
     arcLengthMm: arcHit.arcLengthMm,
     heelArcLengthMm: arcHit.heelArcLengthMm,
+    layerIndex: arcHit.curve.layerIndex,
     arcHit,
   };
+}
+
+export interface DuctElbowConfidenceContext {
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
+  calibration?: PageCalibration;
+}
+
+/**
+ * Confident arc elbow gate for overriding `findMagneticSnap`:
+ * 1. Both walls found (concentric arc pair or detected opposite straight wall with confirmed width/samples)
+ * 2. On a designated Duct layer (`isDuctLayer`)
+ * 3. Sensible elbow radius (normalized bounds, ratio to wall separation, and calibrated mm bounds)
+ */
+export function isConfidentCadArcElbowHit(
+  arcHit: CadArcElbowHit | null | undefined,
+  ctx?: DuctElbowConfidenceContext
+): arcHit is CadArcElbowHit {
+  if (!arcHit) return false;
+  if (!Number.isFinite(arcHit.sweepDeg) || arcHit.sweepDeg < 10 || arcHit.sweepDeg > 165) {
+    return false;
+  }
+
+  // 1. Both walls must be detected in geometry (reject SINGLE_ARC and HUD-width guesses without opposite wall)
+  const hasPairedWallsRole =
+    arcHit.heelRole === 'CONCENTRIC_PAIR' ||
+    arcHit.heelRole === 'OUTER_HEEL_ARC' ||
+    arcHit.heelRole === 'INNER_THROAT_ARC';
+  const wIso = arcHit.inferredWidthIso;
+  if (
+    !hasPairedWallsRole ||
+    wIso === undefined ||
+    !Number.isFinite(wIso) ||
+    wIso <= 0.0005 ||
+    !arcHit.heelSamples ||
+    arcHit.heelSamples.length < 2 ||
+    !arcHit.throatSamples ||
+    arcHit.throatSamples.length < 2
+  ) {
+    return false;
+  }
+
+  // 2. Must sit on a Duct layer
+  const resolvedLayers = ctx?.layers ?? getActiveDuctLayersContext();
+  const resolvedRoles = ctx?.layerRoles ?? getActiveProjectLayerRolesContext();
+  if (!isDuctLayer(arcHit.curve.layerIndex, resolvedLayers, resolvedRoles)) {
+    return false;
+  }
+
+  // 3. Sensible radius in isotropic space, relative to duct width, and in calibrated mm
+  const rIso = arcHit.radiusIso;
+  if (!Number.isFinite(rIso) || rIso < 0.0015 || rIso > 0.25) {
+    return false;
+  }
+  if (rIso < wIso * 0.45 || rIso > wIso * 4.5) {
+    return false;
+  }
+
+  const mmPerH = ctx?.calibration ? getScaleFactorPerHeight(ctx.calibration, 'mm') : null;
+  const resolvedRadiusMm =
+    arcHit.radiusMm ?? (mmPerH && mmPerH > 0 ? Math.round(rIso * mmPerH) : undefined);
+  if (resolvedRadiusMm !== undefined && (resolvedRadiusMm < 50 || resolvedRadiusMm > 4500)) {
+    return false;
+  }
+  const resolvedWidthMm =
+    arcHit.inferredWidthMm ?? (mmPerH && mmPerH > 0 ? Math.round(wIso * mmPerH) : undefined);
+  if (resolvedWidthMm !== undefined && (resolvedWidthMm < 50 || resolvedWidthMm > 3500)) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Confident mitered elbow gate: both inner throat & outer heel corners found, on a Duct layer, sensible size/angle.
+ */
+export function isConfidentCadMiterElbowHit(
+  elbow: CadViewportElbowHighlight | null | undefined,
+  ctx?: DuctElbowConfidenceContext
+): elbow is CadViewportElbowHighlight {
+  if (!elbow || elbow.kind !== 'MITER') return false;
+  if (!Number.isFinite(elbow.sweepDeg) || elbow.sweepDeg < 15 || elbow.sweepDeg > 135) {
+    return false;
+  }
+  const wIso = elbow.inferredWidthIso;
+  if (
+    !elbow.heelCorner ||
+    !elbow.throatCorner ||
+    wIso === undefined ||
+    !Number.isFinite(wIso) ||
+    wIso <= 0.001 ||
+    wIso > 0.2 ||
+    !elbow.heelSamples ||
+    elbow.heelSamples.length < 2 ||
+    !elbow.throatSamples ||
+    elbow.throatSamples.length < 2
+  ) {
+    return false;
+  }
+
+  const resolvedLayers = ctx?.layers ?? getActiveDuctLayersContext();
+  const resolvedRoles = ctx?.layerRoles ?? getActiveProjectLayerRolesContext();
+  if (!isDuctLayer(elbow.layerIndex, resolvedLayers, resolvedRoles)) {
+    return false;
+  }
+
+  const mmPerH = ctx?.calibration ? getScaleFactorPerHeight(ctx.calibration, 'mm') : null;
+  const resolvedWidthMm =
+    elbow.inferredWidthMm ?? (mmPerH && mmPerH > 0 ? Math.round(wIso * mmPerH) : undefined);
+  if (resolvedWidthMm !== undefined && (resolvedWidthMm < 50 || resolvedWidthMm > 3500)) {
+    return false;
+  }
+
+  return true;
+}
+
+export function isConfidentCadViewportElbow(
+  elbow: CadViewportElbowHighlight | null | undefined,
+  ctx?: DuctElbowConfidenceContext
+): elbow is CadViewportElbowHighlight {
+  if (!elbow) return false;
+  if (elbow.kind === 'ARC') {
+    if (elbow.arcHit) {
+      return isConfidentCadArcElbowHit(elbow.arcHit, ctx);
+    }
+    const rIso = elbow.radiusIso;
+    const wIso = elbow.inferredWidthIso;
+    if (
+      rIso === undefined ||
+      wIso === undefined ||
+      !Number.isFinite(rIso) ||
+      !Number.isFinite(wIso) ||
+      rIso < 0.0015 ||
+      rIso > 0.25 ||
+      wIso <= 0.0005 ||
+      rIso < wIso * 0.45 ||
+      rIso > wIso * 4.5 ||
+      !elbow.heelSamples ||
+      elbow.heelSamples.length < 2 ||
+      !elbow.throatSamples ||
+      elbow.throatSamples.length < 2
+    ) {
+      return false;
+    }
+    const resolvedLayers = ctx?.layers ?? getActiveDuctLayersContext();
+    const resolvedRoles = ctx?.layerRoles ?? getActiveProjectLayerRolesContext();
+    if (!isDuctLayer(elbow.layerIndex, resolvedLayers, resolvedRoles)) {
+      return false;
+    }
+    const mmPerH = ctx?.calibration ? getScaleFactorPerHeight(ctx.calibration, 'mm') : null;
+    const resolvedRadiusMm =
+      elbow.radiusMm ?? (mmPerH && mmPerH > 0 ? Math.round(rIso * mmPerH) : undefined);
+    if (resolvedRadiusMm !== undefined && (resolvedRadiusMm < 50 || resolvedRadiusMm > 4500)) {
+      return false;
+    }
+    return true;
+  }
+  return isConfidentCadMiterElbowHit(elbow, ctx);
 }
 
 export interface ResolveDuctElbowSnapTargetParams {
@@ -143,6 +309,8 @@ export interface ResolveDuctElbowSnapTargetParams {
   curvePrimitives: CadCurvePrimitive[] | undefined;
   vectorSegments: PdfVectorSegment[];
   currentCalibration: PageCalibration | undefined;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices: ReadonlySet<number>;
   ductShape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   ductWidthMmStr: string;
@@ -176,6 +344,8 @@ export function resolveDuctElbowSnapTarget({
   curvePrimitives,
   vectorSegments,
   currentCalibration,
+  layers,
+  layerRoles,
   hiddenLayerIndices,
   ductShape,
   ductWidthMmStr,
@@ -185,7 +355,11 @@ export function resolveDuctElbowSnapTarget({
   directArcMaxDistIso,
   includeStraightHoverHighlight = false,
 }: ResolveDuctElbowSnapTargetParams): ResolveDuctElbowSnapTargetResult {
-  if (ductSnapMode === 'FREE') {
+  const elbowDetectionAllowed =
+    ductSnapMode !== 'FREE' &&
+    (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT');
+
+  if (!elbowDetectionAllowed) {
     return {
       vpElbow: null,
       arcHit: null,
@@ -195,19 +369,26 @@ export function resolveDuctElbowSnapTarget({
     };
   }
 
+  const confidenceCtx: DuctElbowConfidenceContext = {
+    layers,
+    layerRoles,
+    calibration: currentCalibration,
+  };
+
   const elbowSearchIso = Math.max(
     ductPolicy?.arcMaxDistIso ?? 0.016,
     Math.min(0.028, (isCoarse ? coarsePx : 18) / Math.max(1, pageScreenH))
   );
 
-  const canCheckVpElbow = includeStraightHoverHighlight
-    ? viewportCadElbows.length > 0
-    : (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT') &&
-      viewportCadElbows.length > 0;
+  const confidentViewportElbows =
+    viewportCadElbows.length > 0
+      ? viewportCadElbows.filter((e) => isConfidentCadViewportElbow(e, confidenceCtx))
+      : [];
 
-  const vpElbow = canCheckVpElbow
-    ? findNearestCadElbowFromHighlights(probe, viewportCadElbows, aspect, elbowSearchIso)
-    : null;
+  const vpElbow =
+    confidentViewportElbows.length > 0
+      ? findNearestCadElbowFromHighlights(probe, confidentViewportElbows, aspect, elbowSearchIso)
+      : null;
 
   const effW = getEffectiveElbowWidthMm({
     shape: ductShape,
@@ -215,47 +396,46 @@ export function resolveDuctElbowSnapTarget({
     diameterMm: Number(ductDiameterMmStr) > 0 ? Number(ductDiameterMmStr) : undefined,
   });
 
+  const resolvedMaxDistIso =
+    directArcMaxDistIso ??
+    ductPolicy?.arcMaxDistIso ??
+    Math.min(0.016, 14 / Math.max(1, pageScreenH));
+
   if (includeStraightHoverHighlight) {
     let arcHit: CadArcElbowHit | null = null;
     let miterElbowHit: CadViewportElbowHighlight | null = null;
     let nextCadArc: { hit: CadArcElbowHit; label: string } | null = null;
     let nextCadElbow: { hit: CadViewportElbowHighlight; label: string } | null = null;
 
-    const canHighlightOrSnap =
-      Boolean(ductPolicy?.allowArcElbowSnap) ||
-      (ductPlacementMode === 'STRAIGHT' && Boolean(vpElbow));
-
-    if (vpElbow && canHighlightOrSnap) {
+    if (vpElbow) {
       const elbowLabel = formatCadElbowBadgeLabel(vpElbow, elbowRadiusMode);
       nextCadElbow = { hit: vpElbow, label: elbowLabel };
-      if (vpElbow.kind === 'ARC' && vpElbow.arcHit && Boolean(ductPolicy?.allowArcElbowSnap)) {
+      if (vpElbow.kind === 'ARC' && vpElbow.arcHit && isConfidentCadArcElbowHit(vpElbow.arcHit, confidenceCtx)) {
         arcHit = vpElbow.arcHit;
         nextCadArc = { hit: vpElbow.arcHit, label: elbowLabel };
-      } else if (ductSnapMode === 'CAD' || ductPlacementMode === 'ELBOW_ARC') {
+      } else if (isConfidentCadMiterElbowHit(vpElbow, confidenceCtx)) {
         miterElbowHit = vpElbow;
       }
-    } else if (
-      Boolean(ductPolicy?.allowArcElbowSnap) &&
-      ((curvePrimitives?.length ?? 0) > 0 || vectorSegments.length >= 4)
-    ) {
-      arcHit = findNearestCadArcElbow(probe, curvePrimitives, {
+    } else if ((curvePrimitives?.length ?? 0) > 0 || vectorSegments.length >= 4) {
+      const rawArcHit = findNearestCadArcElbow(probe, curvePrimitives, {
         aspectRatio: aspect,
         calibration: currentCalibration,
+        layers,
+        layerRoles,
         hiddenLayerIndices,
-        maxDistIso:
-          directArcMaxDistIso ??
-          ductPolicy?.arcMaxDistIso ??
-          Math.min(0.016, 14 / Math.max(1, pageScreenH)),
+        maxDistIso: resolvedMaxDistIso,
         ductWidthMm: effW,
         radiusRef: elbowRadiusMode,
         vectorSegments,
-        fallbackElbows: viewportCadElbows,
+        fallbackElbows: confidentViewportElbows,
+        candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, confidenceCtx),
       });
-      if (arcHit) {
-        const arcLabel = formatCadArcElbowBadgeLabel(arcHit, elbowRadiusMode);
-        nextCadArc = { hit: arcHit, label: arcLabel };
+      if (isConfidentCadArcElbowHit(rawArcHit, confidenceCtx)) {
+        arcHit = rawArcHit;
+        const arcLabel = formatCadArcElbowBadgeLabel(rawArcHit, elbowRadiusMode);
+        nextCadArc = { hit: rawArcHit, label: arcLabel };
         nextCadElbow = {
-          hit: buildCadViewportElbowFromArcHit(arcHit),
+          hit: buildCadViewportElbowFromArcHit(rawArcHit),
           label: arcLabel,
         };
       }
@@ -264,27 +444,32 @@ export function resolveDuctElbowSnapTarget({
     return { vpElbow, arcHit, miterElbowHit, nextCadArc, nextCadElbow };
   }
 
-  const arcHit = ductPolicy?.allowArcElbowSnap
-    ? vpElbow?.kind === 'ARC' && vpElbow.arcHit
-      ? vpElbow.arcHit
-      : findNearestCadArcElbow(probe, curvePrimitives, {
-          aspectRatio: aspect,
-          calibration: currentCalibration,
-          hiddenLayerIndices,
-          maxDistIso:
-            directArcMaxDistIso ??
-            ductPolicy?.arcMaxDistIso ??
-            Math.min(0.016, 14 / Math.max(1, pageScreenH)),
-          ductWidthMm: effW,
-          radiusRef: elbowRadiusMode,
-          vectorSegments,
-          fallbackElbows: viewportCadElbows,
-        })
-    : null;
+  let arcHit: CadArcElbowHit | null = null;
+  if (vpElbow?.kind === 'ARC' && vpElbow.arcHit && isConfidentCadArcElbowHit(vpElbow.arcHit, confidenceCtx)) {
+    arcHit = vpElbow.arcHit;
+  } else {
+    const rawArcHit = findNearestCadArcElbow(probe, curvePrimitives, {
+      aspectRatio: aspect,
+      calibration: currentCalibration,
+      layers,
+      layerRoles,
+      hiddenLayerIndices,
+      maxDistIso: resolvedMaxDistIso,
+      ductWidthMm: effW,
+      radiusRef: elbowRadiusMode,
+      vectorSegments,
+      fallbackElbows: confidentViewportElbows,
+      candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, confidenceCtx),
+    });
+    if (isConfidentCadArcElbowHit(rawArcHit, confidenceCtx)) {
+      arcHit = rawArcHit;
+    }
+  }
 
   const miterElbowHit =
     !arcHit &&
     vpElbow?.kind === 'MITER' &&
+    isConfidentCadMiterElbowHit(vpElbow, confidenceCtx) &&
     (ductSnapMode === 'CAD' ||
       ductPlacementMode === 'ELBOW_ARC' ||
       (allowNon90MiterFallback && Math.abs(vpElbow.sweepDeg - 90) > 4))
@@ -297,6 +482,74 @@ export function resolveDuctElbowSnapTarget({
     miterElbowHit,
     nextCadArc: null,
     nextCadElbow: null,
+  };
+}
+
+export function applyConfidentElbowOverrideToBaseSnap(params: {
+  basePoint: NormalizedPoint;
+  baseSnap: SnapResult | null;
+  arcHit: CadArcElbowHit | null;
+  miterElbowHit: CadViewportElbowHighlight | null;
+  confidenceCtx?: DuctElbowConfidenceContext;
+  preserveStopBoundary?: boolean;
+}): {
+  point: NormalizedPoint;
+  snap: SnapResult | null;
+  confidentArcHit: CadArcElbowHit | null;
+  confidentMiterElbowHit: CadViewportElbowHighlight | null;
+} {
+  const {
+    basePoint,
+    baseSnap,
+    arcHit,
+    miterElbowHit,
+    confidenceCtx,
+    preserveStopBoundary = true,
+  } = params;
+
+  const confidentArcHit = isConfidentCadArcElbowHit(arcHit, confidenceCtx) ? arcHit : null;
+  if (confidentArcHit) {
+    return {
+      point: confidentArcHit.snapPoint,
+      snap: {
+        point: confidentArcHit.snapPoint,
+        kind: baseSnap?.kind ?? 'EDGE',
+        snappedSegment: baseSnap?.snappedSegment,
+        centerlineResult: baseSnap?.centerlineResult,
+        stopBoundary: preserveStopBoundary ? baseSnap?.stopBoundary : undefined,
+        snappedArcSamples: confidentArcHit.arcSamples,
+        snappedArcSweepDeg: Math.round(confidentArcHit.sweepDeg),
+      },
+      confidentArcHit,
+      confidentMiterElbowHit: null,
+    };
+  }
+
+  const confidentMiterElbowHit = isConfidentCadMiterElbowHit(miterElbowHit, confidenceCtx)
+    ? miterElbowHit
+    : null;
+  if (confidentMiterElbowHit) {
+    return {
+      point: confidentMiterElbowHit.snapPoint,
+      snap: {
+        point: confidentMiterElbowHit.snapPoint,
+        kind: 'INTERSECTION',
+        snappedSegment: baseSnap?.snappedSegment,
+        centerlineResult: baseSnap?.centerlineResult,
+        stopBoundary: baseSnap?.stopBoundary,
+        snappedArcSamples: confidentMiterElbowHit.arcSamples,
+        snappedArcSweepDeg: Math.round(confidentMiterElbowHit.sweepDeg),
+      },
+      confidentArcHit: null,
+      confidentMiterElbowHit,
+    };
+  }
+
+  return {
+    point: basePoint,
+    snap: baseSnap,
+    confidentArcHit: null,
+    confidentMiterElbowHit: null,
   };
 }
 
@@ -324,6 +577,8 @@ export interface ResolveDuctHoverAimingParams {
   curvePrimitives: CadCurvePrimitive[] | undefined;
   sourceCanvas: HTMLCanvasElement;
   currentCalibration: PageCalibration | undefined;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices: ReadonlySet<number>;
   ductPolicy: DuctSnapPolicy | null;
   viewportCadElbows: CadViewportElbowHighlight[];
@@ -369,6 +624,8 @@ export function resolveDuctHoverAiming({
   curvePrimitives,
   sourceCanvas,
   currentCalibration,
+  layers,
+  layerRoles,
   hiddenLayerIndices,
   ductPolicy,
   viewportCadElbows,
@@ -389,6 +646,8 @@ export function resolveDuctHoverAiming({
     fastPool.length > 0
       ? traceGiantDuctLine(fastPool, rawNorm, {
           aspectRatio: aspect,
+          layers,
+          layerRoles,
           hiddenLayerIndices,
           spatialIndex: fastSpatial,
           maxPickDistIso: Math.max(0.012, (isTouchOrPen ? 26 : 18) / Math.max(1, pageScreenH)),
@@ -434,6 +693,9 @@ export function resolveDuctHoverAiming({
     ? (snap?.centerlineResult ??
       resolveSnapToGeometryCenterline(fastPool, rawNorm, {
         aspectRatio: aspect,
+        layers,
+        layerRoles,
+        ductLayersOnly: activeTool === 'DUCT',
         hiddenLayerIndices,
         spatialIndex: fastSpatial,
         sourceCanvas,
@@ -458,6 +720,8 @@ export function resolveDuctHoverAiming({
           allSegments: fastPool,
           aspectRatio: aspect,
           calibration: currentCalibration,
+          layers,
+          layerRoles,
           hiddenLayerIndices,
           spatialIndex: fastSpatial,
           sourceCanvas,
@@ -488,6 +752,8 @@ export function resolveDuctHoverAiming({
           curvePrimitives,
           vectorSegments: fastPool,
           currentCalibration,
+          layers,
+          layerRoles,
           hiddenLayerIndices,
           ductShape,
           ductWidthMmStr,
@@ -538,6 +804,8 @@ export interface ResolveDuctCrosshairAimingParams {
   curvePrimitives: CadCurvePrimitive[] | undefined;
   sourceCanvas: HTMLCanvasElement;
   currentCalibration: PageCalibration | undefined;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices: ReadonlySet<number>;
   ductPolicy: DuctSnapPolicy | null;
   viewportCadElbows: CadViewportElbowHighlight[];
@@ -578,6 +846,8 @@ export function resolveDuctCrosshairAiming({
   curvePrimitives,
   sourceCanvas,
   currentCalibration,
+  layers,
+  layerRoles,
   hiddenLayerIndices,
   ductPolicy,
   viewportCadElbows,
@@ -605,6 +875,8 @@ export function resolveDuctCrosshairAiming({
           curvePrimitives,
           vectorSegments: pool,
           currentCalibration,
+          layers,
+          layerRoles,
           hiddenLayerIndices,
           ductShape,
           ductWidthMmStr,
@@ -631,6 +903,8 @@ export function resolveDuctCrosshairAiming({
     pool.length > 0
       ? traceGiantDuctLine(pool, crosshairNorm, {
           aspectRatio: aspect,
+          layers,
+          layerRoles,
           hiddenLayerIndices,
           spatialIndex: poolSpatial,
           maxPickDistIso: Math.max(0.012, (isCoarsePointer ? 26 : 18) / Math.max(1, pageH)),
@@ -654,6 +928,9 @@ export function resolveDuctCrosshairAiming({
       ? (snap?.centerlineResult ??
         resolveSnapToGeometryCenterline(pool, crosshairNorm, {
           aspectRatio: aspect,
+          layers,
+          layerRoles,
+          ductLayersOnly: activeTool === 'DUCT',
           hiddenLayerIndices,
           spatialIndex: poolSpatial,
           sourceCanvas,
@@ -677,6 +954,8 @@ export function resolveDuctCrosshairAiming({
           allSegments: pool,
           aspectRatio: aspect,
           calibration: currentCalibration,
+          layers,
+          layerRoles,
           hiddenLayerIndices,
           spatialIndex: poolSpatial,
           sourceCanvas,

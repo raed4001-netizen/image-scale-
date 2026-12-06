@@ -1,12 +1,20 @@
 import {
+  CadLayerInfo,
   DuctCenterlineSnapResult,
   NormalizedPoint,
   NormalizedRect,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SpatialIndexLike,
 } from '../types/scalemeter';
 import { isotropicDistance } from './geometry';
 import { analyzeCorridorTransverseBoundaries } from './hvacCorridorBoundaryEngine';
+import {
+  getActiveDuctLayersContext,
+  getActiveProjectLayerRolesContext,
+  hasConfiguredDuctLayers,
+  isDuctLayer,
+} from './hvacDuctTakeoff';
 
 export interface DetectVectorCenterlineOptions {
   aspectRatio: number;
@@ -16,6 +24,9 @@ export interface DetectVectorCenterlineOptions {
   minWidthIso?: number;
   maxWidthIso?: number;
   disableBoundaryTrim?: boolean;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
+  ductLayersOnly?: boolean;
 }
 
 interface CachedCenterlineSegGrid {
@@ -168,10 +179,27 @@ export function detectVectorDuctCenterline(
     seedDist: number;
   }
 
+  const resolvedLayers = options.layers ?? getActiveDuctLayersContext();
+  const resolvedLayerRoles = options.layerRoles ?? getActiveProjectLayerRolesContext();
+  const enforceDuctLayersOnly =
+    Boolean(options.ductLayersOnly) &&
+    hasConfiguredDuctLayers(resolvedLayers, resolvedLayerRoles);
+  const knownLayerIndices = enforceDuctLayersOnly
+    ? new Set<number>(resolvedLayers.map((l) => l.index))
+    : null;
+
   const localSegs: LocalSeg[] = [];
   for (let i = 0; i < pool.length; i++) {
     const seg = pool[i];
     if (hidden && seg.layerIndex !== undefined && hidden.has(seg.layerIndex)) continue;
+    if (
+      enforceDuctLayersOnly &&
+      seg.layerIndex !== undefined &&
+      knownLayerIndices!.has(seg.layerIndex) &&
+      !isDuctLayer(seg.layerIndex, resolvedLayers, resolvedLayerRoles)
+    ) {
+      continue;
+    }
     const ax = seg.p1.x * aspect;
     const ay = seg.p1.y;
     const bx = seg.p2.x * aspect;

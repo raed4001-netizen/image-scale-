@@ -13,6 +13,7 @@ import {
   NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SmartDetectedDuctLine,
   SmartDetectedHvacSymbol,
   SmartDuctAiAssistResponse,
@@ -24,7 +25,7 @@ import {
 import { getScaleFactorPerHeight, isotropicDistance } from './geometry';
 import {
   classifyHvacLayerSystem,
-  isLikelyDuctLayer,
+  isDuctOrFlexLayer,
   mergeSegmentsIntoGiantRuns,
   traceGiantDuctLine,
 } from './hvacDuctTakeoff';
@@ -603,6 +604,7 @@ export function scanViewportSmartDuctsAndSymbols(input: {
   curvePrimitives?: CadCurvePrimitive[];
   blockInstances?: CadGpuBlockInstances;
   layers?: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   textAnnotations?: CadTextAnnotation[];
   hiddenLayerIndices?: ReadonlySet<number>;
   calibration?: PageCalibration;
@@ -619,6 +621,7 @@ export function scanViewportSmartDuctsAndSymbols(input: {
     curvePrimitives = [],
     blockInstances,
     layers = [],
+    layerRoles,
     textAnnotations = [],
     hiddenLayerIndices,
     calibration,
@@ -682,7 +685,7 @@ export function scanViewportSmartDuctsAndSymbols(input: {
 
   // Determine whether drawing has explicit HVAC layers
   const hasExplicitDuctLayers = layers.some(
-    (l) => !hiddenLayerIndices?.has(l.index) && isLikelyDuctLayer(l.name)
+    (l) => !hiddenLayerIndices?.has(l.index) && isDuctOrFlexLayer(l.index, layers, layerRoles)
   );
 
   // Build clean viewport duct segment pool:
@@ -690,8 +693,7 @@ export function scanViewportSmartDuctsAndSymbols(input: {
   const ductSegs: PdfVectorSegment[] = [];
   if (hasExplicitDuctLayers) {
     for (const s of viewportSegments) {
-      const lName = s.layerIndex !== undefined ? layerMap.get(s.layerIndex)?.name : undefined;
-      if (lName && isLikelyDuctLayer(lName)) {
+      if (s.layerIndex !== undefined && isDuctOrFlexLayer(s.layerIndex, layers, layerRoles)) {
         ductSegs.push(s);
       }
     }
@@ -745,6 +747,8 @@ export function scanViewportSmartDuctsAndSymbols(input: {
       aspectRatio,
       calibration,
       curvePrimitives: viewportCurves,
+      layers,
+      layerRoles,
       hiddenLayerIndices,
       preferCenterline: true,
       stopAtCrossLines: true,
@@ -890,6 +894,7 @@ export function scanViewportSmartDuctsAndSymbols(input: {
     curvePrimitives: viewportCurves,
     blockInstances,
     layers,
+    layerRoles,
     textAnnotations: viewportTexts,
     hiddenLayerIndices,
     pageWidthPx: Math.max(100, Math.round(aspectRatio * 1000)),
@@ -1127,6 +1132,8 @@ export function traceLineWithConnectedBranches(input: {
   segments: PdfVectorSegment[];
   seedPoint: NormalizedPoint;
   aspectRatio: number;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   hiddenLayerIndices?: ReadonlySet<number>;
   spatialIndex?: SpatialIndexLike;
   curvePrimitives?: CadCurvePrimitive[];
@@ -1146,6 +1153,8 @@ export function traceLineWithConnectedBranches(input: {
     segments,
     seedPoint,
     aspectRatio,
+    layers,
+    layerRoles,
     hiddenLayerIndices,
     spatialIndex,
     curvePrimitives,
@@ -1156,6 +1165,8 @@ export function traceLineWithConnectedBranches(input: {
 
   const mainRun = traceGiantDuctLine(segments, seedPoint, {
     aspectRatio,
+    layers,
+    layerRoles,
     hiddenLayerIndices,
     spatialIndex,
     curvePrimitives,
@@ -1261,6 +1272,8 @@ export function traceLineWithConnectedBranches(input: {
 
       const bTrace = traceGiantDuctLine(segments, midSeg, {
         aspectRatio,
+        layers,
+        layerRoles,
         hiddenLayerIndices,
         spatialIndex,
         curvePrimitives,

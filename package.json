@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/*.test.ts",
+    "test": "tsx --test src/utils/*.test.ts src/features/*/*.test.ts",
     "android:prepare": "tsx scripts/prepare-android.ts",
     "cap:sync": "npm run build && npm run android:prepare"
   },

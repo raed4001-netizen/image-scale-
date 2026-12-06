@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   clientPointToNorm,
   computeZoomAroundViewportPoint,
+  getDwgSceneCacheMaxVerts,
   normPointToScreen,
   releaseUnusedHdTileCanvases,
   resolveLivePageScreenSize,
@@ -121,4 +122,9 @@ test('zoom around cursor keeps anchor point stationary on screen', () => {
   // After zoom=2, panX + 200 * 2 should still equal 250
   assert.equal(next.panX + 200 * next.zoom, 250);
   assert.equal(next.panY + 100 * next.zoom, 130);
+});
+
+test('getDwgSceneCacheMaxVerts enforces 4M mobile and 6M desktop cache limits', () => {
+  assert.equal(getDwgSceneCacheMaxVerts(true), 4_000_000);
+  assert.equal(getDwgSceneCacheMaxVerts(false), 6_000_000);
 });

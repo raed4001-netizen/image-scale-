@@ -12,6 +12,7 @@ import type {
   MeasurementUnit,
   NormalizedPoint,
   PageCalibration,
+  ProjectLayerRolesMap,
   RenderedPage,
   ToolMode,
 } from '../../types/scalemeter';
@@ -40,6 +41,7 @@ export interface UseDuctDerivedStateParams {
   displayUnit: MeasurementUnit;
   language: AppLanguage;
   dwgLayers: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   cadTextAnnotationsList: CadTextAnnotation[];
   hiddenLayerIndices: ReadonlySet<number>;
   activeDuctZone: ActiveDuctZoneState;
@@ -60,6 +62,7 @@ export function useDuctDerivedState({
   displayUnit,
   language,
   dwgLayers,
+  layerRoles,
   cadTextAnnotationsList,
   hiddenLayerIndices,
   activeDuctZone,
@@ -156,6 +159,7 @@ export function useDuctDerivedState({
       curvePrimitives: renderedPage.curvePrimitives,
       segmentCurves: activeDuctCurves,
       layers: dwgLayers,
+      layerRoles,
       textAnnotations: cadTextAnnotationsList,
       spatialIndex: renderedPage.spatialIndex,
       hiddenLayerIndices,
@@ -190,6 +194,7 @@ export function useDuctDerivedState({
     currentCalibration,
     displayUnit,
     dwgLayers,
+    layerRoles,
     cadTextAnnotationsList,
     hiddenLayerIndices,
   ]);

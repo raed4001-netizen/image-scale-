@@ -1,7 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { findMagneticSnap } from '../../utils/snapEngine';
-import { MeasurementItem, PageCalibration, PdfVectorSegment } from '../../types/scalemeter';
+import { findMagneticSnap, HVAC_POLAR_ANGLES_DEG } from '../../utils/snapEngine';
+import {
+  CadCurvePrimitive,
+  CadLayerInfo,
+  MeasurementItem,
+  PageCalibration,
+  PdfVectorSegment,
+  ProjectLayerRolesMap,
+} from '../../types/scalemeter';
 import {
   buildAngleMeasurement,
   buildAreaDraftMidpointSplit,
@@ -12,6 +19,7 @@ import {
   insertPointAtSegmentSplit,
   resolveMeasureHitTargetPrioritized,
   resolveNextMidpointIndexForEditBar,
+  resolveNonDuctSmartPoint,
   shouldCloseAreaDraftOnClick,
   undoLastPlainDraftPoint,
 } from './measureHelpers';
@@ -331,3 +339,119 @@ test('undoLastPlainDraftPoint, shouldCloseAreaDraftOnClick, and payload builders
   assert.equal(note.type, 'NOTE');
   assert.equal(note.color, '#A78BFA');
 });
+
+test('resolveNonDuctSmartPoint provides identical findMagneticSnap base for DUCT and DISTANCE with Duct-layer centerline filtering and polar ortho', () => {
+  const layers: CadLayerInfo[] = [
+    { index: 1, name: 'M-SA-DUCT', color: '#00E5FF', defaultVisible: true, entityCount: 4 },
+    { index: 2, name: 'A-WALL', color: '#94A3B8', defaultVisible: true, entityCount: 4 },
+  ];
+  const layerRoles: ProjectLayerRolesMap = {
+    'M-SA-DUCT': 'DUCT',
+    'A-WALL': 'IGNORE',
+  };
+  const wallPairSegments: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.48 }, p2: { x: 0.6, y: 0.48 }, lengthNorm: 0.4, layerIndex: 2 },
+    { p1: { x: 0.2, y: 0.52 }, p2: { x: 0.6, y: 0.52 }, lengthNorm: 0.4, layerIndex: 2 },
+  ];
+  const arcCurves: CadCurvePrimitive[] = [
+    {
+      kind: 'ARC',
+      cx: 0.5,
+      cy: 0.5,
+      rx: 0.05,
+      ry: 0.05,
+      startAngle: 0,
+      endAngle: Math.PI / 2,
+      layerIndex: 2,
+    },
+  ];
+
+  // Even when duct tool has straight ortho enabled, crisp CAD corner/quadrant from findMagneticSnap wins cleanly at 13px tolerance
+  const nearWallEndpoint = { x: 0.209, y: 0.484 }; // ~9.8px away (would miss 8px, hits 13px measurement base!)
+  const ductCornerSnap = resolveNonDuctSmartPoint({
+    rawNorm: nearWallEndpoint,
+    anchor: { x: 0.1, y: 0.2 },
+    allowSnap: true,
+    allowOrtho: true,
+    activeTool: 'DUCT',
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+    screenTolerancePx: 13,
+    measurements: [],
+    calibration: undefined,
+    vectorSegments: wallPairSegments,
+    intersections: [],
+    sourceCanvas: null,
+    geometrySnapEnabled: true,
+    centerlinePool: wallPairSegments,
+    stopAtCrossLines: true,
+    ductLayerOptions: {
+      ductLayersOnly: true,
+      layers,
+      layerRoles,
+    },
+    orthoAnglesDeg: HVAC_POLAR_ANGLES_DEG,
+    commonAngleSnapEnabled: true,
+    angleSnapThreshold90Deg: 3.5,
+    angleSnapThreshold45Deg: 3,
+  });
+
+  assert.equal(ductCornerSnap.snap?.kind, 'CORNER');
+  assert.deepEqual(ductCornerSnap.point, { x: 0.2, y: 0.48 });
+
+  // Quadrant snap on non-duct curve works via shared findMagneticSnap base
+  const ductQuadSnap = resolveNonDuctSmartPoint({
+    rawNorm: { x: 0.553, y: 0.502 },
+    anchor: null,
+    allowSnap: true,
+    allowOrtho: false,
+    activeTool: 'DUCT',
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+    screenTolerancePx: 13,
+    measurements: [],
+    calibration: undefined,
+    vectorSegments: [],
+    intersections: [],
+    sourceCanvas: null,
+    curvePrimitives: arcCurves,
+    geometrySnapEnabled: false,
+    stopAtCrossLines: true,
+    ductLayerOptions: {
+      ductLayersOnly: true,
+      layers,
+      layerRoles,
+    },
+    orthoAnglesDeg: HVAC_POLAR_ANGLES_DEG,
+    commonAngleSnapEnabled: false,
+    angleSnapThreshold90Deg: 3.5,
+    angleSnapThreshold45Deg: 3,
+  });
+  assert.equal(ductQuadSnap.snap?.kind, 'QUADRANT');
+  assert.ok(Math.abs(ductQuadSnap.point.x - 0.55) < 1e-4);
+
+  // Without CAD snap hit, DUCT ortho locks smoothly along HVAC 45-degree diagonal
+  const diagonalLock = resolveNonDuctSmartPoint({
+    rawNorm: { x: 0.4, y: 0.39 },
+    anchor: { x: 0.2, y: 0.2 },
+    allowSnap: true,
+    allowOrtho: true,
+    activeTool: 'DUCT',
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+    screenTolerancePx: 13,
+    measurements: [],
+    calibration: undefined,
+    vectorSegments: [],
+    intersections: [],
+    sourceCanvas: null,
+    geometrySnapEnabled: false,
+    stopAtCrossLines: true,
+    orthoAnglesDeg: HVAC_POLAR_ANGLES_DEG,
+    commonAngleSnapEnabled: true,
+    angleSnapThreshold90Deg: 3.5,
+    angleSnapThreshold45Deg: 3,
+  });
+  assert.ok(Math.abs((diagonalLock.point.x - 0.2) - (diagonalLock.point.y - 0.2)) < 1e-4);
+});
+

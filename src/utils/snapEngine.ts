@@ -1,11 +1,13 @@
 import {
   CadCurvePrimitive,
   CadDetectedShape,
+  CadLayerInfo,
   MeasurementItem,
   NormalizedPoint,
   PageCalibration,
   PdfDimensionTextHint,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SnapResult,
   SpatialIndexLike,
 } from '../types/scalemeter';
@@ -424,7 +426,12 @@ export function findMagneticSnap(
   geometrySnapEnabled = false,
   centerlineSegmentsPool?: PdfVectorSegment[],
   stopAtCrossLines = true,
-  centerlineMaxSearchIso?: number
+  centerlineMaxSearchIso?: number,
+  ductLayerOptions?: {
+    ductLayersOnly?: boolean;
+    layers?: readonly CadLayerInfo[];
+    layerRoles?: ProjectLayerRolesMap;
+  }
 ): SnapResult | null {
   const rawScreenX = rawNorm.x * pageWidthScreenPx;
   const rawScreenY = rawNorm.y * pageHeightScreenPx;
@@ -483,6 +490,9 @@ export function findMagneticSnap(
     const clResult = resolveSnapToGeometryCenterline(pool, rawNorm, {
       aspectRatio: aspect,
       hiddenLayerIndices,
+      layers: ductLayerOptions?.layers,
+      layerRoles: ductLayerOptions?.layerRoles,
+      ductLayersOnly: ductLayerOptions?.ductLayersOnly,
       spatialIndex: pool === vectorSegments ? spatialIndex : undefined,
       sourceCanvas,
       maxSearchIso:

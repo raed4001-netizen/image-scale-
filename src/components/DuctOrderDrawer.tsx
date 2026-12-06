@@ -62,6 +62,7 @@ import {
   PageCalibration,
   PdfVectorSegment,
   Project,
+  ProjectLayerRolesMap,
   SymbolMatchResult,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -131,6 +132,7 @@ interface DuctOrderDrawerProps {
   language: AppLanguage;
   projectTitle: string;
   layers: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   vectorSegments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
   blockInstances?: CadGpuBlockInstances;
@@ -245,6 +247,7 @@ export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
   language,
   projectTitle,
   layers,
+  layerRoles,
   vectorSegments,
   curvePrimitives = [],
   blockInstances,
@@ -438,6 +441,7 @@ export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
     if (!isOpen) return null;
     return computeDuctBuySummary({
       layers,
+      layerRoles,
       vectorSegments,
       shapeCountByLayer,
       pageWidthPx,
@@ -453,6 +457,7 @@ export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
   }, [
     isOpen,
     layers,
+    layerRoles,
     vectorSegments,
     shapeCountByLayer,
     pageWidthPx,
@@ -523,6 +528,7 @@ export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
     if (!isOpen) return { fittings: [], groups: [], totalCount: 0 };
     return detectDuctFittings({
       layers,
+      layerRoles,
       vectorSegments,
       curvePrimitives,
       blockInstances,
@@ -536,6 +542,7 @@ export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
   }, [
     isOpen,
     layers,
+    layerRoles,
     vectorSegments,
     curvePrimitives,
     blockInstances,
@@ -614,6 +621,7 @@ export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
     if (!isOpen) return null;
     return computeDuctSizeSchedule({
       layers,
+      layerRoles,
       vectorSegments,
       textAnnotations,
       fittings: fittingSummary.fittings,
@@ -634,6 +642,7 @@ export const DuctOrderDrawer = React.memo<DuctOrderDrawerProps>(({
   }, [
     isOpen,
     layers,
+    layerRoles,
     vectorSegments,
     textAnnotations,
     fittingSummary.fittings,

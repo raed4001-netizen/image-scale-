@@ -23,6 +23,7 @@ import type {
   NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   RenderedPage,
   SmartDetectedHvacSymbol,
   SmartDuctAiAssistResponse,
@@ -58,7 +59,7 @@ import {
 import {
   classifyHvacLayerSystem,
   extractVectorSegmentsFromGpuBuffers,
-  isLikelyDuctLayer,
+  isDuctOrFlexLayer,
 } from '../../utils/hvacDuctTakeoff';
 import {
   findMatchingSymbolsAcrossDrawing,
@@ -99,6 +100,7 @@ export interface UseDuctRunActionsParams {
   renderedPage: RenderedPage | null;
   activeDwgScene: DwgScene | undefined;
   dwgLayers: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   cadTextAnnotationsList: CadTextAnnotation[];
   hiddenLayerIndices: ReadonlySet<number>;
   currentCalibration: PageCalibration | undefined;
@@ -208,6 +210,7 @@ export function useDuctRunActions({
   renderedPage,
   activeDwgScene,
   dwgLayers,
+  layerRoles,
   cadTextAnnotationsList,
   hiddenLayerIndices,
   currentCalibration,
@@ -1423,7 +1426,11 @@ export function useDuctRunActions({
         opts.targetLayerIndices && opts.targetLayerIndices.length > 0
           ? opts.targetLayerIndices
           : dwgLayers
-              .filter((l) => !hiddenLayerIndices.has(l.index) && isLikelyDuctLayer(l.name))
+              .filter(
+                (l) =>
+                  !hiddenLayerIndices.has(l.index) &&
+                  isDuctOrFlexLayer(l.index, dwgLayers, layerRoles)
+              )
               .map((l) => l.index);
 
       const targetLayerSet = targetLayers.length > 0 ? new Set(targetLayers) : undefined;
@@ -1446,6 +1453,7 @@ export function useDuctRunActions({
         pageIndex: currentPageIndex,
         segments: candidateSegments,
         layers: dwgLayers,
+        layerRoles,
         textAnnotations: cadTextAnnotationsList,
         hiddenLayerIndices,
         targetLayerIndices: targetLayerSet,
@@ -1487,6 +1495,7 @@ export function useDuctRunActions({
     [
       renderedPage,
       dwgLayers,
+      layerRoles,
       hiddenLayerIndices,
       activeDwgScene,
       cadTextAnnotationsList,
@@ -1541,6 +1550,7 @@ export function useDuctRunActions({
         segments: candidateSegments,
         curvePrimitives: renderedPage.curvePrimitives,
         layers: dwgLayers,
+        layerRoles,
         textAnnotations: cadTextAnnotationsList,
         hiddenLayerIndices,
         calibration: currentCalibration,
@@ -1621,6 +1631,7 @@ export function useDuctRunActions({
       activeDwgScene,
       hiddenLayerIndices,
       dwgLayers,
+      layerRoles,
       cadTextAnnotationsList,
       currentCalibration,
       projectId,
@@ -1670,6 +1681,7 @@ export function useDuctRunActions({
         curvePrimitives: renderedPage.curvePrimitives,
         segmentCurves: hit.segmentCurves,
         layers: dwgLayers,
+        layerRoles,
         textAnnotations: cadTextAnnotationsList,
         spatialIndex: renderedPage.spatialIndex,
         hiddenLayerIndices,
@@ -1737,6 +1749,7 @@ export function useDuctRunActions({
       currentCalibration,
       displayUnit,
       dwgLayers,
+      layerRoles,
       cadTextAnnotationsList,
       hiddenLayerIndices,
       ductDraftMeta.system,
@@ -1964,6 +1977,8 @@ export function useDuctRunActions({
         segments: pool,
         seedPoint: probe,
         aspectRatio: aspect,
+        layers: dwgLayers,
+        layerRoles,
         hiddenLayerIndices,
         spatialIndex: spatial,
         curvePrimitives: renderedPage.curvePrimitives,
@@ -1992,6 +2007,7 @@ export function useDuctRunActions({
           curvePrimitives: renderedPage.curvePrimitives,
           segmentCurves: trace.segmentCurves,
           layers: dwgLayers,
+          layerRoles,
           textAnnotations: cadTextAnnotationsList,
           spatialIndex: renderedPage.spatialIndex,
           hiddenLayerIndices,
@@ -2124,6 +2140,7 @@ export function useDuctRunActions({
       getLayerLabel,
       displayUnit,
       dwgLayers,
+      layerRoles,
       cadTextAnnotationsList,
       ductDraftMeta.system,
       ductDraftMeta.shape,

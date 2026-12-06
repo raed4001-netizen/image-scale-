@@ -5,7 +5,7 @@ import {
   detectVectorDuctCenterline,
   resolveSnapToGeometryCenterline,
 } from './ductCenterlineEngine';
-import { PdfVectorSegment } from '../types/scalemeter';
+import { CadLayerInfo, PdfVectorSegment, ProjectLayerRolesMap } from '../types/scalemeter';
 
 describe('ductCenterlineEngine', () => {
   it('computes exact horizontal centerline and width between parallel double-wall CAD ducts', () => {
@@ -169,4 +169,67 @@ describe('ductCenterlineEngine', () => {
     assert.ok(Math.abs(res.centerline[1].y - 0.45) < 1e-4);
     assert.ok(Math.abs(res.endBoundary.stopPoint.y - 0.45) < 1e-4);
   });
+
+  it('filters centerline snapping to Duct-only layers when ductLayersOnly is true', () => {
+    const layers: CadLayerInfo[] = [
+      { index: 1, name: 'M-Supply', color: '#38BDF8', defaultVisible: true, entityCount: 4 },
+      { index: 2, name: 'A-WALL', color: '#FFFFFF', defaultVisible: true, entityCount: 4 },
+      { index: 3, name: 'M-FLEX', color: '#A78BFA', defaultVisible: true, entityCount: 4 },
+    ];
+    const layerRoles: ProjectLayerRolesMap = {
+      'M-Supply': 'DUCT',
+      'A-WALL': 'IGNORE',
+      'M-FLEX': 'FLEX',
+    };
+    const segments: PdfVectorSegment[] = [
+      // Rigid duct double wall on layer 1 at y=0.20..0.24
+      { p1: { x: 0.1, y: 0.2 }, p2: { x: 0.6, y: 0.2 }, lengthNorm: 0.5, layerIndex: 1 },
+      { p1: { x: 0.1, y: 0.24 }, p2: { x: 0.6, y: 0.24 }, lengthNorm: 0.5, layerIndex: 1 },
+      // Architectural double wall on layer 2 at y=0.50..0.54
+      { p1: { x: 0.1, y: 0.5 }, p2: { x: 0.6, y: 0.5 }, lengthNorm: 0.5, layerIndex: 2 },
+      { p1: { x: 0.1, y: 0.54 }, p2: { x: 0.6, y: 0.54 }, lengthNorm: 0.5, layerIndex: 2 },
+      // Flex pair on layer 3 at y=0.75..0.79
+      { p1: { x: 0.1, y: 0.75 }, p2: { x: 0.6, y: 0.75 }, lengthNorm: 0.5, layerIndex: 3 },
+      { p1: { x: 0.1, y: 0.79 }, p2: { x: 0.6, y: 0.79 }, lengthNorm: 0.5, layerIndex: 3 },
+    ];
+
+    // Duct tool mode skips A-WALL and M-FLEX, keeps M-Supply
+    assert.equal(
+      detectVectorDuctCenterline(segments, { x: 0.35, y: 0.52 }, {
+        aspectRatio: 1,
+        layers,
+        layerRoles,
+        ductLayersOnly: true,
+      }),
+      null
+    );
+    assert.equal(
+      detectVectorDuctCenterline(segments, { x: 0.35, y: 0.77 }, {
+        aspectRatio: 1,
+        layers,
+        layerRoles,
+        ductLayersOnly: true,
+      }),
+      null
+    );
+    const ductHit = detectVectorDuctCenterline(segments, { x: 0.35, y: 0.22 }, {
+      aspectRatio: 1,
+      layers,
+      layerRoles,
+      ductLayersOnly: true,
+    });
+    assert.ok(ductHit);
+    assert.equal(ductHit.layerIndex, 1);
+
+    // Distance/general mode (ductLayersOnly false) still snaps to parallel walls on A-WALL
+    const wallHit = detectVectorDuctCenterline(segments, { x: 0.35, y: 0.52 }, {
+      aspectRatio: 1,
+      layers,
+      layerRoles,
+      ductLayersOnly: false,
+    });
+    assert.ok(wallHit);
+    assert.equal(wallHit.layerIndex, 2);
+  });
 });
+

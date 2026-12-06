@@ -6,6 +6,13 @@ import {
 
 export const DEFAULT_PDF_BASE_SCALE = 1.65;
 
+export const DWG_CACHE_MAX_VERTS_MOBILE = 4_000_000;
+export const DWG_CACHE_MAX_VERTS_DESKTOP = 6_000_000;
+
+export function getDwgSceneCacheMaxVerts(isMobileProfile: boolean): number {
+  return isMobileProfile ? DWG_CACHE_MAX_VERTS_MOBILE : DWG_CACHE_MAX_VERTS_DESKTOP;
+}
+
 export interface LiveViewportTransform {
   zoom: number;
   panX: number;

@@ -8,11 +8,12 @@ import {
   NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
 } from '../types/scalemeter';
 import { isotropicDistance } from './geometry';
 import {
   classifyHvacLayerSystem,
-  isLikelyDuctLayer,
+  isDuctOrFlexLayer,
   mergeSegmentsIntoGiantRuns,
 } from './hvacDuctTakeoff';
 import { parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
@@ -77,6 +78,7 @@ export function traceDuctZoneNetwork(input: {
   segments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
   layers?: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   textAnnotations?: CadTextAnnotation[];
   hiddenLayerIndices?: ReadonlySet<number>;
   calibration?: PageCalibration;
@@ -88,6 +90,7 @@ export function traceDuctZoneNetwork(input: {
     segments,
     curvePrimitives = [],
     layers = [],
+    layerRoles,
     textAnnotations = [],
     hiddenLayerIndices,
     calibration,
@@ -118,7 +121,7 @@ export function traceDuctZoneNetwork(input: {
   const hvacLayerIndices = new Set<number>();
   for (const l of layers) {
     layerByIdx.set(l.index, l);
-    if (isLikelyDuctLayer(l.name)) hvacLayerIndices.add(l.index);
+    if (isDuctOrFlexLayer(l.index, layers, layerRoles)) hvacLayerIndices.add(l.index);
   }
   const hasHvacLayers = hvacLayerIndices.size > 0;
 
@@ -210,6 +213,8 @@ export function traceDuctZoneNetwork(input: {
         points: m.points,
         segments: layerSegs,
         curvePrimitives,
+        layers,
+        layerRoles,
         hiddenLayerIndices,
         calibration,
         aspectRatio: aspect,

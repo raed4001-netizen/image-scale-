@@ -1,16 +1,25 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  autoClassifyProjectLayerRole,
+  autoFillProjectLayerRoles,
   buildDuctOrderCsv,
   classifyHvacLayerSystem,
   computeDuctBuySummary,
   estimateDoubleWallFactor,
+  isDuctLayer,
   isLikelyDuctLayer,
   mergeSegmentsIntoGiantRuns,
   recognizeFastLineChain,
+  setActiveDuctLayerContext,
   traceGiantDuctLine,
 } from './hvacDuctTakeoff.ts';
-import type { CadLayerInfo, PageCalibration, PdfVectorSegment } from '../types/scalemeter.ts';
+import type {
+  CadLayerInfo,
+  PageCalibration,
+  PdfVectorSegment,
+  ProjectLayerRolesMap,
+} from '../types/scalemeter.ts';
 
 test('classifyHvacLayerSystem & isLikelyDuctLayer categorize real AutoCAD HVAC layers accurately', () => {
   assert.equal(classifyHvacLayerSystem('M-HVAC-DUCT-12'), 'MAIN_DUCT');
@@ -416,6 +425,72 @@ test('traceGiantDuctLine stops cleanly at horizontal cross-line barrier and reco
   assert.ok(turned);
   assert.ok(Math.max(...turned.points.map((p) => p.y)) >= 0.54, 'Expected staggered elbow to continue downward to y=0.55');
 });
+
+test('autoClassifyProjectLayerRole, autoFillProjectLayerRoles, and canonical isDuctLayer(layerIndex) manage project layer types consistently', () => {
+  assert.equal(autoClassifyProjectLayerRole('M-Supply Air'), 'DUCT');
+  assert.equal(autoClassifyProjectLayerRole('M-HVAC-DFLX-4'), 'FLEX');
+  assert.equal(autoClassifyProjectLayerRole('M-HVAC-CDFF'), 'DIFFUSER');
+  assert.equal(autoClassifyProjectLayerRole('A-WALL'), 'IGNORE');
+
+  const layers: CadLayerInfo[] = [
+    { index: 1, name: 'M-Supply Air', color: '#38BDF8', defaultVisible: true, entityCount: 10 },
+    { index: 2, name: 'M-HVAC-DFLX', color: '#A78BFA', defaultVisible: true, entityCount: 8 },
+    { index: 3, name: 'M-DIFF-GRILLE', color: '#FFB300', defaultVisible: true, entityCount: 6 },
+    { index: 4, name: 'CUSTOM-MAIN', color: '#FFFFFF', defaultVisible: true, entityCount: 12 },
+  ];
+
+  // Existing override on CUSTOM-MAIN should be preserved while missing layers auto-fill
+  const initialOverrides: ProjectLayerRolesMap = { 'CUSTOM-MAIN': 'DUCT' };
+  const filled = autoFillProjectLayerRoles(layers, initialOverrides);
+  assert.equal(filled.changed, true);
+  const expectedRoles: ProjectLayerRolesMap = {
+    'CUSTOM-MAIN': 'DUCT',
+    'M-Supply Air': 'DUCT',
+    'M-HVAC-DFLX': 'FLEX',
+    'M-DIFF-GRILLE': 'DIFFUSER',
+  };
+  assert.deepEqual(filled.layerRoles, expectedRoles);
+
+  // Second pass with all layers populated must report changed=false
+  const secondPass = autoFillProjectLayerRoles(layers, filled.layerRoles);
+  assert.equal(secondPass.changed, false);
+
+  try {
+    setActiveDuctLayerContext(layers, expectedRoles);
+    assert.equal(isDuctLayer(1), true);
+    assert.equal(isDuctLayer(2), false); // Flex is not rigid Duct
+    assert.equal(isDuctLayer(3), false); // Diffuser/Grille is not Duct
+    assert.equal(isDuctLayer(4), true); // User marked custom layer as Duct
+    assert.equal(isDuctLayer(undefined), false);
+
+    // Ignoring M-Supply Air excludes it from traceGiantDuctLine when project layers are configured
+    const updatedRoles: ProjectLayerRolesMap = { ...expectedRoles, 'M-Supply Air': 'IGNORE' };
+    setActiveDuctLayerContext(layers, updatedRoles);
+    assert.equal(isDuctLayer(1), false);
+
+    const segs: PdfVectorSegment[] = [
+      { p1: { x: 0.1, y: 0.3 }, p2: { x: 0.5, y: 0.3 }, lengthNorm: 0.4, layerIndex: 1 },
+      { p1: { x: 0.1, y: 0.6 }, p2: { x: 0.5, y: 0.6 }, lengthNorm: 0.4, layerIndex: 4 },
+    ];
+    const ignoredHit = traceGiantDuctLine(segs, { x: 0.3, y: 0.3 }, {
+      aspectRatio: 1,
+      layers,
+      layerRoles: updatedRoles,
+    });
+    assert.equal(ignoredHit, null);
+
+    const customHit = traceGiantDuctLine(segs, { x: 0.3, y: 0.6 }, {
+      aspectRatio: 1,
+      layers,
+      layerRoles: updatedRoles,
+    });
+    assert.ok(customHit);
+    assert.equal(customHit.layerIndex, 4);
+  } finally {
+    setActiveDuctLayerContext([], {});
+  }
+});
+
 
 
 

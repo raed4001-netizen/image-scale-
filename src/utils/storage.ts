@@ -11,6 +11,7 @@ import {
   NormalizedRect,
   PageCalibration,
   Project,
+  ProjectLayerRolesMap,
   UserPreferences,
 } from '../types/scalemeter';
 import type { DwgScene } from './dwgEngine';
@@ -301,6 +302,18 @@ export async function renameProject(projectId: string, title: string): Promise<v
   const existing = await db.get('projects', projectId);
   if (!existing) return;
   existing.title = title;
+  existing.updatedAt = Date.now();
+  await db.put('projects', existing);
+}
+
+export async function updateProjectLayerRoles(
+  projectId: string,
+  layerRoles: ProjectLayerRolesMap
+): Promise<void> {
+  const db = await getDb();
+  const existing = await db.get('projects', projectId);
+  if (!existing) return;
+  existing.layerRoles = { ...layerRoles };
   existing.updatedAt = Date.now();
   await db.put('projects', existing);
 }

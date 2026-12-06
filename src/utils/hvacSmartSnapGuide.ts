@@ -1,10 +1,12 @@
 import {
+  CadLayerInfo,
   DuctCenterlineSnapResult,
   DuctCorridorBoundary,
   DuctSmartCursorGuide,
   NormalizedPoint,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SpatialIndexLike,
 } from '../types/scalemeter';
 import { getScaleFactorPerHeight, isotropicDistance } from './geometry';
@@ -17,6 +19,8 @@ export interface ResolveDuctSmartGuideInput {
   aspectRatio: number;
   calibration?: PageCalibration;
   hiddenLayerIndices?: ReadonlySet<number>;
+  layers?: readonly CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   spatialIndex?: SpatialIndexLike;
   sourceCanvas?: HTMLCanvasElement | null;
   maxSearchIso?: number;
@@ -45,6 +49,8 @@ export function resolveDuctSmartGuide(
     aspectRatio,
     calibration,
     hiddenLayerIndices,
+    layers,
+    layerRoles,
     spatialIndex,
     sourceCanvas,
     maxSearchIso = 0.038,
@@ -60,6 +66,9 @@ export function resolveDuctSmartGuide(
       : resolveSnapToGeometryCenterline(allSegments, cursorNorm, {
           aspectRatio: aspect,
           hiddenLayerIndices,
+          layers,
+          layerRoles,
+          ductLayersOnly: true,
           spatialIndex,
           sourceCanvas,
           maxSearchIso,

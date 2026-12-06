@@ -58,6 +58,7 @@ import {
   computeFitMetricsForPage,
   computeZoomAroundViewportPoint,
   DEFAULT_PDF_BASE_SCALE,
+  getDwgSceneCacheMaxVerts,
   LiveViewportTransform,
   releaseUnusedHdTileCanvases,
   shouldReRenderCpuDwgBase,
@@ -72,6 +73,7 @@ export interface UseCanvasViewportControllerOptions {
   highlightLayerShapes: boolean;
   isCoarsePointer: boolean;
   onDocumentDataLoaded: (data: {
+    project?: Project;
     calibrations: Record<number, PageCalibration | undefined>;
     measurements: MeasurementItem[];
   }) => void;
@@ -630,7 +632,9 @@ export function useCanvasViewportController({
           return;
         }
         if (project.sourceType === 'DWG' && hasRenderableDwgGeometry(loadedDoc.dwgScene)) {
-          const maxCacheVerts = adaptiveProfileRef.current.isMobileProfile ? 1_250_000 : 4_000_000;
+          const maxCacheVerts = getDwgSceneCacheMaxVerts(
+            adaptiveProfileRef.current.isMobileProfile
+          );
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
             const totalVerts =
               (hydratedScene.gpuLineVertexCount ?? 0) + (hydratedScene.gpuFillVertexCount ?? 0);

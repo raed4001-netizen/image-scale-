@@ -10,6 +10,7 @@ import {
   PageCalibration,
   PdfVectorSegment,
   Project,
+  ProjectLayerRolesMap,
   RenderedPage,
   SnapResult,
   ToolMode,
@@ -17,16 +18,7 @@ import {
 import { TranslationDict } from '../../i18n/translations';
 import { computeVertexNudgeNorm } from '../../utils/ductLineInfoEngine';
 import { collectLayerPolylinesForOrder } from '../../utils/cadGeometry';
-import {
-  applyOrthoLock,
-  applyCommonAngleSnap,
-  findMagneticSnap,
-  HVAC_POLAR_ANGLES_DEG,
-} from '../../utils/snapEngine';
-import {
-  findNearestUserVertex,
-  resolveDuctSnapPolicy,
-} from '../../utils/ductSnapAndReducer';
+import { HVAC_POLAR_ANGLES_DEG } from '../../utils/snapEngine';
 import {
   deleteVertexFromDuctRun,
   insertVertexInDuctRun,
@@ -66,6 +58,7 @@ export interface UseMeasureAndSnapControllerOptions {
   preferredStrokeWidth: number;
   hiddenLayerIndices: Set<number>;
   dwgLayers: CadLayerInfo[];
+  projectLayerRoles?: ProjectLayerRolesMap;
   ductSnapMode: 'STRAIGHT' | 'FREE' | 'CAD';
   ductPlacementMode: 'STRAIGHT' | 'ELBOW_ARC' | 'REDUCER' | 'OFFSET';
   ductStopAtCrossLines: boolean;
@@ -116,8 +109,8 @@ export function useMeasureAndSnapController({
   preferredStrokeWidth,
   hiddenLayerIndices,
   dwgLayers,
+  projectLayerRoles,
   ductSnapMode,
-  ductPlacementMode,
   ductStopAtCrossLines,
   draftPoints,
   setDraftPoints,
@@ -151,115 +144,16 @@ export function useMeasureAndSnapController({
       if (!renderedPage) return { point: rawNorm, snap: null };
       const pageW = renderedPage.width * zoom;
       const pageH = renderedPage.height * zoom;
-      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+      const isDuctTool = activeTool === 'DUCT';
+      const effectiveAllowSnap = isDuctTool && ductSnapMode === 'FREE' ? false : allowSnap;
+      const effectiveGeometrySnap =
+        geometrySnapEnabled && (!isDuctTool || ductSnapMode !== 'FREE');
+      const centerlinePool = effectiveGeometrySnap ? getFastRecognitionPool(rawNorm) : undefined;
 
-      if (activeTool === 'DUCT') {
-        let working = rawNorm;
-        let snap: SnapResult | null = null;
-        const policy = resolveDuctSnapPolicy({
-          ductSnapMode,
-          ductPlacementMode,
-          shiftHeld,
-          globalOrthoEnabled: orthoEnabled,
-          pageScreenH: pageH,
-          isCoarsePointer,
-        });
-
-        if (ductSnapMode === 'FREE') {
-          if (policy.useOrtho && anchor) {
-            working = applyOrthoLock(anchor, working, aspect, HVAC_POLAR_ANGLES_DEG);
-          }
-          return { point: working, snap: null };
-        }
-
-        if (ductSnapMode === 'STRAIGHT') {
-          const userVertex = findNearestUserVertex(
-            working,
-            currentPageMeasurements,
-            pageW,
-            pageH,
-            policy.userVertexTolerancePx
-          );
-          if (
-            userVertex &&
-            (!anchor ||
-              Math.hypot((userVertex.x - anchor.x) * pageW, (userVertex.y - anchor.y) * pageH) > 8)
-          ) {
-            return { point: userVertex, snap: { point: userVertex, kind: 'VERTEX' } };
-          }
-          if (anchor && policy.useOrtho) {
-            working = applyOrthoLock(anchor, working, aspect, HVAC_POLAR_ANGLES_DEG);
-          }
-          return { point: working, snap: null };
-        }
-
-        const centerlinePool = getFastRecognitionPool(rawNorm);
-        snap = findMagneticSnap(
-          working,
-          renderedPage.canvas,
-          currentPageMeasurements,
-          currentCalibration,
-          renderedPage.vectorSegments,
-          renderedPage.intersections,
-          anchor,
-          pageW,
-          pageH,
-          policy.cadSnapTolerancePx,
-          renderedPage.spatialIndex,
-          hiddenLayerIndices,
-          renderedPage.curvePrimitives,
-          true,
-          centerlinePool,
-          ductStopAtCrossLines,
-          policy.centerlineMaxSearchIso
-        );
-        if (snap) {
-          working = snap.point;
-        }
-        if ((allowOrtho || policy.useOrtho) && anchor) {
-          const hasCadGeomSnap =
-            snap &&
-            (snap.kind === 'VERTEX' ||
-              snap.kind === 'INTERSECTION' ||
-              snap.kind === 'CORNER' ||
-              snap.kind === 'CENTER' ||
-              snap.kind === 'QUADRANT' ||
-              snap.kind === 'TANGENT' ||
-              snap.kind === 'CENTERLINE' ||
-              (!shiftHeld &&
-                (snap.kind === 'EDGE' ||
-                  snap.kind === 'MIDPOINT' ||
-                  snap.kind === 'PERPENDICULAR')));
-          if (!hasCadGeomSnap) {
-            working = applyOrthoLock(anchor, working, aspect, HVAC_POLAR_ANGLES_DEG);
-          }
-        } else if (commonAngleSnapEnabled && anchor && (!snap || snap.kind === 'EDGE')) {
-          const commonRes = applyCommonAngleSnap(anchor, rawNorm, aspect, {
-            threshold90Deg: angleSnapThreshold90Deg,
-            threshold45Deg: angleSnapThreshold45Deg,
-            edgeSegment: snap?.snappedSegment,
-            maxEdgeAlignIso: Math.max(0.022, 20 / Math.max(1, pageH)),
-          });
-          if (commonRes.snapped && commonRes.snappedAngleDeg !== null) {
-            working = commonRes.point;
-            snap = {
-              point: commonRes.point,
-              kind: 'COMMON_ANGLE',
-              commonAngleDeg: commonRes.snappedAngleDeg,
-              commonAngleIncrement: commonRes.incrementKind ?? undefined,
-              commonAngleAnchor: anchor,
-              ...(snap?.snappedSegment ? { snappedSegment: snap.snappedSegment } : {}),
-            };
-          }
-        }
-        return { point: working, snap };
-      }
-
-      const centerlinePool = geometrySnapEnabled ? getFastRecognitionPool(rawNorm) : undefined;
       return resolveNonDuctSmartPoint({
         rawNorm,
         anchor,
-        allowSnap,
+        allowSnap: effectiveAllowSnap,
         allowOrtho,
         activeTool,
         pageWidthScreenPx: pageW,
@@ -273,9 +167,19 @@ export function useMeasureAndSnapController({
         spatialIndex: renderedPage.spatialIndex,
         hiddenLayerIndices,
         curvePrimitives: renderedPage.curvePrimitives,
-        geometrySnapEnabled,
+        geometrySnapEnabled: effectiveGeometrySnap,
         centerlinePool,
         stopAtCrossLines: ductStopAtCrossLines,
+        ...(isDuctTool
+          ? {
+              ductLayerOptions: {
+                ductLayersOnly: true,
+                layers: dwgLayers,
+                layerRoles: projectLayerRoles,
+              },
+              orthoAnglesDeg: HVAC_POLAR_ANGLES_DEG,
+            }
+          : {}),
         commonAngleSnapEnabled,
         angleSnapThreshold90Deg,
         angleSnapThreshold45Deg,
@@ -285,9 +189,6 @@ export function useMeasureAndSnapController({
       renderedPage,
       activeTool,
       ductSnapMode,
-      ductPlacementMode,
-      shiftHeld,
-      orthoEnabled,
       commonAngleSnapEnabled,
       angleSnapThreshold90Deg,
       angleSnapThreshold45Deg,
@@ -296,6 +197,8 @@ export function useMeasureAndSnapController({
       zoom,
       isCoarsePointer,
       hiddenLayerIndices,
+      dwgLayers,
+      projectLayerRoles,
       geometrySnapEnabled,
       ductStopAtCrossLines,
       getFastRecognitionPool,

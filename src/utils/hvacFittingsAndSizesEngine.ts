@@ -23,6 +23,7 @@ import {
   NormalizedRect,
   PageCalibration,
   PdfVectorSegment,
+  ProjectLayerRolesMap,
   SymbolMatchCandidate,
   SymbolMatchResult,
 } from '../types/scalemeter';
@@ -46,7 +47,8 @@ import {
   classifyHvacLayerSystem,
   estimateDoubleWallFactor,
   extractVectorSegmentsFromGpuBuffers,
-  isLikelyDuctLayer,
+  isDuctLayer,
+  isDuctOrFlexLayer,
 } from './hvacDuctTakeoff';
 import type { CadWorldBounds } from './cadGeometry';
 import type { DwgTextPrimitive } from './dwgEngine';
@@ -56,7 +58,6 @@ import {
   classifyElbowFittingTypeFromAngleDeg,
   hasRadialDoorLeafSegment,
   hasTangentDuctWallNearArc,
-  isExplicitNonDuctArcLayer,
   resolveCanonicalOrExactElbowDeg,
 } from './smartDuctPathEngine';
 
@@ -262,6 +263,7 @@ export interface ComputeDuctSizeScheduleInput {
   systemFilter?: HvacSystemCategory | 'ALL';
   hiddenLayerIndices?: ReadonlySet<number>;
   gaugeGuideline?: DuctGaugeGuidelineConfig | null;
+  layerRoles?: ProjectLayerRolesMap;
 }
 
 /**
@@ -289,6 +291,7 @@ export function computeDuctSizeSchedule(
     systemFilter = 'ALL',
     hiddenLayerIndices,
     gaugeGuideline,
+    layerRoles,
   } = input;
 
   const aspect = pageWidthPx / Math.max(1, pageHeightPx);
@@ -311,7 +314,7 @@ export function computeDuctSizeSchedule(
     if (hiddenLayerIndices && lIdx >= 0 && hiddenLayerIndices.has(lIdx)) continue;
     if (selectedLayerIndices && !selectedLayerIndices.has(lIdx)) continue;
     const lName = layerByIndex.get(lIdx)?.name ?? (lIdx === -1 ? 'Drawing' : `Layer ${lIdx}`);
-    if (!includeAllLayers && lIdx !== -1 && !isLikelyDuctLayer(lName)) continue;
+    if (!includeAllLayers && lIdx !== -1 && !isDuctOrFlexLayer(lIdx, layers, layerRoles)) continue;
     const sys = classifyHvacLayerSystem(lName);
     if (systemFilter !== 'ALL' && sys !== systemFilter) continue;
 
@@ -535,6 +538,7 @@ export function getFittingKindLabel(kind: DuctFittingKind, language: AppLanguage
 
 export interface DetectDuctFittingsInput {
   layers: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   vectorSegments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
   blockInstances?: CadGpuBlockInstances;
@@ -638,6 +642,7 @@ export function detectDuctFittings(
 ): DuctFittingScheduleSummary {
   const {
     layers,
+    layerRoles,
     vectorSegments,
     curvePrimitives = [],
     blockInstances,
@@ -728,8 +733,13 @@ export function detectDuctFittings(
       continue;
     }
     const lName = c.layerIndex !== undefined ? layerByIndex.get(c.layerIndex)?.name ?? '' : '';
-    if (layers.length > 0 && c.layerIndex !== undefined) {
-      if (isExplicitNonDuctArcLayer(lName) || !isLikelyDuctLayer(lName)) continue;
+    if (
+      layers.length > 0 &&
+      c.layerIndex !== undefined &&
+      layerByIndex.has(c.layerIndex) &&
+      !isDuctLayer(c.layerIndex, layers, layerRoles)
+    ) {
+      continue;
     }
     const sys = classifyHvacLayerSystem(lName);
     if (systemFilter !== 'ALL' && sys !== systemFilter) continue;
@@ -807,7 +817,7 @@ export function detectDuctFittings(
     }
 
     if (mateIdx < 0) {
-      const isVerifiedDuctLayer = Boolean(lName && isLikelyDuctLayer(lName));
+      const isVerifiedDuctLayer = isDuctLayer(c.layerIndex, layers, layerRoles);
       if (!isVerifiedDuctLayer && vectorSegments.length >= 24) {
         const hasTangentLeg = hasTangentDuctWallNearArc(
           c,
@@ -870,7 +880,14 @@ export function detectDuctFittings(
       continue;
     }
     const lName = s.layerIndex !== undefined ? layerByIndex.get(s.layerIndex)?.name ?? '' : '';
-    if (layers.length > 0 && s.layerIndex !== undefined && !isLikelyDuctLayer(lName)) continue;
+    if (
+      layers.length > 0 &&
+      s.layerIndex !== undefined &&
+      layerByIndex.has(s.layerIndex) &&
+      !isDuctLayer(s.layerIndex, layers, layerRoles)
+    ) {
+      continue;
+    }
     const sys = classifyHvacLayerSystem(lName);
     if (systemFilter !== 'ALL' && sys !== systemFilter) continue;
     const len = isotropicDistance(s.p1, s.p2, aspect);
@@ -2507,6 +2524,7 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
   gpuLineVertexCount?: number;
   gpuBlockInstances?: CadGpuBlockInstances;
   layers?: CadLayerInfo[];
+  layerRoles?: ProjectLayerRolesMap;
   textAnnotations?: CadTextAnnotation[];
   hiddenLayerIndices?: ReadonlySet<number>;
   targetLayerIndices?: ReadonlySet<number>;
@@ -2530,6 +2548,7 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
     gpuLineVertexCount,
     gpuBlockInstances,
     layers = [],
+    layerRoles,
     textAnnotations = [],
     hiddenLayerIndices,
     targetLayerIndices,
@@ -2578,8 +2597,7 @@ export function scanBulkDuctPolylinesAndCenterlines(input: {
     const s = rawVectors[i];
     const lIdx = s.layerIndex ?? -1;
     if (!includeAllLayers && !targetLayerIndices && lIdx !== -1) {
-      const lName = layerByIdx.get(lIdx)?.name ?? '';
-      if (!isLikelyDuctLayer(lName)) continue;
+      if (!isDuctOrFlexLayer(lIdx, layers, layerRoles)) continue;
     }
     let arr = byLayer.get(lIdx);
     if (!arr) {

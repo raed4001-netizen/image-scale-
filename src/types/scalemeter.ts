@@ -20,6 +20,10 @@ export interface NormalizedRect {
   h: number; // (0.0 .. 1.0] height fraction
 }
 
+export type ProjectLayerRole = 'DUCT' | 'FLEX' | 'DIFFUSER' | 'IGNORE';
+
+export type ProjectLayerRolesMap = Record<string, ProjectLayerRole>;
+
 export interface Project {
   id: string;
   title: string;
@@ -30,6 +34,7 @@ export interface Project {
   createdAt: number;
   updatedAt: number;
   isSample?: boolean;
+  layerRoles?: ProjectLayerRolesMap;
 }
 
 export interface PageCalibration {
