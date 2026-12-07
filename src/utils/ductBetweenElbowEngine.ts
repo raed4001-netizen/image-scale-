@@ -322,26 +322,26 @@ export function solveTangentElbowArcFromDirections(input: {
     const tProj = dot(dVec, tangentUnit);
     const latUnit: Vec2Iso = { x: -tangentUnit.y, y: tangentUnit.x };
     const sLat = dot(dVec, latUnit);
-    if (tProj <= 1e-5 || Math.abs(sLat) <= 1e-5) return null;
+    if (Math.abs(sLat) <= 1e-5 || tProj < -chordLen * 0.06) return null;
 
     const halfAngle = Math.atan2(Math.abs(sLat), tProj);
     const sweepDegEst = (halfAngle * 2 * 180) / Math.PI;
-    if (sweepDegEst < 8 || sweepDegEst > 165) return null;
+    if (sweepDegEst < 6 || sweepDegEst > 172) return null;
 
     const r = (chordLen * chordLen) / (2 * Math.abs(sLat));
     if (!Number.isFinite(r) || r < 0.0005 || r > chordLen * 25) return null;
 
-    const latSign = sLat >= 0 ? 1 : -1;
+    const latSign: 1 | -1 = sLat >= 0 ? 1 : -1;
     const centerIso: Vec2Iso = {
       x: pOriginIso.x + latUnit.x * latSign * r,
       y: pOriginIso.y + latUnit.y * latSign * r,
     };
     const r1 = normalizeVec({ x: pOriginIso.x - centerIso.x, y: pOriginIso.y - centerIso.y });
-    const r2 = normalizeVec({ x: pTargetIso.x - centerIso.x, y: pTargetIso.y - centerIso.y });
-    if (!r1 || !r2) return null;
+    if (!r1) return null;
 
-    const midRad = normalizeVec({ x: (r1.x + r2.x) * 0.5, y: (r1.y + r2.y) * 0.5 });
-    if (!midRad) return null;
+    const r1Angle = Math.atan2(r1.y, r1.x);
+    const midAngle = r1Angle + latSign * halfAngle;
+    const midRad: Vec2Iso = { x: Math.cos(midAngle), y: Math.sin(midAngle) };
 
     const apexIso: Vec2Iso = {
       x: centerIso.x + midRad.x * r,
@@ -482,7 +482,7 @@ export function findTwoPointDuctElbowBridge(
   const evalPair = (tA: DuctRunTerminal, tB: DuctRunTerminal, isAnchored: boolean) => {
     if (tA.measurement.id === tB.measurement.id) return;
     const gapIso = isotropicDistance(tA.point, tB.point, aspect);
-    if (gapIso < 0.0012 || gapIso > maxGap) return;
+    if (gapIso < 0.0004 || gapIso > maxGap) return;
 
     const pAIso = toIso(tA.point, aspect);
     const pBIso = toIso(tB.point, aspect);
@@ -492,12 +492,12 @@ export function findTwoPointDuctElbowBridge(
     // Require BOTH terminals to face into/toward the elbow corner rather than away in opposite outer directions
     const forwardA = dot(chordVec, tA.intoElbowDirIso);
     const forwardB = dot({ x: -chordVec.x, y: -chordVec.y }, tB.intoElbowDirIso);
-    if (forwardA < -0.25 || forwardB < -0.25) return;
+    if (forwardA < -0.35 || forwardB < -0.35) return;
 
     const outgoingB = tB.alongRunDirIso;
     const turnCos = Math.max(-1, Math.min(1, dot(tA.intoElbowDirIso, outgoingB)));
     const turnDeg = (Math.acos(turnCos) * 180) / Math.PI;
-    if (turnDeg < 10 || turnDeg > 158) return;
+    if (turnDeg < 8 || turnDeg > 168) return;
 
     const sol = solveTangentElbowArcFromDirections({
       startPoint: tA.point,

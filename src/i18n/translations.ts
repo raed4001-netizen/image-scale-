@@ -1024,6 +1024,26 @@ export interface TranslationDict {
   ductCalcAddBatchToProjectBtn: string;
   ductCalcAddedNotice: (count: number) => string;
   ductCalcTakeoffSourceTag: string;
+  measureModeP2P: string;
+  measureModeArc: string;
+  measureModeAuto: string;
+  measureFinishBtn: string;
+  measureSegmentStraightShort: string;
+  measureSegmentArcShort: string;
+  measureArcMethodAuto2Pt: string;
+  measureArcMethod90: string;
+  measureArcMethod180: string;
+  measureArcMethod3Pt: string;
+  measureArcFlipBtn: string;
+  measureArcStepHint: (
+    step: number,
+    method?: 'AUTO_2PT' | 'ELBOW_90' | 'HALF_180' | 'THREE_PT'
+  ) => string;
+  measureArcCapturedNotice: string;
+  ductElbowSubModeAuto: string;
+  ductElbowSubModeManual: string;
+  ductElbowManualPrompt: string;
+  ductElbowManualStepHint: (step: number) => string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -2170,6 +2190,37 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductCalcAddBatchToProjectBtn: 'Add All to Project Order',
     ductCalcAddedNotice: (count) => `Added ${count} item(s) to Project Duct Order`,
     ductCalcTakeoffSourceTag: 'Calc',
+    measureModeP2P: 'Point-to-Point',
+    measureModeArc: 'Arc / Radial',
+    measureModeAuto: 'Auto Pick',
+    measureFinishBtn: 'Finish',
+    measureSegmentStraightShort: 'Line',
+    measureSegmentArcShort: 'Arc Seg',
+    measureArcMethodAuto2Pt: 'Smart 2-Pt',
+    measureArcMethod90: '90° Heel',
+    measureArcMethod180: '180° Half',
+    measureArcMethod3Pt: '3-Pt',
+    measureArcFlipBtn: 'Flip',
+    measureArcStepHint: (step, method = 'AUTO_2PT') =>
+      method === 'THREE_PT'
+        ? step === 0
+          ? 'Tap any CAD arc/circle or click Arc Start (1/3)'
+          : step === 1
+            ? 'Click a point along the curve (2/3)'
+            : 'Click Arc End (3/3)'
+        : step === 0
+          ? 'Tap CAD arc/circle or click Tip 1 of elbow / half-circle (1/2)'
+          : 'Click Tip 2 to finish arc · Press F or Flip to invert side (2/2)',
+    measureArcCapturedNotice: 'Radial arc captured',
+    ductElbowSubModeAuto: 'Auto / Tap Arc',
+    ductElbowSubModeManual: '3-Pt Manual',
+    ductElbowManualPrompt: '3-Pt Manual Elbow: Click Start → Curve Mid → End',
+    ductElbowManualStepHint: (step) =>
+      step === 0
+        ? '1/3 Elbow Start'
+        : step === 1
+          ? '2/3 Curve Mid'
+          : '3/3 Elbow End',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -3318,5 +3369,36 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductCalcAddBatchToProjectBtn: 'إضافة الكل لطلبية المشروع',
     ductCalcAddedNotice: (count) => `تمت إضافة \u2066${count}\u2069 بند إلى طلبية المشروع`,
     ductCalcTakeoffSourceTag: 'حاسبة',
+    measureModeP2P: 'نقطة لنقطة',
+    measureModeArc: 'قوس / نصف قطر',
+    measureModeAuto: 'التقاط تلقائي',
+    measureFinishBtn: 'إنهاء',
+    measureSegmentStraightShort: 'خط',
+    measureSegmentArcShort: 'مقطع قوس',
+    measureArcMethodAuto2Pt: 'ذكي ٢ نقطة',
+    measureArcMethod90: 'كوع ٩٠°',
+    measureArcMethod180: 'نصف دائرة ١٨٠°',
+    measureArcMethod3Pt: '٣ نقاط',
+    measureArcFlipBtn: 'عكس',
+    measureArcStepHint: (step, method = 'AUTO_2PT') =>
+      method === 'THREE_PT'
+        ? step === 0
+          ? 'انقر على قوس/دائرة CAD أو اختر بداية القوس (١/٣)'
+          : step === 1
+            ? 'اختر نقطة على القوس (٢/٣)'
+            : 'اختر نهاية القوس (٣/٣)'
+        : step === 0
+          ? 'انقر قوس/دائرة CAD أو اضغط الطرف الأول للكوع/نصف الدائرة (١/٢)'
+          : 'اضغط الطرف الثاني لإكمال القوس · اضغط F أو عكس لتبديل الجهة (٢/٢)',
+    measureArcCapturedNotice: 'تم قياس القوس ونصف القطر',
+    ductElbowSubModeAuto: 'تلقائي / قوس CAD',
+    ductElbowSubModeManual: 'يدوي ٣ نقاط',
+    ductElbowManualPrompt: 'كوع يدوي ٣ نقاط: اختر البداية ← نقطة المنتصف ← النهاية',
+    ductElbowManualStepHint: (step) =>
+      step === 0
+        ? '١/٣ بداية الكوع'
+        : step === 1
+          ? '٢/٣ منتصف القوس'
+          : '٣/٣ نهاية الكوع',
   },
 };

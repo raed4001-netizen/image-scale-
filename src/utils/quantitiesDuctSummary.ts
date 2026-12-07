@@ -16,6 +16,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
+  computeCurveMeasurementMetrics,
   computePolygonMetrics,
   computePolylineMetrics,
   formatNumeric,
@@ -23,6 +24,7 @@ import {
   isotropicDistance,
   solveCircularArcFromThreePoints,
 } from './geometry';
+import { formatRadialMeasurementBadgeLines } from './radialArcMeasureEngine';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
 import {
   computeEquivalentRoundMm,
@@ -687,8 +689,39 @@ export function computeQuantitiesRowsAndTotals(
 
         totalLength += lengthInUnit;
       }
+    } else if (item.type === 'CURVE' && item.points.length >= 2) {
+      const cm = computeCurveMeasurementMetrics(item, w, h, cal, displayUnit, language);
+      primary = cm.lengthText;
+      secondary = cm.radiusText
+        ? [
+            `R ${cm.radiusText}`,
+            cm.diameterText ? `Ø ${cm.diameterText}` : '',
+            !item.curveMeta?.closed && cm.sweepDeg ? `${Math.round(cm.sweepDeg)}°` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')
+        : formatRadialMeasurementBadgeLines(cm, {
+            closed: Boolean(item.curveMeta?.closed),
+            language,
+          }).join(' · ');
+      if (cm.calibrated) {
+        lengthInUnit = cm.lengthValue;
+        totalLength += cm.lengthValue;
+        if (cm.areaValue && cm.areaValue > 0) {
+          areaInUnitSq = cm.areaValue;
+          totalArea += cm.areaValue;
+        }
+      }
     } else if (item.type === 'AREA' && item.points.length >= 3) {
-      const m = computePolygonMetrics(item.points, w, h, cal, displayUnit, language);
+      const m = computePolygonMetrics(
+        item.points,
+        w,
+        h,
+        cal,
+        displayUnit,
+        language,
+        item.ductMeta?.segmentCurves
+      );
       primary = m.areaText;
       secondary = m.perimeterText;
       if (m.calibrated) {

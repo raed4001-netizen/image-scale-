@@ -1314,7 +1314,7 @@ export function findHitTarget(
       const hitSegIdx = findHitDuctSegmentIndex(
         normPt,
         item.points,
-        item.ductMeta,
+        item.ductMeta ?? (item.segmentCurves ? { segmentCurves: item.segmentCurves } : undefined),
         calibration,
         pageWidthScreenPx,
         pageHeightScreenPx,
@@ -1746,13 +1746,37 @@ export function computeMeasurementsTotals(
         calibration,
         displayUnit,
         language,
-        m.ductMeta?.segmentCurves
+        m.ductMeta?.segmentCurves ?? m.segmentCurves
       );
       if (res.calibrated) {
         totalLengthValue += res.totalValue;
       } else {
         hasCalibrated = false;
         totalLengthPx += res.totalValue;
+      }
+    } else if (m.type === 'CURVE' && m.points.length >= 2) {
+      distanceCount++;
+      const res = computeCurveMeasurementMetrics(
+        m,
+        pageWidthPx,
+        pageHeightPx,
+        calibration,
+        displayUnit,
+        language
+      );
+      if (res.calibrated) {
+        totalLengthValue += res.lengthValue;
+        if (res.areaValue && res.areaValue > 0) {
+          areaCount++;
+          totalAreaValue += res.areaValue;
+        }
+      } else {
+        hasCalibrated = false;
+        totalLengthPx += res.lengthValue;
+        if (res.areaValue && res.areaValue > 0) {
+          areaCount++;
+          totalAreaPx += res.areaValue;
+        }
       }
     } else if (m.type === 'AREA' && m.points.length >= 3) {
       areaCount++;
@@ -1762,7 +1786,8 @@ export function computeMeasurementsTotals(
         pageHeightPx,
         calibration,
         displayUnit,
-        language
+        language,
+        m.ductMeta?.segmentCurves
       );
       if (res.calibrated) {
         totalAreaValue += res.areaValue;

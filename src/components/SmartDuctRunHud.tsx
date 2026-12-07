@@ -193,6 +193,8 @@ interface SmartDuctRunHudProps {
   onSelectPickedArcRole?: (role: DuctPickedArcRole) => void;
   onApplyPickedArcElbow?: () => void;
   onClearPickedArcElbow?: () => void;
+  elbowSubMode?: 'AUTO' | 'THREE_PT';
+  onChangeElbowSubMode?: (mode: 'AUTO' | 'THREE_PT') => void;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -401,6 +403,8 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   onSelectPickedArcRole,
   onApplyPickedArcElbow,
   onClearPickedArcElbow,
+  elbowSubMode = 'AUTO',
+  onChangeElbowSubMode,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
@@ -1612,7 +1616,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
         );
       })()}
 
-      {/* Contextual Placement Guidance: Elbow Arc (Tap arc to set elbow / 3-pt / Radius lock) */}
+      {/* Contextual Placement Guidance: Elbow Arc (Auto / Tap CAD Arc OR 3-Pt Manual + Radius lock) */}
       {placementMode === 'ELBOW_ARC' && (drawMode === 'P2P' || isEditingExisting) && (
         <div
           data-testid="duct-arc-mode-hint"
@@ -1621,9 +1625,16 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
           <div className="flex items-center justify-between gap-2">
             <span className="truncate font-semibold">{t.ductPickedArcTitle}</span>
             <div className="flex items-center gap-1">
-              {pendingArcApex && (
-                <span className="font-mono-tabular shrink-0 rounded bg-[#34D399]/25 px-1.5 py-0.5 text-[10px] font-bold">
-                  2/3
+              {(pendingArcApex || elbowSubMode === 'THREE_PT') && (
+                <span
+                  data-testid="duct-elbow-step-badge"
+                  className="font-mono-tabular shrink-0 rounded bg-[#34D399]/25 px-1.5 py-0.5 text-[10px] font-bold"
+                >
+                  {pendingArcApex
+                    ? t.ductElbowManualStepHint(2)
+                    : draftPoints.length === 0
+                      ? t.ductElbowManualStepHint(0)
+                      : t.ductElbowManualStepHint(1)}
                 </span>
               )}
               {pickedArcElbow && onClearPickedArcElbow && (
@@ -1639,8 +1650,41 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
             </div>
           </div>
 
+          {onChangeElbowSubMode && (
+            <div className="grid grid-cols-2 gap-1 rounded border border-[#243040] bg-[#0B0F14]/85 p-0.5">
+              <button
+                type="button"
+                data-testid="duct-elbow-submode-auto"
+                aria-pressed={elbowSubMode !== 'THREE_PT'}
+                onClick={() => onChangeElbowSubMode('AUTO')}
+                className={`rounded px-1.5 py-1 text-[10px] font-bold transition-colors ${
+                  elbowSubMode !== 'THREE_PT'
+                    ? 'bg-[#34D399] text-[#0B0F14]'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {t.ductElbowSubModeAuto}
+              </button>
+              <button
+                type="button"
+                data-testid="duct-elbow-submode-manual"
+                aria-pressed={elbowSubMode === 'THREE_PT'}
+                onClick={() => onChangeElbowSubMode('THREE_PT')}
+                className={`rounded px-1.5 py-1 text-[10px] font-bold transition-colors ${
+                  elbowSubMode === 'THREE_PT'
+                    ? 'bg-[#34D399] text-[#0B0F14]'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {t.ductElbowSubModeManual}
+              </button>
+            </div>
+          )}
+
           {!pickedArcElbow ? (
-            <div className="text-[10px] text-[#A7F3D0]/85">{t.ductPickedArcTapPrompt}</div>
+            <div className="text-[10px] text-[#A7F3D0]/85">
+              {elbowSubMode === 'THREE_PT' ? t.ductElbowManualPrompt : t.ductPickedArcTapPrompt}
+            </div>
           ) : (
             <div
               data-testid="duct-picked-arc-card"

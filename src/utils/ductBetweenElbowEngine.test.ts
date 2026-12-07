@@ -396,5 +396,44 @@ test('extractTerminalContinuationDraft inherits downstream reducer end size and 
   assert.equal(startDraft.draftMeta.cfm, '4000');
 });
 
+test('solveTangentElbowArcFromDirections handles obtuse 135° turns and tight terminal gaps cleanly', () => {
+  // 135° elbow turning SW from East (1, 0): endPoint = startPoint + (r*sin(135°), r*(1 - cos(135°)))
+  const r = 0.08;
+  const rad135 = (135 * Math.PI) / 180;
+  const pEnd135 = {
+    x: 0.3 + r * Math.sin(rad135),
+    y: 0.4 + r * (1 - Math.cos(rad135)),
+  };
+  const sol135 = solveTangentElbowArcFromDirections({
+    startPoint: { x: 0.3, y: 0.4 },
+    endPoint: pEnd135,
+    aspectRatio: 1,
+    incomingDirIso: { x: 1, y: 0 },
+    outgoingDirIso: null,
+    calibration: CAL_10M,
+    ductWidthMm: 400,
+  });
+  assert.ok(sol135, 'Expected valid 135° single-tangent elbow');
+  assert.equal(sol135.sweepDeg, 135);
+  assert.ok(Math.abs((sol135.radiusMm ?? 0) - 800) <= 10);
+
+  // Near-touching straight terminals (0.0008 gap) should still bridge
+  const closeA = makeDuctRun('cA', [
+    { x: 0.2, y: 0.5 },
+    { x: 0.4, y: 0.5 },
+  ]);
+  const closeB = makeDuctRun('cB', [
+    { x: 0.4006, y: 0.5006 },
+    { x: 0.4006, y: 0.7 },
+  ]);
+  const tightBridge = findTwoPointDuctElbowBridge({ x: 0.4003, y: 0.5003 }, [closeA, closeB], {
+    aspectRatio: 1,
+    calibration: CAL_10M,
+  });
+  assert.ok(tightBridge, 'Expected near-touching 90° terminals to bridge');
+  assert.equal(tightBridge.solution.sweepDeg, 90);
+});
+
+
 
 

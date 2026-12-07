@@ -6,6 +6,7 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  FlipHorizontal2,
   Minus,
   Palette,
   Plus,
@@ -22,6 +23,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   computeAngleDegrees,
+  computeCurveMeasurementMetrics,
   computePolygonMetrics,
   computePolylineMetrics,
 } from '../utils/geometry';
@@ -41,6 +43,7 @@ interface FloatingMeasurementEditBarProps {
   onUpdateLabel: (id: string, label: string) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onTransformCurve?: (id: string, action: 'FLIP' | 'SET_90' | 'SET_180' | 'SET_360') => void;
   onDeleteItem: (id: string) => void;
   onClose: () => void;
   colorPalette: readonly string[];
@@ -62,6 +65,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
   onUpdateLabel,
   onUpdateStyle,
   onOpenEditDuctSpecs,
+  onTransformCurve,
   onDeleteItem,
   onClose,
   colorPalette,
@@ -108,8 +112,27 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
         pageHeightPx,
         calibration,
         displayUnit,
-        language
+        language,
+        item.ductMeta?.segmentCurves
       ).areaText;
+    }
+    if (item.type === 'CURVE' && item.points.length >= 2) {
+      const cm = computeCurveMeasurementMetrics(
+        item,
+        pageWidthPx,
+        pageHeightPx,
+        calibration,
+        displayUnit,
+        language
+      );
+      const parts: string[] = [];
+      if (cm.radiusText) parts.push(`R ${cm.radiusText}`);
+      if (cm.diameterText) parts.push(`Ø ${cm.diameterText}`);
+      parts.push(`L ${cm.lengthText}`);
+      if (cm.sweepDeg !== undefined && !item.curveMeta?.closed) {
+        parts.push(`${cm.sweepDeg.toFixed(1)}°`);
+      }
+      return parts.join(' · ');
     }
     return t.typeNames[item.type];
   }, [item, pageWidthPx, pageHeightPx, calibration, displayUnit, language, t.typeNames]);
@@ -333,6 +356,46 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
         )}
 
         <div className="ms-auto flex shrink-0 items-center gap-1">
+          {item.type === 'CURVE' && item.points.length >= 2 && onTransformCurve && (
+            <div className="flex items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+              {!item.curveMeta?.closed && item.points.length === 3 && (
+                <button
+                  type="button"
+                  data-testid="floating-edit-curve-flip"
+                  onClick={() => onTransformCurve(item.id, 'FLIP')}
+                  className="flex min-h-[36px] items-center gap-1 rounded px-2 text-[11px] font-semibold text-[#00E5FF] hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[26px] sm:px-1.5"
+                >
+                  <FlipHorizontal2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t.measureArcFlipBtn}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="floating-edit-curve-90"
+                onClick={() => onTransformCurve(item.id, 'SET_90')}
+                className="font-mono-tabular min-h-[36px] rounded px-2 text-[11px] font-bold text-[#34D399] hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[26px] sm:px-1.5"
+              >
+                90°
+              </button>
+              <button
+                type="button"
+                data-testid="floating-edit-curve-180"
+                onClick={() => onTransformCurve(item.id, 'SET_180')}
+                className="font-mono-tabular min-h-[36px] rounded px-2 text-[11px] font-bold text-[#38BDF8] hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[26px] sm:px-1.5"
+              >
+                180°
+              </button>
+              <button
+                type="button"
+                data-testid="floating-edit-curve-360"
+                onClick={() => onTransformCurve(item.id, 'SET_360')}
+                className="font-mono-tabular min-h-[36px] rounded px-2 text-[11px] font-bold text-[#A78BFA] hover:bg-[#1B2430] whitespace-nowrap sm:min-h-[26px] sm:px-1.5"
+              >
+                360°
+              </button>
+            </div>
+          )}
+
           {item.type === 'DISTANCE' && item.points.length >= 2 && onOpenEditDuctSpecs && (
             <button
               type="button"

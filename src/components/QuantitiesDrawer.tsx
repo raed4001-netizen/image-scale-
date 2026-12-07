@@ -1869,24 +1869,26 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
 
                               <td
                                 dir="auto"
-                                className={`font-mono-tabular overflow-hidden px-2 py-2.5 text-end align-top ${
-                                  item.type === 'NOTE' ? '' : 'whitespace-nowrap'
+                                className={`font-mono-tabular px-2 py-2.5 text-end align-top ${
+                                  item.type === 'NOTE' ? '' : ''
                                 }`}
                               >
                                 <div
                                   className={`font-semibold text-[#F1F5F9] ${
-                                    item.type === 'NOTE' ? 'truncate text-[11px] text-[#94A3B8]' : ''
+                                    item.type === 'NOTE'
+                                      ? 'truncate text-[11px] text-[#94A3B8]'
+                                      : 'whitespace-nowrap'
                                   }`}
                                 >
                                   {item.type === 'NOTE' ? '—' : primary}
                                 </div>
                                 {ductDetails?.ductAreaText && (
-                                  <div className="text-[10.5px] font-semibold text-[#38BDF8]">
+                                  <div className="whitespace-nowrap text-[10.5px] font-semibold text-[#38BDF8]">
                                     {ductDetails.ductAreaText}
                                   </div>
                                 )}
                                 {ductDetails && ductDetails.totalWeightKg > 0 && (
-                                  <div className="text-[10px] font-semibold text-[#F59E0B]">
+                                  <div className="whitespace-nowrap text-[10px] font-semibold text-[#F59E0B]">
                                     ~{ductDetails.totalWeightKg.toFixed(1)} kg
                                     {ductDetails.estimatedSheets > 0
                                       ? ` · ${ductDetails.estimatedSheets} sh`
@@ -1894,19 +1896,19 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                   </div>
                                 )}
                                 {ductDetails && ductDetails.totalInsulationSqM > 0 && (
-                                  <div className="text-[10px] font-semibold text-[#2DD4BF]">
+                                  <div className="whitespace-nowrap text-[10px] font-semibold text-[#2DD4BF]">
                                     {t.ductInsulLabel}: {ductDetails.totalInsulationSqM.toFixed(1)}{' '}
                                     {language === 'ar' ? 'م²' : 'm²'}
                                   </div>
                                 )}
                                 {ductDetails?.frictionPaPerM !== undefined && (
-                                  <div className="text-[9.5px] text-[#94A3B8]">
+                                  <div className="whitespace-nowrap text-[9.5px] text-[#94A3B8]">
                                     {ductDetails.frictionPaPerM.toFixed(2)} Pa/m
                                     {ductDetails.aspectRatioWarning ? ` · ⚠ ${t.ductAspectAlertLabel}` : ''}
                                   </div>
                                 )}
                                 {secondary !== '—' && (
-                                  <div className="text-[10px] text-[#94A3B8]">
+                                  <div className="whitespace-normal break-words text-[10px] text-[#94A3B8]">
                                     {item.type === 'AREA'
                                       ? `${language === 'ar' ? 'محيط:' : 'P:'} ${secondary}`
                                       : secondary}

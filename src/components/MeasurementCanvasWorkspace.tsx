@@ -68,6 +68,7 @@ import {
   CadTraceHypothesis,
   ClearanceLaserMode,
   ClearanceMeasurementMeta,
+  CurveMeasurementMeta,
   DetectedDuctFitting,
   DuctCenterlineSnapResult,
   DuctAttachedSymbol,
@@ -117,6 +118,8 @@ import {
   buildDoubleWallDuctSvgData,
   buildSvgPathWithCurves,
   computeAngleDegrees,
+  computeArcFromThreePoints,
+  computeCurveMeasurementMetrics,
   computeMeasurementsTotals,
   computePolygonMetrics,
   computePolylineMetrics,
@@ -132,9 +135,21 @@ import {
   getScaleFactorPerHeight,
   HitTarget,
   isotropicDistance,
+  sampleThreePointArcNorm,
   selectVisibleBulkMeasurementIds,
   solveCircularArcFromThreePoints,
 } from '../utils/geometry';
+import {
+  buildCadRadialMeasurementPayload,
+  buildSmartTwoPointArcPayload,
+  buildThreePointArcMeasurementPayload,
+  findNearestRadialPrimitive,
+  formatRadialMeasurementBadgeLines,
+  RadialCadPrimitiveHit,
+  RadialCurveCommitPayload,
+  solveSmartTwoPointArc,
+  transformCurveMeasurementGeometry,
+} from '../utils/radialArcMeasureEngine';
 import {
   applyCommonAngleSnap,
   applyOrthoLock,
@@ -799,6 +814,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   // Smart Point-to-Point Duct Run State
   const [ductDrawMode, setDuctDrawMode] = useState<'P2P' | 'AUTO'>('P2P');
   const [ductPlacementMode, setDuctPlacementMode] = useState<DuctPlacementMode>('STRAIGHT');
+  const [elbowSubMode, setElbowSubMode] = useState<'AUTO' | 'THREE_PT'>('AUTO');
   const [pendingArcApex, setPendingArcApex] = useState<NormalizedPoint | null>(null);
   const [pickedArcElbowState, setPickedArcElbowState] = useState<{
     resolution: PickedArcElbowResolution;
@@ -806,6 +822,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     appliedVertexIndex?: number;
   } | null>(null);
   const [draftSegmentCurves, setDraftSegmentCurves] = useState<DuctSegmentCurve[]>([]);
+  const [measureSubMode, setMeasureSubMode] = useState<'P2P' | 'ARC' | 'AUTO'>('P2P');
+  const [arcBuildMethod, setArcBuildMethod] = useState<
+    'AUTO_2PT' | 'ELBOW_90' | 'HALF_180' | 'THREE_PT'
+  >('AUTO_2PT');
+  const [arcBulgeSide, setArcBulgeSide] = useState<1 | -1>(1);
+  const [hoveredRadialPrimitive, setHoveredRadialPrimitive] = useState<RadialCadPrimitiveHit | null>(null);
   const [measurementSegmentMode, setMeasurementSegmentMode] = useState<'STRAIGHT' | 'ARC'>('STRAIGHT');
   const [reducerEndMeta, setReducerEndMeta] = useState<ReducerEndMetaState>({
     widthMm: '',
@@ -2936,11 +2958,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       pts: NormalizedPoint[],
       label = '',
       colorOverride?: string,
-      ductMeta?: DuctRunMetadata
+      ductMeta?: DuctRunMetadata,
+      segmentCurves?: DuctSegmentCurve[]
     ): string | null => {
       if (pts.length < 2) return null;
       pushUndoSnapshot();
-      const newItem: MeasurementItem = {
+      const base: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
@@ -2952,6 +2975,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         createdAt: Date.now(),
         ...(ductMeta ? { ductMeta } : {}),
       };
+      const newItem: MeasurementItem =
+        segmentCurves && segmentCurves.length > 0 ? { ...base, segmentCurves } : base;
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
       setDraftPoints([]);
@@ -2959,6 +2984,77 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     },
     [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeColor, preferredStrokeWidth]
   );
+
+  const commitCurveMeasurement = useCallback(
+    (payload: RadialCurveCommitPayload): string | null => {
+      if (payload.points.length < 2) return null;
+      pushUndoSnapshot();
+      const newItem: MeasurementItem = {
+        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        type: 'CURVE',
+        points: payload.points.map((p) => ({ ...p })),
+        curveMeta: payload.curveMeta,
+        label: payload.label,
+        color: preferredStrokeColor,
+        strokeWidth: preferredStrokeWidth,
+        createdAt: Date.now(),
+      };
+      setMeasurements((prev) => [...prev, newItem]);
+      setSelectedId(newItem.id);
+      setDraftPoints([]);
+      setDraftSegmentCurves([]);
+      setPendingArcApex(null);
+      setHoveredRadialPrimitive(null);
+      setFocusedVertex(null);
+      return newItem.id;
+    },
+    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeColor, preferredStrokeWidth]
+  );
+
+  const handleTransformCurveMeasurement = useCallback(
+    (id: string, action: 'FLIP' | 'SET_90' | 'SET_180' | 'SET_360') => {
+      if (!renderedPage) return;
+      const targetItem = measurements.find((m) => m.id === id);
+      if (!targetItem || targetItem.type !== 'CURVE') return;
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+      const updated = transformCurveMeasurementGeometry(
+        targetItem.points,
+        targetItem.curveMeta,
+        action,
+        aspect
+      );
+      if (!updated) return;
+      pushUndoSnapshot();
+      setMeasurements((prev) =>
+        prev.map((m) =>
+          m.id === id
+            ? {
+                ...m,
+                points: updated.points,
+                curveMeta: updated.curveMeta,
+              }
+            : m
+        )
+      );
+    },
+    [renderedPage, measurements, pushUndoSnapshot]
+  );
+
+  const handleFinishDistancePolyline = useCallback(() => {
+    if (activeTool !== 'DISTANCE' || draftPoints.length < 2) return;
+    commitPolylineDistance(
+      draftPoints,
+      '',
+      undefined,
+      undefined,
+      draftSegmentCurves.length > 0 ? draftSegmentCurves : undefined
+    );
+    setDraftSegmentCurves([]);
+    setPendingArcApex(null);
+    setFocusedVertex(null);
+  }, [activeTool, draftPoints, draftSegmentCurves, commitPolylineDistance]);
 
   const savedDuctsOnPage = useMemo(
     () => currentPageMeasurements.filter((m) => Boolean(m.ductMeta) && m.points.length >= 2),
@@ -3670,6 +3766,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setHoveredCadElbow(null);
     setHoveredBridgeElbow(null);
     setHoveredDuctGuide(null);
+    setHoveredRadialPrimitive(null);
     setAiReadDuctError(null);
     setAiReadDuctSummary(null);
     setEditingDuctMeasurementId(null);
@@ -4404,9 +4501,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           : centerlineToHeelRadiusMm(defaultTargetInput, effWidthMm)
         : undefined;
 
+      const isManualThreePtElbow =
+        ductPlacementMode === 'ELBOW_ARC' && elbowSubMode === 'THREE_PT';
+
       // Capture full curved elbow arc on first click when clicking directly onto a CAD ARC elbow
       if (prevLen === 0) {
         if (
+          !isManualThreePtElbow &&
           arcHit &&
           !pendingArcApex &&
           (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT') &&
@@ -4501,8 +4602,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       const prevPt = draftPoints[prevLen - 1];
 
-      // Path A: 1-tap snap directly onto a CAD ARC elbow (captures full curved arc in BOTH Straight and Elbow Arc modes!)
+      // Path A: 1-tap snap directly onto a CAD ARC elbow (captures full curved arc in BOTH Straight and Elbow Arc Auto modes!)
       if (
+        !isManualThreePtElbow &&
         (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT') &&
         arcHit &&
         !pendingArcApex &&
@@ -4623,14 +4725,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         const targetEndPt = endTerm ? endTerm.point : pt;
 
         // If Point 1 and Point 2 are on two separate captured straight runs, snap & merge cleanly between the 2 points
-        if (!pendingArcApex && prevLen === 1) {
+        if (!isManualThreePtElbow && !pendingArcApex && prevLen === 1) {
           const bridgeMatch = findTwoPointDuctElbowBridge(targetEndPt, currentPageMeasurements, {
             aspectRatio: aspect,
             calibration: currentCalibration,
             ductWidthMm: effWidthMm,
             lockedCenterlineRadiusMm: lockedClRadiusMm,
             maxCursorDistIso: 0.35,
-            maxGapIso: 0.35,
+            maxGapIso: 0.55,
             anchorStartPoint: prevPt,
           });
           if (bridgeMatch) {
@@ -4640,7 +4742,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
 
         // Fast 2-point tangent elbow whenever incoming (straight draft or terminal 1) or outgoing (terminal 2) direction is known
-        if (!pendingArcApex) {
+        if (!isManualThreePtElbow && !pendingArcApex) {
           const startTerm =
             prevLen === 1
               ? findDuctRunTerminalSnap(prevPt, currentPageMeasurements, {
@@ -5307,6 +5409,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !renderedPage ||
         activeTool !== 'DUCT' ||
         ductPlacementMode !== 'ELBOW_ARC' ||
+        elbowSubMode === 'THREE_PT' ||
         pendingArcApex
       ) {
         return false;
@@ -5385,16 +5488,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         language,
       });
 
+      const applied = applyPickedArcResolutionToRun(resolved);
+      setPickedArcElbowState({
+        resolution: resolved,
+        appliedSegmentIndex: applied?.segmentIndex,
+        appliedVertexIndex: applied?.vertexIndex,
+      });
       if (!resolved.needsRoleChoice) {
-        const applied = applyPickedArcResolutionToRun(resolved);
-        setPickedArcElbowState({
-          resolution: resolved,
-          appliedSegmentIndex: applied?.segmentIndex,
-          appliedVertexIndex: applied?.vertexIndex,
-        });
         showToast(`${t.ductArcSnappedNotice} · ${resolved.label}`);
       } else {
-        setPickedArcElbowState({ resolution: resolved });
+        showToast(t.ductPickedArcRolePrompt);
       }
       return true;
     },
@@ -5402,6 +5505,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       renderedPage,
       activeTool,
       ductPlacementMode,
+      elbowSubMode,
       pendingArcApex,
       activeDuctZone,
       ductDraftMeta.shape,
@@ -7664,6 +7768,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         : Math.round(rInput);
     })();
 
+    const allowElbowAutoSnap = !(
+      ductPlacementMode === 'ELBOW_ARC' && elbowSubMode === 'THREE_PT'
+    );
+
     const bridgeElbow =
       !isLayerPickerActive &&
       !isAiTapMode &&
@@ -7671,6 +7779,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       activeTool === 'DUCT' &&
       ductDrawMode === 'P2P' &&
       ductPlacementMode === 'ELBOW_ARC' &&
+      allowElbowAutoSnap &&
       !pendingArcApex &&
       draftPoints.length <= 1
         ? findTwoPointDuctElbowBridge(crosshairNorm, currentPageMeasurements, {
@@ -7689,6 +7798,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       activeTool === 'DUCT' &&
       ductDrawMode === 'P2P' &&
+      allowElbowAutoSnap &&
       !pendingArcApex &&
       !bridgeElbow &&
       (draftPoints.length === 0 ||
@@ -7720,6 +7830,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       activeTool === 'DUCT' &&
       ductDrawMode === 'P2P' &&
+      allowElbowAutoSnap &&
       (ductSnapMode !== 'FREE' || ductPlacementMode === 'ELBOW_ARC') &&
       (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT') &&
       viewportCadElbows.length > 0
@@ -7747,6 +7858,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       activeTool === 'DUCT' &&
       ductDrawMode === 'P2P' &&
+      allowElbowAutoSnap &&
       (Boolean(ductPolicy?.allowArcElbowSnap) || ductPlacementMode === 'ELBOW_ARC')
         ? (crosshairCadElbow?.kind === 'ARC' && crosshairCadElbow.arcHit
             ? crosshairCadElbow.arcHit
@@ -7773,6 +7885,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !bridgeElbow &&
       !terminalSnapHit &&
       !arcElbowHit &&
+      allowElbowAutoSnap &&
       crosshairCadElbow?.kind === 'MITER' &&
       (ductSnapMode === 'CAD' ||
         ductPlacementMode === 'ELBOW_ARC' ||
@@ -7810,7 +7923,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       !(activeTool === 'DUCT' && ductDrawMode === 'AUTO' && giantDuctHit) &&
       (draftPoints.length === 0 || activeTool === 'DUCT') &&
-      (activeTool === 'DISTANCE' || activeTool === 'DUCT' || activeTool === 'SCALE')
+      ((activeTool === 'DISTANCE' && measureSubMode === 'AUTO') ||
+        activeTool === 'DUCT' ||
+        activeTool === 'SCALE')
         ? (snap?.centerlineResult ??
           resolveSnapToGeometryCenterline(pool, crosshairNorm, {
             aspectRatio: aspect,
@@ -7846,8 +7961,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           })
         : null;
 
+    const allowCrosshairAutoLine =
+      hoverMeasureEnabled ||
+      (activeTool === 'DISTANCE' && measureSubMode === 'AUTO' && chainMode) ||
+      activeTool === 'SCALE';
     const baseSegHit =
-      pool.length > 0
+      allowCrosshairAutoLine && pool.length > 0
         ? findHoveredVectorSegment(
             crosshairNorm,
             pool,
@@ -7859,7 +7978,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           )
         : null;
     const recognizedChain =
-      baseSegHit && (hoverMeasureEnabled || (activeTool === 'DISTANCE' && chainMode) || activeTool === 'SCALE')
+      baseSegHit
         ? recognizeFastLineChain(pool, crosshairNorm, {
             aspectRatio: aspect,
             seedSegment: baseSegHit.segment,
@@ -7876,6 +7995,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       draftPoints.length === 0 &&
       (activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+      measureSubMode === 'AUTO' &&
       (renderedPage.vectorShapes?.length ?? 0) > 0
         ? findHoveredVectorShape(
             crosshairNorm,
@@ -7888,6 +8008,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           )
         : null;
 
+    const radialHit =
+      !isLayerPickerActive &&
+      !isAiTapMode &&
+      !isAiTraceMode &&
+      draftPoints.length === 0 &&
+      activeTool === 'DISTANCE' &&
+      measureSubMode === 'ARC' &&
+      arcBuildMethod === 'AUTO_2PT' &&
+      (renderedPage.curvePrimitives?.length ?? 0) > 0
+        ? findNearestRadialPrimitive(crosshairNorm, renderedPage.curvePrimitives, {
+            aspectRatio: aspect,
+            hiddenLayerIndices,
+            pageWidthScreenPx: pageW,
+            pageHeightScreenPx: pageH,
+            snapTolerancePx: isCoarsePointer ? 24 : 16,
+          })
+        : null;
+
     const resolvedCrosshairPt = bridgeElbow
       ? bridgeElbow.solution.apex
       : terminalSnapHit
@@ -7896,7 +8034,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           ? arcElbowHit.snapPoint
           : snappedMiterElbow
             ? snappedMiterElbow.snapPoint
-            : point;
+            : radialHit
+              ? radialHit.snapPoint
+              : point;
     const enrichedSnap: SnapResult | null = bridgeElbow
       ? {
           point: bridgeElbow.solution.apex,
@@ -7926,13 +8066,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 snappedArcSamples: snappedMiterElbow.arcSamples,
                 snappedArcSweepDeg: Math.round(snappedMiterElbow.sweepDeg),
               }
-            : snap;
+            : radialHit
+              ? {
+                  point: radialHit.snapPoint,
+                  kind: 'EDGE',
+                }
+              : snap;
 
     return {
       point: resolvedCrosshairPt,
       snap: enrichedSnap,
       segmentHit,
       shapeHit,
+      radialHit,
       giantDuctHit,
       centerlineHit,
       arcElbowHit,
@@ -7951,6 +8097,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     geometrySnapEnabled,
     ductSnapMode,
     ductPlacementMode,
+    elbowSubMode,
+    measureSubMode,
+    arcBuildMethod,
     ductStopAtCrossLines,
     zoom,
     isCoarsePointer,
@@ -8006,38 +8155,86 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (activeTool === 'DISTANCE') {
+        const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+        if (measureSubMode === 'ARC') {
+          if (arcBuildMethod === 'THREE_PT') {
+            if (draftPoints.length === 0) {
+              setDraftPoints([pt]);
+              setPendingArcApex(null);
+              setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
+            } else if (draftPoints.length === 1) {
+              setDraftPoints((prev) => [prev[0], pt]);
+              setFocusedVertex({ scope: 'DRAFT', vertexIndex: 1 });
+            } else {
+              const payload = buildThreePointArcMeasurementPayload(
+                draftPoints[0],
+                draftPoints[1],
+                pt,
+                aspect
+              );
+              commitCurveMeasurement(payload);
+            }
+            return;
+          }
+
+          if (draftPoints.length === 0) {
+            setDraftPoints([pt]);
+            setPendingArcApex(null);
+            setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
+          } else {
+            const dxIso = (pt.x - draftPoints[0].x) * aspect;
+            const dyIso = pt.y - draftPoints[0].y;
+            if (Math.hypot(dxIso, dyIso) < 2e-5) {
+              return;
+            }
+            const payload = buildSmartTwoPointArcPayload(draftPoints[0], pt, {
+              aspectRatio: aspect,
+              mode: arcBuildMethod,
+              side: arcBulgeSide,
+              curvePrimitives: renderedPage.curvePrimitives,
+              vectorSegments: renderedPage.vectorSegments,
+              hiddenLayerIndices,
+            });
+            commitCurveMeasurement(payload);
+          }
+          return;
+        }
+
         if (draftPoints.length === 0) {
           setDraftPoints([pt]);
+          setPendingArcApex(null);
           setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
-        } else {
-          if (measurementSegmentMode === 'ARC') {
-            const nextIdx = draftPoints.length;
-            const lastPt = draftPoints[draftPoints.length - 1];
-            const aspect = renderedPage.width / Math.max(1, renderedPage.height);
-            const apex: NormalizedPoint = {
-              x: (lastPt.x + pt.x) * 0.5 + (pt.y - lastPt.y) * 0.12 / aspect,
-              y: (lastPt.y + pt.y) * 0.5 - (pt.x - lastPt.x) * 0.12,
-            };
-            setDraftSegmentCurves((prev) => [
-              ...prev,
-              { segmentIndex: draftPoints.length - 1, kind: 'ELBOW_ARC', apex },
-            ]);
-            setDraftPoints((prev) => [...prev, pt]);
-            setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
-          } else {
-            const allPts = [...draftPoints, pt];
-            commitPolylineDistance(
-              allPts,
-              '',
-              undefined,
-              draftSegmentCurves.length > 0
-                ? { segmentCurves: draftSegmentCurves, events: [] }
-                : undefined
-            );
-            setDraftSegmentCurves([]);
-            setDraftPoints([]);
-            setFocusedVertex(null);
+        } else if (measurementSegmentMode === 'ARC') {
+          if (!pendingArcApex) {
+            setPendingArcApex(pt);
+            return;
           }
+          const nextIdx = draftPoints.length;
+          const resolvedApex = pendingArcApex;
+          setDraftSegmentCurves((prev) => [
+            ...prev.filter((c) => c.segmentIndex !== draftPoints.length - 1),
+            { segmentIndex: draftPoints.length - 1, kind: 'ELBOW_ARC', apex: resolvedApex },
+          ]);
+          setDraftPoints((prev) => [...prev, pt]);
+          setPendingArcApex(null);
+          setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
+        } else if (draftPoints.length >= 2 || draftSegmentCurves.length > 0) {
+          const nextIdx = draftPoints.length;
+          setDraftPoints((prev) => [...prev, pt]);
+          setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
+        } else {
+          const allPts = [...draftPoints, pt];
+          commitPolylineDistance(
+            allPts,
+            '',
+            undefined,
+            undefined,
+            draftSegmentCurves.length > 0 ? draftSegmentCurves : undefined
+          );
+          setDraftSegmentCurves([]);
+          setPendingArcApex(null);
+          setDraftPoints([]);
+          setFocusedVertex(null);
         }
         return;
       }
@@ -8055,7 +8252,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (activeTool === 'AREA') {
-        if (draftPoints.length >= 3) {
+        if (draftPoints.length >= 3 && !pendingArcApex) {
           const first = draftPoints[0];
           const distPx = Math.hypot(
             (pt.x - first.x) * pageScreenW,
@@ -8066,34 +8263,47 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               draftPoints,
               '',
               draftSegmentCurves.length > 0
-                ? { segmentCurves: draftSegmentCurves, events: [] }
+                ? {
+                    system: 'SUPPLY',
+                    shape: 'RECTANGULAR',
+                    events: [],
+                    segmentCurves: draftSegmentCurves,
+                  }
                 : undefined
             );
             setDraftSegmentCurves([]);
+            setPendingArcApex(null);
             setFocusedVertex(null);
             return;
           }
         }
-        const nextIdx = draftPoints.length;
         if (measurementSegmentMode === 'ARC' && draftPoints.length > 0) {
-          const lastPt = draftPoints[draftPoints.length - 1];
-          const aspect = renderedPage.width / Math.max(1, renderedPage.height);
-          const apex: NormalizedPoint = {
-            x: (lastPt.x + pt.x) * 0.5 + (pt.y - lastPt.y) * 0.12 / aspect,
-            y: (lastPt.y + pt.y) * 0.5 - (pt.x - lastPt.x) * 0.12,
-          };
+          if (!pendingArcApex) {
+            setPendingArcApex(pt);
+            return;
+          }
+          const nextIdx = draftPoints.length;
+          const resolvedApex = pendingArcApex;
           setDraftSegmentCurves((prev) => [
-            ...prev,
-            { segmentIndex: draftPoints.length - 1, kind: 'ELBOW_ARC', apex },
+            ...prev.filter((c) => c.segmentIndex !== draftPoints.length - 1),
+            { segmentIndex: draftPoints.length - 1, kind: 'ELBOW_ARC', apex: resolvedApex },
           ]);
+          setDraftPoints((prev) => [...prev, pt]);
+          setPendingArcApex(null);
+          setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
+          return;
         }
+        const nextIdx = draftPoints.length;
         setDraftPoints((prev) => [...prev, pt]);
         setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
         return;
       }
 
       if (activeTool === 'DUCT') {
-        if (ductDrawMode === 'P2P' && !pendingArcApex) {
+        const allowElbowAutoSnap = !(
+          ductPlacementMode === 'ELBOW_ARC' && elbowSubMode === 'THREE_PT'
+        );
+        if (ductDrawMode === 'P2P' && allowElbowAutoSnap && !pendingArcApex) {
           if (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1) {
             const effW = getEffectiveElbowWidthMm({
               shape: ductDraftMeta.shape,
@@ -8148,14 +8358,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
         if (
           ductPlacementMode === 'ELBOW_ARC' &&
+          allowElbowAutoSnap &&
           !pendingArcApex &&
+          (draftPoints.length === 0 || Boolean(hoveredCadArc)) &&
           tryPickCadArcAtPoint(pt, { pageScreenW, pageScreenH })
         ) {
           return;
         }
         placeDuctPointWithMode(
           pt,
-          opts?.arcHit ?? null,
+          allowElbowAutoSnap ? (opts?.arcHit ?? null) : null,
           opts?.centerlineWidthIso,
           opts?.stopBoundary ?? null
         );
@@ -8172,7 +8384,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       activeTool,
       ductDrawMode,
       ductPlacementMode,
+      elbowSubMode,
+      measureSubMode,
+      arcBuildMethod,
+      arcBulgeSide,
+      hiddenLayerIndices,
+      measurementSegmentMode,
       pendingArcApex,
+      draftSegmentCurves,
+      hoveredCadArc,
       tryPickCadArcAtPoint,
       draftPoints,
       currentPageMeasurements,
@@ -8185,7 +8405,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       isCoarsePointer,
       commitTwoPointDuctElbowBridge,
       startContinuationFromDuctTerminal,
-      commitDistance,
+      commitCurveMeasurement,
+      commitPolylineDistance,
       commitAngle,
       commitArea,
       placeDuctPointWithMode,
@@ -8223,12 +8444,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
     }
 
+    if (
+      activeTool === 'DISTANCE' &&
+      measureSubMode === 'ARC' &&
+      arcBuildMethod === 'AUTO_2PT' &&
+      draftPoints.length === 0
+    ) {
+      const rHit = isDesktopMouseAiming
+        ? hoveredRadialPrimitive
+        : crosshairResolved.radialHit;
+      if (rHit) {
+        commitCurveMeasurement(
+          buildCadRadialMeasurementPayload(rHit, getLayerLabel(rHit.layerIndex))
+        );
+        showToast(t.measureArcCapturedNotice);
+        return;
+      }
+    }
+
     const cl = isDesktopMouseAiming ? hoveredCenterline : crosshairResolved.centerlineHit;
     if (
       geometrySnapEnabled &&
       draftPoints.length === 0 &&
       cl &&
-      (activeTool === 'DISTANCE' || (activeTool === 'DUCT' && ductDrawMode === 'AUTO'))
+      ((activeTool === 'DISTANCE' && measureSubMode === 'AUTO') ||
+        (activeTool === 'DUCT' && ductDrawMode === 'AUTO'))
     ) {
       const layerLabel = getLayerLabel(cl.layerIndex);
       const widthText = formatWidthNormText(cl.widthNormIso);
@@ -8292,9 +8532,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     showToast,
     t,
     commitDistance,
+    commitCurveMeasurement,
     commitPolylineDistance,
     commitTracedGiantDuct,
     commitToolPointAt,
+    measureSubMode,
+    arcBuildMethod,
+    hoveredRadialPrimitive,
     ductLeaderPickTarget,
     shiftHeld,
     handleClearanceActionAt,
@@ -8485,8 +8729,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   ]);
 
   const handleQuickDockUndo = useCallback(() => {
+    if (pendingArcApex) {
+      setPendingArcApex(null);
+      return;
+    }
     if (draftPoints.length > 0) {
+      const nextLen = draftPoints.length - 1;
       setDraftPoints((prev) => prev.slice(0, -1));
+      setDraftSegmentCurves((prev) =>
+        prev.filter((c) => c.segmentIndex < Math.max(0, nextLen - 1))
+      );
       return;
     }
     if (pendingQuickScale) {
@@ -8494,11 +8746,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
     handleUndo();
-  }, [draftPoints.length, pendingQuickScale, handleUndo]);
+  }, [pendingArcApex, draftPoints.length, pendingQuickScale, handleUndo]);
 
   const handleQuickDockDeleteOrCancel = useCallback(() => {
-    if (draftPoints.length > 0) {
+    if (draftPoints.length > 0 || pendingArcApex) {
       setDraftPoints([]);
+      setDraftSegmentCurves([]);
+      setPendingArcApex(null);
       return;
     }
     if (pendingQuickScale) {
@@ -8519,6 +8773,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
   }, [
     draftPoints.length,
+    pendingArcApex,
     pendingQuickScale,
     selectedId,
     isScaleSelected,
@@ -8686,36 +8941,44 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         if (k === 'v') {
           setActiveTool('PAN');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
         } else if (k === 's') {
           setActiveTool('SCALE');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
         } else if (k === 'd') {
           setActiveTool('DISTANCE');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
         } else if (k === 'k') {
           setActiveTool('CLEARANCE');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
           setLockedClearanceSource(null);
           setLiveClearanceProbe(null);
         } else if (k === 'g') {
           setActiveTool('DUCT');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
         } else if (k === 'a') {
           setActiveTool('ANGLE');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
         } else if (k === 'r') {
           setActiveTool('AREA');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
         } else if (k === 'n') {
           setActiveTool('NOTE');
           setPendingQuickScale(null);
+          setHoveredRadialPrimitive(null);
           resetDuctDraftState();
         } else if (k === 'm') {
           onUpdatePreferences({ snapEnabled: !snapEnabled });
@@ -8725,6 +8988,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           onUpdatePreferences({ chainMode: !chainMode });
         } else if (k === 'j') {
           onUpdatePreferences({ geometrySnapEnabled: !geometrySnapEnabled });
+        } else if (k === 'f') {
+          if (
+            activeTool === 'DISTANCE' &&
+            measureSubMode === 'ARC' &&
+            arcBuildMethod !== 'THREE_PT' &&
+            draftPoints.length === 1
+          ) {
+            setArcBulgeSide((s) => (s === 1 ? -1 : 1));
+          } else if (selectedMeasurement?.type === 'CURVE') {
+            handleTransformCurveMeasurement(selectedMeasurement.id, 'FLIP');
+          }
         }
       }
     };
@@ -8755,6 +9029,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     geometrySnapEnabled,
     orthoEnabled,
     chainMode,
+    measureSubMode,
+    arcBuildMethod,
+    handleTransformCurveMeasurement,
     isCrosshairActive,
     handleCommitCrosshairPoint,
     handleFinishSmartDuctRun,
@@ -8914,8 +9191,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !pendingQuickScale &&
         (renderedPage.vectorShapes?.length ?? 0) > 0 &&
         ((hoverMeasureEnabled && activeTool === 'PAN') ||
-          activeTool === 'DISTANCE' ||
-          activeTool === 'AREA');
+          ((activeTool === 'DISTANCE' || activeTool === 'AREA') && measureSubMode === 'AUTO'));
       if (hoverShapeAllowed) {
         const sHit = findHoveredVectorShape(
           rawNorm,
@@ -9008,7 +9284,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !(activeTool === 'DUCT' && ductDrawMode === 'AUTO' && giantHit) &&
         (draftPoints.length === 0 || activeTool === 'DUCT') &&
         !pendingQuickScale &&
-        (activeTool === 'DISTANCE' ||
+        ((activeTool === 'DISTANCE' && measureSubMode === 'AUTO') ||
           activeTool === 'DUCT' ||
           activeTool === 'SCALE' ||
           (hoverMeasureEnabled && activeTool === 'PAN'));
@@ -9027,6 +9303,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }))
         : null;
       setHoveredCenterline(nextCenterline);
+
+      const radialAllowed =
+        !isLayerPickerActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        activeTool === 'DISTANCE' &&
+        measureSubMode === 'ARC' &&
+        arcBuildMethod === 'AUTO_2PT' &&
+        draftPoints.length === 0 &&
+        !pendingQuickScale &&
+        (renderedPage.curvePrimitives?.length ?? 0) > 0;
+      const nextRadialHit = radialAllowed
+        ? findNearestRadialPrimitive(rawNorm, renderedPage.curvePrimitives, {
+            aspectRatio: aspect,
+            hiddenLayerIndices,
+            pageWidthScreenPx: pageScreenW,
+            pageHeightScreenPx: pageScreenH,
+            snapTolerancePx: isTouchOrPen ? 24 : 16,
+          })
+        : null;
+      setHoveredRadialPrimitive(nextRadialHit);
 
       if (
         !isLayerPickerActive &&
@@ -9074,12 +9371,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           : Math.round(rInput);
       })();
 
+      const allowElbowAutoSnapHover = !(
+        ductPlacementMode === 'ELBOW_ARC' && elbowSubMode === 'THREE_PT'
+      );
+
       if (
         !isLayerPickerActive &&
         !isAiTapMode &&
         !isAiTraceMode &&
         activeTool === 'DUCT' &&
         ductDrawMode === 'P2P' &&
+        allowElbowAutoSnapHover &&
         !pendingArcApex &&
         (draftPoints.length === 0 ||
           (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1))
@@ -9134,6 +9436,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !isAiTraceMode &&
         activeTool === 'DUCT' &&
         ductDrawMode === 'P2P' &&
+        allowElbowAutoSnapHover &&
         (ductSnapMode !== 'FREE' || ductPlacementMode === 'ELBOW_ARC')
       ) {
         const elbowConfCtx = {
@@ -9308,7 +9611,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (
-        (hoverMeasureEnabled || (activeTool === 'DISTANCE' && chainMode) || activeTool === 'SCALE') &&
+        (hoverMeasureEnabled ||
+          (activeTool === 'DISTANCE' && measureSubMode === 'AUTO' && chainMode) ||
+          activeTool === 'SCALE') &&
         fastPool.length > 0 &&
         !nextCenterline
       ) {
@@ -9380,7 +9685,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             ? arcHit.snapPoint
             : miterElbowHit
               ? miterElbowHit.snapPoint
-              : smartPt;
+              : nextRadialHit
+                ? nextRadialHit.snapPoint
+                : smartPt;
       const resolvedSnap: SnapResult | null = bridgeElbowHit
         ? {
             point: bridgeElbowHit.solution.apex,
@@ -9433,6 +9740,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       geometrySnapEnabled,
       ductSnapMode,
       ductPlacementMode,
+      elbowSubMode,
+      measureSubMode,
+      arcBuildMethod,
+      chainMode,
       shiftHeld,
       getFastRecognitionPool,
       viewportCadElbows,
@@ -10517,7 +10828,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           const terminals = collectDuctRunTerminals([clickedItem], aspect);
           const matchedTerm = terminals.find((tr) => tr.end === matchedEnd) ?? null;
           if (matchedTerm) {
-            if (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1) {
+            if (
+              ductPlacementMode === 'ELBOW_ARC' &&
+              elbowSubMode !== 'THREE_PT' &&
+              draftPoints.length <= 1
+            ) {
               const effW = getEffectiveElbowWidthMm({
                 shape: ductDraftMeta.shape,
                 widthMm:
@@ -10806,7 +11121,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             ? heelToCenterlineRadiusMm(rInput, effW)
             : Math.round(rInput);
         })();
-        if (ductPlacementMode === 'ELBOW_ARC' && !pendingArcApex && draftPoints.length <= 1) {
+        const allowElbowAutoSnapTap = !(
+          ductPlacementMode === 'ELBOW_ARC' && elbowSubMode === 'THREE_PT'
+        );
+        if (
+          ductPlacementMode === 'ELBOW_ARC' &&
+          allowElbowAutoSnapTap &&
+          !pendingArcApex &&
+          draftPoints.length <= 1
+        ) {
           const bridgeHit = findTwoPointDuctElbowBridge(rawNorm, currentPageMeasurements, {
             aspectRatio: aspect,
             calibration: currentCalibration,
@@ -10824,6 +11147,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }
         }
         if (
+          allowElbowAutoSnapTap &&
           !pendingArcApex &&
           (draftPoints.length === 0 || ductPlacementMode === 'ELBOW_ARC')
         ) {
@@ -10852,6 +11176,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           Math.min(0.028, (isTouchOrPen ? 28 : 18) / Math.max(1, pageScreenH))
         );
         const rawVpElbowHit =
+          allowElbowAutoSnapTap &&
           ductSnapMode !== 'FREE' &&
           (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT') &&
           viewportCadElbows.length > 0
@@ -10872,31 +11197,35 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             : null;
         if (
           ductPlacementMode === 'ELBOW_ARC' &&
+          allowElbowAutoSnapTap &&
           !pendingArcApex &&
+          (draftPoints.length === 0 || Boolean(hoveredCadArc)) &&
           tryPickCadArcAtPoint(rawNorm, { pageScreenW, pageScreenH })
         ) {
           return;
         }
-        const rawArcHit = ductPolicy.allowArcElbowSnap
-          ? (vpElbowHit?.kind === 'ARC' && vpElbowHit.arcHit
-              ? vpElbowHit.arcHit
-              : findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
-                  aspectRatio: aspect,
-                  calibration: currentCalibration,
-                  layers: dwgLayers,
-                  layerRoles: project.layerRoles,
-                  hiddenLayerIndices,
-                  maxDistIso: ductPolicy.arcMaxDistIso,
-                  ductWidthMm: effW,
-                  radiusRef: ductDraftMeta.elbowRadiusMode,
-                  vectorSegments: renderedPage.vectorSegments,
-                  vectorShapes: renderedPage.vectorShapes,
-                  fallbackElbows: viewportCadElbows,
-                  candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, elbowConfCtx),
-                }))
-          : null;
+        const rawArcHit =
+          allowElbowAutoSnapTap && ductPolicy.allowArcElbowSnap
+            ? (vpElbowHit?.kind === 'ARC' && vpElbowHit.arcHit
+                ? vpElbowHit.arcHit
+                : findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
+                    aspectRatio: aspect,
+                    calibration: currentCalibration,
+                    layers: dwgLayers,
+                    layerRoles: project.layerRoles,
+                    hiddenLayerIndices,
+                    maxDistIso: ductPolicy.arcMaxDistIso,
+                    ductWidthMm: effW,
+                    radiusRef: ductDraftMeta.elbowRadiusMode,
+                    vectorSegments: renderedPage.vectorSegments,
+                    vectorShapes: renderedPage.vectorShapes,
+                    fallbackElbows: viewportCadElbows,
+                    candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, elbowConfCtx),
+                  }))
+            : null;
         const arcHit = isConfidentCadArcElbowHit(rawArcHit, elbowConfCtx) ? rawArcHit : null;
         const miterSnapPt =
+          allowElbowAutoSnapTap &&
           !arcHit &&
           vpElbowHit?.kind === 'MITER' &&
           (ductSnapMode === 'CAD' ||
@@ -10960,10 +11289,41 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
       }
 
-      // Snap to Geometry 1-click capture: measures HVAC duct centerline (DISTANCE or DUCT AUTO fallback)
+      // 1-tap Radial Arc/Circle CAD primitive capture when DISTANCE Arc/Radial mode is active
+      if (
+        activeTool === 'DISTANCE' &&
+        measureSubMode === 'ARC' &&
+        arcBuildMethod === 'AUTO_2PT' &&
+        draftPoints.length === 0 &&
+        !pendingQuickScale &&
+        renderedPage &&
+        (renderedPage.curvePrimitives?.length ?? 0) > 0
+      ) {
+        const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+        const radHit =
+          hoveredRadialPrimitive ??
+          findNearestRadialPrimitive(rawNorm, renderedPage.curvePrimitives, {
+            aspectRatio: aspect,
+            hiddenLayerIndices,
+            pageWidthScreenPx: pageScreenW,
+            pageHeightScreenPx: pageScreenH,
+            snapTolerancePx: isTouchOrPen ? 24 : 16,
+          });
+        if (radHit) {
+          lastTapRef.current = null;
+          commitCurveMeasurement(
+            buildCadRadialMeasurementPayload(radHit, getLayerLabel(radHit.layerIndex))
+          );
+          showToast(t.measureArcCapturedNotice);
+          return;
+        }
+      }
+
+      // Snap to Geometry 1-click capture: measures HVAC duct centerline (DISTANCE Auto Pick or DUCT AUTO fallback)
       if (
         geometrySnapEnabled &&
-        (activeTool === 'DISTANCE' || (activeTool === 'DUCT' && ductDrawMode === 'AUTO')) &&
+        ((activeTool === 'DISTANCE' && measureSubMode === 'AUTO') ||
+          (activeTool === 'DUCT' && ductDrawMode === 'AUTO')) &&
         draftPoints.length === 0 &&
         !pendingQuickScale &&
         renderedPage
@@ -11016,9 +11376,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
       }
 
-      // Direct tap/click capture on a highlighted CAD polyline, closed polygon, or collinear straight line chain
+      // Direct tap/click capture on a highlighted CAD polyline, closed polygon, or collinear straight line chain (only in Auto Pick sub-mode)
       if (
         (activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+        measureSubMode === 'AUTO' &&
         draftPoints.length === 0 &&
         !pendingQuickScale &&
         renderedPage
@@ -14366,11 +14727,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   ) => {
     const k = inv * scaleMul;
     const fontSize = 12 * k;
-    const padX = 8 * k;
+    const padX = 9 * k;
     const padY = 4.5 * k;
     const lineH = 15 * k;
     const maxChars = Math.max(...lines.map((l) => l.length), 3);
-    const boxW = maxChars * 7.2 * k + padX * 2;
+    const boxW = maxChars * 7.85 * k + padX * 2;
     const boxH = lines.length * lineH + padY * 2;
 
     return (
@@ -15975,16 +16336,38 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
                     if (item.type === 'AREA' && item.points.length >= 3) {
                       const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                      const areaCurves = item.ductMeta?.segmentCurves;
+                      const hasAreaCurves = Boolean(
+                        areaCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex)
+                      );
+                      const areaCurvePath = hasAreaCurves
+                        ? buildSvgPathWithCurves(
+                            [...item.points, item.points[0]],
+                            areaCurves,
+                            W,
+                            H
+                          )
+                        : null;
                       if (!showDetail && !showCompactLabel) {
                         return (
                           <g key={item.id}>
-                            <polygon
-                              points={ptsStr}
-                              fill={strokeColor}
-                              fillOpacity={0.16}
-                              stroke={strokeColor}
-                              strokeWidth={strokeW}
-                            />
+                            {areaCurvePath ? (
+                              <path
+                                d={`${areaCurvePath} Z`}
+                                fill={strokeColor}
+                                fillOpacity={0.16}
+                                stroke={strokeColor}
+                                strokeWidth={strokeW}
+                              />
+                            ) : (
+                              <polygon
+                                points={ptsStr}
+                                fill={strokeColor}
+                                fillOpacity={0.16}
+                                stroke={strokeColor}
+                                strokeWidth={strokeW}
+                              />
+                            )}
                           </g>
                         );
                       }
@@ -15994,18 +16377,29 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         H,
                         currentCalibration,
                         displayUnit,
-                        language
+                        language,
+                        areaCurves
                       );
                       if (showCompactLabel) {
                         return (
                           <g key={item.id}>
-                            <polygon
-                              points={ptsStr}
-                              fill={strokeColor}
-                              fillOpacity={0.16}
-                              stroke={strokeColor}
-                              strokeWidth={strokeW}
-                            />
+                            {areaCurvePath ? (
+                              <path
+                                d={`${areaCurvePath} Z`}
+                                fill={strokeColor}
+                                fillOpacity={0.16}
+                                stroke={strokeColor}
+                                strokeWidth={strokeW}
+                              />
+                            ) : (
+                              <polygon
+                                points={ptsStr}
+                                fill={strokeColor}
+                                fillOpacity={0.16}
+                                stroke={strokeColor}
+                                strokeWidth={strokeW}
+                              />
+                            )}
                             {renderCalloutSvg(
                               metrics.centroid.x * W + offDx,
                               metrics.centroid.y * H + offDy,
@@ -16023,23 +16417,43 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
                       return (
                         <g key={item.id}>
-                          {isHighlighted && (
+                          {isHighlighted &&
+                            (areaCurvePath ? (
+                              <path
+                                d={`${areaCurvePath} Z`}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={0.34}
+                                strokeWidth={haloW}
+                                strokeLinejoin="round"
+                              />
+                            ) : (
+                              <polygon
+                                points={ptsStr}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={0.34}
+                                strokeWidth={haloW}
+                                strokeLinejoin="round"
+                              />
+                            ))}
+                          {areaCurvePath ? (
+                            <path
+                              d={`${areaCurvePath} Z`}
+                              fill={strokeColor}
+                              fillOpacity={isHighlighted ? 0.28 : 0.16}
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                            />
+                          ) : (
                             <polygon
                               points={ptsStr}
-                              fill="none"
+                              fill={strokeColor}
+                              fillOpacity={isHighlighted ? 0.28 : 0.16}
                               stroke={strokeColor}
-                              strokeOpacity={0.34}
-                              strokeWidth={haloW}
-                              strokeLinejoin="round"
+                              strokeWidth={strokeW}
                             />
                           )}
-                          <polygon
-                            points={ptsStr}
-                            fill={strokeColor}
-                            fillOpacity={isHighlighted ? 0.28 : 0.16}
-                            stroke={strokeColor}
-                            strokeWidth={strokeW}
-                          />
                           {showSegmentLengths && (!isOverviewZoom || isHighlighted) &&
                             item.points.map((p, idx) => {
                               const next = item.points[(idx + 1) % item.points.length];
@@ -16117,7 +16531,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         item.id === editingDuctMeasurementId && editingLiveDuctMeta
                           ? editingLiveDuctMeta
                           : item.ductMeta;
-                      const itemCurves = liveRenderDuctMeta?.segmentCurves;
+                      const itemCurves = liveRenderDuctMeta?.segmentCurves ?? item.segmentCurves;
                       const hasItemArcCurves = Boolean(
                         itemCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex)
                       );
@@ -16921,6 +17335,191 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       );
                     }
 
+                    if (item.type === 'CURVE' && item.points.length >= 2) {
+                      const aspect = W / Math.max(1, H);
+                      const cm = computeCurveMeasurementMetrics(
+                        item,
+                        W,
+                        H,
+                        currentCalibration,
+                        displayUnit,
+                        language
+                      );
+                      const isClosedCircle = Boolean(item.curveMeta?.closed);
+                      const isManualThreePt =
+                        item.points.length === 3 &&
+                        (!item.curveMeta ||
+                          (item.curveMeta.kind === 'ARC' &&
+                            item.curveMeta.lengthIso === undefined));
+                      const manualArc = isManualThreePt
+                        ? computeArcFromThreePoints(
+                            item.points[0],
+                            item.points[1],
+                            item.points[2],
+                            aspect
+                          )
+                        : null;
+                      const curveSvgPath =
+                        manualArc && manualArc.valid
+                          ? `M ${item.points[0].x * W} ${item.points[0].y * H} A ${
+                              (manualArc.radiusIso / aspect) * W
+                            } ${manualArc.radiusIso * H} 0 ${manualArc.largeArcFlag} ${
+                              manualArc.sweepFlag
+                            } ${item.points[2].x * W} ${item.points[2].y * H}`
+                          : null;
+                      const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                      const centerX = cm.centerNorm.x * W;
+                      const centerY = cm.centerNorm.y * H;
+                      const spokeTarget =
+                        item.points[isManualThreePt ? 1 : Math.floor(item.points.length / 2)] ??
+                        item.points[0];
+                      const badgeLines = formatRadialMeasurementBadgeLines(cm, {
+                        title: item.label.trim() || undefined,
+                        compact: showCompactLabel,
+                        closed: isClosedCircle,
+                        language,
+                      });
+                      const handlePoints = isManualThreePt
+                        ? item.points
+                        : [item.points[0], item.points[item.points.length - 1]];
+
+                      return (
+                        <g key={item.id} data-testid={`saved-curve-${item.id}`}>
+                          {isHighlighted &&
+                            (curveSvgPath ? (
+                              <path
+                                d={curveSvgPath}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={0.32}
+                                strokeWidth={haloW}
+                                strokeLinecap="round"
+                              />
+                            ) : isClosedCircle ? (
+                              <polygon
+                                points={ptsStr}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={0.32}
+                                strokeWidth={haloW}
+                                strokeLinejoin="round"
+                              />
+                            ) : (
+                              <polyline
+                                points={ptsStr}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={0.32}
+                                strokeWidth={haloW}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                            ))}
+                          {curveSvgPath ? (
+                            <path
+                              d={curveSvgPath}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                              strokeLinecap="round"
+                            />
+                          ) : isClosedCircle ? (
+                            <polygon
+                              points={ptsStr}
+                              fill={strokeColor}
+                              fillOpacity={isHighlighted ? 0.16 : 0.08}
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                              strokeLinejoin="round"
+                            />
+                          ) : (
+                            <polyline
+                              points={ptsStr}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          )}
+                          {(showDetail || isHighlighted) && cm.radiusValue !== undefined && spokeTarget && (
+                            <>
+                              <line
+                                x1={centerX}
+                                y1={centerY}
+                                x2={spokeTarget.x * W}
+                                y2={spokeTarget.y * H}
+                                stroke={strokeColor}
+                                strokeOpacity={0.65}
+                                strokeWidth={1.3 * inv}
+                                strokeDasharray={`${4 * inv} ${3 * inv}`}
+                              />
+                              <line
+                                x1={centerX - 4.5 * inv}
+                                y1={centerY}
+                                x2={centerX + 4.5 * inv}
+                                y2={centerY}
+                                stroke={strokeColor}
+                                strokeWidth={1.4 * inv}
+                              />
+                              <line
+                                x1={centerX}
+                                y1={centerY - 4.5 * inv}
+                                x2={centerX}
+                                y2={centerY + 4.5 * inv}
+                                stroke={strokeColor}
+                                strokeWidth={1.4 * inv}
+                              />
+                            </>
+                          )}
+                          {(showDetail || isHighlighted) &&
+                            handlePoints.map((p, idx) => {
+                              const realIdx = isManualThreePt
+                                ? idx
+                                : idx === 0
+                                  ? 0
+                                  : item.points.length - 1;
+                              const isPtFocused =
+                                focusedVertex?.scope === 'MEASUREMENT' &&
+                                focusedVertex.itemId === item.id &&
+                                focusedVertex.vertexIndex === realIdx;
+                              return (
+                                <g key={realIdx}>
+                                  {isPtFocused && (
+                                    <circle
+                                      cx={p.x * W}
+                                      cy={p.y * H}
+                                      r={10 * inv}
+                                      fill="#00E5FF"
+                                      fillOpacity={0.26}
+                                      stroke="#00E5FF"
+                                      strokeWidth={1.5 * inv}
+                                    />
+                                  )}
+                                  <circle
+                                    cx={p.x * W}
+                                    cy={p.y * H}
+                                    r={(isPtFocused ? 6.5 : isHighlighted ? 6 : 4.2) * inv}
+                                    fill={isPtFocused ? '#00E5FF' : strokeColor}
+                                    stroke="#0B0F14"
+                                    strokeWidth={1.4 * inv}
+                                  />
+                                </g>
+                              );
+                            })}
+                          {(showDetail || showCompactLabel) &&
+                            renderCalloutSvg(
+                              cm.labelAnchorNorm.x * W + offDx,
+                              cm.labelAnchorNorm.y * H - 22 * inv + offDy,
+                              badgeLines,
+                              strokeColor,
+                              isHighlighted,
+                              showCompactLabel ? 0.85 : 1
+                            )}
+                        </g>
+                      );
+                    }
+
                     return null;
                   });
                 })()}
@@ -16938,36 +17537,266 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   const hy = safeTargetNorm.y * H;
 
                   if ((activeTool === 'SCALE' || activeTool === 'DISTANCE') && draftPoints.length > 0 && activeTargetNorm) {
-                    const x1 = draftPoints[0].x * W;
-                    const y1 = draftPoints[0].y * H;
                     const color = activeTool === 'SCALE' ? '#FFB300' : preferredStrokeColor;
+                    const aspect = W / Math.max(1, H);
+                    if (activeTool === 'DISTANCE' && measureSubMode === 'ARC') {
+                      const smart2Pt =
+                        draftPoints.length === 1 && arcBuildMethod !== 'THREE_PT'
+                          ? solveSmartTwoPointArc(draftPoints[0], activeTargetNorm, {
+                              aspectRatio: aspect,
+                              mode:
+                                arcBuildMethod === 'HALF_180'
+                                  ? 'HALF_180'
+                                  : arcBuildMethod === 'ELBOW_90'
+                                    ? 'ELBOW_90'
+                                    : 'AUTO_2PT',
+                              side: arcBulgeSide,
+                              curvePrimitives: renderedPage.curvePrimitives,
+                              vectorSegments: renderedPage.vectorSegments,
+                              hiddenLayerIndices,
+                            })
+                          : null;
+                      if (draftPoints.length === 1 && (arcBuildMethod === 'THREE_PT' || !smart2Pt?.valid)) {
+                        const x1 = draftPoints[0].x * W;
+                        const y1 = draftPoints[0].y * H;
+                        const hasChord = Math.hypot((activeTargetNorm.x - draftPoints[0].x) * aspect, activeTargetNorm.y - draftPoints[0].y) >= 2e-5;
+                        const distRes = formatDistanceLabel(
+                          draftPoints[0],
+                          activeTargetNorm,
+                          W,
+                          H,
+                          currentCalibration,
+                          displayUnit,
+                          language
+                        );
+                        return (
+                          <g data-testid="live-arc-draft-step1">
+                            {hasChord && (
+                              <line
+                                x1={x1}
+                                y1={y1}
+                                x2={hx}
+                                y2={hy}
+                                stroke={color}
+                                strokeWidth={2 * inv}
+                                strokeDasharray={`${5 * inv} ${4 * inv}`}
+                              />
+                            )}
+                            <circle cx={x1} cy={y1} r={5.5 * inv} fill={color} stroke="#0B0F14" strokeWidth={1.4 * inv} />
+                            {hasChord && (
+                              <circle cx={hx} cy={hy} r={5 * inv} fill={color} stroke="#0B0F14" strokeWidth={1.4 * inv} />
+                            )}
+                            {renderCalloutSvg(
+                              hasChord ? (x1 + hx) / 2 : x1,
+                              (hasChord ? (y1 + hy) / 2 : y1) - 20 * inv,
+                              hasChord ? [t.measureArcStepHint(1, arcBuildMethod), distRes.text] : [t.measureArcStepHint(1, arcBuildMethod)],
+                              color,
+                              true
+                            )}
+                          </g>
+                        );
+                      }
+                      const p0 = smart2Pt?.valid ? smart2Pt.points[0] : draftPoints[0];
+                      const p1 = smart2Pt?.valid ? smart2Pt.points[1] : draftPoints[1];
+                      const pEnd = smart2Pt?.valid ? smart2Pt.points[2] : activeTargetNorm;
+                      if (!p0 || !p1 || !pEnd) {
+                        return null;
+                      }
+                      const endX = pEnd.x * W;
+                      const endY = pEnd.y * H;
+                      const previewItem: MeasurementItem = {
+                        id: 'arc-preview',
+                        projectId: project.id,
+                        pageIndex: currentPageIndex,
+                        type: 'CURVE',
+                        points: [p0, p1, pEnd],
+                        curveMeta: {
+                          kind: 'ARC',
+                          closed: false,
+                          ...(smart2Pt?.centerNorm ? { center: smart2Pt.centerNorm } : {}),
+                        },
+                        label: '',
+                        color,
+                        strokeWidth: preferredStrokeWidth,
+                        createdAt: 0,
+                      };
+                      const arc = computeArcFromThreePoints(p0, p1, pEnd, aspect);
+                      const cm = computeCurveMeasurementMetrics(
+                        previewItem,
+                        W,
+                        H,
+                        currentCalibration,
+                        displayUnit,
+                        language
+                      );
+                      const arcPath = arc.valid
+                        ? `M ${p0.x * W} ${p0.y * H} A ${(arc.radiusIso / aspect) * W} ${
+                            arc.radiusIso * H
+                          } 0 ${arc.largeArcFlag} ${arc.sweepFlag} ${endX} ${endY}`
+                        : null;
+                      const badgeLines = formatRadialMeasurementBadgeLines(cm, { language });
+                      return (
+                        <g data-testid="live-arc-draft-preview">
+                          {smart2Pt?.valid && (
+                            <line
+                              x1={p0.x * W}
+                              y1={p0.y * H}
+                              x2={endX}
+                              y2={endY}
+                              stroke={color}
+                              strokeOpacity={0.28}
+                              strokeWidth={1.2 * inv}
+                              strokeDasharray={`${3 * inv} ${4 * inv}`}
+                            />
+                          )}
+                          {arcPath ? (
+                            <path
+                              d={arcPath}
+                              fill="none"
+                              stroke={color}
+                              strokeWidth={2.6 * inv}
+                              strokeDasharray={`${6 * inv} ${3 * inv}`}
+                              strokeLinecap="round"
+                            />
+                          ) : (
+                            <polyline
+                              points={`${p0.x * W},${p0.y * H} ${p1.x * W},${p1.y * H} ${endX},${endY}`}
+                              fill="none"
+                              stroke={color}
+                              strokeWidth={2.2 * inv}
+                              strokeDasharray={`${5 * inv} ${4 * inv}`}
+                            />
+                          )}
+                          {arc.valid && arc.centerNorm && (
+                            <>
+                              <line
+                                x1={arc.centerNorm.x * W}
+                                y1={arc.centerNorm.y * H}
+                                x2={p1.x * W}
+                                y2={p1.y * H}
+                                stroke={color}
+                                strokeOpacity={0.68}
+                                strokeWidth={1.4 * inv}
+                                strokeDasharray={`${4 * inv} ${3 * inv}`}
+                              />
+                              <circle
+                                cx={arc.centerNorm.x * W}
+                                cy={arc.centerNorm.y * H}
+                                r={3.2 * inv}
+                                fill={color}
+                              />
+                            </>
+                          )}
+                          <circle cx={p0.x * W} cy={p0.y * H} r={5.2 * inv} fill={color} stroke="#0B0F14" strokeWidth={1.4 * inv} />
+                          <circle cx={p1.x * W} cy={p1.y * H} r={4.6 * inv} fill="#38BDF8" stroke="#0B0F14" strokeWidth={1.4 * inv} />
+                          <circle cx={endX} cy={endY} r={5.2 * inv} fill={color} stroke="#0B0F14" strokeWidth={1.4 * inv} />
+                          {renderCalloutSvg(
+                            p1.x * W,
+                            p1.y * H - 26 * inv,
+                            badgeLines,
+                            color,
+                            true
+                          )}
+                        </g>
+                      );
+                    }
+
+                    const livePts = [...draftPoints, activeTargetNorm];
+                    const liveDistCurves: DuctSegmentCurve[] = [
+                      ...draftSegmentCurves,
+                      ...(activeTool === 'DISTANCE' &&
+                      measurementSegmentMode === 'ARC' &&
+                      pendingArcApex
+                        ? [
+                            {
+                              segmentIndex: draftPoints.length - 1,
+                              kind: 'ELBOW_ARC' as const,
+                              apex: pendingArcApex,
+                            },
+                          ]
+                        : []),
+                    ];
+                    const hasLiveDistCurve = liveDistCurves.length > 0 || livePts.length > 2;
+                    const distPath = hasLiveDistCurve
+                      ? buildSvgPathWithCurves(livePts, liveDistCurves, W, H)
+                      : null;
                     const previewLabel =
                       activeTool === 'DISTANCE'
-                        ? formatDistanceLabel(
-                            draftPoints[0],
-                            activeTargetNorm,
-                            W,
-                            H,
-                            currentCalibration,
-                            displayUnit,
-                            language
-                          ).text
-                        : `${Math.round(Math.hypot(hx - x1, hy - y1))} px`;
+                        ? hasLiveDistCurve
+                          ? computePolylineMetrics(
+                              livePts,
+                              W,
+                              H,
+                              currentCalibration,
+                              displayUnit,
+                              language,
+                              liveDistCurves
+                            ).text
+                          : formatDistanceLabel(
+                              draftPoints[0],
+                              activeTargetNorm,
+                              W,
+                              H,
+                              currentCalibration,
+                              displayUnit,
+                              language
+                            ).text
+                        : `${Math.round(Math.hypot(hx - draftPoints[0].x * W, hy - draftPoints[0].y * H))} px`;
+                    const x1 = draftPoints[0].x * W;
+                    const y1 = draftPoints[0].y * H;
 
                     return (
                       <g>
-                        <line
-                          x1={x1}
-                          y1={y1}
-                          x2={hx}
-                          y2={hy}
-                          stroke={color}
-                          strokeWidth={2.4 * inv}
-                          strokeDasharray={`${5 * inv} ${4 * inv}`}
-                        />
-                        <circle cx={x1} cy={y1} r={5.5 * inv} fill={color} />
+                        {distPath ? (
+                          <path
+                            d={distPath}
+                            fill="none"
+                            stroke={color}
+                            strokeWidth={2.4 * inv}
+                            strokeDasharray={`${5 * inv} ${4 * inv}`}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        ) : (
+                          <line
+                            x1={x1}
+                            y1={y1}
+                            x2={hx}
+                            y2={hy}
+                            stroke={color}
+                            strokeWidth={2.4 * inv}
+                            strokeDasharray={`${5 * inv} ${4 * inv}`}
+                          />
+                        )}
+                        {draftPoints.map((dp, idx) => (
+                          <circle
+                            key={idx}
+                            cx={dp.x * W}
+                            cy={dp.y * H}
+                            r={5 * inv}
+                            fill={color}
+                            stroke="#0B0F14"
+                            strokeWidth={1.3 * inv}
+                          />
+                        ))}
+                        {pendingArcApex && (
+                          <circle
+                            cx={pendingArcApex.x * W}
+                            cy={pendingArcApex.y * H}
+                            r={4.5 * inv}
+                            fill="#34D399"
+                            stroke="#0B0F14"
+                            strokeWidth={1.3 * inv}
+                          />
+                        )}
                         <circle cx={hx} cy={hy} r={5.5 * inv} fill={color} />
-                        {renderCalloutSvg((x1 + hx) / 2, (y1 + hy) / 2 - 18 * inv, [previewLabel], color, true)}
+                        {renderCalloutSvg(
+                          (draftPoints[draftPoints.length - 1].x * W + hx) / 2,
+                          (draftPoints[draftPoints.length - 1].y * H + hy) / 2 - 18 * inv,
+                          [previewLabel],
+                          color,
+                          true
+                        )}
                       </g>
                     );
                   }
@@ -17009,27 +17838,71 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   if (activeTool === 'AREA' && draftPoints.length > 0 && activeTargetNorm) {
                     const pts = [...draftPoints, activeTargetNorm];
                     const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                    const liveAreaCurves: DuctSegmentCurve[] = [
+                      ...draftSegmentCurves,
+                      ...(measurementSegmentMode === 'ARC' && pendingArcApex
+                        ? [
+                            {
+                              segmentIndex: draftPoints.length - 1,
+                              kind: 'ELBOW_ARC' as const,
+                              apex: pendingArcApex,
+                            },
+                          ]
+                        : []),
+                    ];
+                    const areaPath =
+                      liveAreaCurves.length > 0
+                        ? buildSvgPathWithCurves(
+                            pts.length >= 3 ? [...pts, pts[0]] : pts,
+                            liveAreaCurves,
+                            W,
+                            H
+                          )
+                        : null;
                     return (
                       <g>
-                        {pts.length >= 3 && (
-                          <polygon
-                            points={ptsStr}
-                            fill="#34D399"
+                        {areaPath ? (
+                          <path
+                            d={pts.length >= 3 ? `${areaPath} Z` : areaPath}
+                            fill={pts.length >= 3 ? '#34D399' : 'none'}
                             fillOpacity={0.14}
                             stroke="#34D399"
                             strokeWidth={2 * inv}
                             strokeDasharray={`${5 * inv} ${4 * inv}`}
                           />
+                        ) : (
+                          <>
+                            {pts.length >= 3 && (
+                              <polygon
+                                points={ptsStr}
+                                fill="#34D399"
+                                fillOpacity={0.14}
+                                stroke="#34D399"
+                                strokeWidth={2 * inv}
+                                strokeDasharray={`${5 * inv} ${4 * inv}`}
+                              />
+                            )}
+                            {pts.length === 2 && (
+                              <line
+                                x1={pts[0].x * W}
+                                y1={pts[0].y * H}
+                                x2={pts[1].x * W}
+                                y2={pts[1].y * H}
+                                stroke="#34D399"
+                                strokeWidth={2 * inv}
+                                strokeDasharray={`${5 * inv} ${4 * inv}`}
+                              />
+                            )}
+                          </>
                         )}
-                        {pts.length === 2 && (
-                          <line
-                            x1={pts[0].x * W}
-                            y1={pts[0].y * H}
-                            x2={pts[1].x * W}
-                            y2={pts[1].y * H}
-                            stroke="#34D399"
-                            strokeWidth={2 * inv}
-                            strokeDasharray={`${5 * inv} ${4 * inv}`}
+                        {pendingArcApex && (
+                          <circle
+                            cx={pendingArcApex.x * W}
+                            cy={pendingArcApex.y * H}
+                            r={4.5 * inv}
+                            fill="#38BDF8"
+                            stroke="#0B0F14"
+                            strokeWidth={1.3 * inv}
                           />
                         )}
                         {draftPoints.map((p, i) => (
@@ -17052,10 +17925,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       Boolean(activeTargetNorm) &&
                       !ductLeaderPickTarget &&
                       (isCrosshairActive || ductDrawMode === 'P2P');
+                    const allowElbowAutoPreview = !(
+                      ductPlacementMode === 'ELBOW_ARC' && elbowSubMode === 'THREE_PT'
+                    );
                     const previewCurves: DuctSegmentCurve[] = [...draftSegmentCurves];
                     const activeBridgeOverlay =
                       ductDrawMode === 'P2P' &&
                       ductPlacementMode === 'ELBOW_ARC' &&
+                      allowElbowAutoPreview &&
                       !pendingArcApex &&
                       draftPoints.length <= 1
                         ? (hoveredBridgeElbow ?? crosshairResolved.bridgeElbow ?? null)
@@ -17063,6 +17940,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     const activeTerminalHoverSnap =
                       !activeBridgeOverlay &&
                       ductDrawMode === 'P2P' &&
+                      allowElbowAutoPreview &&
                       !pendingArcApex &&
                       (draftPoints.length === 0 ||
                         (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1)) &&
@@ -17085,21 +17963,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             }
                           )
                         : null;
-                    if (
-                      ductPlacementMode === 'ELBOW_ARC' &&
-                      pendingArcApex &&
-                      hasPreviewTarget &&
-                      activeTargetNorm &&
-                      draftPoints.length >= 1
-                    ) {
-                      previewCurves.push({
-                        segmentIndex: draftPoints.length - 1,
-                        kind: 'ELBOW_ARC',
-                        apex: pendingArcApex,
-                      });
-                    }
                     const activeArcOverlay =
-                      activeBridgeOverlay || activeTerminalHoverSnap
+                      !allowElbowAutoPreview || activeBridgeOverlay || activeTerminalHoverSnap
                         ? null
                         : (hoveredCadArc ??
                           (crosshairResolved.arcElbowHit
@@ -17240,7 +18105,72 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           : null;
                       const previewEndPt = endTermPreview ? endTermPreview.point : activeTargetNorm;
                       pts = [...draftPoints, previewEndPt];
-                      if (ductPlacementMode === 'ELBOW_ARC' && !pendingArcApex) {
+                      if (ductPlacementMode === 'ELBOW_ARC' && pendingArcApex) {
+                        const effPreviewW = getEffectiveElbowWidthMm({
+                          shape: ductDraftMeta.shape,
+                          widthMm:
+                            Number(ductDraftMeta.widthMm) > 0
+                              ? Number(ductDraftMeta.widthMm)
+                              : undefined,
+                          diameterMm:
+                            Number(ductDraftMeta.diameterMm) > 0
+                              ? Number(ductDraftMeta.diameterMm)
+                              : undefined,
+                        });
+                        const mmPerH = currentCalibration
+                          ? getScaleFactorPerHeight(currentCalibration, 'mm')
+                          : null;
+                        const rIn = Number(ductDraftMeta.defaultElbowRadiusMm);
+                        const lockedPreviewClR =
+                          Number.isFinite(rIn) && rIn > 0
+                            ? ductDraftMeta.elbowRadiusMode === 'HEEL'
+                              ? heelToCenterlineRadiusMm(rIn, effPreviewW)
+                              : Math.round(rIn)
+                            : undefined;
+                        const resolvedPreviewApex =
+                          lockedPreviewClR && mmPerH && mmPerH > 0
+                            ? solveArcApexFromRadius(
+                                prevPt,
+                                previewEndPt,
+                                lockedPreviewClR / mmPerH,
+                                aspect,
+                                pendingArcApex
+                              )
+                            : pendingArcApex;
+                        const arcSol = solveCircularArcFromThreePoints(
+                          prevPt,
+                          resolvedPreviewApex,
+                          previewEndPt,
+                          aspect
+                        );
+                        const arcRadiusMm =
+                          lockedPreviewClR ??
+                          (!arcSol.isCollinear && mmPerH && mmPerH > 0 && arcSol.radiusIso > 0
+                            ? Math.round(arcSol.radiusIso * mmPerH)
+                            : undefined);
+                        const heelRadiusMm =
+                          arcRadiusMm && effPreviewW
+                            ? centerlineToHeelRadiusMm(arcRadiusMm, effPreviewW)
+                            : undefined;
+                        const arcSweepDeg = !arcSol.isCollinear ? Math.round(arcSol.sweepDeg) : 90;
+                        previewCurves.push({
+                          segmentIndex: draftPoints.length - 1,
+                          kind: 'ELBOW_ARC',
+                          apex: resolvedPreviewApex,
+                          ...(arcRadiusMm ? { arcRadiusMm } : {}),
+                          ...(heelRadiusMm ? { heelRadiusMm } : {}),
+                          arcLengthMm:
+                            (!arcSol.isCollinear && mmPerH && mmPerH > 0
+                              ? Math.round(arcSol.arcLengthIso * mmPerH)
+                              : undefined) ?? computeElbowArcLengthMm(arcRadiusMm, arcSweepDeg),
+                          heelArcLengthMm: computeElbowArcLengthMm(heelRadiusMm, arcSweepDeg),
+                          angleDeg: arcSweepDeg,
+                        });
+                      } else if (
+                        ductPlacementMode === 'ELBOW_ARC' &&
+                        !pendingArcApex &&
+                        allowElbowAutoPreview
+                      ) {
                         const startTermPreview =
                           draftPoints.length === 1
                             ? findDuctRunTerminalSnap(prevPt, currentPageMeasurements, {
@@ -18910,6 +19840,118 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     );
                   })()}
 
+                {/* Live CAD Radial Arc / Circle Highlight in DISTANCE Arc/Radial Mode */}
+                {(() => {
+                  if (
+                    activeTool !== 'DISTANCE' ||
+                    measureSubMode !== 'ARC' ||
+                    draftPoints.length !== 0 ||
+                    isDraggingAnyHandle ||
+                    isPanningGesture ||
+                    pendingQuickScale
+                  ) {
+                    return null;
+                  }
+                  const activeRadHit =
+                    hoveredRadialPrimitive ??
+                    (isCrosshairActive ? crosshairResolved.radialHit : null);
+                  if (!activeRadHit) return null;
+                  const W = renderedPage.width;
+                  const H = renderedPage.height;
+                  const accent = '#00E5FF';
+                  const ptsStr = activeRadHit.points
+                    .map((p) => `${p.x * W},${p.y * H}`)
+                    .join(' ');
+                  const hoverItem: MeasurementItem = {
+                    id: 'radial-hover',
+                    projectId: project.id,
+                    pageIndex: currentPageIndex,
+                    type: 'CURVE',
+                    points: activeRadHit.points,
+                    curveMeta: {
+                      kind: activeRadHit.kind,
+                      closed: activeRadHit.kind === 'CIRCLE',
+                      lengthIso: activeRadHit.arcLengthIso,
+                      radiusIso: activeRadHit.radiusIso,
+                      ...(activeRadHit.areaIso !== undefined ? { areaIso: activeRadHit.areaIso } : {}),
+                      sweepDeg: activeRadHit.sweepDeg,
+                      chordIso: activeRadHit.chordIso,
+                      center: activeRadHit.center,
+                    },
+                    label: '',
+                    color: accent,
+                    strokeWidth: 2.5,
+                    createdAt: 0,
+                  };
+                  const cm = computeCurveMeasurementMetrics(
+                    hoverItem,
+                    W,
+                    H,
+                    currentCalibration,
+                    displayUnit,
+                    language
+                  );
+                  const radLayerName = getLayerLabel(activeRadHit.layerIndex);
+                  const badgeLines = formatRadialMeasurementBadgeLines(cm, {
+                    title: radLayerName || undefined,
+                    closed: activeRadHit.kind === 'CIRCLE',
+                    language,
+                  });
+                  return (
+                    <g data-testid="detected-radial-arc-highlight" className="pointer-events-none">
+                      {activeRadHit.kind === 'CIRCLE' ? (
+                        <polygon
+                          points={ptsStr}
+                          fill={accent}
+                          fillOpacity={0.14}
+                          stroke={accent}
+                          strokeWidth={3.4 * inv}
+                          strokeLinejoin="round"
+                        />
+                      ) : (
+                        <polyline
+                          points={ptsStr}
+                          fill="none"
+                          stroke={accent}
+                          strokeWidth={3.8 * inv}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        />
+                      )}
+                      <line
+                        x1={activeRadHit.center.x * W}
+                        y1={activeRadHit.center.y * H}
+                        x2={activeRadHit.snapPoint.x * W}
+                        y2={activeRadHit.snapPoint.y * H}
+                        stroke={accent}
+                        strokeWidth={1.6 * inv}
+                        strokeDasharray={`${4.5 * inv} ${3 * inv}`}
+                      />
+                      <circle
+                        cx={activeRadHit.center.x * W}
+                        cy={activeRadHit.center.y * H}
+                        r={3.5 * inv}
+                        fill={accent}
+                      />
+                      <circle
+                        cx={activeRadHit.snapPoint.x * W}
+                        cy={activeRadHit.snapPoint.y * H}
+                        r={5 * inv}
+                        fill={accent}
+                        stroke="#0B0F14"
+                        strokeWidth={1.4 * inv}
+                      />
+                      {renderCalloutSvg(
+                        cm.labelAnchorNorm.x * W,
+                        cm.labelAnchorNorm.y * H - 24 * inv,
+                        badgeLines,
+                        accent,
+                        true
+                      )}
+                    </g>
+                  );
+                })()}
+
                 {/* Live CAD/PDF Polyline & Closed Polygon Detection Highlight (pointer hover takes priority over center crosshair) */}
                 {(() => {
                   const pointerHasTarget = Boolean(hoveredShape || hoveredSegment || hoveredCenterline);
@@ -18922,10 +19964,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     !isDraggingAnyHandle &&
                     !pendingQuickScale &&
                     draftPoints.length === 0 &&
-                    (isCrosshairActive ||
-                      hoverMeasureEnabled ||
-                      activeTool === 'DISTANCE' ||
-                      activeTool === 'AREA');
+                    ((hoverMeasureEnabled && activeTool === 'PAN') ||
+                      ((activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+                        measureSubMode === 'AUTO'));
 
                   if (shapeAllowed && activeShapeHit) {
                     const W = renderedPage.width;
@@ -19061,9 +20102,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     !isDraggingAnyHandle &&
                     !pendingQuickScale &&
                     draftPoints.length === 0 &&
-                    (isCrosshairActive ||
-                      hoverMeasureEnabled ||
-                      (activeTool === 'DISTANCE' && chainMode) ||
+                    (hoverMeasureEnabled ||
+                      (activeTool === 'DISTANCE' && measureSubMode === 'AUTO' && chainMode) ||
                       activeTool === 'SCALE');
                   if (!segAllowed || !activeSegHit) {
                     return null;
@@ -19861,19 +20901,43 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   </button>
                 )}
 
-              {(activeTool === 'DISTANCE' || activeTool === 'AREA') && draftPoints.length > 0 && (
+              {(activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+                draftPoints.length > 0 &&
+                !(activeTool === 'DISTANCE' && measureSubMode === 'ARC') && (
                 <button
                   type="button"
-                  onClick={() => setMeasurementSegmentMode((m) => (m === 'STRAIGHT' ? 'ARC' : 'STRAIGHT'))}
+                  data-testid="toggle-arc-segment-btn"
+                  onClick={() => {
+                    setPendingArcApex(null);
+                    setMeasurementSegmentMode((m) => (m === 'STRAIGHT' ? 'ARC' : 'STRAIGHT'));
+                  }}
                   className={`flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                     measurementSegmentMode === 'ARC'
                       ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
                       : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
                   }`}
                 >
-                  <span>{measurementSegmentMode === 'ARC' ? 'Arc Segment Mode' : 'Straight Segment'}</span>
+                  <span>
+                    {measurementSegmentMode === 'ARC'
+                      ? t.measureSegmentArcShort
+                      : t.measureSegmentStraightShort}
+                  </span>
                 </button>
               )}
+
+              {activeTool === 'DISTANCE' &&
+                measureSubMode !== 'ARC' &&
+                draftPoints.length >= 2 && (
+                  <button
+                    type="button"
+                    data-testid="finish-distance-btn"
+                    onClick={handleFinishDistancePolyline}
+                    className="flex min-h-[44px] items-center gap-1 rounded-xl bg-[#00E5FF] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#38BDF8] whitespace-nowrap shrink-0"
+                  >
+                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>{t.measureFinishBtn}</span>
+                  </button>
+                )}
 
               {activeTool === 'AREA' && draftPoints.length >= 3 && (
                 <button
@@ -19883,10 +20947,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       draftPoints,
                       '',
                       draftSegmentCurves.length > 0
-                        ? { segmentCurves: draftSegmentCurves, events: [] }
+                        ? {
+                            system: 'SUPPLY',
+                            shape: 'RECTANGULAR',
+                            events: [],
+                            segmentCurves: draftSegmentCurves,
+                          }
                         : undefined
                     );
                     setDraftSegmentCurves([]);
+                    setPendingArcApex(null);
                   }}
                   className="flex min-h-[44px] items-center gap-1 rounded-xl bg-[#34D399] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#6EE7B7] whitespace-nowrap shrink-0"
                 >
@@ -19981,11 +21051,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             : activeTool === 'SCALE'
                               ? t.hintScale
                               : activeTool === 'DISTANCE'
-                                ? geometrySnapEnabled
-                                  ? t.hintGeometrySnap
-                                  : chainMode
-                                    ? t.hintDistanceChain
-                                    : t.hintDistance
+                                ? measureSubMode === 'ARC'
+                                  ? t.measureArcStepHint(draftPoints.length, arcBuildMethod)
+                                  : measureSubMode === 'AUTO' && geometrySnapEnabled
+                                    ? t.hintGeometrySnap
+                                    : chainMode
+                                      ? t.hintDistanceChain
+                                      : t.hintDistance
                                 : activeTool === 'ANGLE'
                                   ? t.hintAngle(draftPoints.length)
                                   : activeTool === 'AREA'
@@ -20005,9 +21077,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         ? t.hintMobileScale
                         : activeTool === 'PAN'
                           ? t.hintMobilePan
-                          : activeTool === 'DUCT'
-                            ? t.hintMobileDuctRun
-                            : t.touchHoldAimHint}
+                          : activeTool === 'DISTANCE' && measureSubMode === 'ARC'
+                            ? t.measureArcStepHint(draftPoints.length, arcBuildMethod)
+                            : activeTool === 'DUCT'
+                              ? t.hintMobileDuctRun
+                              : t.touchHoldAimHint}
                   </span>
                   <button
                     type="button"
@@ -20020,6 +21094,131 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 </div>
               )}
             </div>
+
+          {renderedPage &&
+            (activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+            !pendingQuickScale &&
+            !isAiSelectOpen && (
+              <div
+                onPointerDown={(e) => e.stopPropagation()}
+                data-testid="measure-submode-bar"
+                className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22]/96 p-1 text-[11px] shadow-xl sm:backdrop-blur-sm"
+              >
+                <button
+                  type="button"
+                  data-testid="measure-submode-p2p"
+                  aria-pressed={
+                    activeTool === 'AREA'
+                      ? measureSubMode !== 'AUTO'
+                      : measureSubMode === 'P2P'
+                  }
+                  onClick={() => {
+                    setMeasureSubMode('P2P');
+                    setDraftPoints([]);
+                    setDraftSegmentCurves([]);
+                    setPendingArcApex(null);
+                    setHoveredRadialPrimitive(null);
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                    (activeTool === 'AREA'
+                      ? measureSubMode !== 'AUTO'
+                      : measureSubMode === 'P2P')
+                      ? 'bg-[#00E5FF] text-[#0B0F14]'
+                      : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {t.measureModeP2P}
+                </button>
+                {activeTool === 'DISTANCE' && (
+                  <button
+                    type="button"
+                    data-testid="measure-submode-arc"
+                    aria-pressed={measureSubMode === 'ARC'}
+                    onClick={() => {
+                      setMeasureSubMode('ARC');
+                      setDraftPoints([]);
+                      setDraftSegmentCurves([]);
+                      setPendingArcApex(null);
+                      setMeasurementSegmentMode('STRAIGHT');
+                      setHoveredShape(null);
+                      setHoveredSegment(null);
+                      setHoveredCenterline(null);
+                    }}
+                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                      measureSubMode === 'ARC'
+                        ? 'bg-[#00E5FF] text-[#0B0F14]'
+                        : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {t.measureModeArc}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="measure-submode-auto"
+                  aria-pressed={measureSubMode === 'AUTO'}
+                  onClick={() => {
+                    setMeasureSubMode('AUTO');
+                    setDraftPoints([]);
+                    setDraftSegmentCurves([]);
+                    setPendingArcApex(null);
+                    setHoveredRadialPrimitive(null);
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                    measureSubMode === 'AUTO'
+                      ? 'bg-[#34D399] text-[#0B0F14]'
+                      : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {t.measureModeAuto}
+                </button>
+                {activeTool === 'DISTANCE' && measureSubMode === 'ARC' && (
+                  <div
+                    data-testid="measure-arc-method-bar"
+                    className="ms-1 flex items-center gap-0.5 border-s border-[#243040] ps-1.5"
+                  >
+                    {(
+                      [
+                        { id: 'AUTO_2PT', testId: 'measure-arc-method-auto2pt', label: t.measureArcMethodAuto2Pt },
+                        { id: 'ELBOW_90', testId: 'measure-arc-method-90', label: t.measureArcMethod90 },
+                        { id: 'HALF_180', testId: 'measure-arc-method-180', label: t.measureArcMethod180 },
+                        { id: 'THREE_PT', testId: 'measure-arc-method-3pt', label: t.measureArcMethod3Pt },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={opt.testId}
+                        aria-pressed={arcBuildMethod === opt.id}
+                        onClick={() => {
+                          setArcBuildMethod(opt.id);
+                          setDraftPoints([]);
+                          setPendingArcApex(null);
+                          setHoveredRadialPrimitive(null);
+                        }}
+                        className={`rounded-md px-2 py-1 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                          arcBuildMethod === opt.id
+                            ? 'bg-[#38BDF8] text-[#0B0F14]'
+                            : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    {arcBuildMethod !== 'THREE_PT' && (
+                      <button
+                        type="button"
+                        data-testid="measure-arc-flip-btn"
+                        onClick={() => setArcBulgeSide((s) => (s === 1 ? -1 : 1))}
+                        className="rounded-md border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[10.5px] font-semibold text-[#00E5FF] hover:bg-[#1B2430] whitespace-nowrap"
+                      >
+                        ⇄ {t.measureArcFlipBtn}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
           {renderedPage && activeTool === 'DUCT' && !pendingQuickScale && (
             <div
@@ -20608,6 +21807,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 dimUnit={ductDimUnit}
                 onChangeDimUnit={(u) => onUpdatePreferences({ ductDimensionUnit: u })}
                 placementMode={ductPlacementMode}
+                elbowSubMode={elbowSubMode}
+                onChangeElbowSubMode={(mode) => {
+                  setElbowSubMode(mode);
+                  setPendingArcApex(null);
+                  if (mode === 'THREE_PT') {
+                    setHoveredCadArc(null);
+                    setHoveredBridgeElbow(null);
+                  }
+                }}
                 onChangePlacementMode={(mode) => {
                   setDuctPlacementMode(mode);
                   if (mode !== 'ELBOW_ARC') {
@@ -21452,6 +22660,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 onUpdateLabel={handleUpdateLabel}
                 onUpdateStyle={handleUpdateStyle}
                 onOpenEditDuctSpecs={(item) => handleOpenEditDuctMeta(item)}
+                onTransformCurve={handleTransformCurveMeasurement}
                 onDeleteItem={handleDeleteById}
                 onClose={() => {
                   setSelectedId(null);
@@ -22109,6 +23318,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 onClick={() => {
                   setActiveTool(mode);
                   resetDuctDraftState();
+                  setMeasurementSegmentMode('STRAIGHT');
+                  setHoveredRadialPrimitive(null);
                   setLockedClearanceSource(null);
                   setLiveClearanceProbe(null);
                   setDuctLeaderPickTarget(null);
