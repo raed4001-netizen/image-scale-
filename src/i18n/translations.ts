@@ -568,6 +568,10 @@ export interface TranslationDict {
   ductRadiusSourcePickedFromDrawing: string;
   ductAutoAlignBtn: string;
   ductAutoAlignNotice: (snapped: number, arcs: number) => string;
+  ductBridgeDetectedTag: string;
+  ductBridgeConnectedNotice: (sweepDeg: number, radiusMm?: number) => string;
+  ductContinueEndpointTag: string;
+  ductContinueEndpointNotice: (sizeText?: string, groupName?: string) => string;
   ductCfmLabel: string;
   ductVelocityLabel: string;
   ductVelocityHighBadge: string;
@@ -1647,7 +1651,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductTotalArcLengthLabel: 'Elbow Total Arc',
     ductHeelArcLengthLabel: 'Heel Arc',
     ductPickedArcTitle: 'Tap Arc to Set Elbow',
-    ductPickedArcTapPrompt: 'Tap near any CAD arc to read its radius & sweep angle',
+    ductPickedArcTapPrompt:
+      'Tap between 2 straight ducts to snap an elbow between their endpoints, tap a CAD arc, or pick Start & End points',
     ductPickedArcRolePrompt: 'Choose which arc you tapped:',
     ductPickedArcRoleThroat: 'Throat',
     ductPickedArcRoleCenter: 'Center',
@@ -1661,6 +1666,18 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductAutoAlignBtn: 'Align Lines',
     ductAutoAlignNotice: (snapped, arcs) =>
       `CAD Align: ${snapped} point(s) snapped · ${arcs} elbow arc(s) fitted`,
+    ductBridgeDetectedTag: '2-Pt Elbow Bridge',
+    ductBridgeConnectedNotice: (sweepDeg, radiusMm) =>
+      radiusMm
+        ? `Connected 2 straight ducts with ${sweepDeg}° elbow (R=${radiusMm} mm)`
+        : `Connected 2 straight ducts with ${sweepDeg}° elbow`,
+    ductContinueEndpointTag: 'Continue',
+    ductContinueEndpointNotice: (sizeText, groupName) => {
+      const details = [sizeText, groupName].filter(Boolean).join(' · ');
+      return details
+        ? `Continuing from duct endpoint (${details})`
+        : 'Continuing from duct endpoint';
+    },
     ductCfmLabel: 'CFM',
     ductVelocityLabel: 'Velocity',
     ductVelocityHighBadge: 'High Vel',
@@ -2781,7 +2798,8 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductTotalArcLengthLabel: 'طول القوس الكلي',
     ductHeelArcLengthLabel: 'طول القوس الخارجي',
     ductPickedArcTitle: 'التقاط قوس لضبط الكوع',
-    ductPickedArcTapPrompt: 'انقر قرب أي قوس بالمخطط لقراءة نصف القطر والزاوية',
+    ductPickedArcTapPrompt:
+      'انقر بين خطين مستقيمين لربط كوع بين النقطتين، أو قرب أي قوس بالمخطط',
     ductPickedArcRolePrompt: 'حدد أي قوس تم اختياره:',
     ductPickedArcRoleThroat: 'Throat (داخلي)',
     ductPickedArcRoleCenter: 'Center (منتصف)',
@@ -2795,6 +2813,18 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductAutoAlignBtn: 'محاذاة الخطوط',
     ductAutoAlignNotice: (snapped, arcs) =>
       `محاذاة CAD: ضبط \u2066${snapped}\u2069 نقطة · \u2066${arcs}\u2069 كوع آرك`,
+    ductBridgeDetectedTag: 'ربط كوع بين نقطتين',
+    ductBridgeConnectedNotice: (sweepDeg, radiusMm) =>
+      radiusMm
+        ? `تم ربط الخطين المستقيمين بكوع \u2066${sweepDeg}\u2069° (R=\u2066${radiusMm}\u2069 مم)`
+        : `تم ربط الخطين المستقيمين بكوع \u2066${sweepDeg}\u2069°`,
+    ductContinueEndpointTag: 'استكمال',
+    ductContinueEndpointNotice: (sizeText, groupName) => {
+      const details = [sizeText, groupName].filter(Boolean).join(' · ');
+      return details
+        ? `استكمال الرسم والطلبية من نقطة النهاية (\u2066${details}\u2069)`
+        : 'استكمال الرسم والطلبية من نقطة نهاية الدكت';
+    },
     ductCfmLabel: 'CFM التدفق',
     ductVelocityLabel: 'السرعة',
     ductVelocityHighBadge: 'سرعة عالية',

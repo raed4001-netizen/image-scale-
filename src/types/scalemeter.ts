@@ -270,6 +270,7 @@ export interface MeasurementItem {
   clearanceMeta?: ClearanceMeasurementMeta;
   createdAt: number;
   ductMeta?: DuctRunMetadata;
+  segmentCurves?: DuctSegmentCurve[];
 }
 
 export type SmacnaGaugeCode = '26 Ga' | '24 Ga' | '22 Ga' | '20 Ga' | '18 Ga' | '16 Ga';

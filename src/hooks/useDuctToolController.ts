@@ -1091,21 +1091,35 @@ export function useDuctToolController(params: UseDuctToolControllerParams) {
       });
 
       const resolvedPatch: Partial<DuctVertexEvent> = { ...patch };
-      if (patch.arcRadiusMm !== undefined && patch.heelRadiusMm === undefined) {
+      if (patch.throatRadiusMm !== undefined && patch.arcRadiusMm === undefined && patch.heelRadiusMm === undefined) {
+        if (Number.isFinite(patch.throatRadiusMm) && patch.throatRadiusMm > 0) {
+          resolvedPatch.throatRadiusMm = Math.round(patch.throatRadiusMm);
+          resolvedPatch.arcRadiusMm = centerlineToHeelRadiusMm(resolvedPatch.throatRadiusMm, effW);
+          resolvedPatch.heelRadiusMm = centerlineToHeelRadiusMm(resolvedPatch.arcRadiusMm, effW);
+        } else {
+          resolvedPatch.throatRadiusMm = undefined;
+          resolvedPatch.arcRadiusMm = undefined;
+          resolvedPatch.heelRadiusMm = undefined;
+        }
+      } else if (patch.arcRadiusMm !== undefined && patch.heelRadiusMm === undefined) {
         if (Number.isFinite(patch.arcRadiusMm) && patch.arcRadiusMm > 0) {
           resolvedPatch.arcRadiusMm = Math.round(patch.arcRadiusMm);
           resolvedPatch.heelRadiusMm = centerlineToHeelRadiusMm(resolvedPatch.arcRadiusMm, effW);
+          resolvedPatch.throatRadiusMm = heelToCenterlineRadiusMm(resolvedPatch.arcRadiusMm, effW);
         } else {
           resolvedPatch.arcRadiusMm = undefined;
           resolvedPatch.heelRadiusMm = undefined;
+          resolvedPatch.throatRadiusMm = undefined;
         }
       } else if (patch.heelRadiusMm !== undefined && patch.arcRadiusMm === undefined) {
         if (Number.isFinite(patch.heelRadiusMm) && patch.heelRadiusMm > 0) {
           resolvedPatch.heelRadiusMm = Math.round(patch.heelRadiusMm);
           resolvedPatch.arcRadiusMm = heelToCenterlineRadiusMm(resolvedPatch.heelRadiusMm, effW);
+          resolvedPatch.throatRadiusMm = heelToCenterlineRadiusMm(resolvedPatch.arcRadiusMm, effW);
         } else {
           resolvedPatch.heelRadiusMm = undefined;
           resolvedPatch.arcRadiusMm = undefined;
+          resolvedPatch.throatRadiusMm = undefined;
         }
       }
 

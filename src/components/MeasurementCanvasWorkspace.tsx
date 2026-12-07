@@ -225,6 +225,21 @@ import {
   resolvePickedCadArcElbow,
 } from '../utils/ductArcPickEngine';
 import {
+  collectDuctRunTerminals,
+  computeIncomingDirectionIso,
+  DuctRunTerminal,
+  DuctTwoPointElbowBridgeCandidate,
+  extractTerminalContinuationDraft,
+  findDuctRunTerminalSnap,
+  findTwoPointDuctElbowBridge,
+  mergeTwoDuctRunsWithElbowBridge,
+  solveTangentElbowArcFromDirections,
+} from '../utils/ductBetweenElbowEngine';
+import {
+  isConfidentCadArcElbowHit,
+  isConfidentCadMiterElbowHit,
+} from '../features/ductTool/ductAimingHelpers';
+import {
   collectTraceSegments,
   traceDisjointedPolyline,
 } from '../utils/tracePathEngine';
@@ -791,6 +806,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     appliedVertexIndex?: number;
   } | null>(null);
   const [draftSegmentCurves, setDraftSegmentCurves] = useState<DuctSegmentCurve[]>([]);
+  const [measurementSegmentMode, setMeasurementSegmentMode] = useState<'STRAIGHT' | 'ARC'>('STRAIGHT');
   const [reducerEndMeta, setReducerEndMeta] = useState<ReducerEndMetaState>({
     widthMm: '',
     heightMm: '',
@@ -818,6 +834,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     hit: CadViewportElbowHighlight;
     label: string;
   } | null>(null);
+  const [hoveredBridgeElbow, setHoveredBridgeElbow] =
+    useState<DuctTwoPointElbowBridgeCandidate | null>(null);
   const [ductStopAtCrossLines, setDuctStopAtCrossLines] = useState(true);
   const [hoveredDuctGuide, setHoveredDuctGuide] = useState<DuctSmartCursorGuide | null>(null);
   const [editingDuctMeasurementId, setEditingDuctMeasurementId] = useState<string | null>(null);
@@ -833,6 +851,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       if (mode === 'FREE') {
         setHoveredCadArc(null);
         setHoveredCadElbow(null);
+        setHoveredBridgeElbow(null);
       }
     },
     [onUpdatePreferences]
@@ -3648,6 +3667,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setDuctPlacementMode('STRAIGHT');
     setFocusedVertex(null);
     setHoveredCadArc(null);
+    setHoveredCadElbow(null);
+    setHoveredBridgeElbow(null);
     setHoveredDuctGuide(null);
     setAiReadDuctError(null);
     setAiReadDuctSummary(null);
@@ -4206,6 +4227,115 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [activeTool, draftPoints, ductVertexOverrides, draftSegmentCurves, ductDraftSegments, measurements, pushUndoSnapshot]
   );
 
+  const commitTwoPointDuctElbowBridge = useCallback(
+    (candidate: DuctTwoPointElbowBridgeCandidate) => {
+      if (!renderedPage) return;
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+      pushUndoSnapshot();
+      const mergedItem = mergeTwoDuctRunsWithElbowBridge({
+        candidate,
+        aspectRatio: aspect,
+        calibration: currentCalibration,
+        displayUnit,
+        language,
+        fallbackMeta: {
+          system: ductDraftMeta.system,
+          shape: ductDraftMeta.shape,
+          widthMm: Number(ductDraftMeta.widthMm) > 0 ? Number(ductDraftMeta.widthMm) : undefined,
+          heightMm:
+            Number(ductDraftMeta.heightMm) > 0 ? Number(ductDraftMeta.heightMm) : undefined,
+          diameterMm:
+            Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
+          elevationMm:
+            ductDraftMeta.elevationMm.trim() !== '' && Number.isFinite(Number(ductDraftMeta.elevationMm))
+              ? Number(ductDraftMeta.elevationMm)
+              : undefined,
+          elevationRef: ductDraftMeta.elevationRef,
+          cfm: Number(ductDraftMeta.cfm) > 0 ? Number(ductDraftMeta.cfm) : undefined,
+          elbowRadiusMode: ductDraftMeta.elbowRadiusMode,
+          defaultElbowRadiusMm:
+            Number(ductDraftMeta.defaultElbowRadiusMm) > 0
+              ? Number(ductDraftMeta.defaultElbowRadiusMm)
+              : undefined,
+        },
+        defaultColor: TOOL_COLORS.DUCT,
+      });
+
+      setMeasurements((prev) =>
+        prev
+          .filter((m) => m.id !== candidate.runB.id)
+          .map((m) => (m.id === candidate.runA.id ? mergedItem : m))
+      );
+      setSelectedId(mergedItem.id);
+      setDraftPoints([]);
+      setDuctVertexOverrides({});
+      setDraftSegmentCurves([]);
+      setDuctDraftSegments([]);
+      setFocusedDuctSegmentIndex(null);
+      setPendingArcApex(null);
+      setPickedArcElbowState(null);
+      setHoveredCadArc(null);
+      setHoveredCadElbow(null);
+      setHoveredBridgeElbow(null);
+      setFocusedVertex(null);
+      showToast(
+        t.ductBridgeConnectedNotice(
+          candidate.solution.sweepDeg,
+          candidate.solution.radiusMm
+        )
+      );
+    },
+    [
+      renderedPage,
+      pushUndoSnapshot,
+      currentCalibration,
+      displayUnit,
+      language,
+      ductDraftMeta,
+      showToast,
+      t,
+    ]
+  );
+
+  const startContinuationFromDuctTerminal = useCallback(
+    (terminal: DuctRunTerminal) => {
+      if (!renderedPage) return;
+      const continuation = extractTerminalContinuationDraft(
+        terminal,
+        currentPageMeasurements,
+        language
+      );
+      setEditingDuctMeasurementId(null);
+      setSelectedId(null);
+      setIsScaleSelected(false);
+      setDraftPoints([terminal.point]);
+      setDuctVertexOverrides({});
+      setDraftSegmentCurves([]);
+      setDuctDraftSegments([]);
+      setFocusedDuctSegmentIndex(null);
+      setQuickEditSegPopover(null);
+      setAiReadingSegmentIndex(null);
+      setPendingArcApex(null);
+      setPickedArcElbowState(null);
+      setHoveredCadArc(null);
+      setHoveredCadElbow(null);
+      setHoveredBridgeElbow(null);
+      setHoveredDuctGuide(null);
+      setAiReadDuctError(null);
+      setAiReadDuctSummary(null);
+      setDraftAttachedSymbols([]);
+      setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
+      setDuctSystemManuallySet(true);
+      setDuctShapeManuallyLocked(true);
+      setDuctDraftMeta(continuation.draftMeta);
+      setActiveDuctZone(createActiveDuctZoneFromMeta(continuation.draftMeta));
+      showToast(
+        t.ductContinueEndpointNotice(continuation.sizeSummary, continuation.optionGroup)
+      );
+    },
+    [renderedPage, currentPageMeasurements, language, showToast, t]
+  );
+
   const placeDuctPointWithMode = useCallback(
     (
       pt: NormalizedPoint,
@@ -4483,7 +4613,114 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (ductPlacementMode === 'ELBOW_ARC') {
-        // Path B: 3-point curve capture (Step 2/3 places apex, Step 3/3 closes circular arc)
+        const pageW = renderedPage.width * zoom;
+        const pageH = renderedPage.height * zoom;
+        const endTerm = findDuctRunTerminalSnap(pt, currentPageMeasurements, {
+          pageWidthScreenPx: pageW,
+          pageHeightScreenPx: pageH,
+          tolerancePx: isCoarsePointer ? 26 : 18,
+        });
+        const targetEndPt = endTerm ? endTerm.point : pt;
+
+        // If Point 1 and Point 2 are on two separate captured straight runs, snap & merge cleanly between the 2 points
+        if (!pendingArcApex && prevLen === 1) {
+          const bridgeMatch = findTwoPointDuctElbowBridge(targetEndPt, currentPageMeasurements, {
+            aspectRatio: aspect,
+            calibration: currentCalibration,
+            ductWidthMm: effWidthMm,
+            lockedCenterlineRadiusMm: lockedClRadiusMm,
+            maxCursorDistIso: 0.35,
+            maxGapIso: 0.35,
+            anchorStartPoint: prevPt,
+          });
+          if (bridgeMatch) {
+            commitTwoPointDuctElbowBridge(bridgeMatch);
+            return;
+          }
+        }
+
+        // Fast 2-point tangent elbow whenever incoming (straight draft or terminal 1) or outgoing (terminal 2) direction is known
+        if (!pendingArcApex) {
+          const startTerm =
+            prevLen === 1
+              ? findDuctRunTerminalSnap(prevPt, currentPageMeasurements, {
+                  pageWidthScreenPx: pageW,
+                  pageHeightScreenPx: pageH,
+                  tolerancePx: 14,
+                })
+              : null;
+          const incomingDirIso =
+            prevLen >= 2
+              ? computeIncomingDirectionIso(draftPoints[prevLen - 2], prevPt, aspect)
+              : startTerm?.intoElbowDirIso ?? null;
+          const outgoingDirIso =
+            endTerm && (!startTerm || endTerm.measurement.id !== startTerm.measurement.id)
+              ? endTerm.alongRunDirIso
+              : null;
+          const tangentSol =
+            incomingDirIso || outgoingDirIso
+              ? solveTangentElbowArcFromDirections({
+                  startPoint: prevPt,
+                  endPoint: targetEndPt,
+                  aspectRatio: aspect,
+                  incomingDirIso,
+                  outgoingDirIso,
+                  calibration: currentCalibration,
+                  ductWidthMm: effWidthMm,
+                  lockedCenterlineRadiusMm: lockedClRadiusMm,
+                })
+              : null;
+          if (tangentSol) {
+            const segIdx = prevLen - 1;
+            setDraftSegmentCurves((prev) => [
+              ...prev.filter((c) => c.segmentIndex !== segIdx),
+              {
+                segmentIndex: segIdx,
+                kind: 'ELBOW_ARC',
+                apex: tangentSol.apex,
+                arcRadiusMm: tangentSol.radiusMm,
+                heelRadiusMm: tangentSol.heelRadiusMm,
+                arcLengthMm: tangentSol.arcLengthMm,
+                heelArcLengthMm: tangentSol.heelArcLengthMm,
+                angleDeg: tangentSol.sweepDeg,
+              },
+            ]);
+            const elbowZoneSpec = buildSegmentSpecFromActiveZone(
+              segIdx,
+              activeDuctZone,
+              ductMainFallbackMeta
+            );
+            if (elbowZoneSpec) {
+              setDuctDraftSegments((prev) =>
+                sanitizeDuctSegmentsList([
+                  ...prev.filter((s) => s.segmentIndex !== segIdx),
+                  elbowZoneSpec,
+                ])
+              );
+            }
+            setActiveDuctZone((prev) => (prev.name ? { ...prev, name: '' } : prev));
+            setDuctVertexOverrides((prev) => ({
+              ...prev,
+              [prevLen]: {
+                vertexIndex: prevLen,
+                segmentIndex: segIdx,
+                fittingType: 'ELBOW_ARC',
+                angleDeg: tangentSol.sweepDeg,
+                arcRadiusMm: tangentSol.radiusMm,
+                heelRadiusMm: tangentSol.heelRadiusMm,
+                arcLengthMm: tangentSol.arcLengthMm,
+                heelArcLengthMm: tangentSol.heelArcLengthMm,
+                detectedFromCad: false,
+              },
+            }));
+            setDraftPoints((prev) => [...prev, targetEndPt]);
+            setFocusedVertex({ scope: 'DRAFT', vertexIndex: prevLen });
+            setPendingArcApex(null);
+            return;
+          }
+        }
+
+        // Path B: Fallback 3-point curve capture when no straight tangent direction is known yet
         if (!pendingArcApex) {
           setPendingArcApex(pt);
           return;
@@ -4841,10 +5078,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ductVertexOverrides,
       applyDuctLineInfoToDraft,
       computeDuctSegmentLengthsMeters,
+      commitTwoPointDuctElbowBridge,
+      currentPageMeasurements,
+      isCoarsePointer,
       notifyAutoPromotedTransitions,
       showToast,
       t.ductArcSnappedNotice,
       t.ductReducerRecordedHint,
+      zoom,
     ]
   );
 
@@ -5521,6 +5762,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setFocusedVertex(null);
     setHoveredCadArc(null);
     setHoveredCadElbow(null);
+    setHoveredBridgeElbow(null);
     setAiReadDuctSummary(null);
     setAiReadDuctError(null);
     showToast(t.ductSavedNotice(label));
@@ -5640,6 +5882,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
     setHoveredCadArc(null);
     setHoveredCadElbow(null);
+    setHoveredBridgeElbow(null);
     setAiReadDuctSummary(null);
     setAiReadDuctError(null);
     setDuctShapeManuallyLocked(true);
@@ -5888,10 +6131,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const commitArea = useCallback(
-    (pts: NormalizedPoint[], label = '') => {
+    (pts: NormalizedPoint[], label = '', ductMeta?: DuctRunMetadata) => {
       if (pts.length < 3) return;
       pushUndoSnapshot();
-      const newItem: MeasurementItem = {
+      const base: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
@@ -5902,9 +6145,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
+      const newItem: MeasurementItem = ductMeta ? { ...base, ductMeta } : base;
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
       setDraftPoints([]);
+      setDraftSegmentCurves([]);
     },
     [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
   );
@@ -6384,7 +6629,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const scanned = scanCadElbowsInViewport({
         curvePrimitives: renderedPage.curvePrimitives,
         vectorSegments: elbowSegs,
+        vectorShapes: renderedPage.vectorShapes,
         layers: dwgLayers,
+        layerRoles: project.layerRoles,
         hiddenLayerIndices,
         aspectRatio: aspect,
         calibration: currentCalibration,
@@ -6410,6 +6657,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     viewportSize.height,
     activeDwgScene,
     dwgLayers,
+    project.layerRoles,
     hiddenLayerIndices,
     currentCalibration,
     ductDraftMeta.shape,
@@ -7408,11 +7656,65 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
     });
 
+    const lockedClElbowRadiusMm = (() => {
+      const rInput = Number(ductDraftMeta.defaultElbowRadiusMm);
+      if (!Number.isFinite(rInput) || rInput <= 0) return undefined;
+      return ductDraftMeta.elbowRadiusMode === 'HEEL'
+        ? heelToCenterlineRadiusMm(rInput, activeEffW)
+        : Math.round(rInput);
+    })();
+
+    const bridgeElbow =
+      !isLayerPickerActive &&
+      !isAiTapMode &&
+      !isAiTraceMode &&
+      activeTool === 'DUCT' &&
+      ductDrawMode === 'P2P' &&
+      ductPlacementMode === 'ELBOW_ARC' &&
+      !pendingArcApex &&
+      draftPoints.length <= 1
+        ? findTwoPointDuctElbowBridge(crosshairNorm, currentPageMeasurements, {
+            aspectRatio: aspect,
+            calibration: currentCalibration,
+            ductWidthMm: activeEffW,
+            lockedCenterlineRadiusMm: lockedClElbowRadiusMm,
+            maxCursorDistIso: Math.max(0.034, (isCoarsePointer ? 42 : 30) / Math.max(1, pageH)),
+            anchorStartPoint: draftPoints.length === 1 ? draftPoints[0] : null,
+          })
+        : null;
+
+    const terminalSnapHit =
+      !isLayerPickerActive &&
+      !isAiTapMode &&
+      !isAiTraceMode &&
+      activeTool === 'DUCT' &&
+      ductDrawMode === 'P2P' &&
+      !pendingArcApex &&
+      !bridgeElbow &&
+      (draftPoints.length === 0 ||
+        (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1))
+        ? findDuctRunTerminalSnap(crosshairNorm, currentPageMeasurements, {
+            pageWidthScreenPx: pageW,
+            pageHeightScreenPx: pageH,
+            tolerancePx: isCoarsePointer ? 28 : 22,
+            ...(draftPoints.length === 1
+              ? { excludePointIso: { point: draftPoints[0], minDistIso: 0.005 } }
+              : {}),
+          })
+        : null;
+
     const crosshairElbowSearchIso = Math.max(
       ductPolicy?.arcMaxDistIso ?? 0.016,
       Math.min(0.028, (isCoarsePointer ? 26 : 18) / Math.max(1, pageH))
     );
-    const crosshairCadElbow =
+    const elbowConfCtx = {
+      layers: dwgLayers,
+      layerRoles: project.layerRoles,
+      calibration: currentCalibration,
+    };
+    const rawCrosshairCadElbow =
+      !bridgeElbow &&
+      !terminalSnapHit &&
       !isLayerPickerActive &&
       !isAiTapMode &&
       !isAiTraceMode &&
@@ -7428,8 +7730,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             crosshairElbowSearchIso
           )
         : null;
+    const crosshairCadElbow =
+      rawCrosshairCadElbow &&
+      ((rawCrosshairCadElbow.kind === 'ARC' &&
+        isConfidentCadArcElbowHit(rawCrosshairCadElbow.arcHit, elbowConfCtx)) ||
+        (rawCrosshairCadElbow.kind === 'MITER' &&
+          isConfidentCadMiterElbowHit(rawCrosshairCadElbow, elbowConfCtx)))
+        ? rawCrosshairCadElbow
+        : null;
 
-    const arcElbowHit =
+    const rawArcElbowHit =
+      !bridgeElbow &&
+      !terminalSnapHit &&
       !isLayerPickerActive &&
       !isAiTapMode &&
       !isAiTraceMode &&
@@ -7448,11 +7760,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 ductWidthMm: activeEffW,
                 radiusRef: ductDraftMeta.elbowRadiusMode,
                 vectorSegments: pool,
+                vectorShapes: renderedPage.vectorShapes,
                 fallbackElbows: viewportCadElbows,
+                candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, elbowConfCtx),
               }))
         : null;
+    const arcElbowHit = isConfidentCadArcElbowHit(rawArcElbowHit, elbowConfCtx)
+      ? rawArcElbowHit
+      : null;
 
     const snappedMiterElbow =
+      !bridgeElbow &&
+      !terminalSnapHit &&
       !arcElbowHit &&
       crosshairCadElbow?.kind === 'MITER' &&
       (ductSnapMode === 'CAD' ||
@@ -7540,7 +7859,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           )
         : null;
     const recognizedChain =
-      baseSegHit && (hoverMeasureEnabled || activeTool === 'DISTANCE' || activeTool === 'SCALE')
+      baseSegHit && (hoverMeasureEnabled || (activeTool === 'DISTANCE' && chainMode) || activeTool === 'SCALE')
         ? recognizeFastLineChain(pool, crosshairNorm, {
             aspectRatio: aspect,
             seedSegment: baseSegHit.segment,
@@ -7569,32 +7888,45 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           )
         : null;
 
-    const resolvedCrosshairPt = arcElbowHit
-      ? arcElbowHit.snapPoint
-      : snappedMiterElbow
-        ? snappedMiterElbow.snapPoint
-        : point;
-    const enrichedSnap: SnapResult | null = arcElbowHit
+    const resolvedCrosshairPt = bridgeElbow
+      ? bridgeElbow.solution.apex
+      : terminalSnapHit
+        ? terminalSnapHit.point
+        : arcElbowHit
+          ? arcElbowHit.snapPoint
+          : snappedMiterElbow
+            ? snappedMiterElbow.snapPoint
+            : point;
+    const enrichedSnap: SnapResult | null = bridgeElbow
       ? {
-          point: arcElbowHit.snapPoint,
-          kind: snap?.kind ?? 'EDGE',
-          snappedSegment: snap?.snappedSegment,
-          centerlineResult: snap?.centerlineResult,
-          stopBoundary: snap?.stopBoundary,
-          snappedArcSamples: arcElbowHit.arcSamples,
-          snappedArcSweepDeg: Math.round(arcElbowHit.sweepDeg),
+          point: bridgeElbow.solution.apex,
+          kind: 'VERTEX',
+          snappedArcSamples: bridgeElbow.solution.arcSamples,
+          snappedArcSweepDeg: bridgeElbow.solution.sweepDeg,
         }
-      : snappedMiterElbow
-        ? {
-            point: snappedMiterElbow.snapPoint,
-            kind: 'INTERSECTION',
-            snappedSegment: snap?.snappedSegment,
-            centerlineResult: snap?.centerlineResult,
-            stopBoundary: snap?.stopBoundary,
-            snappedArcSamples: snappedMiterElbow.arcSamples,
-            snappedArcSweepDeg: Math.round(snappedMiterElbow.sweepDeg),
-          }
-        : snap;
+      : terminalSnapHit
+        ? { point: terminalSnapHit.point, kind: 'VERTEX' }
+        : arcElbowHit
+          ? {
+              point: arcElbowHit.snapPoint,
+              kind: snap?.kind ?? 'EDGE',
+              snappedSegment: snap?.snappedSegment,
+              centerlineResult: snap?.centerlineResult,
+              stopBoundary: snap?.stopBoundary,
+              snappedArcSamples: arcElbowHit.arcSamples,
+              snappedArcSweepDeg: Math.round(arcElbowHit.sweepDeg),
+            }
+          : snappedMiterElbow
+            ? {
+                point: snappedMiterElbow.snapPoint,
+                kind: 'INTERSECTION',
+                snappedSegment: snap?.snappedSegment,
+                centerlineResult: snap?.centerlineResult,
+                stopBoundary: snap?.stopBoundary,
+                snappedArcSamples: snappedMiterElbow.arcSamples,
+                snappedArcSweepDeg: Math.round(snappedMiterElbow.sweepDeg),
+              }
+            : snap;
 
     return {
       point: resolvedCrosshairPt,
@@ -7604,6 +7936,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       giantDuctHit,
       centerlineHit,
       arcElbowHit,
+      bridgeElbow,
       cadElbowHit: crosshairCadElbow,
       ductSmartGuide,
     };
@@ -7627,9 +7960,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ductDraftMeta.widthMm,
     ductDraftMeta.diameterMm,
     ductDraftMeta.elbowRadiusMode,
+    ductDraftMeta.defaultElbowRadiusMm,
     hoverMeasureEnabled,
+    dwgLayers,
+    project.layerRoles,
     hiddenLayerIndices,
     currentCalibration,
+    currentPageMeasurements,
     isLayerPickerActive,
     isAiTapMode,
     isAiTraceMode,
@@ -7673,7 +8010,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           setDraftPoints([pt]);
           setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
         } else {
-          commitDistance(draftPoints[0], pt);
+          if (measurementSegmentMode === 'ARC') {
+            const nextIdx = draftPoints.length;
+            const lastPt = draftPoints[draftPoints.length - 1];
+            const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+            const apex: NormalizedPoint = {
+              x: (lastPt.x + pt.x) * 0.5 + (pt.y - lastPt.y) * 0.12 / aspect,
+              y: (lastPt.y + pt.y) * 0.5 - (pt.x - lastPt.x) * 0.12,
+            };
+            setDraftSegmentCurves((prev) => [
+              ...prev,
+              { segmentIndex: draftPoints.length - 1, kind: 'ELBOW_ARC', apex },
+            ]);
+            setDraftPoints((prev) => [...prev, pt]);
+            setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
+          } else {
+            const allPts = [...draftPoints, pt];
+            commitPolylineDistance(
+              allPts,
+              '',
+              undefined,
+              draftSegmentCurves.length > 0
+                ? { segmentCurves: draftSegmentCurves, events: [] }
+                : undefined
+            );
+            setDraftSegmentCurves([]);
+            setDraftPoints([]);
+            setFocusedVertex(null);
+          }
         }
         return;
       }
@@ -7698,18 +8062,90 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             (pt.y - first.y) * pageScreenH
           );
           if (distPx <= 16) {
-            commitArea(draftPoints);
+            commitArea(
+              draftPoints,
+              '',
+              draftSegmentCurves.length > 0
+                ? { segmentCurves: draftSegmentCurves, events: [] }
+                : undefined
+            );
+            setDraftSegmentCurves([]);
             setFocusedVertex(null);
             return;
           }
         }
         const nextIdx = draftPoints.length;
+        if (measurementSegmentMode === 'ARC' && draftPoints.length > 0) {
+          const lastPt = draftPoints[draftPoints.length - 1];
+          const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+          const apex: NormalizedPoint = {
+            x: (lastPt.x + pt.x) * 0.5 + (pt.y - lastPt.y) * 0.12 / aspect,
+            y: (lastPt.y + pt.y) * 0.5 - (pt.x - lastPt.x) * 0.12,
+          };
+          setDraftSegmentCurves((prev) => [
+            ...prev,
+            { segmentIndex: draftPoints.length - 1, kind: 'ELBOW_ARC', apex },
+          ]);
+        }
         setDraftPoints((prev) => [...prev, pt]);
         setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
         return;
       }
 
       if (activeTool === 'DUCT') {
+        if (ductDrawMode === 'P2P' && !pendingArcApex) {
+          if (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1) {
+            const effW = getEffectiveElbowWidthMm({
+              shape: ductDraftMeta.shape,
+              widthMm: Number(ductDraftMeta.widthMm) > 0 ? Number(ductDraftMeta.widthMm) : undefined,
+              diameterMm:
+                Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
+            });
+            const lockedClR = (() => {
+              const rInput = Number(ductDraftMeta.defaultElbowRadiusMm);
+              if (!Number.isFinite(rInput) || rInput <= 0) return undefined;
+              return ductDraftMeta.elbowRadiusMode === 'HEEL'
+                ? heelToCenterlineRadiusMm(rInput, effW)
+                : Math.round(rInput);
+            })();
+            const bridgeHit = findTwoPointDuctElbowBridge(pt, currentPageMeasurements, {
+              aspectRatio: renderedPage.width / Math.max(1, renderedPage.height),
+              calibration: currentCalibration,
+              ductWidthMm: effW,
+              lockedCenterlineRadiusMm: lockedClR,
+              maxCursorDistIso: Math.max(
+                0.036,
+                (isCoarsePointer ? 44 : 32) / Math.max(1, pageScreenH)
+              ),
+              anchorStartPoint: draftPoints.length === 1 ? draftPoints[0] : null,
+            });
+            if (bridgeHit) {
+              commitTwoPointDuctElbowBridge(bridgeHit);
+              return;
+            }
+          }
+          if (
+            draftPoints.length === 0 ||
+            (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length === 1)
+          ) {
+            const termHit = findDuctRunTerminalSnap(pt, currentPageMeasurements, {
+              pageWidthScreenPx: pageScreenW,
+              pageHeightScreenPx: pageScreenH,
+              tolerancePx: isCoarsePointer ? 28 : 22,
+              ...(draftPoints.length === 1
+                ? { excludePointIso: { point: draftPoints[0], minDistIso: 0.005 } }
+                : {}),
+            });
+            if (termHit) {
+              if (draftPoints.length === 0) {
+                startContinuationFromDuctTerminal(termHit);
+              } else {
+                placeDuctPointWithMode(termHit.point, null);
+              }
+              return;
+            }
+          }
+        }
         if (
           ductPlacementMode === 'ELBOW_ARC' &&
           !pendingArcApex &&
@@ -7734,10 +8170,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       renderedPage,
       zoom,
       activeTool,
+      ductDrawMode,
       ductPlacementMode,
       pendingArcApex,
       tryPickCadArcAtPoint,
       draftPoints,
+      currentPageMeasurements,
+      currentCalibration,
+      ductDraftMeta.shape,
+      ductDraftMeta.widthMm,
+      ductDraftMeta.diameterMm,
+      ductDraftMeta.elbowRadiusMode,
+      ductDraftMeta.defaultElbowRadiusMm,
+      isCoarsePointer,
+      commitTwoPointDuctElbowBridge,
+      startContinuationFromDuctTerminal,
       commitDistance,
       commitAngle,
       commitArea,
@@ -8611,7 +9058,77 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       let arcHit: CadArcElbowHit | null = null;
       let miterElbowHit: CadViewportElbowHighlight | null = null;
+      let bridgeElbowHit: DuctTwoPointElbowBridgeCandidate | null = null;
+      let terminalSnapPt: NormalizedPoint | null = null;
+      const elbowEffW = getEffectiveElbowWidthMm({
+        shape: ductDraftMeta.shape,
+        widthMm: Number(ductDraftMeta.widthMm) > 0 ? Number(ductDraftMeta.widthMm) : undefined,
+        diameterMm:
+          Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
+      });
+      const lockedClElbowRadiusMm = (() => {
+        const rInput = Number(ductDraftMeta.defaultElbowRadiusMm);
+        if (!Number.isFinite(rInput) || rInput <= 0) return undefined;
+        return ductDraftMeta.elbowRadiusMode === 'HEEL'
+          ? heelToCenterlineRadiusMm(rInput, elbowEffW)
+          : Math.round(rInput);
+      })();
+
       if (
+        !isLayerPickerActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        activeTool === 'DUCT' &&
+        ductDrawMode === 'P2P' &&
+        !pendingArcApex &&
+        (draftPoints.length === 0 ||
+          (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1))
+      ) {
+        if (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1) {
+          bridgeElbowHit = findTwoPointDuctElbowBridge(rawNorm, currentPageMeasurements, {
+            aspectRatio: aspect,
+            calibration: currentCalibration,
+            ductWidthMm: elbowEffW,
+            lockedCenterlineRadiusMm: lockedClElbowRadiusMm,
+            maxCursorDistIso: Math.max(0.036, (isTouchOrPen ? 44 : 32) / Math.max(1, pageScreenH)),
+            anchorStartPoint: draftPoints.length === 1 ? draftPoints[0] : null,
+          });
+        }
+        if (!bridgeElbowHit) {
+          const termHit = findDuctRunTerminalSnap(rawNorm, currentPageMeasurements, {
+            pageWidthScreenPx: pageScreenW,
+            pageHeightScreenPx: pageScreenH,
+            tolerancePx: isTouchOrPen ? 28 : 22,
+            ...(draftPoints.length === 1
+              ? { excludePointIso: { point: draftPoints[0], minDistIso: 0.005 } }
+              : {}),
+          });
+          if (termHit) {
+            terminalSnapPt = termHit.point;
+          }
+        }
+      }
+      setHoveredBridgeElbow(bridgeElbowHit);
+
+      if (bridgeElbowHit) {
+        setHoverNorm(bridgeElbowHit.solution.apex);
+        setSnapInfo({
+          point: bridgeElbowHit.solution.apex,
+          kind: 'VERTEX',
+          snappedArcSamples: bridgeElbowHit.solution.arcSamples,
+          snappedArcSweepDeg: bridgeElbowHit.solution.sweepDeg,
+        });
+        setHoveredCadArc(null);
+        setHoveredCadElbow(null);
+      } else if (terminalSnapPt) {
+        setHoverNorm(terminalSnapPt);
+        setSnapInfo({
+          point: terminalSnapPt,
+          kind: 'VERTEX',
+        });
+        setHoveredCadArc(null);
+        setHoveredCadElbow(null);
+      } else if (
         !isLayerPickerActive &&
         !isAiTapMode &&
         !isAiTraceMode &&
@@ -8619,11 +9136,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ductDrawMode === 'P2P' &&
         (ductSnapMode !== 'FREE' || ductPlacementMode === 'ELBOW_ARC')
       ) {
+        const elbowConfCtx = {
+          layers: dwgLayers,
+          layerRoles: project.layerRoles,
+          calibration: currentCalibration,
+        };
         const elbowHoverSearchIso = Math.max(
           ductPolicy?.arcMaxDistIso ?? 0.016,
           Math.min(0.028, (isTouchOrPen ? 28 : 18) / Math.max(1, pageScreenH))
         );
-        const vpElbow =
+        const rawVpElbow =
           viewportCadElbows.length > 0
             ? findNearestCadElbowFromHighlights(
                 rawNorm,
@@ -8631,6 +9153,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 aspect,
                 elbowHoverSearchIso
               )
+            : null;
+        const vpElbow =
+          rawVpElbow &&
+          ((rawVpElbow.kind === 'ARC' &&
+            isConfidentCadArcElbowHit(rawVpElbow.arcHit, elbowConfCtx)) ||
+            (rawVpElbow.kind === 'MITER' &&
+              isConfidentCadMiterElbowHit(rawVpElbow, elbowConfCtx)))
+            ? rawVpElbow
             : null;
         const canHighlightOrSnap =
           Boolean(ductPolicy?.allowArcElbowSnap) ||
@@ -8695,71 +9225,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           (Boolean(ductPolicy?.allowArcElbowSnap) || ductPlacementMode === 'ELBOW_ARC') &&
           ((renderedPage.curvePrimitives?.length ?? 0) > 0 || fastPool.length >= 4)
         ) {
-          const effW = getEffectiveElbowWidthMm({
-            shape: ductDraftMeta.shape,
-            widthMm: Number(ductDraftMeta.widthMm) > 0 ? Number(ductDraftMeta.widthMm) : undefined,
-            diameterMm:
-              Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
-          });
-          arcHit = findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
+          const rawArcHit = findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
             aspectRatio: aspect,
             calibration: currentCalibration,
             layers: dwgLayers,
             layerRoles: project.layerRoles,
             hiddenLayerIndices,
             maxDistIso: ductPolicy?.arcMaxDistIso ?? Math.min(0.016, 14 / Math.max(1, pageScreenH)),
-            ductWidthMm: effW,
+            ductWidthMm: elbowEffW,
             radiusRef: ductDraftMeta.elbowRadiusMode,
             vectorSegments: fastPool,
+            vectorShapes: renderedPage.vectorShapes,
             fallbackElbows: viewportCadElbows,
+            candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, elbowConfCtx),
           });
-          if (!arcHit && ductPlacementMode === 'ELBOW_ARC') {
-            const pickedHover = pickCadArcNearPoint(rawNorm, renderedPage.curvePrimitives, {
-              aspectRatio: aspect,
-              calibration: currentCalibration,
-              layers: dwgLayers,
-              layerRoles: project.layerRoles,
-              hiddenLayerIndices,
-              pageWidthScreenPx: pageScreenW,
-              pageHeightScreenPx: pageScreenH,
-              snapTolerancePx: isTouchOrPen ? 24 : 18,
-            });
-            if (pickedHover) {
-              const resHover = resolvePickedCadArcElbow({
-                primaryArc: pickedHover,
-                curvePrimitives: renderedPage.curvePrimitives,
-                ductWidthMm: effW,
-                aspectRatio: aspect,
-                calibration: currentCalibration,
-                layers: dwgLayers,
-                layerRoles: project.layerRoles,
-                hiddenLayerIndices,
-                dimUnit: ductDimUnit,
-                language,
-              });
-              arcHit = {
-                curve: pickedHover.curve,
-                sweepDeg: resHover.angleDeg,
-                radiusIso: pickedHover.rIso,
-                radiusMm: resHover.arcRadiusMm,
-                heelRadiusMm: resHover.heelRadiusMm,
-                throatRadiusMm: resHover.throatRadiusMm,
-                arcLengthMm: resHover.arcLengthMm,
-                heelArcLengthMm: resHover.heelArcLengthMm,
-                inferredWidthMm: resHover.confirmedWidthMm,
-                centerPoint: resHover.centerPoint,
-                heelRole: resHover.confirmedWidthMm ? 'CONCENTRIC_PAIR' : 'SINGLE_ARC',
-                throatSamples: resHover.throatSamples,
-                heelSamples: resHover.heelSamples,
-                midPoint: resHover.midPoint,
-                startPoint: resHover.startPoint,
-                endPoint: resHover.endPoint,
-                arcSamples: resHover.arcSamples,
-                snapPoint: pickedHover.snapPoint,
-                distIso: pickedHover.distIso,
-              };
-            }
-          }
+          arcHit = isConfidentCadArcElbowHit(rawArcHit, elbowConfCtx) ? rawArcHit : null;
           if (arcHit) {
             const rPrimary =
               ductDraftMeta.elbowRadiusMode === 'HEEL' && arcHit.heelRadiusMm
@@ -8828,7 +9308,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (
-        (hoverMeasureEnabled || activeTool === 'DISTANCE' || activeTool === 'SCALE') &&
+        (hoverMeasureEnabled || (activeTool === 'DISTANCE' && chainMode) || activeTool === 'SCALE') &&
         fastPool.length > 0 &&
         !nextCenterline
       ) {
@@ -8892,37 +9372,54 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setLiveClearanceProbe(null);
       }
 
-      const resolvedPoint = arcHit
-        ? arcHit.snapPoint
-        : miterElbowHit
-          ? miterElbowHit.snapPoint
-          : smartPt;
-      const resolvedSnap: SnapResult | null = arcHit
+      const resolvedPoint = bridgeElbowHit
+        ? bridgeElbowHit.solution.apex
+        : terminalSnapPt
+          ? terminalSnapPt
+          : arcHit
+            ? arcHit.snapPoint
+            : miterElbowHit
+              ? miterElbowHit.snapPoint
+              : smartPt;
+      const resolvedSnap: SnapResult | null = bridgeElbowHit
         ? {
-            point: arcHit.snapPoint,
-            kind: snap?.kind ?? 'EDGE',
-            snappedSegment: snap?.snappedSegment,
-            centerlineResult: snap?.centerlineResult,
-            stopBoundary: snap?.stopBoundary,
-            snappedArcSamples: arcHit.arcSamples,
-            snappedArcSweepDeg: Math.round(arcHit.sweepDeg),
+            point: bridgeElbowHit.solution.apex,
+            kind: 'VERTEX',
+            snappedArcSamples: bridgeElbowHit.solution.arcSamples,
+            snappedArcSweepDeg: bridgeElbowHit.solution.sweepDeg,
           }
-        : miterElbowHit
+        : terminalSnapPt
           ? {
-              point: miterElbowHit.snapPoint,
-              kind: 'INTERSECTION',
-              snappedSegment: snap?.snappedSegment,
-              centerlineResult: snap?.centerlineResult,
-              stopBoundary: snap?.stopBoundary,
-              snappedArcSamples: miterElbowHit.arcSamples,
-              snappedArcSweepDeg: Math.round(miterElbowHit.sweepDeg),
+              point: terminalSnapPt,
+              kind: 'VERTEX',
             }
-          : snap;
+          : arcHit
+            ? {
+                point: arcHit.snapPoint,
+                kind: snap?.kind ?? 'EDGE',
+                snappedSegment: snap?.snappedSegment,
+                centerlineResult: snap?.centerlineResult,
+                stopBoundary: snap?.stopBoundary,
+                snappedArcSamples: arcHit.arcSamples,
+                snappedArcSweepDeg: Math.round(arcHit.sweepDeg),
+              }
+            : miterElbowHit
+              ? {
+                  point: miterElbowHit.snapPoint,
+                  kind: 'INTERSECTION',
+                  snappedSegment: snap?.snappedSegment,
+                  centerlineResult: snap?.centerlineResult,
+                  stopBoundary: snap?.stopBoundary,
+                  snappedArcSamples: miterElbowHit.arcSamples,
+                  snappedArcSweepDeg: Math.round(miterElbowHit.sweepDeg),
+                }
+              : snap;
       return { point: resolvedPoint, snap: resolvedSnap, arcHit };
     },
     [
       renderedPage,
       draftPoints,
+      pendingArcApex,
       activeTool,
       snapEnabled,
       resolveSmartPoint,
@@ -8946,6 +9443,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ductDraftMeta.widthMm,
       ductDraftMeta.diameterMm,
       ductDraftMeta.elbowRadiusMode,
+      ductDraftMeta.defaultElbowRadiusMm,
       isDraggingAnyHandle,
       currentPageMeasurements,
       mergedSmartViewport.symbols,
@@ -8954,8 +9452,6 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       runClearanceProbeAt,
       dwgLayers,
       project.layerRoles,
-      ductDimUnit,
-      language,
     ]
   );
   runHoverDetectionsAtRef.current = runHoverDetectionsAt;
@@ -9483,6 +9979,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setHoveredDuctGuide(null);
         setHoveredCadArc(null);
         setHoveredCadElbow(null);
+        setHoveredBridgeElbow(null);
         setLiveClearanceProbe(null);
       }
       if (pendingGestureRef.current.moved) {
@@ -9990,6 +10487,88 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         commitArea(draftPoints);
         return;
       }
+      if (
+        !dragInfo.moved &&
+        dragInfo.target.kind === 'MEASUREMENT_HANDLE' &&
+        activeTool === 'DUCT' &&
+        ductDrawMode === 'P2P' &&
+        !pendingArcApex &&
+        !editingDuctMeasurement &&
+        !isLayerPickerActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        renderedPage &&
+        dragInfo.target.itemId
+      ) {
+        const targetItemId = dragInfo.target.itemId;
+        const pIdx = dragInfo.target.pointIndex;
+        const clickedItem = currentPageMeasurements.find(
+          (item) => item.id === targetItemId
+        );
+        const isTerminalVertex =
+          Boolean(clickedItem) &&
+          clickedItem!.points.length >= 2 &&
+          (pIdx === 0 || pIdx === clickedItem!.points.length - 1);
+        if (clickedItem && isTerminalVertex) {
+          const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+          const pageScreenH = renderedPage.height * zoom;
+          const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
+          const matchedEnd = pIdx === 0 ? 'START' : 'END';
+          const terminals = collectDuctRunTerminals([clickedItem], aspect);
+          const matchedTerm = terminals.find((tr) => tr.end === matchedEnd) ?? null;
+          if (matchedTerm) {
+            if (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1) {
+              const effW = getEffectiveElbowWidthMm({
+                shape: ductDraftMeta.shape,
+                widthMm:
+                  Number(ductDraftMeta.widthMm) > 0 ? Number(ductDraftMeta.widthMm) : undefined,
+                diameterMm:
+                  Number(ductDraftMeta.diameterMm) > 0
+                    ? Number(ductDraftMeta.diameterMm)
+                    : undefined,
+              });
+              const rInput = Number(ductDraftMeta.defaultElbowRadiusMm);
+              const lockedClR =
+                Number.isFinite(rInput) && rInput > 0
+                  ? ductDraftMeta.elbowRadiusMode === 'HEEL'
+                    ? heelToCenterlineRadiusMm(rInput, effW)
+                    : Math.round(rInput)
+                  : undefined;
+              const bridgeHit = findTwoPointDuctElbowBridge(
+                matchedTerm.point,
+                currentPageMeasurements,
+                {
+                  aspectRatio: aspect,
+                  calibration: currentCalibration,
+                  ductWidthMm: effW,
+                  lockedCenterlineRadiusMm: lockedClR,
+                  maxCursorDistIso: Math.max(
+                    0.036,
+                    (isTouchOrPen ? 44 : 32) / Math.max(1, pageScreenH)
+                  ),
+                  anchorStartPoint: draftPoints.length === 1 ? draftPoints[0] : null,
+                }
+              );
+              if (bridgeHit) {
+                commitTwoPointDuctElbowBridge(bridgeHit);
+                return;
+              }
+            }
+            if (draftPoints.length === 0) {
+              startContinuationFromDuctTerminal(matchedTerm);
+              return;
+            }
+            if (draftPoints.length >= 1) {
+              const prevPt = draftPoints[draftPoints.length - 1];
+              const dIso = isotropicDistance(matchedTerm.point, prevPt, aspect);
+              if (dIso >= 0.004) {
+                placeDuctPointWithMode(matchedTerm.point, null);
+                return;
+              }
+            }
+          }
+        }
+      }
       const isDraftTarget =
         dragInfo.target.kind === 'DRAFT_VERTEX' ||
         dragInfo.target.kind === 'DRAFT_ARC_APEX' ||
@@ -10220,11 +10799,59 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           diameterMm:
             Number(ductDraftMeta.diameterMm) > 0 ? Number(ductDraftMeta.diameterMm) : undefined,
         });
+        const lockedClR = (() => {
+          const rInput = Number(ductDraftMeta.defaultElbowRadiusMm);
+          if (!Number.isFinite(rInput) || rInput <= 0) return undefined;
+          return ductDraftMeta.elbowRadiusMode === 'HEEL'
+            ? heelToCenterlineRadiusMm(rInput, effW)
+            : Math.round(rInput);
+        })();
+        if (ductPlacementMode === 'ELBOW_ARC' && !pendingArcApex && draftPoints.length <= 1) {
+          const bridgeHit = findTwoPointDuctElbowBridge(rawNorm, currentPageMeasurements, {
+            aspectRatio: aspect,
+            calibration: currentCalibration,
+            ductWidthMm: effW,
+            lockedCenterlineRadiusMm: lockedClR,
+            maxCursorDistIso: Math.max(
+              0.036,
+              (isTouchOrPen ? 44 : 32) / Math.max(1, pageScreenH)
+            ),
+            anchorStartPoint: draftPoints.length === 1 ? draftPoints[0] : null,
+          });
+          if (bridgeHit) {
+            commitTwoPointDuctElbowBridge(bridgeHit);
+            return;
+          }
+        }
+        if (
+          !pendingArcApex &&
+          (draftPoints.length === 0 || ductPlacementMode === 'ELBOW_ARC')
+        ) {
+          const termHit = findDuctRunTerminalSnap(rawNorm, currentPageMeasurements, {
+            pageWidthScreenPx: pageScreenW,
+            pageHeightScreenPx: pageScreenH,
+            tolerancePx: isTouchOrPen ? 28 : 22,
+            ...(anchor ? { excludePointIso: { point: anchor, minDistIso: 0.005 } } : {}),
+          });
+          if (termHit) {
+            if (draftPoints.length === 0) {
+              startContinuationFromDuctTerminal(termHit);
+            } else {
+              placeDuctPointWithMode(termHit.point, null);
+            }
+            return;
+          }
+        }
+        const elbowConfCtx = {
+          layers: dwgLayers,
+          layerRoles: project.layerRoles,
+          calibration: currentCalibration,
+        };
         const tapElbowSearchIso = Math.max(
           ductPolicy.arcMaxDistIso,
           Math.min(0.028, (isTouchOrPen ? 28 : 18) / Math.max(1, pageScreenH))
         );
-        const vpElbowHit =
+        const rawVpElbowHit =
           ductSnapMode !== 'FREE' &&
           (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT') &&
           viewportCadElbows.length > 0
@@ -10235,6 +10862,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 tapElbowSearchIso
               )
             : null;
+        const vpElbowHit =
+          rawVpElbowHit &&
+          ((rawVpElbowHit.kind === 'ARC' &&
+            isConfidentCadArcElbowHit(rawVpElbowHit.arcHit, elbowConfCtx)) ||
+            (rawVpElbowHit.kind === 'MITER' &&
+              isConfidentCadMiterElbowHit(rawVpElbowHit, elbowConfCtx)))
+            ? rawVpElbowHit
+            : null;
         if (
           ductPlacementMode === 'ELBOW_ARC' &&
           !pendingArcApex &&
@@ -10242,7 +10877,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ) {
           return;
         }
-        const arcHit = ductPolicy.allowArcElbowSnap
+        const rawArcHit = ductPolicy.allowArcElbowSnap
           ? (vpElbowHit?.kind === 'ARC' && vpElbowHit.arcHit
               ? vpElbowHit.arcHit
               : findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
@@ -10255,9 +10890,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   ductWidthMm: effW,
                   radiusRef: ductDraftMeta.elbowRadiusMode,
                   vectorSegments: renderedPage.vectorSegments,
+                  vectorShapes: renderedPage.vectorShapes,
                   fallbackElbows: viewportCadElbows,
+                  candidateFilter: (cand) => isConfidentCadArcElbowHit(cand, elbowConfCtx),
                 }))
           : null;
+        const arcHit = isConfidentCadArcElbowHit(rawArcHit, elbowConfCtx) ? rawArcHit : null;
         const miterSnapPt =
           !arcHit &&
           vpElbowHit?.kind === 'MITER' &&
@@ -10420,7 +11058,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }
         }
 
-        if (activeTool === 'DISTANCE') {
+        if (activeTool === 'DISTANCE' && chainMode) {
           const linePool = getFastRecognitionPool(rawNorm);
           const lineSpatial =
             linePool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
@@ -13483,14 +14121,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const activeTargetNorm: NormalizedPoint | null = isTouchPressAiming
     ? (touchAimState?.snap?.point ?? touchAimState?.norm ?? null)
     : isDesktopMouseAiming
-      ? (activeTool === 'DUCT' &&
-        ductDrawMode === 'P2P' &&
-        !pendingArcApex &&
-        ductSnapMode !== 'FREE' &&
-        (ductPlacementMode === 'ELBOW_ARC' ||
-          (ductSnapMode === 'CAD' && ductPlacementMode === 'STRAIGHT'))
-          ? (hoveredCadArc?.hit.snapPoint ?? hoveredCadElbow?.hit.snapPoint ?? hoverNorm)
-          : hoverNorm)
+      ? (hoveredBridgeElbow
+          ? hoveredBridgeElbow.solution.apex
+          : activeTool === 'DUCT' &&
+              ductDrawMode === 'P2P' &&
+              !pendingArcApex &&
+              ductSnapMode !== 'FREE' &&
+              (ductPlacementMode === 'ELBOW_ARC' ||
+                (ductSnapMode === 'CAD' && ductPlacementMode === 'STRAIGHT'))
+            ? (hoveredCadArc?.hit.snapPoint ?? hoveredCadElbow?.hit.snapPoint ?? hoverNorm)
+            : hoverNorm)
       : crosshairTargetNorm;
 
   const liveDuctLineInfo = useMemo<DuctLineInfoSnapshot | null>(() => {
@@ -13669,25 +14309,32 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ? snapInfo
       : crosshairResolved.snap;
   const loupeSnapInfo: SnapResult | null =
-    (isDraggingAnyHandle || isTouchPressAiming || isDesktopMouseAiming) && hoveredCadArc
+    (isDraggingAnyHandle || isTouchPressAiming || isDesktopMouseAiming) && hoveredBridgeElbow
       ? {
-          point: hoveredCadArc.hit.snapPoint,
-          kind: baseLoupeSnap?.kind ?? 'EDGE',
-          snappedSegment: baseLoupeSnap?.snappedSegment,
-          centerlineResult: baseLoupeSnap?.centerlineResult,
-          snappedArcSamples: hoveredCadArc.hit.arcSamples,
-          snappedArcSweepDeg: Math.round(hoveredCadArc.hit.sweepDeg),
+          point: hoveredBridgeElbow.solution.apex,
+          kind: 'VERTEX',
+          snappedArcSamples: hoveredBridgeElbow.solution.arcSamples,
+          snappedArcSweepDeg: hoveredBridgeElbow.solution.sweepDeg,
         }
-      : (isDraggingAnyHandle || isTouchPressAiming || isDesktopMouseAiming) && hoveredCadElbow
+      : (isDraggingAnyHandle || isTouchPressAiming || isDesktopMouseAiming) && hoveredCadArc
         ? {
-            point: hoveredCadElbow.hit.snapPoint,
-            kind: 'INTERSECTION',
+            point: hoveredCadArc.hit.snapPoint,
+            kind: baseLoupeSnap?.kind ?? 'EDGE',
             snappedSegment: baseLoupeSnap?.snappedSegment,
             centerlineResult: baseLoupeSnap?.centerlineResult,
-            snappedArcSamples: hoveredCadElbow.hit.arcSamples,
-            snappedArcSweepDeg: Math.round(hoveredCadElbow.hit.sweepDeg),
+            snappedArcSamples: hoveredCadArc.hit.arcSamples,
+            snappedArcSweepDeg: Math.round(hoveredCadArc.hit.sweepDeg),
           }
-        : baseLoupeSnap;
+        : (isDraggingAnyHandle || isTouchPressAiming || isDesktopMouseAiming) && hoveredCadElbow
+          ? {
+              point: hoveredCadElbow.hit.snapPoint,
+              kind: 'INTERSECTION',
+              snappedSegment: baseLoupeSnap?.snappedSegment,
+              centerlineResult: baseLoupeSnap?.centerlineResult,
+              snappedArcSamples: hoveredCadElbow.hit.arcSamples,
+              snappedArcSweepDeg: Math.round(hoveredCadElbow.hit.sweepDeg),
+            }
+          : baseLoupeSnap;
   const loupeScreenX = isTouchPressAiming ? (touchAimState?.screenX ?? hoverScreen.x) : hoverScreen.x;
   const loupeScreenY = isTouchPressAiming ? (touchAimState?.screenY ?? hoverScreen.y) : hoverScreen.y;
   const loupeAccent = isDraggingAnyHandle && pendingQuickScale ? '#FFB300' : TOOL_COLORS[activeTool];
@@ -14851,6 +15498,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             setHoveredCenterline(null);
             setHoveredDuctGuide(null);
             setHoveredCadArc(null);
+            setHoveredCadElbow(null);
+            setHoveredBridgeElbow(null);
             setHoveredSmartSymbol(null);
             setLiveClearanceProbe(null);
             setCanvasHoveredMeasurementId(null);
@@ -16404,6 +17053,38 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       !ductLeaderPickTarget &&
                       (isCrosshairActive || ductDrawMode === 'P2P');
                     const previewCurves: DuctSegmentCurve[] = [...draftSegmentCurves];
+                    const activeBridgeOverlay =
+                      ductDrawMode === 'P2P' &&
+                      ductPlacementMode === 'ELBOW_ARC' &&
+                      !pendingArcApex &&
+                      draftPoints.length <= 1
+                        ? (hoveredBridgeElbow ?? crosshairResolved.bridgeElbow ?? null)
+                        : null;
+                    const activeTerminalHoverSnap =
+                      !activeBridgeOverlay &&
+                      ductDrawMode === 'P2P' &&
+                      !pendingArcApex &&
+                      (draftPoints.length === 0 ||
+                        (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1)) &&
+                      activeRawAimNorm
+                        ? findDuctRunTerminalSnap(
+                            activeRawAimNorm,
+                            currentPageMeasurements,
+                            {
+                              pageWidthScreenPx: W * zoom,
+                              pageHeightScreenPx: H * zoom,
+                              tolerancePx: isCoarsePointer ? 28 : 22,
+                              ...(draftPoints.length === 1
+                                ? {
+                                    excludePointIso: {
+                                      point: draftPoints[0],
+                                      minDistIso: 0.005,
+                                    },
+                                  }
+                                : {}),
+                            }
+                          )
+                        : null;
                     if (
                       ductPlacementMode === 'ELBOW_ARC' &&
                       pendingArcApex &&
@@ -16418,74 +17099,80 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       });
                     }
                     const activeArcOverlay =
-                      hoveredCadArc ??
-                      (crosshairResolved.arcElbowHit
-                        ? (() => {
-                            const h = crosshairResolved.arcElbowHit;
-                            const totalArcMm =
-                              ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelArcLengthMm
-                                ? h.heelArcLengthMm
-                                : h.arcLengthMm;
-                            const rPrimary =
-                              ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelRadiusMm
-                                ? `RH${h.heelRadiusMm}`
-                                : h.radiusMm
-                                  ? `R${h.radiusMm}`
-                                  : '';
-                            const rSecondary =
-                              ductDraftMeta.elbowRadiusMode === 'HEEL'
-                                ? h.radiusMm && h.radiusMm !== h.heelRadiusMm
-                                  ? `R${h.radiusMm}`
-                                  : ''
-                                : h.heelRadiusMm && h.heelRadiusMm !== h.radiusMm
-                                  ? `RH${h.heelRadiusMm}`
-                                  : '';
-                            return {
-                              hit: h,
-                              label: [
-                                `${Math.round(h.sweepDeg)}°`,
-                                rPrimary,
-                                rSecondary,
-                                totalArcMm ? `L=${totalArcMm}mm` : '',
-                              ]
-                                .filter(Boolean)
-                                .join(' · '),
-                            };
-                          })()
-                        : null);
+                      activeBridgeOverlay || activeTerminalHoverSnap
+                        ? null
+                        : (hoveredCadArc ??
+                          (crosshairResolved.arcElbowHit
+                            ? (() => {
+                                const h = crosshairResolved.arcElbowHit;
+                                const totalArcMm =
+                                  ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelArcLengthMm
+                                    ? h.heelArcLengthMm
+                                    : h.arcLengthMm;
+                                const rPrimary =
+                                  ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelRadiusMm
+                                    ? `RH${h.heelRadiusMm}`
+                                    : h.radiusMm
+                                      ? `R${h.radiusMm}`
+                                      : '';
+                                const rSecondary =
+                                  ductDraftMeta.elbowRadiusMode === 'HEEL'
+                                    ? h.radiusMm && h.radiusMm !== h.heelRadiusMm
+                                      ? `R${h.radiusMm}`
+                                      : ''
+                                    : h.heelRadiusMm && h.heelRadiusMm !== h.radiusMm
+                                      ? `RH${h.heelRadiusMm}`
+                                      : '';
+                                return {
+                                  hit: h,
+                                  label: [
+                                    `${Math.round(h.sweepDeg)}°`,
+                                    rPrimary,
+                                    rSecondary,
+                                    totalArcMm ? `L=${totalArcMm}mm` : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · '),
+                                };
+                              })()
+                            : null));
 
                     const visualArcOverlay =
-                      activeArcOverlay ??
-                      (pickedArcElbowState
-                        ? {
-                            hit: {
-                              curve: pickedArcElbowState.resolution.primaryArc.curve,
-                              sweepDeg: pickedArcElbowState.resolution.angleDeg,
-                              radiusIso: pickedArcElbowState.resolution.primaryArc.rIso,
-                              radiusMm: pickedArcElbowState.resolution.arcRadiusMm,
-                              heelRadiusMm: pickedArcElbowState.resolution.heelRadiusMm,
-                              throatRadiusMm: pickedArcElbowState.resolution.throatRadiusMm,
-                              arcLengthMm: pickedArcElbowState.resolution.arcLengthMm,
-                              heelArcLengthMm: pickedArcElbowState.resolution.heelArcLengthMm,
-                              centerPoint: pickedArcElbowState.resolution.centerPoint,
-                              throatSamples: pickedArcElbowState.resolution.throatSamples,
-                              heelSamples: pickedArcElbowState.resolution.heelSamples,
-                              midPoint: pickedArcElbowState.resolution.midPoint,
-                              startPoint: pickedArcElbowState.resolution.startPoint,
-                              endPoint: pickedArcElbowState.resolution.endPoint,
-                              arcSamples: pickedArcElbowState.resolution.arcSamples,
-                              snapPoint: pickedArcElbowState.resolution.primaryArc.snapPoint,
-                              distIso: 0,
-                            },
-                            label: pickedArcElbowState.resolution.label,
-                          }
-                        : null) ??
-                      (hoveredCadElbow && hoveredCadElbow.hit.kind === 'ARC'
-                        ? {
-                            hit: hoveredCadElbow.hit.arcHit ?? hoveredCadElbow.hit,
-                            label: hoveredCadElbow.label,
-                          }
-                        : null);
+                      activeBridgeOverlay || activeTerminalHoverSnap
+                        ? null
+                        : activeArcOverlay ??
+                          (pickedArcElbowState
+                            ? {
+                                hit: {
+                                  curve: pickedArcElbowState.resolution.primaryArc.curve,
+                                  sweepDeg: pickedArcElbowState.resolution.angleDeg,
+                                  radiusIso: pickedArcElbowState.resolution.primaryArc.rIso,
+                                  radiusMm: pickedArcElbowState.resolution.arcRadiusMm,
+                                  heelRadiusMm: pickedArcElbowState.resolution.heelRadiusMm,
+                                  throatRadiusMm: pickedArcElbowState.resolution.throatRadiusMm,
+                                  arcLengthMm: pickedArcElbowState.resolution.arcLengthMm,
+                                  heelArcLengthMm:
+                                    pickedArcElbowState.resolution.heelArcLengthMm,
+                                  centerPoint: pickedArcElbowState.resolution.centerPoint,
+                                  throatSamples: pickedArcElbowState.resolution.throatSamples,
+                                  heelSamples: pickedArcElbowState.resolution.heelSamples,
+                                  midPoint: pickedArcElbowState.resolution.midPoint,
+                                  startPoint: pickedArcElbowState.resolution.startPoint,
+                                  endPoint: pickedArcElbowState.resolution.endPoint,
+                                  arcSamples: pickedArcElbowState.resolution.arcSamples,
+                                  snapPoint:
+                                    pickedArcElbowState.resolution.primaryArc.snapPoint,
+                                  distIso: 0,
+                                },
+                                label: pickedArcElbowState.resolution.label,
+                              }
+                            : null) ??
+                          (hoveredCadElbow && hoveredCadElbow.hit.kind === 'ARC'
+                            ? {
+                                hit: hoveredCadElbow.hit.arcHit ?? hoveredCadElbow.hit,
+                                label: hoveredCadElbow.label,
+                              }
+                            : null);
 
                     const aspect = W / Math.max(1, H);
                     let pts = draftPoints;
@@ -16534,9 +17221,91 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           angleDeg: Math.round(activeArcOverlay.hit.sweepDeg),
                         });
                       }
-                    } else if (hasPreviewTarget && activeTargetNorm && draftPoints.length > 0) {
-                      pts = [...draftPoints, activeTargetNorm];
-                      if (!editingDuctMeasurement && ductPlacementMode === 'REDUCER') {
+                    } else if (
+                      hasPreviewTarget &&
+                      activeTargetNorm &&
+                      draftPoints.length > 0 &&
+                      !activeBridgeOverlay
+                    ) {
+                      const prevPt = draftPoints[draftPoints.length - 1];
+                      const endTermPreview =
+                        ductPlacementMode === 'ELBOW_ARC' && !pendingArcApex
+                          ? (activeTerminalHoverSnap ??
+                            findDuctRunTerminalSnap(activeTargetNorm, currentPageMeasurements, {
+                              pageWidthScreenPx: W,
+                              pageHeightScreenPx: H,
+                              tolerancePx: isCoarsePointer ? 26 : 18,
+                              excludePointIso: { point: prevPt, minDistIso: 0.005 },
+                            }))
+                          : null;
+                      const previewEndPt = endTermPreview ? endTermPreview.point : activeTargetNorm;
+                      pts = [...draftPoints, previewEndPt];
+                      if (ductPlacementMode === 'ELBOW_ARC' && !pendingArcApex) {
+                        const startTermPreview =
+                          draftPoints.length === 1
+                            ? findDuctRunTerminalSnap(prevPt, currentPageMeasurements, {
+                                pageWidthScreenPx: W,
+                                pageHeightScreenPx: H,
+                                tolerancePx: 14,
+                              })
+                            : null;
+                        const inDirIso =
+                          draftPoints.length >= 2
+                            ? computeIncomingDirectionIso(
+                                draftPoints[draftPoints.length - 2],
+                                prevPt,
+                                aspect
+                              )
+                            : startTermPreview?.intoElbowDirIso ?? null;
+                        const outDirIso =
+                          endTermPreview &&
+                          (!startTermPreview ||
+                            endTermPreview.measurement.id !== startTermPreview.measurement.id)
+                            ? endTermPreview.alongRunDirIso
+                            : null;
+                        if (inDirIso || outDirIso) {
+                          const effPreviewW = getEffectiveElbowWidthMm({
+                            shape: ductDraftMeta.shape,
+                            widthMm:
+                              Number(ductDraftMeta.widthMm) > 0
+                                ? Number(ductDraftMeta.widthMm)
+                                : undefined,
+                            diameterMm:
+                              Number(ductDraftMeta.diameterMm) > 0
+                                ? Number(ductDraftMeta.diameterMm)
+                                : undefined,
+                          });
+                          const lockedPreviewClR = (() => {
+                            const rIn = Number(ductDraftMeta.defaultElbowRadiusMm);
+                            if (!Number.isFinite(rIn) || rIn <= 0) return undefined;
+                            return ductDraftMeta.elbowRadiusMode === 'HEEL'
+                              ? heelToCenterlineRadiusMm(rIn, effPreviewW)
+                              : Math.round(rIn);
+                          })();
+                          const tSol = solveTangentElbowArcFromDirections({
+                            startPoint: prevPt,
+                            endPoint: previewEndPt,
+                            aspectRatio: aspect,
+                            incomingDirIso: inDirIso,
+                            outgoingDirIso: outDirIso,
+                            calibration: currentCalibration,
+                            ductWidthMm: effPreviewW,
+                            lockedCenterlineRadiusMm: lockedPreviewClR,
+                          });
+                          if (tSol) {
+                            previewCurves.push({
+                              segmentIndex: draftPoints.length - 1,
+                              kind: 'ELBOW_ARC',
+                              apex: tSol.apex,
+                              arcRadiusMm: tSol.radiusMm,
+                              heelRadiusMm: tSol.heelRadiusMm,
+                              arcLengthMm: tSol.arcLengthMm,
+                              heelArcLengthMm: tSol.heelArcLengthMm,
+                              angleDeg: tSol.sweepDeg,
+                            });
+                          }
+                        }
+                      } else if (!editingDuctMeasurement && ductPlacementMode === 'REDUCER') {
                         const rw = Number(reducerEndMeta.widthMm) > 0 ? Math.round(Number(reducerEndMeta.widthMm)) : (Number(activeDuctZone.widthMm) > 0 ? Math.round(Number(activeDuctZone.widthMm)) : undefined);
                         const rh = Number(reducerEndMeta.heightMm) > 0 ? Math.round(Number(reducerEndMeta.heightMm)) : (Number(activeDuctZone.heightMm) > 0 ? Math.round(Number(activeDuctZone.heightMm)) : undefined);
                         const rd = Number(reducerEndMeta.diameterMm) > 0 ? Math.round(Number(reducerEndMeta.diameterMm)) : (Number(activeDuctZone.diameterMm) > 0 ? Math.round(Number(activeDuctZone.diameterMm)) : undefined);
@@ -16717,7 +17486,141 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             )}
                           </g>
                         )}
-                        {visualArcOverlay && visualArcOverlay.hit.arcSamples.length >= 2 && (
+                        {activeBridgeOverlay && activeBridgeOverlay.solution.arcSamples.length >= 2 && (
+                          <g data-testid="duct-bridge-elbow-overlay" className="pointer-events-none">
+                            <polyline
+                              points={activeBridgeOverlay.solution.arcSamples
+                                .map((sp) => `${sp.x * W},${sp.y * H}`)
+                                .join(' ')}
+                              fill="none"
+                              stroke="#00E5FF"
+                              strokeOpacity={0.28}
+                              strokeWidth={11 * inv}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <polyline
+                              points={activeBridgeOverlay.solution.arcSamples
+                                .map((sp) => `${sp.x * W},${sp.y * H}`)
+                                .join(' ')}
+                              fill="none"
+                              stroke="#00E5FF"
+                              strokeWidth={4.2 * inv}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            <circle
+                              cx={activeBridgeOverlay.termA.point.x * W}
+                              cy={activeBridgeOverlay.termA.point.y * H}
+                              r={9 * inv}
+                              fill="#34D399"
+                              fillOpacity={0.25}
+                              stroke="#34D399"
+                              strokeWidth={2 * inv}
+                            />
+                            <circle
+                              cx={activeBridgeOverlay.termA.point.x * W}
+                              cy={activeBridgeOverlay.termA.point.y * H}
+                              r={4.8 * inv}
+                              fill="#34D399"
+                              stroke="#0B0F14"
+                              strokeWidth={1.4 * inv}
+                            />
+                            <circle
+                              cx={activeBridgeOverlay.termB.point.x * W}
+                              cy={activeBridgeOverlay.termB.point.y * H}
+                              r={9 * inv}
+                              fill="#34D399"
+                              fillOpacity={0.25}
+                              stroke="#34D399"
+                              strokeWidth={2 * inv}
+                            />
+                            <circle
+                              cx={activeBridgeOverlay.termB.point.x * W}
+                              cy={activeBridgeOverlay.termB.point.y * H}
+                              r={4.8 * inv}
+                              fill="#34D399"
+                              stroke="#0B0F14"
+                              strokeWidth={1.4 * inv}
+                            />
+                            <circle
+                              cx={activeBridgeOverlay.solution.apex.x * W}
+                              cy={activeBridgeOverlay.solution.apex.y * H}
+                              r={5.5 * inv}
+                              fill="#00E5FF"
+                              stroke="#0B0F14"
+                              strokeWidth={1.5 * inv}
+                            />
+                            {renderCalloutSvg(
+                              activeBridgeOverlay.solution.apex.x * W,
+                              activeBridgeOverlay.solution.apex.y * H - 18 * inv,
+                              [
+                                [
+                                  t.ductBridgeDetectedTag,
+                                  `${activeBridgeOverlay.solution.sweepDeg}°`,
+                                  activeBridgeOverlay.solution.radiusMm
+                                    ? `R${activeBridgeOverlay.solution.radiusMm}`
+                                    : '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · '),
+                              ],
+                              '#00E5FF',
+                              true,
+                              0.9
+                            )}
+                          </g>
+                        )}
+                        {!activeBridgeOverlay && activeTerminalHoverSnap && (() => {
+                          const contPreview =
+                            draftPoints.length === 0
+                              ? extractTerminalContinuationDraft(
+                                  activeTerminalHoverSnap,
+                                  currentPageMeasurements,
+                                  language
+                                )
+                              : null;
+                          const badgeLabel = contPreview
+                            ? [
+                                t.ductContinueEndpointTag,
+                                contPreview.sizeSummary,
+                                contPreview.optionGroup,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : null;
+                          return (
+                            <g data-testid="duct-terminal-snap-ring" className="pointer-events-none">
+                              <circle
+                                cx={activeTerminalHoverSnap.point.x * W}
+                                cy={activeTerminalHoverSnap.point.y * H}
+                                r={10 * inv}
+                                fill="#34D399"
+                                fillOpacity={0.22}
+                                stroke="#34D399"
+                                strokeWidth={2 * inv}
+                              />
+                              <circle
+                                cx={activeTerminalHoverSnap.point.x * W}
+                                cy={activeTerminalHoverSnap.point.y * H}
+                                r={4.6 * inv}
+                                fill="#34D399"
+                                stroke="#0B0F14"
+                                strokeWidth={1.4 * inv}
+                              />
+                              {badgeLabel &&
+                                renderCalloutSvg(
+                                  activeTerminalHoverSnap.point.x * W,
+                                  activeTerminalHoverSnap.point.y * H - 18 * inv,
+                                  [badgeLabel],
+                                  '#34D399',
+                                  true,
+                                  0.85
+                                )}
+                            </g>
+                          );
+                        })()}
+                        {!activeBridgeOverlay && visualArcOverlay && visualArcOverlay.hit.arcSamples.length >= 2 && (
                           <g data-testid="cad-arc-elbow-hover-overlay">
                             {visualArcOverlay.hit.throatSamples &&
                               visualArcOverlay.hit.throatSamples.length >= 2 && (
@@ -16799,7 +17702,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             )}
                           </g>
                         )}
-                        {!visualArcOverlay &&
+                        {!activeBridgeOverlay &&
+                          !visualArcOverlay &&
                           hoveredCadElbow &&
                           hoveredCadElbow.hit.kind === 'MITER' &&
                           hoveredCadElbow.hit.arcSamples.length >= 2 && (
@@ -18159,7 +19063,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     draftPoints.length === 0 &&
                     (isCrosshairActive ||
                       hoverMeasureEnabled ||
-                      activeTool === 'DISTANCE' ||
+                      (activeTool === 'DISTANCE' && chainMode) ||
                       activeTool === 'SCALE');
                   if (!segAllowed || !activeSegHit) {
                     return null;
@@ -18957,10 +19861,33 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   </button>
                 )}
 
+              {(activeTool === 'DISTANCE' || activeTool === 'AREA') && draftPoints.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setMeasurementSegmentMode((m) => (m === 'STRAIGHT' ? 'ARC' : 'STRAIGHT'))}
+                  className={`flex min-h-[44px] items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    measurementSegmentMode === 'ARC'
+                      ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
+                      : 'border-[#243040] bg-[#131A22] text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  <span>{measurementSegmentMode === 'ARC' ? 'Arc Segment Mode' : 'Straight Segment'}</span>
+                </button>
+              )}
+
               {activeTool === 'AREA' && draftPoints.length >= 3 && (
                 <button
                   type="button"
-                  onClick={() => commitArea(draftPoints)}
+                  onClick={() => {
+                    commitArea(
+                      draftPoints,
+                      '',
+                      draftSegmentCurves.length > 0
+                        ? { segmentCurves: draftSegmentCurves, events: [] }
+                        : undefined
+                    );
+                    setDraftSegmentCurves([]);
+                  }}
                   className="flex min-h-[44px] items-center gap-1 rounded-xl bg-[#34D399] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#6EE7B7] whitespace-nowrap shrink-0"
                 >
                   <Check className="h-3.5 w-3.5" aria-hidden="true" />
@@ -19686,6 +20613,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   if (mode !== 'ELBOW_ARC') {
                     setPendingArcApex(null);
                     setPickedArcElbowState(null);
+                    setHoveredBridgeElbow(null);
                   }
                   if (mode === 'REDUCER' && !editingDuctMeasurement) {
                     setReducerEndMeta((prev) =>
@@ -19895,8 +20823,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 }}
                 events={mergedDuctEvents}
                 onUpdateVertexEvent={handleUpdateDuctVertexEvent}
-                hoveredArcLabel={hoveredCadArc?.label ?? hoveredCadElbow?.label ?? null}
-                hoveredElbowKind={hoveredCadArc ? 'ARC' : (hoveredCadElbow?.hit.kind ?? null)}
+                hoveredArcLabel={
+                  hoveredBridgeElbow
+                    ? `${t.ductBridgeDetectedTag} · ${hoveredBridgeElbow.solution.sweepDeg}°${
+                        hoveredBridgeElbow.solution.radiusMm
+                          ? ` · R${hoveredBridgeElbow.solution.radiusMm}`
+                          : ''
+                      }`
+                    : (hoveredCadArc?.label ?? hoveredCadElbow?.label ?? null)
+                }
+                hoveredElbowKind={
+                  hoveredBridgeElbow
+                    ? 'ARC'
+                    : hoveredCadArc
+                      ? 'ARC'
+                      : (hoveredCadElbow?.hit.kind ?? null)
+                }
                 isAiReading={isAiReadingDuctRun}
                 aiReadError={aiReadDuctError}
                 aiReadSummary={aiReadDuctSummary}

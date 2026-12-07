@@ -486,7 +486,8 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
             H,
             currentCalibration,
             displayUnit,
-            language
+            language,
+            item.ductMeta?.segmentCurves
           );
           if (showCompactLabel) {
             return (

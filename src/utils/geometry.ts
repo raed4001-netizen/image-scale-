@@ -709,7 +709,8 @@ export function computePolygonMetrics(
   pageHeightPx: number,
   calibration: PageCalibration | undefined,
   displayUnit: MeasurementUnit,
-  language: AppLanguage
+  language: AppLanguage,
+  segmentCurves?: DuctSegmentCurve[]
 ): {
   areaValue: number;
   perimeterValue: number;
@@ -730,16 +731,48 @@ export function computePolygonMetrics(
   }
 
   const aspect = pageWidthPx / Math.max(1, pageHeightPx);
+  const curveMap = new Map<number, DuctSegmentCurve>();
+  if (segmentCurves) {
+    for (const sc of segmentCurves) {
+      if (sc.kind === 'ELBOW_ARC' && sc.apex) {
+        curveMap.set(sc.segmentIndex, sc);
+      }
+    }
+  }
 
   // Shoelace in isotropic space
   let doubleAreaIso = 0;
   let perimeterIso = 0;
   let cx = 0;
   let cy = 0;
+  let totalSampleCount = 0;
 
   for (let i = 0; i < points.length; i++) {
     const a = points[i];
     const b = points[(i + 1) % points.length];
+    const curve = curveMap.get(i);
+
+    if (curve && curve.apex) {
+      const arcSol = solveCircularArcFromThreePoints(a, curve.apex, b, aspect);
+      if (!arcSol.isCollinear) {
+        perimeterIso += arcSol.arcLengthIso;
+        const arcPts = arcSol.samplePoints(16);
+        for (let k = 0; k < arcPts.length - 1; k++) {
+          const pA = arcPts[k];
+          const pB = arcPts[k + 1];
+          const ax = pA.x * aspect;
+          const ay = pA.y;
+          const bx = pB.x * aspect;
+          const by = pB.y;
+          doubleAreaIso += ax * by - bx * ay;
+          cx += pA.x;
+          cy += pA.y;
+          totalSampleCount++;
+        }
+        continue;
+      }
+    }
+
     const ax = a.x * aspect;
     const ay = a.y;
     const bx = b.x * aspect;
@@ -748,10 +781,14 @@ export function computePolygonMetrics(
     perimeterIso += Math.hypot(bx - ax, by - ay);
     cx += a.x;
     cy += a.y;
+    totalSampleCount++;
   }
 
   const areaIso = Math.abs(doubleAreaIso) / 2;
-  const centroid = { x: cx / points.length, y: cy / points.length };
+  const centroid = {
+    x: totalSampleCount > 0 ? cx / totalSampleCount : points[0].x,
+    y: totalSampleCount > 0 ? cy / totalSampleCount : points[0].y,
+  };
 
   if (calibration) {
     const scalePerHeight = getScaleFactorPerHeight(calibration, displayUnit);

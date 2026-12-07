@@ -247,7 +247,8 @@ export function useMeasureAndSnapController({
       pts: NormalizedPoint[],
       label = '',
       colorOverride?: string,
-      ductMeta?: MeasurementItem['ductMeta']
+      ductMeta?: MeasurementItem['ductMeta'],
+      segmentCurves?: DuctSegmentCurve[]
     ): string | null => {
       if (pts.length < 2) return null;
       pushUndoSnapshot();
@@ -259,10 +260,14 @@ export function useMeasureAndSnapController({
         color: colorOverride ?? preferredStrokeColor,
         strokeWidth: preferredStrokeWidth,
       });
-      const newItem: MeasurementItem = ductMeta ? { ...base, ductMeta } : base;
+      let newItem: MeasurementItem = ductMeta ? { ...base, ductMeta } : base;
+      if (segmentCurves && segmentCurves.length > 0) {
+        newItem = { ...newItem, segmentCurves };
+      }
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
       setDraftPoints([]);
+      setDraftSegmentCurves([]);
       setFocusedVertex(null);
       return newItem.id;
     },
@@ -275,6 +280,7 @@ export function useMeasureAndSnapController({
       setMeasurements,
       setSelectedId,
       setDraftPoints,
+      setDraftSegmentCurves,
       setFocusedVertex,
     ]
   );
