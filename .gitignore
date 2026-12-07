@@ -18,3 +18,8 @@ android/local.properties
 android/app/src/main/assets/public/
 android/app/src/main/res/raw/
 dev-dist/
+
+.zcode-site/
+server.mjs
+dist/
+node_modules/
