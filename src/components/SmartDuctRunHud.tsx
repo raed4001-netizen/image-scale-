@@ -61,9 +61,12 @@ import {
 } from '../utils/ductSnapAndReducer';
 import {
   formatDuctSizeTupleForUnit,
+  formatPickedElbowSummaryLabel,
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
+import type { PickedArcElbowResolution } from '../utils/ductArcPickEngine';
+import type { DuctPickedArcRole } from '../types/scalemeter';
 import { DuctLineCounterSummary } from '../utils/ductOrderGroups';
 import {
   pickAutoDuctTargetLayerIndices,
@@ -186,6 +189,10 @@ interface SmartDuctRunHudProps {
   isPickingDuctLayer?: boolean;
   onStartPickDuctLayer?: () => void;
   onAutoDetectDuctLayers?: () => void;
+  pickedArcElbow?: PickedArcElbowResolution | null;
+  onSelectPickedArcRole?: (role: DuctPickedArcRole) => void;
+  onApplyPickedArcElbow?: () => void;
+  onClearPickedArcElbow?: () => void;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -390,6 +397,10 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   isPickingDuctLayer = false,
   onStartPickDuctLayer,
   onAutoDetectDuctLayers,
+  pickedArcElbow = null,
+  onSelectPickedArcRole,
+  onApplyPickedArcElbow,
+  onClearPickedArcElbow,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
@@ -1601,20 +1612,130 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
         );
       })()}
 
-      {/* Contextual Placement Guidance: Elbow Arc (3-pt / CAD snap / Heel Radius lock) or Conical Reducer end dims */}
+      {/* Contextual Placement Guidance: Elbow Arc (Tap arc to set elbow / 3-pt / Radius lock) */}
       {placementMode === 'ELBOW_ARC' && (drawMode === 'P2P' || isEditingExisting) && (
         <div
           data-testid="duct-arc-mode-hint"
           className="space-y-1.5 rounded-md border border-[#34D399]/40 bg-[#34D399]/10 px-2 py-1.5 text-[10px] font-medium text-[#34D399]"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate">{t.ductArcApexHint}</span>
-            {pendingArcApex && (
-              <span className="font-mono-tabular shrink-0 rounded bg-[#34D399]/25 px-1.5 py-0.5 text-[10px] font-bold">
-                2/3
-              </span>
-            )}
+            <span className="truncate font-semibold">{t.ductPickedArcTitle}</span>
+            <div className="flex items-center gap-1">
+              {pendingArcApex && (
+                <span className="font-mono-tabular shrink-0 rounded bg-[#34D399]/25 px-1.5 py-0.5 text-[10px] font-bold">
+                  2/3
+                </span>
+              )}
+              {pickedArcElbow && onClearPickedArcElbow && (
+                <button
+                  type="button"
+                  data-testid="duct-picked-arc-clear-btn"
+                  onClick={onClearPickedArcElbow}
+                  className="rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[9.5px] font-semibold text-[#94A3B8] hover:text-[#F1F5F9]"
+                >
+                  {t.ductPickedArcClearBtn}
+                </button>
+              )}
+            </div>
           </div>
+
+          {!pickedArcElbow ? (
+            <div className="text-[10px] text-[#A7F3D0]/85">{t.ductPickedArcTapPrompt}</div>
+          ) : (
+            <div
+              data-testid="duct-picked-arc-card"
+              className="space-y-1.5 rounded border border-[#34D399]/50 bg-[#0B0F14]/85 p-1.5 text-[#E2E8F0]"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                <span className="font-mono-tabular font-bold text-[#34D399]">
+                  {pickedArcElbow.primaryArc.pickedRadiusMm
+                    ? `R ${pickedArcElbow.primaryArc.pickedRadiusMm} mm`
+                    : `${pickedArcElbow.angleDeg}°`}
+                  {' · '}
+                  {pickedArcElbow.angleDeg}°
+                </span>
+                <span
+                  data-testid="duct-picked-arc-source-badge"
+                  className="rounded bg-[#34D399]/20 px-1.5 py-0.5 text-[9px] font-semibold text-[#A7F3D0]"
+                >
+                  {t.ductRadiusSourcePickedFromDrawing}
+                </span>
+              </div>
+
+              {pickedArcElbow.confirmedWidthMm && (
+                <div
+                  data-testid="duct-picked-arc-width-confirmed"
+                  className="text-[10px] font-semibold text-[#38BDF8]"
+                >
+                  {t.ductPickedArcConfirmedWidth(pickedArcElbow.confirmedWidthMm)}
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <div
+                  className={`text-[9.5px] font-semibold ${
+                    pickedArcElbow.needsRoleChoice ? 'text-[#FBBF24]' : 'text-[#94A3B8]'
+                  }`}
+                >
+                  {t.ductPickedArcRolePrompt}
+                </div>
+                <div className="grid grid-cols-3 gap-1">
+                  {(
+                    [
+                      { id: 'THROAT', label: t.ductPickedArcRoleThroat },
+                      { id: 'CENTER', label: t.ductPickedArcRoleCenter },
+                      { id: 'HEEL', label: t.ductPickedArcRoleHeel },
+                    ] as const
+                  ).map((roleOpt) => {
+                    const active = pickedArcElbow.role === roleOpt.id;
+                    return (
+                      <button
+                        key={roleOpt.id}
+                        type="button"
+                        data-testid={`duct-picked-arc-role-${roleOpt.id.toLowerCase()}`}
+                        aria-pressed={active}
+                        onClick={() => onSelectPickedArcRole?.(roleOpt.id)}
+                        className={`min-h-[34px] rounded px-1.5 py-1 text-[10px] font-bold transition-colors sm:min-h-0 ${
+                          active
+                            ? 'bg-[#34D399] text-[#0B0F14]'
+                            : 'border border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#34D399]/60'
+                        }`}
+                      >
+                        {roleOpt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div
+                data-testid="duct-picked-arc-summary-label"
+                className="font-mono-tabular rounded border border-[#243040] bg-[#131A22] px-1.5 py-1 text-[10px] font-semibold text-[#A7F3D0]"
+              >
+                {pickedArcElbow.label}
+              </div>
+
+              {pickedArcElbow.canConfirmWidthWithSecondArc && (
+                <div className="text-[9.5px] text-[#7DD3FC]">
+                  {Number(activeZone?.widthMm || draftMeta.widthMm || activeZone?.diameterMm || draftMeta.diameterMm) > 0
+                    ? t.ductPickedArcSecondWallHint
+                    : t.ductPickedArcNeedWidthHint}
+                </div>
+              )}
+
+              {pickedArcElbow.needsRoleChoice && onApplyPickedArcElbow && (
+                <button
+                  type="button"
+                  data-testid="duct-picked-arc-apply-btn"
+                  onClick={onApplyPickedArcElbow}
+                  className="min-h-[34px] w-full rounded bg-[#34D399] px-2 py-1 text-[10.5px] font-bold text-[#0B0F14] transition-colors hover:bg-[#6EE7B7] sm:min-h-0"
+                >
+                  {t.ductPickedArcApplyBtn}
+                </button>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5">
             <span className="shrink-0 text-[10px] text-[#A7F3D0]">
               {draftMeta.elbowRadiusMode === 'HEEL'
@@ -1804,7 +1925,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
       })()}
 
       {/* Live CAD Arc Snap Indicator */}
-      {hoveredArcLabel && (
+      {hoveredArcLabel && !(placementMode === 'ELBOW_ARC' && pickedArcElbow) && (
         <div
           data-testid="smart-duct-arc-snap-badge"
           className="flex items-center gap-1.5 rounded-md border border-[#34D399]/50 bg-[#34D399]/12 px-2 py-1 text-[11px] font-semibold text-[#34D399]"
@@ -3268,6 +3389,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                         ? centerlineToHeelRadiusMm(activeVertexEvent.arcRadiusMm, effW)
                         : activeVertexEvent.heelRadiusMm;
                   const displayedHeel = resolvedHeel;
+                  const resolvedThroat =
+                    activeVertexEvent.throatRadiusMm ??
+                    (activeVertexEvent.arcRadiusMm && effW
+                      ? Math.max(10, Math.round(activeVertexEvent.arcRadiusMm - effW * 0.5))
+                      : undefined);
                   const displayedArcLenMm =
                     activeVertexEvent.arcLengthMm ??
                     computeElbowArcLengthMm(
@@ -3279,6 +3405,16 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                       ? activeVertexEvent.heelArcLengthMm
                       : undefined) ??
                     computeElbowArcLengthMm(displayedHeel, activeVertexEvent.angleDeg);
+                  const elbowFullLabel = formatPickedElbowSummaryLabel({
+                    throatRadiusMm: resolvedThroat,
+                    arcRadiusMm: activeVertexEvent.arcRadiusMm,
+                    heelRadiusMm: displayedHeel,
+                    angleDeg: activeVertexEvent.angleDeg,
+                    arcLengthMm: displayedArcLenMm,
+                    dimUnit,
+                    language,
+                    includeSource: activeVertexEvent.radiusSource === 'picked from drawing',
+                  });
                   return (
                     <>
                       <label className="block">
@@ -3296,13 +3432,15 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                             onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
                               arcRadiusMm: e.target.value ? Number(e.target.value) : undefined,
                               heelRadiusMm: undefined,
+                              throatRadiusMm: undefined,
+                              radiusSource: 'manual',
                               detectedFromCad: false,
                             })
                           }
                           className="font-mono-tabular min-h-[40px] w-full rounded border border-[#243040] bg-[#131A22] px-2 py-1 text-sm text-[#F1F5F9] outline-none focus:border-[#34D399] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                         />
                       </label>
-                      <label className="col-span-2 block">
+                      <label className="block">
                         <span className="mb-0.5 block text-[9px] text-[#34D399]">
                           {t.ductHeelRadiusMmLabel}
                         </span>
@@ -3317,22 +3455,45 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                             onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
                               heelRadiusMm: e.target.value ? Number(e.target.value) : undefined,
                               arcRadiusMm: undefined,
+                              throatRadiusMm: undefined,
+                              radiusSource: 'manual',
                               detectedFromCad: false,
                             })
                           }
                           className="font-mono-tabular min-h-[40px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-2 py-1 text-sm text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
                         />
                       </label>
-                      {(displayedArcLenMm || displayedHeelArcLenMm) && (
+                      <label className="block">
+                        <span className="mb-0.5 block text-[9px] text-[#7DD3FC]">
+                          {t.ductThroatRadiusMmLabel}
+                        </span>
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step={50}
+                          data-testid="duct-vertex-throat-radius-input"
+                          value={resolvedThroat ?? ''}
+                          placeholder={t.ductThroatRadiusMmLabel}
+                          onChange={(e) =>
+                            onUpdateVertexEvent(activeVertexEvent.vertexIndex, {
+                              throatRadiusMm: e.target.value ? Number(e.target.value) : undefined,
+                              arcRadiusMm: undefined,
+                              heelRadiusMm: undefined,
+                              radiusSource: 'manual',
+                              detectedFromCad: false,
+                            })
+                          }
+                          className="font-mono-tabular min-h-[40px] w-full rounded border border-[#7DD3FC]/40 bg-[#131A22] px-2 py-1 text-sm text-[#7DD3FC] outline-none focus:border-[#7DD3FC] sm:min-h-0 sm:px-1.5 sm:py-0.5 sm:text-[11px]"
+                        />
+                      </label>
+                      {elbowFullLabel && (
                         <div
                           data-testid="duct-vertex-total-arc-readout"
                           className="col-span-2 flex flex-wrap items-center justify-between gap-1.5 rounded border border-[#34D399]/35 bg-[#34D399]/10 px-2 py-1 text-[10px]"
                         >
-                          {displayedArcLenMm && (
-                            <span className="font-mono-tabular font-semibold text-[#A7F3D0]">
-                              {t.ductTotalArcLengthLabel}: {displayedArcLenMm} mm ({(displayedArcLenMm / 1000).toFixed(2)} m)
-                            </span>
-                          )}
+                          <span className="font-mono-tabular font-semibold text-[#A7F3D0]">
+                            {elbowFullLabel}
+                          </span>
                           {displayedHeelArcLenMm && (
                             <span className="font-mono-tabular text-[#34D399]">
                               {t.ductHeelArcLengthLabel}: {displayedHeelArcLenMm} mm
@@ -3567,14 +3728,14 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
       )}
 
       {/* Action Footer (sticky so primary Finish/Save action never scrolls out of reach) */}
-      <div className="sticky bottom-0 z-10 -mx-2.5 flex items-center gap-1.5 border-t border-[#243040] bg-[#131A22]/96 px-2.5 pt-2 pb-1 backdrop-blur-sm">
+      <div className="sticky bottom-0 z-10 -mx-2.5 flex flex-wrap items-center gap-1.5 border-t border-[#243040] bg-[#131A22] px-2.5 pt-2 pb-safe sm:pb-2">
         {!isEditingExisting && draftPoints.length > 0 && (
           <>
             <button
               type="button"
               onClick={onUndoLastPoint}
               title={t.quickUndoBtn}
-              className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:h-8 sm:min-h-0 sm:px-2"
+              className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 text-[11px] font-medium text-[#CBD5E1] hover:border-[#00E5FF] hover:text-[#00E5FF] sm:min-h-[34px] sm:px-2"
             >
               <Undo2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -3582,7 +3743,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
               type="button"
               onClick={onClearDraft}
               title={t.cancelDrawing}
-              className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-2.5 text-[11px] font-medium text-[#FB7185] hover:bg-[#FB7185]/20 sm:h-8 sm:min-h-0 sm:px-2"
+              className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[#FB7185]/40 bg-[#FB7185]/10 px-2.5 text-[11px] font-medium text-[#FB7185] hover:bg-[#FB7185]/20 sm:min-h-[34px] sm:px-2"
             >
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -3596,7 +3757,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
             onClick={() => {
               onReducerContinueNewSize();
             }}
-            className="flex min-h-[42px] items-center justify-center gap-1 rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/15 px-2.5 text-[11px] font-bold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/25 whitespace-nowrap sm:h-8 sm:min-h-0 sm:px-2"
+            className="flex min-h-[42px] items-center justify-center gap-1 rounded-lg border border-[#38BDF8]/65 bg-[#38BDF8]/15 px-2.5 text-[11px] font-bold text-[#7DD3FC] transition-colors hover:bg-[#38BDF8]/25 whitespace-nowrap sm:min-h-[34px] sm:px-2 sm:py-1"
           >
             <ArrowRightLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{t.ductReducerNextSizeBtn}</span>
@@ -3611,9 +3772,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
             onFinishRun();
             setMobileSheetOpen(false);
           }}
-          className="flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#F59E0B] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 sm:h-8 sm:min-h-0"
+          className="flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-lg bg-[#F59E0B] px-3 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 whitespace-nowrap sm:min-h-[34px] sm:py-1"
         >
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+          <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
           <span>{isEditingExisting ? t.ductUpdateRunBtn : t.finishDuctRun}</span>
         </button>
       </div>
@@ -4082,7 +4243,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
               onPointerDown={(e) => e.stopPropagation()}
               onPointerMove={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
-              className="fixed inset-x-0 bottom-0 z-50 max-h-[78dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#F59E0B]/50 bg-[#131A22] px-1.5 pt-2 pb-safe text-xs shadow-2xl"
+              className="fixed inset-x-0 bottom-0 z-50 max-h-[78dvh] overscroll-y-contain overflow-y-auto rounded-t-2xl border-t border-[#F59E0B]/50 bg-[#131A22] px-1.5 pt-2 text-xs shadow-2xl"
             >
               <div className="mb-1.5 flex justify-center" aria-hidden="true">
                 <div className="h-1 w-10 rounded-full bg-[#334155]" />

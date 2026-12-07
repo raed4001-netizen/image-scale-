@@ -78,6 +78,7 @@ import {
   DuctLayerSizeGroupRow,
   DuctLeaderTagLink,
   DuctLineInfoSnapshot,
+  DuctPickedArcRole,
   DuctPlacementMode,
   DuctRunMetadata,
   DuctSegmentCurve,
@@ -216,6 +217,13 @@ import {
   scanCadElbowsInViewport,
   solveArcApexFromRadius,
 } from '../utils/smartDuctPathEngine';
+import {
+  confirmPickedArcWidthWithSecondArc,
+  createElbowEntitiesFromPickedResolution,
+  pickCadArcNearPoint,
+  PickedArcElbowResolution,
+  resolvePickedCadArcElbow,
+} from '../utils/ductArcPickEngine';
 import {
   collectTraceSegments,
   traceDisjointedPolyline,
@@ -777,6 +785,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [ductDrawMode, setDuctDrawMode] = useState<'P2P' | 'AUTO'>('P2P');
   const [ductPlacementMode, setDuctPlacementMode] = useState<DuctPlacementMode>('STRAIGHT');
   const [pendingArcApex, setPendingArcApex] = useState<NormalizedPoint | null>(null);
+  const [pickedArcElbowState, setPickedArcElbowState] = useState<{
+    resolution: PickedArcElbowResolution;
+    appliedSegmentIndex?: number;
+    appliedVertexIndex?: number;
+  } | null>(null);
   const [draftSegmentCurves, setDraftSegmentCurves] = useState<DuctSegmentCurve[]>([]);
   const [reducerEndMeta, setReducerEndMeta] = useState<ReducerEndMetaState>({
     widthMm: '',
@@ -3631,6 +3644,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setQuickEditSegPopover(null);
     setAiReadingSegmentIndex(null);
     setPendingArcApex(null);
+    setPickedArcElbowState(null);
     setDuctPlacementMode('STRAIGHT');
     setFocusedVertex(null);
     setHoveredCadArc(null);
@@ -3746,21 +3760,35 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       });
 
       const resolvedPatch: Partial<DuctVertexEvent> = { ...patch };
-      if (patch.arcRadiusMm !== undefined && patch.heelRadiusMm === undefined) {
+      if (patch.throatRadiusMm !== undefined && patch.arcRadiusMm === undefined && patch.heelRadiusMm === undefined) {
+        if (Number.isFinite(patch.throatRadiusMm) && patch.throatRadiusMm > 0) {
+          resolvedPatch.throatRadiusMm = Math.round(patch.throatRadiusMm);
+          resolvedPatch.arcRadiusMm = centerlineToHeelRadiusMm(resolvedPatch.throatRadiusMm, effW);
+          resolvedPatch.heelRadiusMm = centerlineToHeelRadiusMm(resolvedPatch.arcRadiusMm, effW);
+        } else {
+          resolvedPatch.throatRadiusMm = undefined;
+          resolvedPatch.arcRadiusMm = undefined;
+          resolvedPatch.heelRadiusMm = undefined;
+        }
+      } else if (patch.arcRadiusMm !== undefined && patch.heelRadiusMm === undefined) {
         if (Number.isFinite(patch.arcRadiusMm) && patch.arcRadiusMm > 0) {
           resolvedPatch.arcRadiusMm = Math.round(patch.arcRadiusMm);
           resolvedPatch.heelRadiusMm = centerlineToHeelRadiusMm(resolvedPatch.arcRadiusMm, effW);
+          resolvedPatch.throatRadiusMm = heelToCenterlineRadiusMm(resolvedPatch.arcRadiusMm, effW);
         } else {
           resolvedPatch.arcRadiusMm = undefined;
           resolvedPatch.heelRadiusMm = undefined;
+          resolvedPatch.throatRadiusMm = undefined;
         }
       } else if (patch.heelRadiusMm !== undefined && patch.arcRadiusMm === undefined) {
         if (Number.isFinite(patch.heelRadiusMm) && patch.heelRadiusMm > 0) {
           resolvedPatch.heelRadiusMm = Math.round(patch.heelRadiusMm);
           resolvedPatch.arcRadiusMm = heelToCenterlineRadiusMm(resolvedPatch.heelRadiusMm, effW);
+          resolvedPatch.throatRadiusMm = heelToCenterlineRadiusMm(resolvedPatch.arcRadiusMm, effW);
         } else {
           resolvedPatch.heelRadiusMm = undefined;
           resolvedPatch.arcRadiusMm = undefined;
+          resolvedPatch.throatRadiusMm = undefined;
         }
       }
 
@@ -3870,11 +3898,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     ? {
                         ...sc,
                         apex: newApex,
+                        throatRadiusMm: resolvedPatch.throatRadiusMm,
                         arcRadiusMm: resolvedPatch.arcRadiusMm,
                         heelRadiusMm: resolvedPatch.heelRadiusMm,
                         arcLengthMm: resolvedPatch.arcLengthMm,
                         heelArcLengthMm: resolvedPatch.heelArcLengthMm,
                         angleDeg: nextDeg,
+                        ...(resolvedPatch.radiusSource !== undefined
+                          ? { radiusSource: resolvedPatch.radiusSource }
+                          : {}),
                       }
                     : sc
                 )
@@ -4816,6 +4848,505 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ]
   );
 
+  const applyPickedArcResolutionToRun = useCallback(
+    (
+      resolution: PickedArcElbowResolution,
+      existingTarget?: { segmentIndex: number; vertexIndex: number }
+    ): { segmentIndex: number; vertexIndex: number } | null => {
+      if (!renderedPage) return null;
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+
+      // Sync confirmed width back to duct meta / active zone when discovered from 2nd-arc tap or concentric pair
+      const widthToSync = resolution.confirmedWidthMm ?? resolution.ductWidthMm;
+      if (widthToSync && widthToSync > 0 && resolution.confirmedWidthMm) {
+        const wStr = String(widthToSync);
+        const isRound = ductDraftMeta.shape === 'ROUND' || ductDraftMeta.shape === 'FLEX';
+        setDuctDraftMeta((prev) =>
+          isRound
+            ? prev.diameterMm === wStr
+              ? prev
+              : { ...prev, diameterMm: wStr }
+            : prev.widthMm === wStr
+              ? prev
+              : { ...prev, widthMm: wStr }
+        );
+        setActiveDuctZone((prev) =>
+          isRound
+            ? { ...prev, diameterMm: wStr }
+            : { ...prev, widthMm: wStr }
+        );
+      }
+
+      if (existingTarget) {
+        const { segmentIndex, vertexIndex } = existingTarget;
+        const { segmentCurve, vertexEvent } = createElbowEntitiesFromPickedResolution({
+          resolution,
+          segmentIndex,
+          vertexIndex,
+        });
+        if (editingDuctMeasurement) {
+          setMeasurements((prev) =>
+            prev.map((m) => {
+              if (m.id !== editingDuctMeasurement.id || !m.ductMeta) return m;
+              const nextPts = m.points.map((p, idx) =>
+                idx === segmentIndex
+                  ? resolution.startPoint
+                  : idx === segmentIndex + 1
+                    ? resolution.endPoint
+                    : p
+              );
+              const nextCurves = [
+                ...(m.ductMeta.segmentCurves ?? []).filter(
+                  (c) => c.segmentIndex !== segmentIndex
+                ),
+                segmentCurve,
+              ];
+              const nextEvents = [
+                ...(m.ductMeta.events ?? []).filter((ev) => ev.vertexIndex !== vertexIndex),
+                vertexEvent,
+              ];
+              return {
+                ...m,
+                points: nextPts,
+                ductMeta: {
+                  ...m.ductMeta,
+                  segmentCurves: nextCurves,
+                  events: nextEvents,
+                },
+              };
+            })
+          );
+        } else {
+          setDraftPoints((prev) => {
+            if (prev.length === 2 && segmentIndex === 0) {
+              return [resolution.startPoint, resolution.endPoint];
+            }
+            if (segmentIndex + 1 < prev.length) {
+              const segStart = prev[segmentIndex];
+              const dS = isotropicDistance(segStart, resolution.startPoint, aspect);
+              const dE = isotropicDistance(segStart, resolution.endPoint, aspect);
+              const farEnd = dS <= dE ? resolution.endPoint : resolution.startPoint;
+              return prev.map((p, idx) => (idx === segmentIndex + 1 ? farEnd : p));
+            }
+            return prev;
+          });
+          setDraftSegmentCurves((prev) => [
+            ...prev.filter((c) => c.segmentIndex !== segmentIndex),
+            segmentCurve,
+          ]);
+        }
+        setDuctVertexOverrides((prev) => ({
+          ...prev,
+          [vertexIndex]: vertexEvent,
+        }));
+        setFocusedVertex({
+          scope: editingDuctMeasurement ? 'MEASUREMENT' : 'DRAFT',
+          ...(editingDuctMeasurement ? { itemId: editingDuctMeasurement.id } : {}),
+          vertexIndex,
+        });
+        return { segmentIndex, vertexIndex };
+      }
+
+      if (editingDuctMeasurement) {
+        // When editing an existing run, update the focused ELBOW_ARC vertex or segment
+        const targetSegIdx =
+          focusedDuctSegmentIndex !== null &&
+          focusedDuctSegmentIndex >= 0 &&
+          focusedDuctSegmentIndex + 1 < editingDuctMeasurement.points.length
+            ? focusedDuctSegmentIndex
+            : Math.max(
+                0,
+                (focusedVertex?.scope === 'MEASUREMENT' ? focusedVertex.vertexIndex : 1) - 1
+              );
+        const targetVtxIdx = targetSegIdx + 1;
+        return applyPickedArcResolutionToRun(resolution, {
+          segmentIndex: targetSegIdx,
+          vertexIndex: targetVtxIdx,
+        });
+      }
+
+      const prevLen = draftPoints.length;
+      if (prevLen === 0) {
+        const { segmentCurve, vertexEvent } = createElbowEntitiesFromPickedResolution({
+          resolution,
+          segmentIndex: 0,
+          vertexIndex: 1,
+        });
+        setDraftPoints([resolution.startPoint, resolution.endPoint]);
+        setDraftSegmentCurves([segmentCurve]);
+        const firstSegSpec = buildSegmentSpecFromActiveZone(
+          0,
+          activeDuctZone,
+          ductMainFallbackMeta
+        );
+        if (firstSegSpec) {
+          setDuctDraftSegments([firstSegSpec]);
+        }
+        setDuctVertexOverrides((prev) => ({
+          ...prev,
+          1: vertexEvent,
+        }));
+        setFocusedVertex({ scope: 'DRAFT', vertexIndex: 1 });
+        setPendingArcApex(null);
+        return { segmentIndex: 0, vertexIndex: 1 };
+      }
+
+      const prevPt = draftPoints[prevLen - 1];
+      const d0 = isotropicDistance(resolution.startPoint, prevPt, aspect);
+      const dLast = isotropicDistance(resolution.endPoint, prevPt, aspect);
+      const nearEnd = d0 <= dLast ? resolution.startPoint : resolution.endPoint;
+      const farEnd = d0 <= dLast ? resolution.endPoint : resolution.startPoint;
+      const needBridgeToArcStart = Math.min(d0, dLast) > 0.015;
+      const nextCurveSegIdx = needBridgeToArcStart ? prevLen : prevLen - 1;
+      const nextVertexEventIdx = needBridgeToArcStart ? prevLen + 1 : prevLen;
+
+      const { segmentCurve, vertexEvent } = createElbowEntitiesFromPickedResolution({
+        resolution,
+        segmentIndex: nextCurveSegIdx,
+        vertexIndex: nextVertexEventIdx,
+      });
+
+      setDraftSegmentCurves((prev) => [
+        ...prev.filter((c) => c.segmentIndex !== nextCurveSegIdx),
+        segmentCurve,
+      ]);
+      const arcZoneSpec = buildSegmentSpecFromActiveZone(
+        nextCurveSegIdx,
+        activeDuctZone,
+        ductMainFallbackMeta
+      );
+      const bridgeZoneSpec = needBridgeToArcStart
+        ? buildSegmentSpecFromActiveZone(prevLen - 1, activeDuctZone, ductMainFallbackMeta)
+        : null;
+      if (arcZoneSpec || bridgeZoneSpec) {
+        setDuctDraftSegments((prev) => {
+          const next = [...prev];
+          if (bridgeZoneSpec) {
+            const bIdx = next.findIndex((s) => s.segmentIndex === bridgeZoneSpec.segmentIndex);
+            if (bIdx >= 0) next[bIdx] = bridgeZoneSpec;
+            else next.push(bridgeZoneSpec);
+          }
+          if (arcZoneSpec) {
+            const aIdx = next.findIndex((s) => s.segmentIndex === arcZoneSpec.segmentIndex);
+            if (aIdx >= 0) next[aIdx] = arcZoneSpec;
+            else next.push(arcZoneSpec);
+          }
+          return sanitizeDuctSegmentsList(next);
+        });
+      }
+      setDuctVertexOverrides((prev) => ({
+        ...prev,
+        [nextVertexEventIdx]: vertexEvent,
+      }));
+      setDraftPoints((prev) =>
+        needBridgeToArcStart ? [...prev, nearEnd, farEnd] : [...prev, farEnd]
+      );
+      setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextVertexEventIdx });
+      setPendingArcApex(null);
+      return { segmentIndex: nextCurveSegIdx, vertexIndex: nextVertexEventIdx };
+    },
+    [
+      renderedPage,
+      ductDraftMeta.shape,
+      editingDuctMeasurement,
+      focusedDuctSegmentIndex,
+      focusedVertex,
+      draftPoints,
+      activeDuctZone,
+      ductMainFallbackMeta,
+    ]
+  );
+
+  const tryPickCadArcAtPoint = useCallback(
+    (
+      tapPoint: NormalizedPoint,
+      dims?: { pageScreenW?: number; pageScreenH?: number }
+    ): boolean => {
+      if (
+        !renderedPage ||
+        activeTool !== 'DUCT' ||
+        ductPlacementMode !== 'ELBOW_ARC' ||
+        pendingArcApex
+      ) {
+        return false;
+      }
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+      const effW = getEffectiveElbowWidthMm({
+        shape: activeDuctZone.shape ?? ductDraftMeta.shape,
+        widthMm:
+          Number(activeDuctZone.widthMm) > 0
+            ? Number(activeDuctZone.widthMm)
+            : Number(ductDraftMeta.widthMm) > 0
+              ? Number(ductDraftMeta.widthMm)
+              : undefined,
+        diameterMm:
+          Number(activeDuctZone.diameterMm) > 0
+            ? Number(activeDuctZone.diameterMm)
+            : Number(ductDraftMeta.diameterMm) > 0
+              ? Number(ductDraftMeta.diameterMm)
+              : undefined,
+      });
+
+      const pickedMatch = pickCadArcNearPoint(tapPoint, renderedPage.curvePrimitives, {
+        aspectRatio: aspect,
+        calibration: currentCalibration,
+        layers: dwgLayers,
+        layerRoles: project.layerRoles,
+        hiddenLayerIndices,
+        pageWidthScreenPx: dims?.pageScreenW,
+        pageHeightScreenPx: dims?.pageScreenH,
+        snapTolerancePx: isCoarsePointer ? 26 : 18,
+      });
+      if (!pickedMatch) return false;
+
+      // Check if user is tapping a second concentric wall arc to confirm duct width
+      if (pickedArcElbowState) {
+        const confirmed = confirmPickedArcWidthWithSecondArc({
+          firstArc: pickedArcElbowState.resolution.primaryArc,
+          secondArc: pickedMatch,
+          aspectRatio: aspect,
+          calibration: currentCalibration,
+          dimUnit: ductDimUnit,
+          language,
+        });
+        if (confirmed) {
+          const existingTarget =
+            pickedArcElbowState.appliedSegmentIndex !== undefined &&
+            pickedArcElbowState.appliedVertexIndex !== undefined
+              ? {
+                  segmentIndex: pickedArcElbowState.appliedSegmentIndex,
+                  vertexIndex: pickedArcElbowState.appliedVertexIndex,
+                }
+              : undefined;
+          const applied = applyPickedArcResolutionToRun(confirmed, existingTarget);
+          setPickedArcElbowState({
+            resolution: confirmed,
+            appliedSegmentIndex: applied?.segmentIndex,
+            appliedVertexIndex: applied?.vertexIndex,
+          });
+          if (confirmed.confirmedWidthMm) {
+            showToast(t.ductPickedArcConfirmedWidth(confirmed.confirmedWidthMm));
+          }
+          return true;
+        }
+      }
+
+      const resolved = resolvePickedCadArcElbow({
+        primaryArc: pickedMatch,
+        curvePrimitives: renderedPage.curvePrimitives,
+        ductWidthMm: effW,
+        aspectRatio: aspect,
+        calibration: currentCalibration,
+        layers: dwgLayers,
+        layerRoles: project.layerRoles,
+        hiddenLayerIndices,
+        dimUnit: ductDimUnit,
+        language,
+      });
+
+      if (!resolved.needsRoleChoice) {
+        const applied = applyPickedArcResolutionToRun(resolved);
+        setPickedArcElbowState({
+          resolution: resolved,
+          appliedSegmentIndex: applied?.segmentIndex,
+          appliedVertexIndex: applied?.vertexIndex,
+        });
+        showToast(`${t.ductArcSnappedNotice} · ${resolved.label}`);
+      } else {
+        setPickedArcElbowState({ resolution: resolved });
+      }
+      return true;
+    },
+    [
+      renderedPage,
+      activeTool,
+      ductPlacementMode,
+      pendingArcApex,
+      activeDuctZone,
+      ductDraftMeta.shape,
+      ductDraftMeta.widthMm,
+      ductDraftMeta.diameterMm,
+      currentCalibration,
+      dwgLayers,
+      project.layerRoles,
+      hiddenLayerIndices,
+      isCoarsePointer,
+      pickedArcElbowState,
+      ductDimUnit,
+      language,
+      applyPickedArcResolutionToRun,
+      showToast,
+      t,
+    ]
+  );
+
+  const handleSelectPickedArcRole = useCallback(
+    (role: DuctPickedArcRole) => {
+      if (!renderedPage || !pickedArcElbowState) return;
+      const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+      const effW =
+        pickedArcElbowState.resolution.confirmedWidthMm ??
+        getEffectiveElbowWidthMm({
+          shape: activeDuctZone.shape ?? ductDraftMeta.shape,
+          widthMm:
+            Number(activeDuctZone.widthMm) > 0
+              ? Number(activeDuctZone.widthMm)
+              : Number(ductDraftMeta.widthMm) > 0
+                ? Number(ductDraftMeta.widthMm)
+                : undefined,
+          diameterMm:
+            Number(activeDuctZone.diameterMm) > 0
+              ? Number(activeDuctZone.diameterMm)
+              : Number(ductDraftMeta.diameterMm) > 0
+                ? Number(ductDraftMeta.diameterMm)
+                : undefined,
+        });
+
+      const updated = resolvePickedCadArcElbow({
+        primaryArc: pickedArcElbowState.resolution.primaryArc,
+        curvePrimitives: renderedPage.curvePrimitives,
+        ductWidthMm: effW,
+        aspectRatio: aspect,
+        calibration: currentCalibration,
+        layers: dwgLayers,
+        layerRoles: project.layerRoles,
+        hiddenLayerIndices,
+        explicitRole: role,
+        dimUnit: ductDimUnit,
+        language,
+      });
+
+      const existingTarget =
+        pickedArcElbowState.appliedSegmentIndex !== undefined &&
+        pickedArcElbowState.appliedVertexIndex !== undefined
+          ? {
+              segmentIndex: pickedArcElbowState.appliedSegmentIndex,
+              vertexIndex: pickedArcElbowState.appliedVertexIndex,
+            }
+          : undefined;
+      const applied = applyPickedArcResolutionToRun(updated, existingTarget);
+      setPickedArcElbowState({
+        resolution: updated,
+        appliedSegmentIndex: applied?.segmentIndex,
+        appliedVertexIndex: applied?.vertexIndex,
+      });
+    },
+    [
+      renderedPage,
+      pickedArcElbowState,
+      activeDuctZone,
+      ductDraftMeta.shape,
+      ductDraftMeta.widthMm,
+      ductDraftMeta.diameterMm,
+      currentCalibration,
+      dwgLayers,
+      project.layerRoles,
+      hiddenLayerIndices,
+      ductDimUnit,
+      language,
+      applyPickedArcResolutionToRun,
+    ]
+  );
+
+  const handleApplyPickedArcElbow = useCallback(() => {
+    if (!pickedArcElbowState) return;
+    const existingTarget =
+      pickedArcElbowState.appliedSegmentIndex !== undefined &&
+      pickedArcElbowState.appliedVertexIndex !== undefined
+        ? {
+            segmentIndex: pickedArcElbowState.appliedSegmentIndex,
+            vertexIndex: pickedArcElbowState.appliedVertexIndex,
+          }
+        : undefined;
+    const confirmedResolution: PickedArcElbowResolution = {
+      ...pickedArcElbowState.resolution,
+      needsRoleChoice: false,
+    };
+    const applied = applyPickedArcResolutionToRun(confirmedResolution, existingTarget);
+    setPickedArcElbowState({
+      resolution: confirmedResolution,
+      appliedSegmentIndex: applied?.segmentIndex,
+      appliedVertexIndex: applied?.vertexIndex,
+    });
+    showToast(`${t.ductArcSnappedNotice} · ${confirmedResolution.label}`);
+  }, [pickedArcElbowState, applyPickedArcResolutionToRun, showToast, t]);
+
+  useEffect(() => {
+    if (!renderedPage || !pickedArcElbowState) return;
+    if (pickedArcElbowState.resolution.confirmedWidthMm) return;
+    const effW = getEffectiveElbowWidthMm({
+      shape: activeDuctZone.shape ?? ductDraftMeta.shape,
+      widthMm:
+        Number(activeDuctZone.widthMm) > 0
+          ? Number(activeDuctZone.widthMm)
+          : Number(ductDraftMeta.widthMm) > 0
+            ? Number(ductDraftMeta.widthMm)
+            : undefined,
+      diameterMm:
+        Number(activeDuctZone.diameterMm) > 0
+          ? Number(activeDuctZone.diameterMm)
+          : Number(ductDraftMeta.diameterMm) > 0
+            ? Number(ductDraftMeta.diameterMm)
+            : undefined,
+    });
+    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+    const recomputed = resolvePickedCadArcElbow({
+      primaryArc: pickedArcElbowState.resolution.primaryArc,
+      curvePrimitives: renderedPage.curvePrimitives,
+      ductWidthMm: effW,
+      aspectRatio: aspect,
+      calibration: currentCalibration,
+      layers: dwgLayers,
+      layerRoles: project.layerRoles,
+      hiddenLayerIndices,
+      explicitRole: pickedArcElbowState.resolution.needsRoleChoice
+        ? undefined
+        : pickedArcElbowState.resolution.role,
+      dimUnit: ductDimUnit,
+      language,
+    });
+    if (
+      recomputed.throatRadiusMm === pickedArcElbowState.resolution.throatRadiusMm &&
+      recomputed.arcRadiusMm === pickedArcElbowState.resolution.arcRadiusMm &&
+      recomputed.heelRadiusMm === pickedArcElbowState.resolution.heelRadiusMm &&
+      recomputed.label === pickedArcElbowState.resolution.label
+    ) {
+      return;
+    }
+    const existingTarget =
+      pickedArcElbowState.appliedSegmentIndex !== undefined &&
+      pickedArcElbowState.appliedVertexIndex !== undefined
+        ? {
+            segmentIndex: pickedArcElbowState.appliedSegmentIndex,
+            vertexIndex: pickedArcElbowState.appliedVertexIndex,
+          }
+        : undefined;
+    const applied = existingTarget
+      ? applyPickedArcResolutionToRun(recomputed, existingTarget)
+      : null;
+    setPickedArcElbowState({
+      resolution: recomputed,
+      appliedSegmentIndex: applied?.segmentIndex ?? pickedArcElbowState.appliedSegmentIndex,
+      appliedVertexIndex: applied?.vertexIndex ?? pickedArcElbowState.appliedVertexIndex,
+    });
+  }, [
+    renderedPage,
+    pickedArcElbowState,
+    activeDuctZone.shape,
+    activeDuctZone.widthMm,
+    activeDuctZone.diameterMm,
+    ductDraftMeta.shape,
+    ductDraftMeta.widthMm,
+    ductDraftMeta.diameterMm,
+    currentCalibration,
+    dwgLayers,
+    project.layerRoles,
+    hiddenLayerIndices,
+    ductDimUnit,
+    language,
+    applyPickedArcResolutionToRun,
+  ]);
+
   const handleFinishSmartDuctRun = useCallback(() => {
     if (!renderedPage || activeDuctPoints.length < 2) return;
     const widthNum = Number(ductDraftMeta.widthMm);
@@ -4986,7 +5517,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     setAiReadingSegmentIndex(null);
     setDraftAttachedSymbols([]);
     setPendingArcApex(null);
-    setDuctPlacementMode('STRAIGHT');
+    setPickedArcElbowState(null);
     setFocusedVertex(null);
     setHoveredCadArc(null);
     setHoveredCadElbow(null);
@@ -6887,7 +7418,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       activeTool === 'DUCT' &&
       ductDrawMode === 'P2P' &&
-      ductSnapMode !== 'FREE' &&
+      (ductSnapMode !== 'FREE' || ductPlacementMode === 'ELBOW_ARC') &&
       (ductPlacementMode === 'ELBOW_ARC' || ductPlacementMode === 'STRAIGHT') &&
       viewportCadElbows.length > 0
         ? findNearestCadElbowFromHighlights(
@@ -6904,12 +7435,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       activeTool === 'DUCT' &&
       ductDrawMode === 'P2P' &&
-      Boolean(ductPolicy?.allowArcElbowSnap)
+      (Boolean(ductPolicy?.allowArcElbowSnap) || ductPlacementMode === 'ELBOW_ARC')
         ? (crosshairCadElbow?.kind === 'ARC' && crosshairCadElbow.arcHit
             ? crosshairCadElbow.arcHit
             : findNearestCadArcElbow(crosshairNorm, renderedPage.curvePrimitives, {
                 aspectRatio: aspect,
                 calibration: currentCalibration,
+                layers: dwgLayers,
+                layerRoles: project.layerRoles,
                 hiddenLayerIndices,
                 maxDistIso: ductPolicy?.arcMaxDistIso ?? Math.min(0.016, 14 / Math.max(1, pageH)),
                 ductWidthMm: activeEffW,
@@ -7177,6 +7710,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (activeTool === 'DUCT') {
+        if (
+          ductPlacementMode === 'ELBOW_ARC' &&
+          !pendingArcApex &&
+          tryPickCadArcAtPoint(pt, { pageScreenW, pageScreenH })
+        ) {
+          return;
+        }
         placeDuctPointWithMode(
           pt,
           opts?.arcHit ?? null,
@@ -7194,6 +7734,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       renderedPage,
       zoom,
       activeTool,
+      ductPlacementMode,
+      pendingArcApex,
+      tryPickCadArcAtPoint,
       draftPoints,
       commitDistance,
       commitAngle,
@@ -8074,7 +8617,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !isAiTraceMode &&
         activeTool === 'DUCT' &&
         ductDrawMode === 'P2P' &&
-        ductSnapMode !== 'FREE'
+        (ductSnapMode !== 'FREE' || ductPlacementMode === 'ELBOW_ARC')
       ) {
         const elbowHoverSearchIso = Math.max(
           ductPolicy?.arcMaxDistIso ?? 0.016,
@@ -8091,6 +8634,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             : null;
         const canHighlightOrSnap =
           Boolean(ductPolicy?.allowArcElbowSnap) ||
+          ductPlacementMode === 'ELBOW_ARC' ||
           (ductPlacementMode === 'STRAIGHT' && Boolean(vpElbow));
 
         if (vpElbow && canHighlightOrSnap) {
@@ -8116,7 +8660,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       ? vpElbow.heelArcLengthMm
                       : vpElbow.arcLengthMm;
                   const lenTag = totalArcMm ? `L=${totalArcMm}mm` : '';
-                  return [`${Math.round(vpElbow.sweepDeg)}°`, rPrimary, rSecondary, lenTag]
+                  return [
+                    vpElbow.throatRadiusMm ? `T${vpElbow.throatRadiusMm}` : '',
+                    `${Math.round(vpElbow.sweepDeg)}°`,
+                    rPrimary,
+                    rSecondary,
+                    lenTag,
+                  ]
                     .filter(Boolean)
                     .join(' · ');
                 })()
@@ -8128,7 +8678,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   .filter(Boolean)
                   .join(' · ');
           setHoveredCadElbow({ hit: vpElbow, label: elbowLabel });
-          if (vpElbow.kind === 'ARC' && vpElbow.arcHit && Boolean(ductPolicy?.allowArcElbowSnap)) {
+          if (
+            vpElbow.kind === 'ARC' &&
+            vpElbow.arcHit &&
+            (Boolean(ductPolicy?.allowArcElbowSnap) || ductPlacementMode === 'ELBOW_ARC')
+          ) {
             arcHit = vpElbow.arcHit;
             setHoveredCadArc({ hit: vpElbow.arcHit, label: elbowLabel });
           } else {
@@ -8138,7 +8692,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             }
           }
         } else if (
-          Boolean(ductPolicy?.allowArcElbowSnap) &&
+          (Boolean(ductPolicy?.allowArcElbowSnap) || ductPlacementMode === 'ELBOW_ARC') &&
           ((renderedPage.curvePrimitives?.length ?? 0) > 0 || fastPool.length >= 4)
         ) {
           const effW = getEffectiveElbowWidthMm({
@@ -8150,6 +8704,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           arcHit = findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
             aspectRatio: aspect,
             calibration: currentCalibration,
+            layers: dwgLayers,
+            layerRoles: project.layerRoles,
             hiddenLayerIndices,
             maxDistIso: ductPolicy?.arcMaxDistIso ?? Math.min(0.016, 14 / Math.max(1, pageScreenH)),
             ductWidthMm: effW,
@@ -8157,6 +8713,53 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             vectorSegments: fastPool,
             fallbackElbows: viewportCadElbows,
           });
+          if (!arcHit && ductPlacementMode === 'ELBOW_ARC') {
+            const pickedHover = pickCadArcNearPoint(rawNorm, renderedPage.curvePrimitives, {
+              aspectRatio: aspect,
+              calibration: currentCalibration,
+              layers: dwgLayers,
+              layerRoles: project.layerRoles,
+              hiddenLayerIndices,
+              pageWidthScreenPx: pageScreenW,
+              pageHeightScreenPx: pageScreenH,
+              snapTolerancePx: isTouchOrPen ? 24 : 18,
+            });
+            if (pickedHover) {
+              const resHover = resolvePickedCadArcElbow({
+                primaryArc: pickedHover,
+                curvePrimitives: renderedPage.curvePrimitives,
+                ductWidthMm: effW,
+                aspectRatio: aspect,
+                calibration: currentCalibration,
+                layers: dwgLayers,
+                layerRoles: project.layerRoles,
+                hiddenLayerIndices,
+                dimUnit: ductDimUnit,
+                language,
+              });
+              arcHit = {
+                curve: pickedHover.curve,
+                sweepDeg: resHover.angleDeg,
+                radiusIso: pickedHover.rIso,
+                radiusMm: resHover.arcRadiusMm,
+                heelRadiusMm: resHover.heelRadiusMm,
+                throatRadiusMm: resHover.throatRadiusMm,
+                arcLengthMm: resHover.arcLengthMm,
+                heelArcLengthMm: resHover.heelArcLengthMm,
+                inferredWidthMm: resHover.confirmedWidthMm,
+                centerPoint: resHover.centerPoint,
+                heelRole: resHover.confirmedWidthMm ? 'CONCENTRIC_PAIR' : 'SINGLE_ARC',
+                throatSamples: resHover.throatSamples,
+                heelSamples: resHover.heelSamples,
+                midPoint: resHover.midPoint,
+                startPoint: resHover.startPoint,
+                endPoint: resHover.endPoint,
+                arcSamples: resHover.arcSamples,
+                snapPoint: pickedHover.snapPoint,
+                distIso: pickedHover.distIso,
+              };
+            }
+          }
           if (arcHit) {
             const rPrimary =
               ductDraftMeta.elbowRadiusMode === 'HEEL' && arcHit.heelRadiusMm
@@ -8177,7 +8780,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 ? arcHit.heelArcLengthMm
                 : arcHit.arcLengthMm;
             const lenTag = totalArcMm ? `L=${totalArcMm}mm` : '';
-            const arcLabel = [`${Math.round(arcHit.sweepDeg)}°`, rPrimary, rSecondary, lenTag]
+            const arcLabel = [
+              arcHit.throatRadiusMm ? `T${arcHit.throatRadiusMm}` : '',
+              `${Math.round(arcHit.sweepDeg)}°`,
+              rPrimary,
+              rSecondary,
+              lenTag,
+            ]
               .filter(Boolean)
               .join(' · ');
             setHoveredCadArc({ hit: arcHit, label: arcLabel });
@@ -8343,6 +8952,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ductShapeManuallyLocked,
       editingDuctMeasurement,
       runClearanceProbeAt,
+      dwgLayers,
+      project.layerRoles,
+      ductDimUnit,
+      language,
     ]
   );
   runHoverDetectionsAtRef.current = runHoverDetectionsAt;
@@ -8573,7 +9186,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
 
     // PRIORITY 3: Calibration endpoints & committed measurement vertices / apexes / selected midpoints across ALL tools
-    if (canEditHandles && rawNorm) {
+    if (
+      canEditHandles &&
+      rawNorm &&
+      !(activeTool === 'DUCT' && ductPlacementMode === 'ELBOW_ARC' && !editingDuctMeasurement)
+    ) {
       if (currentCalibration) {
         const sx = rawNorm.x * pageScreenW;
         const sy = rawNorm.y * pageScreenH;
@@ -9618,12 +10235,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 tapElbowSearchIso
               )
             : null;
+        if (
+          ductPlacementMode === 'ELBOW_ARC' &&
+          !pendingArcApex &&
+          tryPickCadArcAtPoint(rawNorm, { pageScreenW, pageScreenH })
+        ) {
+          return;
+        }
         const arcHit = ductPolicy.allowArcElbowSnap
           ? (vpElbowHit?.kind === 'ARC' && vpElbowHit.arcHit
               ? vpElbowHit.arcHit
               : findNearestCadArcElbow(rawNorm, renderedPage.curvePrimitives, {
                   aspectRatio: aspect,
                   calibration: currentCalibration,
+                  layers: dwgLayers,
+                  layerRoles: project.layerRoles,
                   hiddenLayerIndices,
                   maxDistIso: ductPolicy.arcMaxDistIso,
                   ductWidthMm: effW,
@@ -15830,6 +16456,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
                     const visualArcOverlay =
                       activeArcOverlay ??
+                      (pickedArcElbowState
+                        ? {
+                            hit: {
+                              curve: pickedArcElbowState.resolution.primaryArc.curve,
+                              sweepDeg: pickedArcElbowState.resolution.angleDeg,
+                              radiusIso: pickedArcElbowState.resolution.primaryArc.rIso,
+                              radiusMm: pickedArcElbowState.resolution.arcRadiusMm,
+                              heelRadiusMm: pickedArcElbowState.resolution.heelRadiusMm,
+                              throatRadiusMm: pickedArcElbowState.resolution.throatRadiusMm,
+                              arcLengthMm: pickedArcElbowState.resolution.arcLengthMm,
+                              heelArcLengthMm: pickedArcElbowState.resolution.heelArcLengthMm,
+                              centerPoint: pickedArcElbowState.resolution.centerPoint,
+                              throatSamples: pickedArcElbowState.resolution.throatSamples,
+                              heelSamples: pickedArcElbowState.resolution.heelSamples,
+                              midPoint: pickedArcElbowState.resolution.midPoint,
+                              startPoint: pickedArcElbowState.resolution.startPoint,
+                              endPoint: pickedArcElbowState.resolution.endPoint,
+                              arcSamples: pickedArcElbowState.resolution.arcSamples,
+                              snapPoint: pickedArcElbowState.resolution.primaryArc.snapPoint,
+                              distIso: 0,
+                            },
+                            label: pickedArcElbowState.resolution.label,
+                          }
+                        : null) ??
                       (hoveredCadElbow && hoveredCadElbow.hit.kind === 'ARC'
                         ? {
                             hit: hoveredCadElbow.hit.arcHit ?? hoveredCadElbow.hit,
@@ -19033,7 +19683,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 placementMode={ductPlacementMode}
                 onChangePlacementMode={(mode) => {
                   setDuctPlacementMode(mode);
-                  if (mode !== 'ELBOW_ARC') setPendingArcApex(null);
+                  if (mode !== 'ELBOW_ARC') {
+                    setPendingArcApex(null);
+                    setPickedArcElbowState(null);
+                  }
                   if (mode === 'REDUCER' && !editingDuctMeasurement) {
                     setReducerEndMeta((prev) =>
                       prev.widthMm || prev.heightMm || prev.diameterMm
@@ -19051,6 +19704,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   }
                 }}
                 pendingArcApex={pendingArcApex}
+                pickedArcElbow={pickedArcElbowState?.resolution ?? null}
+                onSelectPickedArcRole={handleSelectPickedArcRole}
+                onApplyPickedArcElbow={handleApplyPickedArcElbow}
+                onClearPickedArcElbow={() => setPickedArcElbowState(null)}
                 reducerEndMeta={reducerEndMeta}
                 onChangeReducerEndMeta={(patch) => {
                   setReducerEndMeta((prev) => ({

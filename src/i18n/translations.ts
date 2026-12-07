@@ -549,10 +549,23 @@ export interface TranslationDict {
   ductRadiusModeCenterline: string;
   ductRadiusModeHeel: string;
   ductHeelRadiusMmLabel: string;
+  ductThroatRadiusMmLabel: string;
   ductTargetRadiusPlaceholder: string;
   ductApplyHeelRadiusHint: string;
   ductTotalArcLengthLabel: string;
   ductHeelArcLengthLabel: string;
+  ductPickedArcTitle: string;
+  ductPickedArcTapPrompt: string;
+  ductPickedArcRolePrompt: string;
+  ductPickedArcRoleThroat: string;
+  ductPickedArcRoleCenter: string;
+  ductPickedArcRoleHeel: string;
+  ductPickedArcSecondWallHint: string;
+  ductPickedArcNeedWidthHint: string;
+  ductPickedArcConfirmedWidth: (widthMm: number) => string;
+  ductPickedArcApplyBtn: string;
+  ductPickedArcClearBtn: string;
+  ductRadiusSourcePickedFromDrawing: string;
   ductAutoAlignBtn: string;
   ductAutoAlignNotice: (snapped: number, arcs: number) => string;
   ductCfmLabel: string;
@@ -1628,10 +1641,23 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductRadiusModeCenterline: 'Centerline R',
     ductRadiusModeHeel: 'Heel Radius',
     ductHeelRadiusMmLabel: 'Heel R (mm)',
+    ductThroatRadiusMmLabel: 'Throat R (mm)',
     ductTargetRadiusPlaceholder: 'Target R (mm)',
     ductApplyHeelRadiusHint: 'Optional Heel R lock (R_Heel = R_CL + W/2)',
     ductTotalArcLengthLabel: 'Elbow Total Arc',
     ductHeelArcLengthLabel: 'Heel Arc',
+    ductPickedArcTitle: 'Tap Arc to Set Elbow',
+    ductPickedArcTapPrompt: 'Tap near any CAD arc to read its radius & sweep angle',
+    ductPickedArcRolePrompt: 'Choose which arc you tapped:',
+    ductPickedArcRoleThroat: 'Throat',
+    ductPickedArcRoleCenter: 'Center',
+    ductPickedArcRoleHeel: 'Heel',
+    ductPickedArcSecondWallHint: 'Tap other wall arc to confirm duct width',
+    ductPickedArcNeedWidthHint: 'Enter duct Width (mm) or tap other wall arc to compute all 3 radii',
+    ductPickedArcConfirmedWidth: (widthMm) => `Width confirmed: ${widthMm} mm`,
+    ductPickedArcApplyBtn: 'Set Elbow',
+    ductPickedArcClearBtn: 'Clear',
+    ductRadiusSourcePickedFromDrawing: 'picked from drawing',
     ductAutoAlignBtn: 'Align Lines',
     ductAutoAlignNotice: (snapped, arcs) =>
       `CAD Align: ${snapped} point(s) snapped · ${arcs} elbow arc(s) fitted`,
@@ -2749,10 +2775,23 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductRadiusModeCenterline: 'سنترلاين R',
     ductRadiusModeHeel: 'نصف قطر خارجي (Heel)',
     ductHeelRadiusMmLabel: 'نصف قطر خارجي (mm)',
+    ductThroatRadiusMmLabel: 'نصف قطر داخلي (mm)',
     ductTargetRadiusPlaceholder: 'نصف القطر (mm)',
     ductApplyHeelRadiusHint: 'تثبيت نصف القطر الخارجي (R_Heel = R_CL + W/2)',
     ductTotalArcLengthLabel: 'طول القوس الكلي',
     ductHeelArcLengthLabel: 'طول القوس الخارجي',
+    ductPickedArcTitle: 'التقاط قوس لضبط الكوع',
+    ductPickedArcTapPrompt: 'انقر قرب أي قوس بالمخطط لقراءة نصف القطر والزاوية',
+    ductPickedArcRolePrompt: 'حدد أي قوس تم اختياره:',
+    ductPickedArcRoleThroat: 'Throat (داخلي)',
+    ductPickedArcRoleCenter: 'Center (منتصف)',
+    ductPickedArcRoleHeel: 'Heel (خارجي)',
+    ductPickedArcSecondWallHint: 'انقر قوس الجدار المقابل لتأكيد عرض الدكت',
+    ductPickedArcNeedWidthHint: 'أدخل عرض الدكت (مم) أو انقر قوس الجدار المقابل لحساب الأنصاف الثلاثة',
+    ductPickedArcConfirmedWidth: (widthMm) => `تم تأكيد العرض: \u2066${widthMm}\u2069 مم`,
+    ductPickedArcApplyBtn: 'اعتماد الكوع',
+    ductPickedArcClearBtn: 'مسح',
+    ductRadiusSourcePickedFromDrawing: 'مختار من المخطط',
     ductAutoAlignBtn: 'محاذاة الخطوط',
     ductAutoAlignNotice: (snapped, arcs) =>
       `محاذاة CAD: ضبط \u2066${snapped}\u2069 نقطة · \u2066${arcs}\u2069 كوع آرك`,

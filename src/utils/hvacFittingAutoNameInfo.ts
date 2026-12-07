@@ -320,8 +320,13 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
           ? `كوع ${deg}°`
           : `Elbow ${deg}°`;
 
+    let throatR = ev.throatRadiusMm;
     let clR = ev.arcRadiusMm;
     let heelR = ev.heelRadiusMm;
+    if (!clR && !heelR && throatR && wForHeel) {
+      clR = Math.round(throatR + wForHeel * 0.5);
+      heelR = Math.round(clR + wForHeel * 0.5);
+    }
     if (!clR && !heelR && baseMeta?.defaultElbowRadiusMm && baseMeta.defaultElbowRadiusMm > 0) {
       if (radiusMode === 'HEEL') {
         heelR = Math.round(baseMeta.defaultElbowRadiusMm);
@@ -333,6 +338,11 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
       heelR = Math.round(clR + wForHeel * 0.5);
     } else if (heelR && !clR && wForHeel) {
       clR = Math.max(10, Math.round(heelR - wForHeel * 0.5));
+    }
+    if (!throatR && clR && wForHeel) {
+      throatR = Math.max(10, Math.round(clR - wForHeel * 0.5));
+    } else if (!throatR && heelR && wForHeel) {
+      throatR = Math.max(10, Math.round(heelR - wForHeel));
     }
 
     let radiusText = '';
@@ -355,7 +365,18 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
     if (sizeTuple) parts.push(`${sizeTuple} ${unit}`);
     parts.push(`${deg}°`);
     if (radiusText) parts.push(radiusText);
+    if (
+      throatR &&
+      (ev.throatRadiusMm !== undefined ||
+        ev.fittingType === 'ELBOW_ARC' ||
+        ev.radiusSource === 'picked from drawing')
+    ) {
+      parts.push(`Throat ${formatMmForUnit(throatR, dimUnit)}${unit}`);
+    }
     if (arcLenMm) parts.push(`L ${formatMmForUnit(arcLenMm, dimUnit)}${unit}`);
+    if (ev.radiusSource === 'picked from drawing') {
+      parts.push(ar ? 'مختار من المخطط' : 'picked from drawing');
+    }
     if (elTag) parts.push(elTag);
 
     const autoInfo = parts.join(' · ');
@@ -479,3 +500,47 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
     isAutoInfo: !manualNote && Boolean(autoInfo),
   };
 }
+
+export function formatPickedElbowSummaryLabel(params: {
+  throatRadiusMm?: number;
+  arcRadiusMm?: number;
+  heelRadiusMm?: number;
+  angleDeg?: number;
+  arcLengthMm?: number;
+  dimUnit?: DuctDimUnit;
+  language?: AppLanguage;
+  includeSource?: boolean;
+}): string {
+  const {
+    throatRadiusMm,
+    arcRadiusMm,
+    heelRadiusMm,
+    angleDeg,
+    arcLengthMm,
+    dimUnit = 'mm',
+    language = 'en',
+    includeSource = false,
+  } = params;
+  const unit = getUnitShort(dimUnit, language);
+  const parts: string[] = [];
+  if (throatRadiusMm && throatRadiusMm > 0) {
+    parts.push(`Throat ${formatMmForUnit(throatRadiusMm, dimUnit)}${unit}`);
+  }
+  if (arcRadiusMm && arcRadiusMm > 0) {
+    parts.push(`Center ${formatMmForUnit(arcRadiusMm, dimUnit)}${unit}`);
+  }
+  if (heelRadiusMm && heelRadiusMm > 0) {
+    parts.push(`Heel ${formatMmForUnit(heelRadiusMm, dimUnit)}${unit}`);
+  }
+  if (angleDeg && Number.isFinite(angleDeg) && angleDeg > 0) {
+    parts.push(`${Math.round(angleDeg)}°`);
+  }
+  if (arcLengthMm && arcLengthMm > 0) {
+    parts.push(`Arc ${formatMmForUnit(arcLengthMm, dimUnit)}${unit}`);
+  }
+  if (includeSource) {
+    parts.push(language === 'ar' ? 'مختار من المخطط' : 'picked from drawing');
+  }
+  return parts.join(' · ');
+}
+

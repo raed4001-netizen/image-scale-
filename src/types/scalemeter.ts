@@ -109,15 +109,21 @@ export interface DuctAttachedSymbol {
   source: 'CAD_BLOCK' | 'GEOMETRY_TOPOLOGY' | 'TEXT_TAG' | 'AI_VISION';
 }
 
+export type DuctElbowRadiusSource = 'picked from drawing' | 'manual' | 'cad_auto';
+
+export type DuctPickedArcRole = 'THROAT' | 'CENTER' | 'HEEL';
+
 export interface DuctVertexEvent {
   vertexIndex: number;
   segmentIndex?: number;
   fittingType: DuctVertexFittingType;
   angleDeg?: number;
+  throatRadiusMm?: number;
   arcRadiusMm?: number;
   heelRadiusMm?: number;
   arcLengthMm?: number;
   heelArcLengthMm?: number;
+  radiusSource?: DuctElbowRadiusSource;
   offsetDepthMm?: number;
   offsetDirection?: DuctOffsetDirection;
   endWidthMm?: number;
@@ -146,10 +152,12 @@ export interface DuctSegmentCurve {
   offsetDirection?: DuctOffsetDirection;
   offsetElbowAngleDeg?: number;
   angleDeg?: number;
+  throatRadiusMm?: number;
   arcRadiusMm?: number;
   heelRadiusMm?: number;
   arcLengthMm?: number;
   heelArcLengthMm?: number;
+  radiusSource?: DuctElbowRadiusSource;
 }
 
 export type DuctSegmentEditSource = 'MANUAL' | 'AI' | 'CAD';
