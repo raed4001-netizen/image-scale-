@@ -543,6 +543,10 @@ export interface TranslationDict {
   ductPlaceReducerShort: string;
   editBarAddMidBtn: string;
   editBarDelPtBtn: string;
+  editBarSegBtn: string;
+  editBarAllPtsBtn: string;
+  editBarMultiPtHint: string;
+  editBarSelectedCount: (count: number) => string;
   editBarStyleBtn: string;
   editBarDuctShortBtn: string;
   ductElbowRadiusModeLabel: string;
@@ -572,6 +576,8 @@ export interface TranslationDict {
   ductBridgeConnectedNotice: (sweepDeg: number, radiusMm?: number) => string;
   ductContinueEndpointTag: string;
   ductContinueEndpointNotice: (sizeText?: string, groupName?: string) => string;
+  ductContinueAnyPointTag: string;
+  ductContinueAnyPointNotice: (sizeText?: string, groupName?: string) => string;
   ductCfmLabel: string;
   ductVelocityLabel: string;
   ductVelocityHighBadge: string;
@@ -794,6 +800,14 @@ export interface TranslationDict {
   ductActiveZoneForwardHint: string;
   ductPickLeaderNoTagToast: string;
   ductLeaderTagBadge: string;
+  measurePickTextBtn: string;
+  measurePickTextShort: string;
+  measurePickTextActiveHint: string;
+  measurePickTextReading: string;
+  measurePickTextAppliedToast: (summary: string) => string;
+  measurePickTextNoTextToast: string;
+  measureDraftInfoBadge: (label: string) => string;
+  measureClearDraftInfoAria: string;
   ductLineApplyBtn: string;
   ductFlowUnitLabel: string;
   ductFlowLpsShort: string;
@@ -1659,6 +1673,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductPlaceReducerShort: 'Cone',
     editBarAddMidBtn: '+ Mid',
     editBarDelPtBtn: '- Pt',
+    editBarSegBtn: 'Seg',
+    editBarAllPtsBtn: 'All',
+    editBarMultiPtHint: 'Multi-select points',
+    editBarSelectedCount: (count) => `${count} pts`,
     editBarStyleBtn: 'Style',
     editBarDuctShortBtn: 'Duct',
     ductElbowRadiusModeLabel: 'Elbow R',
@@ -1697,6 +1715,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       return details
         ? `Continuing from duct endpoint (${details})`
         : 'Continuing from duct endpoint';
+    },
+    ductContinueAnyPointTag: 'Cont / Branch',
+    ductContinueAnyPointNotice: (sizeText, groupName) => {
+      const details = [sizeText, groupName].filter(Boolean).join(' · ');
+      return details
+        ? `Continuing from line point (${details})`
+        : 'Continuing from line point';
     },
     ductCfmLabel: 'CFM',
     ductVelocityLabel: 'Velocity',
@@ -1942,6 +1967,14 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductActiveZoneForwardHint: 'Forward tag active until changed',
     ductPickLeaderNoTagToast: 'No duct size, elevation, or flow (CFM / L/s) tag found at that location.',
     ductLeaderTagBadge: 'Leader Tag',
+    measurePickTextBtn: 'Read Text',
+    measurePickTextShort: 'Read',
+    measurePickTextActiveHint: 'Tap drawing text/arrow OR drag a box around text (e.g. duct 30830) to add info.',
+    measurePickTextReading: 'Reading text...',
+    measurePickTextAppliedToast: (summary: string) => `Added info: ${summary}`,
+    measurePickTextNoTextToast: 'No readable text found at that location.',
+    measureDraftInfoBadge: (label: string) => `Info: ${label}`,
+    measureClearDraftInfoAria: 'Clear captured info',
     ductLineApplyBtn: 'Fill Duct Tool',
     ductFlowUnitLabel: 'Flow',
     ductFlowLpsShort: 'L/s',
@@ -2837,6 +2870,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductPlaceReducerShort: 'كونيك',
     editBarAddMidBtn: '+ نقطة',
     editBarDelPtBtn: '- حذف',
+    editBarSegBtn: 'ضلع',
+    editBarAllPtsBtn: 'الكل',
+    editBarMultiPtHint: 'تحديد عدة نقاط',
+    editBarSelectedCount: (count) => `\u2066${count}\u2069 نقاط`,
     editBarStyleBtn: 'لون',
     editBarDuctShortBtn: 'الدكت',
     ductElbowRadiusModeLabel: 'نصف القطر',
@@ -2875,6 +2912,13 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       return details
         ? `استكمال الرسم والطلبية من نقطة النهاية (\u2066${details}\u2069)`
         : 'استكمال الرسم والطلبية من نقطة نهاية الدكت';
+    },
+    ductContinueAnyPointTag: 'استكمال / تفريع',
+    ductContinueAnyPointNotice: (sizeText, groupName) => {
+      const details = [sizeText, groupName].filter(Boolean).join(' · ');
+      return details
+        ? `الاستكمال من نقطة على الخط (\u2066${details}\u2069)`
+        : 'الاستكمال من نقطة على الخط';
     },
     ductCfmLabel: 'CFM التدفق',
     ductVelocityLabel: 'السرعة',
@@ -3121,6 +3165,14 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductActiveZoneForwardHint: 'التاج النشط للأمام حتى تغييره',
     ductPickLeaderNoTagToast: 'لم يُعثر على مقاس أو منسوب أو تدفق (CFM / L/s) في هذا الموضع.',
     ductLeaderTagBadge: 'تاج بسهم إشارة',
+    measurePickTextBtn: 'قراءة نص',
+    measurePickTextShort: 'نص',
+    measurePickTextActiveHint: 'اضغط على النص/السهم أو اسحب مربعاً حول النص (مثل duct 30830) لإضافته كمعلومة للقياس.',
+    measurePickTextReading: 'جاري قراءة النص...',
+    measurePickTextAppliedToast: (summary: string) => `تمت إضافة المعلومة: ${summary}`,
+    measurePickTextNoTextToast: 'لم يُعثر على نص مقروء في هذا الموضع.',
+    measureDraftInfoBadge: (label: string) => `المعلومة: ${label}`,
+    measureClearDraftInfoAria: 'مسح المعلومة الملتقطة',
     ductLineApplyBtn: 'تعبئة الأداة',
     ductFlowUnitLabel: 'التدفق',
     ductFlowLpsShort: 'L/s',

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   collectDuctRunTerminals,
+  extractPointContinuationDraft,
   extractTerminalContinuationDraft,
+  findDuctRunPointSnap,
   findDuctRunTerminalSnap,
   findTwoPointDuctElbowBridge,
   mergeTwoDuctRunsWithElbowBridge,
@@ -433,6 +435,146 @@ test('solveTangentElbowArcFromDirections handles obtuse 135° turns and tight te
   assert.ok(tightBridge, 'Expected near-touching 90° terminals to bridge');
   assert.equal(tightBridge.solution.sweepDeg, 90);
 });
+
+test('findDuctRunPointSnap detects START, END, intermediate VERTEX, mid-segment points (including ELBOW_ARC), and generic DISTANCE lines', () => {
+  const arcDuct = makeDuctRun(
+    'r-any',
+    [
+      { x: 0.1, y: 0.2 }, // P0 START
+      { x: 0.4, y: 0.2 }, // P1 VERTEX
+      { x: 0.6, y: 0.4 }, // P2 VERTEX (curved seg 1)
+      { x: 0.6, y: 0.7 }, // P3 END
+    ],
+    {
+      segmentCurves: [
+        { segmentIndex: 1, kind: 'ELBOW_ARC', apex: { x: 0.56, y: 0.24 } },
+      ],
+    }
+  );
+  const genericLine: MeasurementItem = {
+    id: 'dist-1',
+    projectId: 'proj-1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.2, y: 0.85 },
+      { x: 0.8, y: 0.85 },
+    ],
+    label: 'Line 1',
+    color: '#00E5FF',
+    createdAt: 2,
+  };
+
+  // Intermediate vertex P1
+  const vSnap = findDuctRunPointSnap({ x: 0.402, y: 0.203 }, [arcDuct, genericLine], {
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+  });
+  assert.ok(vSnap);
+  assert.equal(vSnap.pointKind, 'VERTEX');
+  assert.equal(vSnap.vertexIndex, 1);
+
+  // Mid-segment point along straight segment 0
+  const segSnap = findDuctRunPointSnap({ x: 0.25, y: 0.205 }, [arcDuct, genericLine], {
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+  });
+  assert.ok(segSnap);
+  assert.equal(segSnap.pointKind, 'SEGMENT_POINT');
+  assert.equal(segSnap.segmentIndex, 0);
+  assert.ok(Math.abs(segSnap.point.x - 0.25) < 0.01);
+  assert.ok(Math.abs(segSnap.point.y - 0.2) < 0.01);
+
+  // Mid-segment point along curved ELBOW_ARC segment 1 near apex
+  const arcSnap = findDuctRunPointSnap({ x: 0.562, y: 0.244 }, [arcDuct], {
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+  });
+  assert.ok(arcSnap);
+  assert.equal(arcSnap.pointKind, 'SEGMENT_POINT');
+  assert.equal(arcSnap.segmentIndex, 1);
+
+  // Generic DISTANCE line skipped by default, matched when includeGenericDistance: true
+  const skipGeneric = findDuctRunPointSnap({ x: 0.5, y: 0.852 }, [genericLine], {
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+  });
+  assert.equal(skipGeneric, null);
+
+  const hitGeneric = findDuctRunPointSnap({ x: 0.5, y: 0.852 }, [genericLine], {
+    pageWidthScreenPx: 1000,
+    pageHeightScreenPx: 1000,
+    includeGenericDistance: true,
+  });
+  assert.ok(hitGeneric);
+  assert.equal(hitGeneric.measurement.id, 'dist-1');
+  assert.equal(hitGeneric.pointKind, 'SEGMENT_POINT');
+});
+
+test('extractPointContinuationDraft inherits upstream reducer sizes and segment/vertex specs for mid-run branches', () => {
+  const trunk = makeDuctRun(
+    'trunk-1',
+    [
+      { x: 0.1, y: 0.3 }, // V0
+      { x: 0.3, y: 0.3 }, // V1 (seg 0 = 800x400)
+      { x: 0.5, y: 0.3 }, // V2 (seg 1 = reducer -> 500x300)
+      { x: 0.8, y: 0.3 }, // V3 (seg 2 = 500x300, EL 3100, CFM 1800)
+    ],
+    {
+      mainLineName: 'AHU-MAIN',
+      optionGroup: 'AHU-MAIN',
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 800,
+      heightMm: 400,
+      elevationMm: 3500,
+      cfm: 4000,
+      segments: [
+        { segmentIndex: 0, widthMm: 800, heightMm: 400, elevationMm: 3500, cfm: 4000 },
+        { segmentIndex: 2, widthMm: 500, heightMm: 300, elevationMm: 3100, cfm: 1800 },
+      ],
+      segmentCurves: [
+        { segmentIndex: 1, kind: 'REDUCER', endWidthMm: 500, endHeightMm: 300 },
+      ],
+      events: [
+        {
+          vertexIndex: 2,
+          fittingType: 'REDUCER',
+          endWidthMm: 500,
+          endHeightMm: 300,
+          downstreamElevationMm: 3100,
+          downstreamCfm: 1800,
+        },
+      ],
+    }
+  );
+
+  // Branch from V2 (right after reducer) inherits 500x300, EL 3100, CFM 1800, parentRunId
+  const branchAtV2 = extractPointContinuationDraft(
+    { measurement: trunk, end: 'END', pointKind: 'VERTEX', vertexIndex: 2, segmentIndex: 1 },
+    [trunk],
+    'en'
+  );
+  assert.equal(branchAtV2.isMidRunBranch, true);
+  assert.equal(branchAtV2.draftMeta.widthMm, '500');
+  assert.equal(branchAtV2.draftMeta.heightMm, '300');
+  assert.equal(branchAtV2.draftMeta.elevationMm, '3100');
+  assert.equal(branchAtV2.draftMeta.cfm, '1800');
+  assert.equal(branchAtV2.draftMeta.parentRunId, 'trunk-1');
+  assert.equal(branchAtV2.draftMeta.optionGroup, 'AHU-MAIN');
+
+  // Branch from mid-segment of segment 2 inherits downstream reduced spec 500x300
+  const branchAtSeg2 = extractPointContinuationDraft(
+    { measurement: trunk, end: 'END', pointKind: 'SEGMENT_POINT', segmentIndex: 2 },
+    [trunk],
+    'en'
+  );
+  assert.equal(branchAtSeg2.isMidRunBranch, true);
+  assert.equal(branchAtSeg2.draftMeta.widthMm, '500');
+  assert.equal(branchAtSeg2.draftMeta.heightMm, '300');
+  assert.equal(branchAtSeg2.draftMeta.parentRunId, 'trunk-1');
+});
+
 
 
 

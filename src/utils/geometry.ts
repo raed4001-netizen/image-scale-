@@ -1917,3 +1917,146 @@ export function tessellateQuadraticBezierNorm(
   out.push(p2);
   return out;
 }
+
+/**
+ * Normalizes and sorts selected vertex indices within `[0, pointsLength - 1]`,
+ * falling back to `[fallbackIdx]` when empty.
+ */
+export function normalizeSelectedVertexIndices(
+  indices: readonly number[] | undefined,
+  fallbackIdx: number | null | undefined,
+  pointsLength: number
+): number[] {
+  if (pointsLength <= 0) return [];
+  const valid = new Set<number>();
+  if (indices) {
+    for (const raw of indices) {
+      if (Number.isInteger(raw) && raw >= 0 && raw < pointsLength) {
+        valid.add(raw);
+      }
+    }
+  }
+  if (valid.size === 0 && fallbackIdx !== null && fallbackIdx !== undefined) {
+    const clamped = Math.max(0, Math.min(pointsLength - 1, Math.round(fallbackIdx)));
+    valid.add(clamped);
+  }
+  return Array.from(valid).sort((a, b) => a - b);
+}
+
+/**
+ * Toggles a vertex index in a multi-point selection while ensuring at least one vertex remains selected.
+ */
+export function toggleMultiVertexSelection(
+  currentIndices: readonly number[],
+  targetIdx: number,
+  pointsLength: number
+): number[] {
+  if (pointsLength <= 0) return [];
+  const clamped = Math.max(0, Math.min(pointsLength - 1, Math.round(targetIdx)));
+  const next = new Set(normalizeSelectedVertexIndices(currentIndices, null, pointsLength));
+  if (next.has(clamped)) {
+    if (next.size > 1) next.delete(clamped);
+  } else {
+    next.add(clamped);
+  }
+  return Array.from(next).sort((a, b) => a - b);
+}
+
+/**
+ * Returns the endpoint vertex indices belonging to `segmentIndex` (wrapping for closed polygons).
+ */
+export function computeSegmentEndpointIndices(
+  segmentIndex: number,
+  pointsLength: number,
+  isClosedPolygon = false
+): number[] {
+  if (pointsLength < 2) return [];
+  const maxSeg = isClosedPolygon ? pointsLength - 1 : pointsLength - 2;
+  const clampedSeg = Math.max(0, Math.min(maxSeg, Math.round(segmentIndex)));
+  const a = clampedSeg;
+  const b = isClosedPolygon ? (clampedSeg + 1) % pointsLength : clampedSeg + 1;
+  return a === b ? [a] : [a, b].sort((x, y) => x - y);
+}
+
+/**
+ * Translates one or more selected vertices by `(dxNorm, dyNorm)` while clamping the shared delta
+ * to page bounds `[0, 1]` so rigid segments and multi-point selections never deform near borders.
+ * Also translates `ELBOW_ARC` apexes rigidly whenever both endpoints of an arc segment move together.
+ */
+export function translateSelectedVertices(
+  points: readonly NormalizedPoint[],
+  indicesToMove: readonly number[] | ReadonlySet<number>,
+  dxNorm: number,
+  dyNorm: number,
+  segmentCurves?: readonly DuctSegmentCurve[],
+  isClosedPolygon = false
+): {
+  points: NormalizedPoint[];
+  segmentCurves: DuctSegmentCurve[] | undefined;
+  clampedDx: number;
+  clampedDy: number;
+} {
+  const moveSet = new Set<number>();
+  for (const idx of indicesToMove) {
+    if (Number.isInteger(idx) && idx >= 0 && idx < points.length) {
+      moveSet.add(idx);
+    }
+  }
+  if (moveSet.size === 0 || (dxNorm === 0 && dyNorm === 0)) {
+    return {
+      points: points.map((p) => ({ ...p })),
+      segmentCurves: segmentCurves ? segmentCurves.map((c) => ({ ...c })) : undefined,
+      clampedDx: 0,
+      clampedDy: 0,
+    };
+  }
+
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const idx of moveSet) {
+    const p = points[idx];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const clampedDx = Math.max(-minX, Math.min(1 - maxX, dxNorm));
+  const clampedDy = Math.max(-minY, Math.min(1 - maxY, dyNorm));
+
+  const nextPoints = points.map((p, idx) =>
+    moveSet.has(idx)
+      ? {
+          x: Math.max(0, Math.min(1, p.x + clampedDx)),
+          y: Math.max(0, Math.min(1, p.y + clampedDy)),
+        }
+      : { ...p }
+  );
+
+  const nextCurves = segmentCurves
+    ? segmentCurves.map((sc) => {
+        if (sc.kind !== 'ELBOW_ARC' || !sc.apex) return { ...sc };
+        const aIdx = sc.segmentIndex;
+        const bIdx = isClosedPolygon ? (aIdx + 1) % points.length : aIdx + 1;
+        if (moveSet.has(aIdx) && moveSet.has(bIdx)) {
+          return {
+            ...sc,
+            apex: {
+              x: Math.max(0, Math.min(1, sc.apex.x + clampedDx)),
+              y: Math.max(0, Math.min(1, sc.apex.y + clampedDy)),
+            },
+          };
+        }
+        return { ...sc };
+      })
+    : undefined;
+
+  return {
+    points: nextPoints,
+    segmentCurves: nextCurves,
+    clampedDx,
+    clampedDy,
+  };
+}

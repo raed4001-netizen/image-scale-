@@ -97,6 +97,7 @@ export interface FloatingEditBarsOverlayProps {
     dyPx: number
   ) => void;
   onUpdateLabel: (id: string, label: string) => void;
+  onPickTextForLabel?: (item: MeasurementItem) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onOpenEditDuctSpecs: (item: MeasurementItem) => void;
   onDeleteById: (id: string) => void;
@@ -191,6 +192,7 @@ const FloatingEditBarsOverlayComponent: React.FC<FloatingEditBarsOverlayProps> =
   onDeleteMeasurementVertex,
   onNudgeMeasurementVertex,
   onUpdateLabel,
+  onPickTextForLabel,
   onUpdateStyle,
   onOpenEditDuctSpecs,
   onDeleteById,
@@ -312,6 +314,7 @@ const FloatingEditBarsOverlayComponent: React.FC<FloatingEditBarsOverlayProps> =
               onNudgeMeasurementVertex(selectedMeasurement.id, vIdx, dxPx, dyPx)
             }
             onUpdateLabel={onUpdateLabel}
+            onPickTextForLabel={onPickTextForLabel}
             onUpdateStyle={onUpdateStyle}
             onOpenEditDuctSpecs={onOpenEditDuctSpecs}
             onDeleteItem={onDeleteById}

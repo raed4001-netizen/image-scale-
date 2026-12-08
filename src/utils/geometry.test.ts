@@ -9,13 +9,17 @@ import {
   computePolygonMetrics,
   computePolylineMetrics,
   computeViewportNormBounds,
+  computeSegmentEndpointIndices,
   findHitDuctSegmentIndex,
   findHitTarget,
   formatDistanceLabel,
   getDuctSegmentAnchorNorm,
   getPixelsPerDisplayUnit,
   getScaleFactorPerHeight,
+  normalizeSelectedVertexIndices,
   selectVisibleBulkMeasurementIds,
+  toggleMultiVertexSelection,
+  translateSelectedVertices,
 } from './geometry';
 import {
   buildShapeBreakdown,
@@ -819,6 +823,50 @@ test('selectVisibleBulkMeasurementIds assigns OVERVIEW/MID/DETAIL zoomTier and s
   assert.ok(ys.length >= 2);
   assert.ok(new Set(ys).size >= 2, `Expected separated labelOffsets, got ${JSON.stringify(ys)}`);
 });
+
+test('multi-point vertex helpers normalize, toggle (keeping min 1), extract segment endpoints, and translate rigidly', () => {
+  assert.deepEqual(normalizeSelectedVertexIndices([3, 1, 3, -1, 99], 0, 5), [1, 3]);
+  assert.deepEqual(normalizeSelectedVertexIndices([], 2, 5), [2]);
+
+  // Toggle adds a second vertex and prevents removing the last remaining vertex
+  assert.deepEqual(toggleMultiVertexSelection([1], 3, 5), [1, 3]);
+  assert.deepEqual(toggleMultiVertexSelection([1, 3], 1, 5), [3]);
+  assert.deepEqual(toggleMultiVertexSelection([3], 3, 5), [3]);
+
+  // Open polyline vs closed polygon segment endpoints
+  assert.deepEqual(computeSegmentEndpointIndices(1, 4, false), [1, 2]);
+  assert.deepEqual(computeSegmentEndpointIndices(3, 4, true), [0, 3]);
+
+  // Rigid translation moves selected points + shared ELBOW_ARC apex only when both endpoints move
+  const pts = [
+    { x: 0.2, y: 0.2 },
+    { x: 0.5, y: 0.2 },
+    { x: 0.7, y: 0.4 },
+    { x: 0.92, y: 0.4 },
+  ];
+  const curves = [
+    { segmentIndex: 1, kind: 'ELBOW_ARC' as const, apex: { x: 0.65, y: 0.25 } },
+  ];
+
+  // Moving segment 1 ([1, 2]) translates both endpoints AND the ELBOW_ARC apex rigidly
+  const movedSeg = translateSelectedVertices(pts, [1, 2], 0.05, -0.04, curves, false);
+  assert.ok(Math.abs(movedSeg.points[1].x - 0.55) < 1e-9);
+  assert.ok(Math.abs(movedSeg.points[2].x - 0.75) < 1e-9);
+  assert.ok(Math.abs((movedSeg.segmentCurves?.[0].apex?.x ?? 0) - 0.70) < 1e-9);
+  assert.ok(Math.abs((movedSeg.segmentCurves?.[0].apex?.y ?? 0) - 0.21) < 1e-9);
+  assert.ok(Math.abs(movedSeg.points[0].x - 0.2) < 1e-9);
+
+  // Moving only vertex 2 preserves the existing apex rather than stretching it asymmetrically
+  const movedSingle = translateSelectedVertices(pts, [2], 0.05, 0.05, curves, false);
+  assert.ok(Math.abs((movedSingle.segmentCurves?.[0].apex?.x ?? 0) - 0.65) < 1e-9);
+
+  // Shared delta clamping near x=1 keeps spacing rigid between vertices [2, 3]
+  const clamped = translateSelectedVertices(pts, [2, 3], 0.2, 0, undefined, false);
+  assert.ok(Math.abs(clamped.clampedDx - 0.08) < 1e-9);
+  assert.ok(Math.abs(clamped.points[3].x - 1.0) < 1e-9);
+  assert.ok(Math.abs(clamped.points[2].x - 0.78) < 1e-9);
+});
+
 
 
 

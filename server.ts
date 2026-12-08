@@ -203,13 +203,17 @@ Tasks:
         language,
         contextHint,
         isBoxSelection,
+        textMode,
       } = req.body as {
         imageBase64?: string;
         mimeType?: string;
         language?: 'ar' | 'en';
         contextHint?: string;
         isBoxSelection?: boolean;
+        textMode?: 'HVAC' | 'GENERAL';
       };
+
+      const isGeneralTextMode = textMode === 'GENERAL';
 
       if (!imageBase64 || typeof imageBase64 !== 'string' || imageBase64.length > 6_000_000) {
         res.status(400).json({ error: 'Invalid or missing callout image payload.' });
@@ -226,13 +230,21 @@ Tasks:
           ? `\nContext near selection: ${contextHint.trim().slice(0, 120)}`
           : '';
 
-      const focusInstruction = isBoxSelection
-        ? 'A bright cyan rectangle is drawn on this image. Read ONLY the HVAC mechanical duct callout / size / elevation / airflow text located STRICTLY INSIDE that cyan rectangle. Completely ignore all other callouts, duct sizes, and numbers outside the cyan rectangle.'
-        : 'Read ONLY the single HVAC mechanical duct callout / annotation tag directly at the bright cyan crosshair/circle reticle center (ignore neighboring callouts elsewhere in the image).';
+      const focusInstruction = isGeneralTextMode
+        ? isBoxSelection
+          ? 'A bright cyan rectangle is drawn on this image. Read ONLY the drawing text, label, duct ID, room name, note, or tag located STRICTLY INSIDE that cyan rectangle. Completely ignore all other text outside the cyan rectangle.'
+          : 'Read ONLY the single blueprint label, tag, duct ID, room name, or annotation directly at the bright cyan crosshair/circle reticle center (ignore unrelated neighboring text elsewhere in the image).'
+        : isBoxSelection
+          ? 'A bright cyan rectangle is drawn on this image. Read ONLY the HVAC mechanical duct callout / size / elevation / airflow text located STRICTLY INSIDE that cyan rectangle. Completely ignore all other callouts, duct sizes, and numbers outside the cyan rectangle.'
+          : 'Read ONLY the single HVAC mechanical duct callout / annotation tag directly at the bright cyan crosshair/circle reticle center (ignore neighboring callouts elsewhere in the image).';
+
+      const foundRule = isGeneralTextMode
+        ? '- "found": true if ANY readable text, code, number, label, room name, or engineering callout exists inside the target area (e.g. "duct 30830", "DESIGN LAB", "600x400"); false only if empty/unreadable.'
+        : '- "found": true if a readable HVAC duct size, elevation, airflow CFM, or unit/duct tag exists inside the target area; false otherwise.';
 
       const prompt = `${focusInstruction}
-Extract any engineering parameters shown in the target callout:
-- "found": true if a readable HVAC duct size, elevation, airflow CFM, or unit/duct tag exists inside the target area; false otherwise.
+Extract any text or engineering parameters shown in the target area:
+${foundRule}
 - "shape": "RECTANGULAR" (W x H), "ROUND" (ØD or D dia), "FLEX", or "" if unknown.
 - "widthMm" & "heightMm": integer millimeters for rectangular duct (0 if unknown). Convert inches/cm if needed or read mm directly.
 - "diameterMm": integer millimeters for round/flex duct (0 if unknown).
@@ -243,7 +255,7 @@ Extract any engineering parameters shown in the target callout:
 - "lps": integer airflow in L/s (liters per second) if shown as L/s, LPS, LS, or L/sec (convert CFM * 0.47195 or 0 if not shown).
 - "system": "SUPPLY", "RETURN", "EXHAUST", "FRESH", "FLEX", "MAIN_DUCT", or "" if unclear.
 - "name": equipment/zone/trunk label like "AHU-1 SA" or "VAV-03" in original code or concise ${targetLang} ("" if none).
-- "rawText": exact combined text string read inside the target area (e.g. "600x400 / BOD LVL +3.20m / 850 L/s").${safeHint}`;
+- "rawText": exact combined text string read inside the target area (e.g. "duct 30830" or "600x400 / BOD LVL +3.20m / 850 L/s").${safeHint}`;
 
       const response = await ai.models.generateContent({
         model: 'gemini-4-hydrogen',
@@ -438,8 +450,12 @@ Extract any engineering parameters shown in the target callout:
           name
       );
 
+      const foundResult = isGeneralTextMode
+        ? Boolean(rawText) || hasAnyField
+        : (Boolean(parsed.found) || hasAnyField) && hasAnyField;
+
       res.json({
-        found: (Boolean(parsed.found) || hasAnyField) && hasAnyField,
+        found: foundResult,
         ...(validShapes.has(shapeStr) ? { shape: shapeStr } : {}),
         ...(widthMm ? { widthMm } : {}),
         ...(heightMm ? { heightMm } : {}),

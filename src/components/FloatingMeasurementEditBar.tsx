@@ -10,6 +10,7 @@ import {
   Minus,
   Palette,
   Plus,
+  ScanText,
   Trash2,
   Wind,
   X,
@@ -26,6 +27,9 @@ import {
   computeCurveMeasurementMetrics,
   computePolygonMetrics,
   computePolylineMetrics,
+  computeSegmentEndpointIndices,
+  normalizeSelectedVertexIndices,
+  toggleMultiVertexSelection,
 } from '../utils/geometry';
 
 interface FloatingMeasurementEditBarProps {
@@ -36,11 +40,15 @@ interface FloatingMeasurementEditBarProps {
   calibration: PageCalibration | undefined;
   displayUnit: MeasurementUnit;
   focusedVertexIndex: number | null;
+  selectedVertexIndices?: number[];
   onSelectVertex: (vertexIndex: number) => void;
+  onSelectVertexIndices?: (indices: number[]) => void;
   onInsertMidpointAfterVertex: (vertexIndex: number) => void;
   onDeleteVertex: (vertexIndex: number) => void;
   onNudgeVertex?: (vertexIndex: number, dxPx: number, dyPx: number) => void;
+  onNudgeSelectedVertices?: (indices: number[], dxPx: number, dyPx: number) => void;
   onUpdateLabel: (id: string, label: string) => void;
+  onPickTextForLabel?: (item: MeasurementItem) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onTransformCurve?: (id: string, action: 'FLIP' | 'SET_90' | 'SET_180' | 'SET_360') => void;
@@ -58,11 +66,15 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
   calibration,
   displayUnit,
   focusedVertexIndex,
+  selectedVertexIndices,
   onSelectVertex,
+  onSelectVertexIndices,
   onInsertMidpointAfterVertex,
   onDeleteVertex,
   onNudgeVertex,
+  onNudgeSelectedVertices,
   onUpdateLabel,
+  onPickTextForLabel,
   onUpdateStyle,
   onOpenEditDuctSpecs,
   onTransformCurve,
@@ -74,6 +86,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
   const t = TRANSLATIONS[language];
   const [styleOpen, setStyleOpen] = useState(false);
   const [nudgeStepPx, setNudgeStepPx] = useState<1 | 5>(1);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
 
   const minVertices = item.type === 'AREA' || item.type === 'ANGLE' ? 3 : 2;
   const hasVertices = item.type !== 'NOTE' && item.points.length >= 2;
@@ -83,6 +96,58 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
     focusedVertexIndex < item.points.length
       ? focusedVertexIndex
       : 0;
+  const resolvedSelectedIndices = useMemo(
+    () =>
+      normalizeSelectedVertexIndices(
+        selectedVertexIndices,
+        activePtIdx,
+        item.points.length
+      ),
+    [selectedVertexIndices, activePtIdx, item.points.length]
+  );
+  const isMultiSelected = resolvedSelectedIndices.length > 1;
+  const isAllSelected =
+    item.points.length >= 2 && resolvedSelectedIndices.length >= item.points.length;
+
+  const handleSelectStepVertex = (nextIdx: number) => {
+    onSelectVertex(nextIdx);
+    if (multiSelectMode && onSelectVertexIndices) {
+      const nextSet = normalizeSelectedVertexIndices(
+        [...resolvedSelectedIndices, nextIdx],
+        nextIdx,
+        item.points.length
+      );
+      onSelectVertexIndices(nextSet);
+    } else {
+      onSelectVertexIndices?.([nextIdx]);
+    }
+  };
+
+  const handleSelectSegmentPts = () => {
+    if (!onSelectVertexIndices || item.points.length < 2) return;
+    const isClosed = item.type === 'AREA';
+    const maxSeg = isClosed ? item.points.length - 1 : item.points.length - 2;
+    const segIdx = Math.max(0, Math.min(maxSeg, activePtIdx));
+    const segPts = computeSegmentEndpointIndices(segIdx, item.points.length, isClosed);
+    onSelectVertexIndices(segPts);
+  };
+
+  const handleSelectAllPts = () => {
+    if (!onSelectVertexIndices || item.points.length < 2) return;
+    if (isAllSelected) {
+      onSelectVertexIndices([activePtIdx]);
+    } else {
+      onSelectVertexIndices(item.points.map((_, idx) => idx));
+    }
+  };
+
+  const handleDispatchNudge = (dxPx: number, dyPx: number) => {
+    if (isMultiSelected && onNudgeSelectedVertices) {
+      onNudgeSelectedVertices(resolvedSelectedIndices, dxPx, dyPx);
+    } else {
+      onNudgeVertex?.(activePtIdx, dxPx, dyPx);
+    }
+  };
 
   const valueText = useMemo(() => {
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
@@ -230,6 +295,20 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
           className="min-h-[40px] min-w-0 flex-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-sm text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[30px] sm:text-xs"
         />
 
+        {onPickTextForLabel && (
+          <button
+            type="button"
+            data-testid="floating-edit-pick-text"
+            aria-label={t.measurePickTextBtn}
+            title={t.measurePickTextBtn}
+            onClick={() => onPickTextForLabel(item)}
+            className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-[#00E5FF]/50 bg-[#00E5FF]/12 px-2 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/24 whitespace-nowrap sm:min-h-[30px] sm:px-2"
+          >
+            <ScanText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="hidden sm:inline">{t.measurePickTextShort}</span>
+          </button>
+        )}
+
         <button
           type="button"
           aria-label={t.cancel}
@@ -249,7 +328,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                 type="button"
                 data-testid="floating-edit-prev-pt"
                 onClick={() =>
-                  onSelectVertex((activePtIdx - 1 + item.points.length) % item.points.length)
+                  handleSelectStepVertex((activePtIdx - 1 + item.points.length) % item.points.length)
                 }
                 aria-label="Previous vertex"
                 className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px] sm:min-w-[28px]"
@@ -259,9 +338,19 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
               <button
                 type="button"
                 data-testid="floating-edit-active-pt"
-                onClick={() =>
-                  onSelectVertex((activePtIdx + 1) % item.points.length)
-                }
+                onClick={() => {
+                  if (multiSelectMode && onSelectVertexIndices) {
+                    onSelectVertexIndices(
+                      toggleMultiVertexSelection(
+                        resolvedSelectedIndices,
+                        activePtIdx,
+                        item.points.length
+                      )
+                    );
+                  } else {
+                    handleSelectStepVertex((activePtIdx + 1) % item.points.length);
+                  }
+                }}
                 className="font-mono-tabular min-h-[38px] px-1.5 text-[11px] font-bold text-[#00E5FF] whitespace-nowrap sm:min-h-[26px]"
               >
                 P{activePtIdx + 1}/{item.points.length}
@@ -270,7 +359,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                 type="button"
                 data-testid="floating-edit-next-pt"
                 onClick={() =>
-                  onSelectVertex((activePtIdx + 1) % item.points.length)
+                  handleSelectStepVertex((activePtIdx + 1) % item.points.length)
                 }
                 aria-label="Next vertex"
                 className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] sm:min-h-[26px] sm:min-w-[28px]"
@@ -278,6 +367,57 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                 <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
             </div>
+
+            {onSelectVertexIndices && item.points.length >= 2 && (
+              <div className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+                <button
+                  type="button"
+                  data-testid="floating-edit-multi-toggle"
+                  aria-pressed={multiSelectMode}
+                  title={t.editBarMultiPtHint}
+                  onClick={() => setMultiSelectMode((v) => !v)}
+                  className={`min-h-[38px] rounded px-1.5 text-[10.5px] font-bold whitespace-nowrap transition-colors sm:min-h-[26px] sm:text-[10px] ${
+                    multiSelectMode
+                      ? 'bg-[#00E5FF]/20 text-[#00E5FF] ring-1 ring-[#00E5FF]/50'
+                      : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  +Pt
+                </button>
+                <button
+                  type="button"
+                  data-testid="floating-edit-select-seg"
+                  onClick={handleSelectSegmentPts}
+                  className={`min-h-[38px] rounded px-1.5 text-[10.5px] font-bold whitespace-nowrap transition-colors sm:min-h-[26px] sm:text-[10px] ${
+                    resolvedSelectedIndices.length === 2 && !isAllSelected
+                      ? 'bg-[#38BDF8]/20 text-[#38BDF8]'
+                      : 'text-[#CBD5E1] hover:bg-[#1B2430]'
+                  }`}
+                >
+                  {t.editBarSegBtn}
+                </button>
+                <button
+                  type="button"
+                  data-testid="floating-edit-select-all"
+                  onClick={handleSelectAllPts}
+                  className={`min-h-[38px] rounded px-1.5 text-[10.5px] font-bold whitespace-nowrap transition-colors sm:min-h-[26px] sm:text-[10px] ${
+                    isAllSelected
+                      ? 'bg-[#00E5FF]/20 text-[#00E5FF]'
+                      : 'text-[#CBD5E1] hover:bg-[#1B2430]'
+                  }`}
+                >
+                  {t.editBarAllPtsBtn}
+                </button>
+                {isMultiSelected && (
+                  <span
+                    data-testid="floating-edit-selected-count"
+                    className="font-mono-tabular px-1 text-[10px] font-bold text-[#00E5FF] whitespace-nowrap"
+                  >
+                    {t.editBarSelectedCount(resolvedSelectedIndices.length)}
+                  </span>
+                )}
+              </div>
+            )}
 
             <button
               type="button"
@@ -300,7 +440,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
               <span>{t.editBarDelPtBtn.replace(/^-\s*/, '')}</span>
             </button>
 
-            {onNudgeVertex && (
+            {(onNudgeVertex || onNudgeSelectedVertices) && (
               <div
                 data-testid="floating-edit-nudge-pad"
                 className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5"
@@ -310,7 +450,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   type="button"
                   data-testid="nudge-left-btn"
                   aria-label={`${t.nudgeVertexTitle} Left`}
-                  onClick={() => onNudgeVertex(activePtIdx, -nudgeStepPx, 0)}
+                  onClick={() => handleDispatchNudge(-nudgeStepPx, 0)}
                   className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -319,7 +459,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   type="button"
                   data-testid="nudge-up-btn"
                   aria-label={`${t.nudgeVertexTitle} Up`}
-                  onClick={() => onNudgeVertex(activePtIdx, 0, -nudgeStepPx)}
+                  onClick={() => handleDispatchNudge(0, -nudgeStepPx)}
                   className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -328,7 +468,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   type="button"
                   data-testid="nudge-down-btn"
                   aria-label={`${t.nudgeVertexTitle} Down`}
-                  onClick={() => onNudgeVertex(activePtIdx, 0, nudgeStepPx)}
+                  onClick={() => handleDispatchNudge(0, nudgeStepPx)}
                   className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -337,7 +477,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
                   type="button"
                   data-testid="nudge-right-btn"
                   aria-label={`${t.nudgeVertexTitle} Right`}
-                  onClick={() => onNudgeVertex(activePtIdx, nudgeStepPx, 0)}
+                  onClick={() => handleDispatchNudge(nudgeStepPx, 0)}
                   className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[26px] sm:min-w-[28px]"
                 >
                   <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

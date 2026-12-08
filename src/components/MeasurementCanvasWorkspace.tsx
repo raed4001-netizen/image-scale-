@@ -36,6 +36,7 @@ import {
   Redo2,
   Ruler,
   ScanLine,
+  ScanText,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -123,6 +124,7 @@ import {
   computeMeasurementsTotals,
   computePolygonMetrics,
   computePolylineMetrics,
+  computeSegmentEndpointIndices,
   computeViewportNormBounds,
   convertLength,
   findHitDuctSegmentIndex,
@@ -135,9 +137,12 @@ import {
   getScaleFactorPerHeight,
   HitTarget,
   isotropicDistance,
+  normalizeSelectedVertexIndices,
   sampleThreePointArcNorm,
   selectVisibleBulkMeasurementIds,
   solveCircularArcFromThreePoints,
+  toggleMultiVertexSelection,
+  translateSelectedVertices,
 } from '../utils/geometry';
 import {
   buildCadRadialMeasurementPayload,
@@ -242,9 +247,12 @@ import {
 import {
   collectDuctRunTerminals,
   computeIncomingDirectionIso,
+  DuctRunPointSnap,
   DuctRunTerminal,
   DuctTwoPointElbowBridgeCandidate,
+  extractPointContinuationDraft,
   extractTerminalContinuationDraft,
+  findDuctRunPointSnap,
   findDuctRunTerminalSnap,
   findTwoPointDuctElbowBridge,
   mergeTwoDuctRunsWithElbowBridge,
@@ -322,11 +330,14 @@ import {
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
 import {
+  formatMeasurementInfoFromCallout,
   hasNumericDuctSpec,
   ParsedHvacCalloutInfo,
   parseHvacCalloutTexts,
   readDuctTagInBox,
   readDuctTagOrLeaderAtClick,
+  readMeasurementTextAtClick,
+  readMeasurementTextInBox,
 } from '../utils/hvacLeaderTagEngine';
 import {
   findNearbySymbolsForDuctPath,
@@ -829,6 +840,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [arcBulgeSide, setArcBulgeSide] = useState<1 | -1>(1);
   const [hoveredRadialPrimitive, setHoveredRadialPrimitive] = useState<RadialCadPrimitiveHit | null>(null);
   const [measurementSegmentMode, setMeasurementSegmentMode] = useState<'STRAIGHT' | 'ARC'>('STRAIGHT');
+  const [draftMeasurementLabel, setDraftMeasurementLabel] = useState<string>('');
   const [reducerEndMeta, setReducerEndMeta] = useState<ReducerEndMetaState>({
     widthMm: '',
     heightMm: '',
@@ -840,6 +852,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     scope: 'DRAFT' | 'MEASUREMENT';
     itemId?: string;
     vertexIndex: number;
+    selectedIndices?: number[];
   } | null>(null);
   const [isDuctBoxScanMode, setIsDuctBoxScanMode] = useState(false);
   const [ductMarqueePurpose, setDuctMarqueePurpose] = useState<'SCAN' | 'ZONE_NETWORK'>('SCAN');
@@ -930,7 +943,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
   const [draftAttachedSymbols, setDraftAttachedSymbols] = useState<DuctAttachedSymbol[]>([]);
   const [ductLeaderPickTarget, setDuctLeaderPickTarget] = useState<{
-    mode: 'DRAFT_MAIN' | 'DRAFT_SEGMENT' | 'MEASUREMENT_SEGMENT';
+    mode:
+      | 'DRAFT_MAIN'
+      | 'DRAFT_SEGMENT'
+      | 'MEASUREMENT_SEGMENT'
+      | 'MEASUREMENT_LABEL'
+      | 'MEASUREMENT_DRAFT_LABEL';
     itemId?: string;
     segIdx?: number;
     returnToDrawer?: 'QUANTITIES' | 'DUCT_ORDER';
@@ -1437,8 +1455,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   } | null>(null);
   const dragHandleRef = useRef<{
     target:
-      | HitTarget
-      | { kind: 'DRAFT_VERTEX'; pointIndex: number }
+      | (HitTarget & { vertexIndices?: number[] })
+      | { kind: 'DRAFT_VERTEX'; pointIndex: number; vertexIndices?: number[] }
+      | { kind: 'DRAFT_MULTI_VERTICES'; pointIndex: number; vertexIndices: number[] }
+      | { kind: 'MEASUREMENT_BODY_DRAG'; itemId: string; segmentIndex: number; vertexIndices: number[] }
       | { kind: 'DRAFT_ARC_APEX'; segmentIndex: number }
       | { kind: 'MEASUREMENT_ARC_APEX'; itemId: string; segmentIndex: number }
       | {
@@ -1450,6 +1470,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           isDuct: boolean;
         };
     beforeSnapshot: WorkspaceSnapshot;
+    beforeDraftPoints?: NormalizedPoint[];
+    beforeDraftCurves?: DuctSegmentCurve[];
+    downNorm?: NormalizedPoint;
     moved: boolean;
     downScreen?: { x: number; y: number };
     closeAreaOnClick?: boolean;
@@ -2923,19 +2946,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const commitDistance = useCallback(
     (p1: NormalizedPoint, p2: NormalizedPoint, label = '') => {
       pushUndoSnapshot();
+      const resolvedLabel = label || draftMeasurementLabel.trim();
       const newItem: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
         type: 'DISTANCE',
         points: [p1, p2],
-        label,
+        label: resolvedLabel,
         color: preferredStrokeColor,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
+      if (!label && draftMeasurementLabel) setDraftMeasurementLabel('');
       if (chainMode && activeTool === 'DISTANCE') {
         setDraftPoints([p2]);
       } else {
@@ -2944,6 +2969,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     },
     [
       pushUndoSnapshot,
+      draftMeasurementLabel,
       project.id,
       currentPageIndex,
       preferredStrokeColor,
@@ -2963,13 +2989,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ): string | null => {
       if (pts.length < 2) return null;
       pushUndoSnapshot();
+      const resolvedLabel = !ductMeta && !label ? draftMeasurementLabel.trim() : label;
       const base: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
         type: 'DISTANCE',
         points: pts.map((p) => ({ ...p })),
-        label,
+        label: resolvedLabel,
         color: colorOverride ?? preferredStrokeColor,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
@@ -2980,15 +3007,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
       setDraftPoints([]);
+      if (!ductMeta && !label && draftMeasurementLabel) setDraftMeasurementLabel('');
       return newItem.id;
     },
-    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeColor, preferredStrokeWidth]
+    [
+      pushUndoSnapshot,
+      draftMeasurementLabel,
+      project.id,
+      currentPageIndex,
+      preferredStrokeColor,
+      preferredStrokeWidth,
+    ]
   );
 
   const commitCurveMeasurement = useCallback(
     (payload: RadialCurveCommitPayload): string | null => {
       if (payload.points.length < 2) return null;
       pushUndoSnapshot();
+      const resolvedLabel = payload.label || draftMeasurementLabel.trim();
       const newItem: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
@@ -2996,7 +3032,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         type: 'CURVE',
         points: payload.points.map((p) => ({ ...p })),
         curveMeta: payload.curveMeta,
-        label: payload.label,
+        label: resolvedLabel,
         color: preferredStrokeColor,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
@@ -3008,9 +3044,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setPendingArcApex(null);
       setHoveredRadialPrimitive(null);
       setFocusedVertex(null);
+      if (!payload.label && draftMeasurementLabel) setDraftMeasurementLabel('');
       return newItem.id;
     },
-    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeColor, preferredStrokeWidth]
+    [
+      pushUndoSnapshot,
+      draftMeasurementLabel,
+      project.id,
+      currentPageIndex,
+      preferredStrokeColor,
+      preferredStrokeWidth,
+    ]
   );
 
   const handleTransformCurveMeasurement = useCallback(
@@ -4181,6 +4225,109 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [handleOpenEditDuctMeta, viewportSize.width, viewportSize.height]
   );
 
+  const handleNudgeVertices = useCallback(
+    (
+      scope: 'DRAFT' | 'MEASUREMENT',
+      vertexIndices: readonly number[],
+      dxScreenPx: number,
+      dyScreenPx: number,
+      itemId?: string
+    ) => {
+      if (!renderedPage) return;
+      const safeZoom = Math.max(0.05, zoom || 1);
+      const dxNorm = dxScreenPx / (Math.max(1, renderedPage.width) * safeZoom);
+      const dyNorm = dyScreenPx / (Math.max(1, renderedPage.height) * safeZoom);
+      if (scope === 'DRAFT') {
+        const cleanIndices = normalizeSelectedVertexIndices(
+          vertexIndices,
+          null,
+          draftPoints.length
+        );
+        if (cleanIndices.length === 0) return;
+        const translatedPts = translateSelectedVertices(
+          draftPoints,
+          cleanIndices,
+          dxNorm,
+          dyNorm,
+          draftSegmentCurves,
+          activeTool === 'AREA'
+        );
+        setDraftPoints(translatedPts.points);
+        if (translatedPts.segmentCurves) {
+          setDraftSegmentCurves(translatedPts.segmentCurves);
+        }
+        setFocusedVertex((prev) => ({
+          scope: 'DRAFT',
+          vertexIndex:
+            prev && prev.scope === 'DRAFT' && cleanIndices.includes(prev.vertexIndex)
+              ? prev.vertexIndex
+              : cleanIndices[0],
+          selectedIndices: cleanIndices,
+        }));
+        return;
+      }
+      if (scope === 'MEASUREMENT' && itemId) {
+        const target = measurements.find((m) => m.id === itemId);
+        if (!target) return;
+        const cleanIndices = normalizeSelectedVertexIndices(
+          vertexIndices,
+          null,
+          target.points.length
+        );
+        if (cleanIndices.length === 0) return;
+        pushUndoSnapshot();
+        setMeasurements((prev) =>
+          prev.map((m) => {
+            if (m.id !== itemId) return m;
+            const tr = translateSelectedVertices(
+              m.points,
+              cleanIndices,
+              dxNorm,
+              dyNorm,
+              m.ductMeta?.segmentCurves ?? m.segmentCurves,
+              m.type === 'AREA'
+            );
+            return {
+              ...m,
+              points: tr.points,
+              ...(m.ductMeta && tr.segmentCurves
+                ? {
+                    ductMeta: {
+                      ...m.ductMeta,
+                      segmentCurves: tr.segmentCurves,
+                    },
+                  }
+                : m.segmentCurves && tr.segmentCurves
+                  ? { segmentCurves: tr.segmentCurves }
+                  : {}),
+            };
+          })
+        );
+        setFocusedVertex((prev) => ({
+          scope: 'MEASUREMENT',
+          itemId,
+          vertexIndex:
+            prev &&
+            prev.scope === 'MEASUREMENT' &&
+            prev.itemId === itemId &&
+            cleanIndices.includes(prev.vertexIndex)
+              ? prev.vertexIndex
+              : cleanIndices[0],
+          selectedIndices: cleanIndices,
+        }));
+      }
+    },
+    [
+      renderedPage,
+      zoom,
+      draftPoints,
+      draftSegmentCurves,
+      activeTool,
+      measurements,
+      pushUndoSnapshot,
+    ]
+  );
+
   const handleNudgeVertex = useCallback(
     (
       scope: 'DRAFT' | 'MEASUREMENT',
@@ -4189,55 +4336,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       dyScreenPx: number,
       itemId?: string
     ) => {
-      if (!renderedPage) return;
-      if (scope === 'DRAFT') {
-        if (vertexIndex < 0 || vertexIndex >= draftPoints.length) return;
-        setDraftPoints((prev) =>
-          prev.map((pt, idx) =>
-            idx === vertexIndex
-              ? computeVertexNudgeNorm(
-                  pt,
-                  dxScreenPx,
-                  dyScreenPx,
-                  renderedPage.width,
-                  renderedPage.height,
-                  zoom
-                )
-              : pt
-          )
-        );
-        setFocusedVertex({ scope: 'DRAFT', vertexIndex });
-        return;
-      }
-      if (scope === 'MEASUREMENT' && itemId) {
-        const target = measurements.find((m) => m.id === itemId);
-        if (!target || vertexIndex < 0 || vertexIndex >= target.points.length) return;
-        pushUndoSnapshot();
-        setMeasurements((prev) =>
-          prev.map((m) =>
-            m.id !== itemId
-              ? m
-              : {
-                  ...m,
-                  points: m.points.map((pt, idx) =>
-                    idx === vertexIndex
-                      ? computeVertexNudgeNorm(
-                          pt,
-                          dxScreenPx,
-                          dyScreenPx,
-                          renderedPage.width,
-                          renderedPage.height,
-                          zoom
-                        )
-                      : pt
-                  ),
-                }
-          )
-        );
-        setFocusedVertex({ scope: 'MEASUREMENT', itemId, vertexIndex });
-      }
+      handleNudgeVertices(scope, [vertexIndex], dxScreenPx, dyScreenPx, itemId);
     },
-    [renderedPage, draftPoints.length, zoom, measurements, pushUndoSnapshot]
+    [handleNudgeVertices]
   );
 
   const handleDeleteVertex = useCallback(
@@ -4395,13 +4496,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const startContinuationFromDuctTerminal = useCallback(
-    (terminal: DuctRunTerminal) => {
+    (terminal: DuctRunTerminal | DuctRunPointSnap) => {
       if (!renderedPage) return;
-      const continuation = extractTerminalContinuationDraft(
-        terminal,
-        currentPageMeasurements,
-        language
-      );
+      const continuation =
+        'pointKind' in terminal
+          ? extractPointContinuationDraft(terminal, currentPageMeasurements, language)
+          : extractTerminalContinuationDraft(terminal, currentPageMeasurements, language);
+      const isMidRun = 'isMidRunBranch' in continuation && continuation.isMidRunBranch;
       setEditingDuctMeasurementId(null);
       setSelectedId(null);
       setIsScaleSelected(false);
@@ -4427,7 +4528,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setDuctDraftMeta(continuation.draftMeta);
       setActiveDuctZone(createActiveDuctZoneFromMeta(continuation.draftMeta));
       showToast(
-        t.ductContinueEndpointNotice(continuation.sizeSummary, continuation.optionGroup)
+        isMidRun
+          ? t.ductContinueAnyPointNotice(continuation.sizeSummary, continuation.optionGroup)
+          : t.ductContinueEndpointNotice(continuation.sizeSummary, continuation.optionGroup)
       );
     },
     [renderedPage, currentPageMeasurements, language, showToast, t]
@@ -4717,10 +4820,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       if (ductPlacementMode === 'ELBOW_ARC') {
         const pageW = renderedPage.width * zoom;
         const pageH = renderedPage.height * zoom;
-        const endTerm = findDuctRunTerminalSnap(pt, currentPageMeasurements, {
+        const endTerm = findDuctRunPointSnap(pt, currentPageMeasurements, {
           pageWidthScreenPx: pageW,
           pageHeightScreenPx: pageH,
           tolerancePx: isCoarsePointer ? 26 : 18,
+          segmentTolerancePx: isCoarsePointer ? 14 : 10,
         });
         const targetEndPt = endTerm ? endTerm.point : pt;
 
@@ -4741,14 +4845,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }
         }
 
-        // Fast 2-point tangent elbow whenever incoming (straight draft or terminal 1) or outgoing (terminal 2) direction is known
+        // Fast 2-point tangent elbow whenever incoming (straight draft or point 1) or outgoing (point 2) direction is known
         if (!isManualThreePtElbow && !pendingArcApex) {
           const startTerm =
             prevLen === 1
-              ? findDuctRunTerminalSnap(prevPt, currentPageMeasurements, {
+              ? findDuctRunPointSnap(prevPt, currentPageMeasurements, {
                   pageWidthScreenPx: pageW,
                   pageHeightScreenPx: pageH,
                   tolerancePx: 14,
+                  segmentTolerancePx: 10,
+                  includeGenericDistance: true,
                 })
               : null;
           const incomingDirIso =
@@ -6222,7 +6328,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         pageIndex: currentPageIndex,
         type: 'ANGLE',
         points: [p1, vertex, p2],
-        label: '',
+        label: draftMeasurementLabel.trim(),
         color: TOOL_COLORS.ANGLE,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
@@ -6230,21 +6336,23 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
       setDraftPoints([]);
+      if (draftMeasurementLabel) setDraftMeasurementLabel('');
     },
-    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+    [pushUndoSnapshot, draftMeasurementLabel, project.id, currentPageIndex, preferredStrokeWidth]
   );
 
   const commitArea = useCallback(
     (pts: NormalizedPoint[], label = '', ductMeta?: DuctRunMetadata) => {
       if (pts.length < 3) return;
       pushUndoSnapshot();
+      const resolvedLabel = !ductMeta && !label ? draftMeasurementLabel.trim() : label;
       const base: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
         type: 'AREA',
         points: pts,
-        label,
+        label: resolvedLabel,
         color: TOOL_COLORS.AREA,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
@@ -6254,8 +6362,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setSelectedId(newItem.id);
       setDraftPoints([]);
       setDraftSegmentCurves([]);
+      if (!ductMeta && !label && draftMeasurementLabel) setDraftMeasurementLabel('');
     },
-    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+    [pushUndoSnapshot, draftMeasurementLabel, project.id, currentPageIndex, preferredStrokeWidth]
   );
 
   const handleRunBulkDuctScan = useCallback(
@@ -7392,16 +7501,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         pageIndex: currentPageIndex,
         type: 'NOTE',
         points: [pt],
-        label: '',
+        label: draftMeasurementLabel.trim(),
         color: TOOL_COLORS.NOTE,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
+      if (draftMeasurementLabel) setDraftMeasurementLabel('');
       setActiveTool('PAN');
     },
-    [pushUndoSnapshot, project.id, currentPageIndex, preferredStrokeWidth]
+    [pushUndoSnapshot, draftMeasurementLabel, project.id, currentPageIndex, preferredStrokeWidth]
   );
 
   const handleDeleteById = useCallback(
@@ -7798,17 +7908,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       !isAiTraceMode &&
       activeTool === 'DUCT' &&
       ductDrawMode === 'P2P' &&
-      allowElbowAutoSnap &&
       !pendingArcApex &&
-      !bridgeElbow &&
-      (draftPoints.length === 0 ||
-        (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1))
-        ? findDuctRunTerminalSnap(crosshairNorm, currentPageMeasurements, {
+      !bridgeElbow
+        ? findDuctRunPointSnap(crosshairNorm, currentPageMeasurements, {
             pageWidthScreenPx: pageW,
             pageHeightScreenPx: pageH,
-            tolerancePx: isCoarsePointer ? 28 : 22,
-            ...(draftPoints.length === 1
-              ? { excludePointIso: { point: draftPoints[0], minDistIso: 0.005 } }
+            tolerancePx: isCoarsePointer ? 26 : 20,
+            segmentTolerancePx: isCoarsePointer ? 14 : 10,
+            includeGenericDistance: draftPoints.length === 0,
+            ...(draftPoints.length >= 1
+              ? {
+                  excludePointIso: {
+                    point: draftPoints[draftPoints.length - 1],
+                    minDistIso: 0.005,
+                  },
+                }
               : {}),
           })
         : null;
@@ -8334,16 +8448,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               return;
             }
           }
-          if (
-            draftPoints.length === 0 ||
-            (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length === 1)
-          ) {
-            const termHit = findDuctRunTerminalSnap(pt, currentPageMeasurements, {
+          if (!pendingArcApex) {
+            const termHit = findDuctRunPointSnap(pt, currentPageMeasurements, {
               pageWidthScreenPx: pageScreenW,
               pageHeightScreenPx: pageScreenH,
-              tolerancePx: isCoarsePointer ? 28 : 22,
-              ...(draftPoints.length === 1
-                ? { excludePointIso: { point: draftPoints[0], minDistIso: 0.005 } }
+              tolerancePx: isCoarsePointer ? 26 : 20,
+              segmentTolerancePx: isCoarsePointer ? 14 : 10,
+              includeGenericDistance: draftPoints.length === 0,
+              ...(draftPoints.length >= 1
+                ? {
+                    excludePointIso: {
+                      point: draftPoints[draftPoints.length - 1],
+                      minDistIso: 0.005,
+                    },
+                  }
                 : {}),
             });
             if (termHit) {
@@ -8753,6 +8871,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setDraftPoints([]);
       setDraftSegmentCurves([]);
       setPendingArcApex(null);
+      setDraftMeasurementLabel('');
       return;
     }
     if (pendingQuickScale) {
@@ -8839,6 +8958,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setIsAiTapMode(false);
         setIsAiTraceMode(false);
         setDuctLeaderPickTarget(null);
+        tagReadMarqueeRef.current = null;
+        setTagReadMarqueeRect(null);
+        setDraftMeasurementLabel('');
         setAiScannedShapes([]);
         setAiScannedSummary(null);
         setIsPageNavOpen(false);
@@ -8908,7 +9030,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           const step = e.shiftKey ? 5 : 1;
           const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
           const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
-          handleNudgeVertex(targetScope.scope, targetScope.vertexIndex, dx, dy, targetScope.itemId);
+          const multiIndices =
+            focusedVertex &&
+            focusedVertex.scope === targetScope.scope &&
+            focusedVertex.itemId === targetScope.itemId &&
+            focusedVertex.selectedIndices &&
+            focusedVertex.selectedIndices.length > 1
+              ? focusedVertex.selectedIndices
+              : [targetScope.vertexIndex];
+          handleNudgeVertices(targetScope.scope, multiIndices, dx, dy, targetScope.itemId);
         }
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         if (focusedVertex) {
@@ -8942,21 +9072,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           setActiveTool('PAN');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
         } else if (k === 's') {
           setActiveTool('SCALE');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
         } else if (k === 'd') {
           setActiveTool('DISTANCE');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
         } else if (k === 'k') {
           setActiveTool('CLEARANCE');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
           setLockedClearanceSource(null);
           setLiveClearanceProbe(null);
@@ -8964,21 +9098,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           setActiveTool('DUCT');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
         } else if (k === 'a') {
           setActiveTool('ANGLE');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
         } else if (k === 'r') {
           setActiveTool('AREA');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
         } else if (k === 'n') {
           setActiveTool('NOTE');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
+          setDraftMeasurementLabel('');
           resetDuctDraftState();
         } else if (k === 'm') {
           onUpdatePreferences({ snapEnabled: !snapEnabled });
@@ -9037,6 +9175,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     handleFinishSmartDuctRun,
     handleDeleteVertex,
     handleNudgeVertex,
+    handleNudgeVertices,
     resetDuctDraftState,
     handleUndo,
     handleRedo,
@@ -9187,6 +9326,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !isLayerPickerActive &&
         !isAiTapMode &&
         !isAiTraceMode &&
+        !ductLeaderPickTarget &&
         draftPoints.length === 0 &&
         !pendingQuickScale &&
         (renderedPage.vectorShapes?.length ?? 0) > 0 &&
@@ -9281,6 +9421,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !isLayerPickerActive &&
         !isAiTapMode &&
         !isAiTraceMode &&
+        !ductLeaderPickTarget &&
         !(activeTool === 'DUCT' && ductDrawMode === 'AUTO' && giantHit) &&
         (draftPoints.length === 0 || activeTool === 'DUCT') &&
         !pendingQuickScale &&
@@ -9381,12 +9522,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !isAiTraceMode &&
         activeTool === 'DUCT' &&
         ductDrawMode === 'P2P' &&
-        allowElbowAutoSnapHover &&
-        !pendingArcApex &&
-        (draftPoints.length === 0 ||
-          (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1))
+        !pendingArcApex
       ) {
-        if (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1) {
+        if (
+          allowElbowAutoSnapHover &&
+          ductPlacementMode === 'ELBOW_ARC' &&
+          draftPoints.length <= 1
+        ) {
           bridgeElbowHit = findTwoPointDuctElbowBridge(rawNorm, currentPageMeasurements, {
             aspectRatio: aspect,
             calibration: currentCalibration,
@@ -9397,12 +9539,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           });
         }
         if (!bridgeElbowHit) {
-          const termHit = findDuctRunTerminalSnap(rawNorm, currentPageMeasurements, {
+          const termHit = findDuctRunPointSnap(rawNorm, currentPageMeasurements, {
             pageWidthScreenPx: pageScreenW,
             pageHeightScreenPx: pageScreenH,
-            tolerancePx: isTouchOrPen ? 28 : 22,
-            ...(draftPoints.length === 1
-              ? { excludePointIso: { point: draftPoints[0], minDistIso: 0.005 } }
+            tolerancePx: isTouchOrPen ? 26 : 20,
+            segmentTolerancePx: isTouchOrPen ? 14 : 10,
+            includeGenericDistance: draftPoints.length === 0,
+            ...(draftPoints.length >= 1
+              ? {
+                  excludePointIso: {
+                    point: draftPoints[draftPoints.length - 1],
+                    minDistIso: 0.005,
+                  },
+                }
               : {}),
           });
           if (termHit) {
@@ -9611,6 +9760,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (
+        !ductLeaderPickTarget &&
         (hoverMeasureEnabled ||
           (activeTool === 'DISTANCE' && measureSubMode === 'AUTO' && chainMode) ||
           activeTool === 'SCALE') &&
@@ -9919,7 +10069,60 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
       }
       if (bestDraftIdx >= 0) {
-        setFocusedVertex({ scope: 'DRAFT', vertexIndex: bestDraftIdx });
+        if (e.shiftKey) {
+          const curSel =
+            focusedVertex?.scope === 'DRAFT'
+              ? normalizeSelectedVertexIndices(
+                  focusedVertex.selectedIndices,
+                  focusedVertex.vertexIndex,
+                  draftPoints.length
+                )
+              : [];
+          const nextSel =
+            curSel.length > 0
+              ? toggleMultiVertexSelection(curSel, bestDraftIdx, draftPoints.length)
+              : [bestDraftIdx];
+          setFocusedVertex({
+            scope: 'DRAFT',
+            vertexIndex: bestDraftIdx,
+            selectedIndices: nextSel,
+          });
+          return;
+        }
+        const existingDraftMulti =
+          focusedVertex?.scope === 'DRAFT' &&
+          focusedVertex.selectedIndices &&
+          focusedVertex.selectedIndices.length > 1 &&
+          focusedVertex.selectedIndices.includes(bestDraftIdx)
+            ? focusedVertex.selectedIndices
+            : null;
+        if (existingDraftMulti) {
+          setFocusedVertex({
+            scope: 'DRAFT',
+            vertexIndex: bestDraftIdx,
+            selectedIndices: existingDraftMulti,
+          });
+          dragHandleRef.current = {
+            target: {
+              kind: 'DRAFT_MULTI_VERTICES',
+              pointIndex: bestDraftIdx,
+              vertexIndices: existingDraftMulti,
+            },
+            beforeSnapshot: cloneSnapshot(calibrations, measurements),
+            beforeDraftPoints: draftPoints.map((p) => ({ ...p })),
+            beforeDraftCurves: draftSegmentCurves.map((c) => ({ ...c })),
+            downNorm: rawNorm,
+            moved: false,
+            downScreen: { x: e.clientX, y: e.clientY },
+          };
+          setIsDraggingAnyHandle(true);
+          return;
+        }
+        setFocusedVertex({
+          scope: 'DRAFT',
+          vertexIndex: bestDraftIdx,
+          selectedIndices: [bestDraftIdx],
+        });
         dragHandleRef.current = {
           target: { kind: 'DRAFT_VERTEX', pointIndex: bestDraftIdx },
           beforeSnapshot: cloneSnapshot(calibrations, measurements),
@@ -10061,19 +10264,71 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       );
       if (hit && (hit.kind === 'MEASUREMENT_HANDLE' || hit.kind === 'CALIBRATION_HANDLE')) {
         if (hit.kind === 'MEASUREMENT_HANDLE') {
+          if (
+            e.shiftKey &&
+            hit.pointIndex !== undefined &&
+            (activeTool === 'PAN' ||
+              selectedId === hit.itemId ||
+              editingDuctMeasurement?.id === hit.itemId)
+          ) {
+            const clickedItem = currentPageMeasurements.find((m) => m.id === hit.itemId);
+            if (clickedItem) {
+              setSelectedId(hit.itemId);
+              setIsScaleSelected(false);
+              const curSel =
+                focusedVertex?.scope === 'MEASUREMENT' && focusedVertex.itemId === hit.itemId
+                  ? normalizeSelectedVertexIndices(
+                      focusedVertex.selectedIndices,
+                      focusedVertex.vertexIndex,
+                      clickedItem.points.length
+                    )
+                  : [];
+              const nextSel =
+                curSel.length > 0
+                  ? toggleMultiVertexSelection(curSel, hit.pointIndex, clickedItem.points.length)
+                  : [hit.pointIndex];
+              setFocusedVertex({
+                scope: 'MEASUREMENT',
+                itemId: hit.itemId,
+                vertexIndex: hit.pointIndex,
+                selectedIndices: nextSel,
+              });
+              return;
+            }
+          }
           setSelectedId(hit.itemId);
           setIsScaleSelected(false);
+          const multiSelectionForHandle =
+            hit.pointIndex !== undefined &&
+            focusedVertex?.scope === 'MEASUREMENT' &&
+            focusedVertex.itemId === hit.itemId &&
+            focusedVertex.selectedIndices &&
+            focusedVertex.selectedIndices.length > 1 &&
+            focusedVertex.selectedIndices.includes(hit.pointIndex)
+              ? focusedVertex.selectedIndices
+              : undefined;
           if (hit.pointIndex !== undefined) {
             setFocusedVertex({
               scope: 'MEASUREMENT',
               itemId: hit.itemId,
               vertexIndex: hit.pointIndex,
+              selectedIndices: multiSelectionForHandle ?? [hit.pointIndex],
             });
           }
-        } else {
-          setIsScaleSelected(true);
-          setSelectedId(null);
+          dragHandleRef.current = {
+            target: multiSelectionForHandle
+              ? { ...hit, vertexIndices: multiSelectionForHandle }
+              : hit,
+            beforeSnapshot: cloneSnapshot(calibrations, measurements),
+            downNorm: rawNorm,
+            moved: false,
+            downScreen: { x: e.clientX, y: e.clientY },
+          };
+          setIsDraggingAnyHandle(true);
+          return;
         }
+        setIsScaleSelected(true);
+        setSelectedId(null);
         dragHandleRef.current = {
           target: hit,
           beforeSnapshot: cloneSnapshot(calibrations, measurements),
@@ -10084,8 +10339,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         return;
       }
 
-      // Edge midpoint '+' insertion + drag on selected / highlighted measurement
-      if (activeEditableMeas && activeEditableMeas.points.length >= 2 && activeEditableMeas.type !== 'NOTE') {
+      // Edge midpoint '+' insertion + drag on selected / highlighted measurement (PAN or active duct edit mode only, so drawing tools continue/branch from any point cleanly)
+      if (
+        activeEditableMeas &&
+        activeEditableMeas.points.length >= 2 &&
+        activeEditableMeas.type !== 'NOTE' &&
+        (activeTool === 'PAN' || editingDuctMeasurement?.id === activeEditableMeas.id)
+      ) {
         const midHit = findSegmentMidpointHandle(
           rawNorm,
           activeEditableMeas.points,
@@ -10156,6 +10416,54 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             },
             beforeSnapshot: beforeSnap,
             moved: true,
+            downScreen: { x: e.clientX, y: e.clientY },
+          };
+          setIsDraggingAnyHandle(true);
+          return;
+        }
+      }
+
+      // Grabbing the segment body of an already-selected/edited measurement drags that segment (or all multi-selected vertices) rigidly
+      if (
+        activeEditableMeas &&
+        activeEditableMeas.type !== 'NOTE' &&
+        activeEditableMeas.points.length >= 2 &&
+        hit &&
+        hit.kind === 'MEASUREMENT_BODY' &&
+        hit.itemId === activeEditableMeas.id &&
+        (activeTool === 'PAN' || editingDuctMeasurement?.id === activeEditableMeas.id)
+      ) {
+        const segIdx = hit.segmentIndex ?? 0;
+        const moveIndices =
+          focusedVertex?.scope === 'MEASUREMENT' &&
+          focusedVertex.itemId === activeEditableMeas.id &&
+          focusedVertex.selectedIndices &&
+          focusedVertex.selectedIndices.length > 1
+            ? focusedVertex.selectedIndices
+            : hit.segmentIndex !== undefined
+              ? computeSegmentEndpointIndices(
+                  segIdx,
+                  activeEditableMeas.points.length,
+                  activeEditableMeas.type === 'AREA'
+                )
+              : activeEditableMeas.points.map((_, idx) => idx);
+        if (moveIndices.length > 0) {
+          setFocusedVertex({
+            scope: 'MEASUREMENT',
+            itemId: activeEditableMeas.id,
+            vertexIndex: moveIndices[0],
+            selectedIndices: moveIndices,
+          });
+          dragHandleRef.current = {
+            target: {
+              kind: 'MEASUREMENT_BODY_DRAG',
+              itemId: activeEditableMeas.id,
+              segmentIndex: segIdx,
+              vertexIndices: moveIndices,
+            },
+            beforeSnapshot: cloneSnapshot(calibrations, measurements),
+            downNorm: rawNorm,
+            moved: false,
             downScreen: { x: e.clientX, y: e.clientY },
           };
           setIsDraggingAnyHandle(true);
@@ -10496,6 +10804,77 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       const aspect = renderedPage.width / Math.max(1, renderedPage.height);
 
+      if (target.kind === 'DRAFT_MULTI_VERTICES') {
+        const downNormPt = dragHandleRef.current.downNorm;
+        const origPts = dragHandleRef.current.beforeDraftPoints;
+        const origCurves = dragHandleRef.current.beforeDraftCurves;
+        if (downNormPt && origPts) {
+          let dxRaw = rawNorm.x - downNormPt.x;
+          let dyRaw = rawNorm.y - downNormPt.y;
+          if (useOrtho) {
+            if (Math.abs(dxRaw * aspect) >= Math.abs(dyRaw)) dyRaw = 0;
+            else dxRaw = 0;
+          }
+          const translated = translateSelectedVertices(
+            origPts,
+            target.vertexIndices,
+            dxRaw,
+            dyRaw,
+            origCurves,
+            activeTool === 'AREA'
+          );
+          setDraftPoints(translated.points);
+          if (translated.segmentCurves) {
+            setDraftSegmentCurves(translated.segmentCurves);
+          }
+        }
+        return;
+      }
+
+      if (target.kind === 'MEASUREMENT_BODY_DRAG') {
+        const downNormPt = dragHandleRef.current.downNorm;
+        const origItem = dragHandleRef.current.beforeSnapshot.measurements.find(
+          (item) => item.id === target.itemId
+        );
+        if (downNormPt && origItem) {
+          let dxRaw = rawNorm.x - downNormPt.x;
+          let dyRaw = rawNorm.y - downNormPt.y;
+          if (useOrtho) {
+            if (Math.abs(dxRaw * aspect) >= Math.abs(dyRaw)) dyRaw = 0;
+            else dxRaw = 0;
+          }
+          const translated = translateSelectedVertices(
+            origItem.points,
+            target.vertexIndices,
+            dxRaw,
+            dyRaw,
+            origItem.ductMeta?.segmentCurves ?? origItem.segmentCurves,
+            origItem.type === 'AREA'
+          );
+          setMeasurements((prev) =>
+            prev.map((m) =>
+              m.id !== target.itemId
+                ? m
+                : {
+                    ...m,
+                    points: translated.points,
+                    ...(m.ductMeta && translated.segmentCurves
+                      ? {
+                          ductMeta: {
+                            ...m.ductMeta,
+                            segmentCurves: translated.segmentCurves,
+                          },
+                        }
+                      : m.segmentCurves && translated.segmentCurves
+                        ? { segmentCurves: translated.segmentCurves }
+                        : {}),
+                  }
+            )
+          );
+        }
+        return;
+      }
+
       if (target.kind === 'DRAFT_VERTEX') {
         const pIdx = target.pointIndex;
         setDraftPoints((prev) => prev.map((pt, idx) => (idx === pIdx ? snappedPt : pt)));
@@ -10571,6 +10950,49 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         );
       } else if (target.kind === 'MEASUREMENT_HANDLE' && target.pointIndex !== undefined) {
         const pIdx = target.pointIndex;
+        const multiIndices = target.vertexIndices;
+        const origItem =
+          multiIndices && multiIndices.length > 1
+            ? dragHandleRef.current.beforeSnapshot.measurements.find(
+                (item) => item.id === target.itemId
+              )
+            : undefined;
+        if (origItem && multiIndices && multiIndices.length > 1) {
+          const origPt = origItem.points[pIdx];
+          if (origPt) {
+            const dxDelta = snappedPt.x - origPt.x;
+            const dyDelta = snappedPt.y - origPt.y;
+            const translated = translateSelectedVertices(
+              origItem.points,
+              multiIndices,
+              dxDelta,
+              dyDelta,
+              origItem.ductMeta?.segmentCurves ?? origItem.segmentCurves,
+              origItem.type === 'AREA'
+            );
+            setMeasurements((prev) =>
+              prev.map((m) =>
+                m.id !== target.itemId
+                  ? m
+                  : {
+                      ...m,
+                      points: translated.points,
+                      ...(m.ductMeta && translated.segmentCurves
+                        ? {
+                            ductMeta: {
+                              ...m.ductMeta,
+                              segmentCurves: translated.segmentCurves,
+                            },
+                          }
+                        : m.segmentCurves && translated.segmentCurves
+                          ? { segmentCurves: translated.segmentCurves }
+                          : {}),
+                    }
+              )
+            );
+          }
+          return;
+        }
         setMeasurements((prev) =>
           prev.map((m) => {
             if (m.id !== target.itemId) return m;
@@ -10800,14 +11222,29 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
       if (
         !dragInfo.moved &&
+        dragInfo.target.kind === 'MEASUREMENT_BODY_DRAG' &&
+        activeTool === 'PAN'
+      ) {
+        const bodyTarget = dragInfo.target;
+        const hitItem = currentPageMeasurements.find((item) => item.id === bodyTarget.itemId);
+        if (hitItem?.ductMeta) {
+          focusDuctSegmentForQuickEdit(
+            bodyTarget.segmentIndex,
+            { x: e.clientX, y: e.clientY },
+            editingDuctMeasurement?.id === hitItem.id ? undefined : hitItem
+          );
+        }
+        return;
+      }
+      if (
+        !dragInfo.moved &&
         dragInfo.target.kind === 'MEASUREMENT_HANDLE' &&
-        activeTool === 'DUCT' &&
-        ductDrawMode === 'P2P' &&
-        !pendingArcApex &&
+        !e.shiftKey &&
         !editingDuctMeasurement &&
         !isLayerPickerActive &&
         !isAiTapMode &&
         !isAiTraceMode &&
+        !pendingQuickScale &&
         renderedPage &&
         dragInfo.target.itemId
       ) {
@@ -10816,18 +11253,35 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         const clickedItem = currentPageMeasurements.find(
           (item) => item.id === targetItemId
         );
-        const isTerminalVertex =
-          Boolean(clickedItem) &&
-          clickedItem!.points.length >= 2 &&
-          (pIdx === 0 || pIdx === clickedItem!.points.length - 1);
-        if (clickedItem && isTerminalVertex) {
+        if (
+          clickedItem &&
+          pIdx !== undefined &&
+          clickedItem.points[pIdx] &&
+          activeTool === 'DUCT' &&
+          ductDrawMode === 'P2P' &&
+          !pendingArcApex
+        ) {
           const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+          const pageScreenW = renderedPage.width * zoom;
           const pageScreenH = renderedPage.height * zoom;
           const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
-          const matchedEnd = pIdx === 0 ? 'START' : 'END';
-          const terminals = collectDuctRunTerminals([clickedItem], aspect);
-          const matchedTerm = terminals.find((tr) => tr.end === matchedEnd) ?? null;
-          if (matchedTerm) {
+          const clickedPt = clickedItem.points[pIdx];
+          const matchedPointSnap = findDuctRunPointSnap(clickedPt, [clickedItem], {
+            pageWidthScreenPx: pageScreenW,
+            pageHeightScreenPx: pageScreenH,
+            tolerancePx: 30,
+            segmentTolerancePx: 18,
+            includeGenericDistance: draftPoints.length === 0,
+            ...(draftPoints.length >= 1
+              ? {
+                  excludePointIso: {
+                    point: draftPoints[draftPoints.length - 1],
+                    minDistIso: 0.005,
+                  },
+                }
+              : {}),
+          });
+          if (matchedPointSnap) {
             if (
               ductPlacementMode === 'ELBOW_ARC' &&
               elbowSubMode !== 'THREE_PT' &&
@@ -10850,7 +11304,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     : Math.round(rInput)
                   : undefined;
               const bridgeHit = findTwoPointDuctElbowBridge(
-                matchedTerm.point,
+                matchedPointSnap.point,
                 currentPageMeasurements,
                 {
                   aspectRatio: aspect,
@@ -10870,22 +11324,36 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               }
             }
             if (draftPoints.length === 0) {
-              startContinuationFromDuctTerminal(matchedTerm);
+              startContinuationFromDuctTerminal(matchedPointSnap);
               return;
             }
             if (draftPoints.length >= 1) {
               const prevPt = draftPoints[draftPoints.length - 1];
-              const dIso = isotropicDistance(matchedTerm.point, prevPt, aspect);
+              const dIso = isotropicDistance(matchedPointSnap.point, prevPt, aspect);
               if (dIso >= 0.004) {
-                placeDuctPointWithMode(matchedTerm.point, null);
+                setSelectedId(null);
+                placeDuctPointWithMode(matchedPointSnap.point, null);
                 return;
               }
             }
           }
+        } else if (
+          clickedItem &&
+          pIdx !== undefined &&
+          clickedItem.points[pIdx] &&
+          (activeTool === 'DISTANCE' ||
+            activeTool === 'AREA' ||
+            activeTool === 'ANGLE' ||
+            activeTool === 'SCALE')
+        ) {
+          setSelectedId(null);
+          commitToolPointAt(clickedItem.points[pIdx]);
+          return;
         }
       }
       const isDraftTarget =
         dragInfo.target.kind === 'DRAFT_VERTEX' ||
+        dragInfo.target.kind === 'DRAFT_MULTI_VERTICES' ||
         dragInfo.target.kind === 'DRAFT_ARC_APEX' ||
         (dragInfo.target.kind === 'PENDING_MIDPOINT_SPLIT' && dragInfo.target.scope === 'DRAFT');
       if (dragInfo.moved && !isDraftTarget) {
@@ -11146,15 +11614,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             return;
           }
         }
-        if (
-          allowElbowAutoSnapTap &&
-          !pendingArcApex &&
-          (draftPoints.length === 0 || ductPlacementMode === 'ELBOW_ARC')
-        ) {
-          const termHit = findDuctRunTerminalSnap(rawNorm, currentPageMeasurements, {
+        if (!pendingArcApex) {
+          const termHit = findDuctRunPointSnap(rawNorm, currentPageMeasurements, {
             pageWidthScreenPx: pageScreenW,
             pageHeightScreenPx: pageScreenH,
-            tolerancePx: isTouchOrPen ? 28 : 22,
+            tolerancePx: isTouchOrPen ? 26 : 20,
+            segmentTolerancePx: isTouchOrPen ? 14 : 10,
+            includeGenericDistance: draftPoints.length === 0,
             ...(anchor ? { excludePointIso: { point: anchor, minDistIso: 0.005 } } : {}),
           });
           if (termHit) {
@@ -13258,6 +13724,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     target: NonNullable<typeof ductLeaderPickTarget>,
     targetItem: MeasurementItem | undefined
   ): NormalizedPoint[] => {
+    if (target.mode === 'MEASUREMENT_LABEL' && targetItem) {
+      return targetItem.points;
+    }
+    if (target.mode === 'MEASUREMENT_DRAFT_LABEL') {
+      return draftPoints;
+    }
     if (
       target.mode === 'MEASUREMENT_SEGMENT' &&
       targetItem &&
@@ -13284,9 +13756,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     crosshairCenterNorm: NormalizedPoint;
     isBoxSelection: boolean;
     contextHint?: string;
+    textMode?: 'HVAC' | 'GENERAL';
   }): Promise<ParsedHvacCalloutInfo | null> => {
     if (!renderedPage) return null;
-    const { roi, highlightBoxNorm, crosshairCenterNorm, isBoxSelection, contextHint } = opts;
+    const {
+      roi,
+      highlightBoxNorm,
+      crosshairCenterNorm,
+      isBoxSelection,
+      contextHint,
+      textMode = 'HVAC',
+    } = opts;
     const cropW = 560;
     const cropH = Math.max(
       240,
@@ -13366,6 +13846,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         language,
         contextHint,
         isBoxSelection,
+        textMode,
       }),
     });
     const aiJson = (await resp.json()) as {
@@ -13416,7 +13897,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         elevationMm !== undefined ||
         cfm !== undefined ||
         lps !== undefined ||
-        name
+        name ||
+        (textMode === 'GENERAL' && aiJson.rawText?.trim())
     );
     if (!anyDetected) return null;
 
@@ -13449,6 +13931,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   }) => {
     const { parsed, resolvedLink, sourceUsed, target, targetItem, anchorPoint, keepMode } = opts;
     if (!renderedPage) return;
+    if (target.mode === 'MEASUREMENT_LABEL' || target.mode === 'MEASUREMENT_DRAFT_LABEL') return;
 
     if (!parsed.found) {
       showToast(t.ductPickLeaderNoTagToast);
@@ -13687,11 +14170,46 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
   };
 
+  const applyPickedTextToMeasurement = (opts: {
+    parsed: ParsedHvacCalloutInfo;
+    target: NonNullable<typeof ductLeaderPickTarget>;
+    targetItem?: MeasurementItem;
+    keepMode: boolean;
+  }) => {
+    const { parsed, target, targetItem, keepMode } = opts;
+    const pickedText = parsed.found ? formatMeasurementInfoFromCallout(parsed) : '';
+
+    if (!pickedText) {
+      showToast(t.measurePickTextNoTextToast);
+      if (!keepMode) {
+        setDuctLeaderPickTarget(null);
+      }
+      return;
+    }
+
+    if (target.mode === 'MEASUREMENT_LABEL' && targetItem) {
+      pushUndoSnapshot();
+      handleUpdateLabel(targetItem.id, pickedText);
+      setSelectedId(targetItem.id);
+      showToast(t.measurePickTextAppliedToast(pickedText));
+    } else if (target.mode === 'MEASUREMENT_DRAFT_LABEL') {
+      setDraftMeasurementLabel(pickedText);
+      showToast(t.measurePickTextAppliedToast(pickedText));
+    }
+
+    if (!keepMode) {
+      setDuctLeaderPickTarget(null);
+    }
+  };
+
   const handlePickLeaderTagAtPoint = async (clickPt: NormalizedPoint, keepMode = false) => {
     if (!renderedPage || !ductLeaderPickTarget) return;
     const target = ductLeaderPickTarget;
+    const isMeasurementTextMode =
+      target.mode === 'MEASUREMENT_LABEL' || target.mode === 'MEASUREMENT_DRAFT_LABEL';
     const targetItem =
-      target.mode === 'MEASUREMENT_SEGMENT' && target.itemId
+      (target.mode === 'MEASUREMENT_SEGMENT' || target.mode === 'MEASUREMENT_LABEL') &&
+      target.itemId
         ? measurements.find((m) => m.id === target.itemId)
         : undefined;
     const ductPointsForLink = getLeaderPickContext(target, targetItem);
@@ -13701,22 +14219,37 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         : getFastRecognitionPool(clickPt);
     const aspect = renderedPage.width / Math.max(1, renderedPage.height);
 
-    const res = readDuctTagOrLeaderAtClick({
-      clickPoint: clickPt,
-      ductPoints: ductPointsForLink,
-      segments: pool,
-      textAnnotations: cadTextAnnotationsList,
-      layers: dwgLayers,
-      hiddenLayerIndices,
-      spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
-      aspectRatio: aspect,
-    });
+    const res = isMeasurementTextMode
+      ? readMeasurementTextAtClick({
+          clickPoint: clickPt,
+          targetPoints: ductPointsForLink,
+          segments: pool,
+          textAnnotations: cadTextAnnotationsList,
+          layers: dwgLayers,
+          hiddenLayerIndices,
+          spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
+          aspectRatio: aspect,
+        }).detection
+      : readDuctTagOrLeaderAtClick({
+          clickPoint: clickPt,
+          ductPoints: ductPointsForLink,
+          segments: pool,
+          textAnnotations: cadTextAnnotationsList,
+          layers: dwgLayers,
+          hiddenLayerIndices,
+          spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
+          aspectRatio: aspect,
+        });
 
     let parsed: ParsedHvacCalloutInfo = res.parsed;
     let resolvedLink: DuctLeaderTagLink | undefined = res.leaderLink;
     let sourceUsed: 'CAD' | 'AI' = 'CAD';
 
-    if (!hasNumericDuctSpec(parsed) && res.needsAiFallback) {
+    const shouldFallbackAi = isMeasurementTextMode
+      ? Boolean(res.needsAiFallback && formatMeasurementInfoFromCallout(parsed) === '')
+      : Boolean(!hasNumericDuctSpec(parsed) && res.needsAiFallback);
+
+    if (shouldFallbackAi) {
       setIsAiReadingLeader(true);
       try {
         const centerPt = res.suggestedCropCenter ?? clickPt;
@@ -13732,6 +14265,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           crosshairCenterNorm: centerPt,
           isBoxSelection: false,
           contextHint: res.leaderLink?.rawTagText,
+          textMode: isMeasurementTextMode ? 'GENERAL' : 'HVAC',
         });
         if (aiParsed?.found) {
           sourceUsed = 'AI';
@@ -13749,11 +14283,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : t.ductPickLeaderNoTagToast;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : isMeasurementTextMode
+              ? t.measurePickTextNoTextToast
+              : t.ductPickLeaderNoTagToast;
         showToast(msg);
       } finally {
         setIsAiReadingLeader(false);
       }
+    }
+
+    if (isMeasurementTextMode) {
+      applyPickedTextToMeasurement({
+        parsed,
+        target,
+        targetItem,
+        keepMode,
+      });
+      return;
     }
 
     applyParsedCalloutToDuctTool({
@@ -13770,8 +14319,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const handlePickLeaderTagInBox = async (boxRect: NormalizedRect, keepMode = false) => {
     if (!renderedPage || !ductLeaderPickTarget) return;
     const target = ductLeaderPickTarget;
+    const isMeasurementTextMode =
+      target.mode === 'MEASUREMENT_LABEL' || target.mode === 'MEASUREMENT_DRAFT_LABEL';
     const targetItem =
-      target.mode === 'MEASUREMENT_SEGMENT' && target.itemId
+      (target.mode === 'MEASUREMENT_SEGMENT' || target.mode === 'MEASUREMENT_LABEL') &&
+      target.itemId
         ? measurements.find((m) => m.id === target.itemId)
         : undefined;
     const ductPointsForLink = getLeaderPickContext(target, targetItem);
@@ -13785,22 +14337,37 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         : getFastRecognitionPool(boxCenter);
     const aspect = renderedPage.width / Math.max(1, renderedPage.height);
 
-    const res = readDuctTagInBox({
-      boxRect,
-      ductPoints: ductPointsForLink,
-      segments: pool,
-      textAnnotations: cadTextAnnotationsList,
-      layers: dwgLayers,
-      hiddenLayerIndices,
-      spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
-      aspectRatio: aspect,
-    });
+    const res = isMeasurementTextMode
+      ? readMeasurementTextInBox({
+          boxRect,
+          targetPoints: ductPointsForLink,
+          segments: pool,
+          textAnnotations: cadTextAnnotationsList,
+          layers: dwgLayers,
+          hiddenLayerIndices,
+          spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
+          aspectRatio: aspect,
+        }).detection
+      : readDuctTagInBox({
+          boxRect,
+          ductPoints: ductPointsForLink,
+          segments: pool,
+          textAnnotations: cadTextAnnotationsList,
+          layers: dwgLayers,
+          hiddenLayerIndices,
+          spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
+          aspectRatio: aspect,
+        });
 
     let parsed: ParsedHvacCalloutInfo = res.parsed;
     let resolvedLink: DuctLeaderTagLink | undefined = res.leaderLink;
     let sourceUsed: 'CAD' | 'AI' = 'CAD';
 
-    if (!hasNumericDuctSpec(parsed) && res.needsAiFallback) {
+    const shouldFallbackAi = isMeasurementTextMode
+      ? Boolean(res.needsAiFallback && formatMeasurementInfoFromCallout(parsed) === '')
+      : Boolean(!hasNumericDuctSpec(parsed) && res.needsAiFallback);
+
+    if (shouldFallbackAi) {
       setIsAiReadingLeader(true);
       try {
         const padX = Math.max(0.014, boxRect.w * 0.18);
@@ -13821,6 +14388,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           crosshairCenterNorm: boxCenter,
           isBoxSelection: true,
           contextHint: res.leaderLink?.rawTagText,
+          textMode: isMeasurementTextMode ? 'GENERAL' : 'HVAC',
         });
         if (aiParsed?.found) {
           sourceUsed = 'AI';
@@ -13838,11 +14406,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           }
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : t.ductPickLeaderNoTagToast;
+        const msg =
+          err instanceof Error
+            ? err.message
+            : isMeasurementTextMode
+              ? t.measurePickTextNoTextToast
+              : t.ductPickLeaderNoTagToast;
         showToast(msg);
       } finally {
         setIsAiReadingLeader(false);
       }
+    }
+
+    if (isMeasurementTextMode) {
+      applyPickedTextToMeasurement({
+        parsed,
+        target,
+        targetItem,
+        keepMode,
+      });
+      return;
     }
 
     applyParsedCalloutToDuctTool({
@@ -16490,7 +17073,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             const isPtFocused =
                               focusedVertex?.scope === 'MEASUREMENT' &&
                               focusedVertex.itemId === item.id &&
-                              focusedVertex.vertexIndex === idx;
+                              (focusedVertex.selectedIndices
+                                ? focusedVertex.selectedIndices.includes(idx)
+                                : focusedVertex.vertexIndex === idx);
                             return (
                               <g key={idx}>
                                 {isPtFocused && (
@@ -16955,7 +17540,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               const isPtFocused =
                                 focusedVertex?.scope === 'MEASUREMENT' &&
                                 focusedVertex.itemId === item.id &&
-                                focusedVertex.vertexIndex === idx;
+                                (focusedVertex.selectedIndices
+                                  ? focusedVertex.selectedIndices.includes(idx)
+                                  : focusedVertex.vertexIndex === idx);
                               const savedEv = item.ductMeta?.events?.find(
                                 (ev) => ev.vertexIndex === idx
                               );
@@ -17107,11 +17694,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       const isP0Focused =
                         focusedVertex?.scope === 'MEASUREMENT' &&
                         focusedVertex.itemId === item.id &&
-                        focusedVertex.vertexIndex === 0;
+                        (focusedVertex.selectedIndices
+                          ? focusedVertex.selectedIndices.includes(0)
+                          : focusedVertex.vertexIndex === 0);
                       const isP1Focused =
                         focusedVertex?.scope === 'MEASUREMENT' &&
                         focusedVertex.itemId === item.id &&
-                        focusedVertex.vertexIndex === 1;
+                        (focusedVertex.selectedIndices
+                          ? focusedVertex.selectedIndices.includes(1)
+                          : focusedVertex.vertexIndex === 1);
                       return (
                         <g key={item.id}>
                           {doubleWallNode}
@@ -17267,7 +17858,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             const isPtFocused =
                               focusedVertex?.scope === 'MEASUREMENT' &&
                               focusedVertex.itemId === item.id &&
-                              focusedVertex.vertexIndex === i;
+                              (focusedVertex.selectedIndices
+                                ? focusedVertex.selectedIndices.includes(i)
+                                : focusedVertex.vertexIndex === i);
                             return (
                               <g key={i}>
                                 {isPtFocused && (
@@ -17482,7 +18075,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               const isPtFocused =
                                 focusedVertex?.scope === 'MEASUREMENT' &&
                                 focusedVertex.itemId === item.id &&
-                                focusedVertex.vertexIndex === realIdx;
+                                (focusedVertex.selectedIndices
+                                  ? focusedVertex.selectedIndices.includes(realIdx)
+                                  : focusedVertex.vertexIndex === realIdx);
                               return (
                                 <g key={realIdx}>
                                   {isPtFocused && (
@@ -17940,22 +18535,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     const activeTerminalHoverSnap =
                       !activeBridgeOverlay &&
                       ductDrawMode === 'P2P' &&
-                      allowElbowAutoPreview &&
                       !pendingArcApex &&
-                      (draftPoints.length === 0 ||
-                        (ductPlacementMode === 'ELBOW_ARC' && draftPoints.length <= 1)) &&
                       activeRawAimNorm
-                        ? findDuctRunTerminalSnap(
+                        ? findDuctRunPointSnap(
                             activeRawAimNorm,
                             currentPageMeasurements,
                             {
                               pageWidthScreenPx: W * zoom,
                               pageHeightScreenPx: H * zoom,
-                              tolerancePx: isCoarsePointer ? 28 : 22,
-                              ...(draftPoints.length === 1
+                              tolerancePx: isCoarsePointer ? 26 : 20,
+                              segmentTolerancePx: isCoarsePointer ? 14 : 10,
+                              includeGenericDistance: draftPoints.length === 0,
+                              ...(draftPoints.length >= 1
                                 ? {
                                     excludePointIso: {
-                                      point: draftPoints[0],
+                                      point: draftPoints[draftPoints.length - 1],
                                       minDistIso: 0.005,
                                     },
                                   }
@@ -18096,10 +18690,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       const endTermPreview =
                         ductPlacementMode === 'ELBOW_ARC' && !pendingArcApex
                           ? (activeTerminalHoverSnap ??
-                            findDuctRunTerminalSnap(activeTargetNorm, currentPageMeasurements, {
+                            findDuctRunPointSnap(activeTargetNorm, currentPageMeasurements, {
                               pageWidthScreenPx: W,
                               pageHeightScreenPx: H,
                               tolerancePx: isCoarsePointer ? 26 : 18,
+                              segmentTolerancePx: isCoarsePointer ? 14 : 10,
                               excludePointIso: { point: prevPt, minDistIso: 0.005 },
                             }))
                           : null;
@@ -18173,10 +18768,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       ) {
                         const startTermPreview =
                           draftPoints.length === 1
-                            ? findDuctRunTerminalSnap(prevPt, currentPageMeasurements, {
+                            ? findDuctRunPointSnap(prevPt, currentPageMeasurements, {
                                 pageWidthScreenPx: W,
                                 pageHeightScreenPx: H,
                                 tolerancePx: 14,
+                                segmentTolerancePx: 10,
+                                includeGenericDistance: true,
                               })
                             : null;
                         const inDirIso =
@@ -18504,15 +19101,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         {!activeBridgeOverlay && activeTerminalHoverSnap && (() => {
                           const contPreview =
                             draftPoints.length === 0
-                              ? extractTerminalContinuationDraft(
+                              ? extractPointContinuationDraft(
                                   activeTerminalHoverSnap,
                                   currentPageMeasurements,
                                   language
                                 )
                               : null;
+                          const isMidRunSnap =
+                            activeTerminalHoverSnap.pointKind === 'VERTEX' ||
+                            activeTerminalHoverSnap.pointKind === 'SEGMENT_POINT';
+                          const snapColor = isMidRunSnap ? '#00E5FF' : '#34D399';
                           const badgeLabel = contPreview
                             ? [
-                                t.ductContinueEndpointTag,
+                                isMidRunSnap
+                                  ? t.ductContinueAnyPointTag
+                                  : t.ductContinueEndpointTag,
                                 contPreview.sizeSummary,
                                 contPreview.optionGroup,
                               ]
@@ -18525,16 +19128,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                 cx={activeTerminalHoverSnap.point.x * W}
                                 cy={activeTerminalHoverSnap.point.y * H}
                                 r={10 * inv}
-                                fill="#34D399"
+                                fill={snapColor}
                                 fillOpacity={0.22}
-                                stroke="#34D399"
+                                stroke={snapColor}
                                 strokeWidth={2 * inv}
                               />
                               <circle
                                 cx={activeTerminalHoverSnap.point.x * W}
                                 cy={activeTerminalHoverSnap.point.y * H}
                                 r={4.6 * inv}
-                                fill="#34D399"
+                                fill={snapColor}
                                 stroke="#0B0F14"
                                 strokeWidth={1.4 * inv}
                               />
@@ -18543,7 +19146,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                   activeTerminalHoverSnap.point.x * W,
                                   activeTerminalHoverSnap.point.y * H - 18 * inv,
                                   [badgeLabel],
-                                  '#34D399',
+                                  snapColor,
                                   true,
                                   0.85
                                 )}
@@ -18942,7 +19545,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           const ev = mergedDuctEvents[i];
                           const isFitting = Boolean(ev && ev.fittingType !== 'NONE');
                           const isFocused =
-                            focusedVertex?.scope === 'DRAFT' && focusedVertex.vertexIndex === i;
+                            focusedVertex?.scope === 'DRAFT' &&
+                            (focusedVertex.selectedIndices
+                              ? focusedVertex.selectedIndices.includes(i)
+                              : focusedVertex.vertexIndex === i);
                           const draftBaseMetaNum = {
                             shape: ductDraftMeta.shape,
                             widthMm: Number(ductDraftMeta.widthMm) || undefined,
@@ -19961,6 +20567,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     : null;
                   const shapeAllowed =
                     activeShapeHit &&
+                    !ductLeaderPickTarget &&
                     !isDraggingAnyHandle &&
                     !pendingQuickScale &&
                     draftPoints.length === 0 &&
@@ -20098,6 +20705,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       : null;
                   const segAllowed =
                     activeSegHit &&
+                    !ductLeaderPickTarget &&
                     !activeShapeHit &&
                     !isDraggingAnyHandle &&
                     !pendingQuickScale &&
@@ -20751,17 +21359,84 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   focusedVertex?.scope === 'DRAFT'
                     ? Math.min(draftPoints.length - 1, Math.max(0, focusedVertex.vertexIndex))
                     : draftPoints.length - 1;
+                const draftSelIndices =
+                  focusedVertex?.scope === 'DRAFT'
+                    ? normalizeSelectedVertexIndices(
+                        focusedVertex.selectedIndices,
+                        targetDraftIdx,
+                        draftPoints.length
+                      )
+                    : [targetDraftIdx];
+                const isDraftMulti = draftSelIndices.length > 1;
+                const isDraftAll =
+                  draftPoints.length >= 2 && draftSelIndices.length >= draftPoints.length;
                 return (
                   <div
                     data-testid="draft-vertex-nudge-pad"
                     className="flex shrink-0 items-center gap-1 rounded-xl border border-[#243040] bg-[#0B0F14] px-1.5 py-1"
                   >
                     <span className="font-mono-tabular px-1 text-[10px] font-bold text-[#00E5FF]">
-                      P{targetDraftIdx + 1}
+                      {isDraftMulti
+                        ? t.editBarSelectedCount(draftSelIndices.length)
+                        : `P${targetDraftIdx + 1}`}
                     </span>
+                    {draftPoints.length >= 2 && (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="draft-select-seg-btn"
+                          onClick={() => {
+                            const maxSeg =
+                              activeTool === 'AREA'
+                                ? draftPoints.length - 1
+                                : draftPoints.length - 2;
+                            const sIdx = Math.max(0, Math.min(maxSeg, targetDraftIdx));
+                            const segPts = computeSegmentEndpointIndices(
+                              sIdx,
+                              draftPoints.length,
+                              activeTool === 'AREA'
+                            );
+                            setFocusedVertex({
+                              scope: 'DRAFT',
+                              vertexIndex: segPts[0],
+                              selectedIndices: segPts,
+                            });
+                          }}
+                          className={`min-h-[34px] rounded-lg border px-1.5 text-[10px] font-bold ${
+                            draftSelIndices.length === 2 && !isDraftAll
+                              ? 'border-[#38BDF8]/60 bg-[#38BDF8]/20 text-[#38BDF8]'
+                              : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:text-[#38BDF8]'
+                          }`}
+                        >
+                          {t.editBarSegBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="draft-select-all-btn"
+                          onClick={() =>
+                            setFocusedVertex({
+                              scope: 'DRAFT',
+                              vertexIndex: targetDraftIdx,
+                              selectedIndices: isDraftAll
+                                ? [targetDraftIdx]
+                                : draftPoints.map((_, idx) => idx),
+                            })
+                          }
+                          className={`min-h-[34px] rounded-lg border px-1.5 text-[10px] font-bold ${
+                            isDraftAll
+                              ? 'border-[#00E5FF]/60 bg-[#00E5FF]/20 text-[#00E5FF]'
+                              : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:text-[#00E5FF]'
+                          }`}
+                        >
+                          {t.editBarAllPtsBtn}
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
-                      onClick={() => handleNudgeVertex('DRAFT', targetDraftIdx, -draftNudgeStepPx, 0)}
+                      onClick={() =>
+                        handleNudgeVertices('DRAFT', draftSelIndices, -draftNudgeStepPx, 0)
+                      }
                       aria-label={`${t.nudgeVertexTitle} left`}
                       className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
                     >
@@ -20769,7 +21444,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleNudgeVertex('DRAFT', targetDraftIdx, 0, -draftNudgeStepPx)}
+                      onClick={() =>
+                        handleNudgeVertices('DRAFT', draftSelIndices, 0, -draftNudgeStepPx)
+                      }
                       aria-label={`${t.nudgeVertexTitle} up`}
                       className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
                     >
@@ -20777,7 +21454,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleNudgeVertex('DRAFT', targetDraftIdx, 0, draftNudgeStepPx)}
+                      onClick={() =>
+                        handleNudgeVertices('DRAFT', draftSelIndices, 0, draftNudgeStepPx)
+                      }
                       aria-label={`${t.nudgeVertexTitle} down`}
                       className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
                     >
@@ -20785,7 +21464,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleNudgeVertex('DRAFT', targetDraftIdx, draftNudgeStepPx, 0)}
+                      onClick={() =>
+                        handleNudgeVertices('DRAFT', draftSelIndices, draftNudgeStepPx, 0)
+                      }
                       aria-label={`${t.nudgeVertexTitle} right`}
                       className="flex min-h-[36px] min-w-[34px] items-center justify-center rounded-lg border border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/50 hover:text-[#00E5FF]"
                     >
@@ -20976,6 +21657,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 </button>
               )}
 
+              {(activeTool === 'DISTANCE' ||
+                activeTool === 'AREA' ||
+                activeTool === 'ANGLE' ||
+                activeTool === 'NOTE') &&
+                !ductLeaderPickTarget && (
+                  <button
+                    type="button"
+                    data-testid="quick-dock-pick-text-btn"
+                    onClick={() => {
+                      tagReadMarqueeRef.current = null;
+                      setTagReadMarqueeRect(null);
+                      setDuctLeaderPickTarget({ mode: 'MEASUREMENT_DRAFT_LABEL' });
+                    }}
+                    title={t.measurePickTextBtn}
+                    className={`flex min-h-[44px] items-center gap-1 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                      draftMeasurementLabel
+                        ? 'border-[#00E5FF] bg-[#00E5FF]/20 text-[#00E5FF]'
+                        : 'border-[#00E5FF]/55 bg-[#00E5FF]/12 text-[#00E5FF] hover:bg-[#00E5FF]/22'
+                    }`}
+                  >
+                    <ScanText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{t.measurePickTextBtn}</span>
+                  </button>
+                )}
+
               <button
                 type="button"
                 disabled={draftPoints.length === 0 && undoStack.length === 0}
@@ -21096,7 +21802,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             </div>
 
           {renderedPage &&
-            (activeTool === 'DISTANCE' || activeTool === 'AREA') &&
+            (activeTool === 'DISTANCE' ||
+              activeTool === 'AREA' ||
+              activeTool === 'ANGLE' ||
+              activeTool === 'NOTE') &&
             !pendingQuickScale &&
             !isAiSelectOpen && (
               <div
@@ -21104,74 +21813,123 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 data-testid="measure-submode-bar"
                 className="pointer-events-auto flex max-w-full flex-wrap items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22]/96 p-1 text-[11px] shadow-xl sm:backdrop-blur-sm"
               >
-                <button
-                  type="button"
-                  data-testid="measure-submode-p2p"
-                  aria-pressed={
-                    activeTool === 'AREA'
-                      ? measureSubMode !== 'AUTO'
-                      : measureSubMode === 'P2P'
-                  }
-                  onClick={() => {
-                    setMeasureSubMode('P2P');
-                    setDraftPoints([]);
-                    setDraftSegmentCurves([]);
-                    setPendingArcApex(null);
-                    setHoveredRadialPrimitive(null);
-                  }}
-                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
-                    (activeTool === 'AREA'
-                      ? measureSubMode !== 'AUTO'
-                      : measureSubMode === 'P2P')
-                      ? 'bg-[#00E5FF] text-[#0B0F14]'
-                      : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
-                  }`}
-                >
-                  {t.measureModeP2P}
-                </button>
-                {activeTool === 'DISTANCE' && (
-                  <button
-                    type="button"
-                    data-testid="measure-submode-arc"
-                    aria-pressed={measureSubMode === 'ARC'}
-                    onClick={() => {
-                      setMeasureSubMode('ARC');
-                      setDraftPoints([]);
-                      setDraftSegmentCurves([]);
-                      setPendingArcApex(null);
-                      setMeasurementSegmentMode('STRAIGHT');
-                      setHoveredShape(null);
-                      setHoveredSegment(null);
-                      setHoveredCenterline(null);
-                    }}
-                    className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
-                      measureSubMode === 'ARC'
-                        ? 'bg-[#00E5FF] text-[#0B0F14]'
-                        : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
-                    }`}
-                  >
-                    {t.measureModeArc}
-                  </button>
+                {(activeTool === 'DISTANCE' || activeTool === 'AREA') && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="measure-submode-p2p"
+                      aria-pressed={
+                        activeTool === 'AREA'
+                          ? measureSubMode !== 'AUTO'
+                          : measureSubMode === 'P2P'
+                      }
+                      onClick={() => {
+                        setMeasureSubMode('P2P');
+                        setDraftPoints([]);
+                        setDraftSegmentCurves([]);
+                        setPendingArcApex(null);
+                        setHoveredRadialPrimitive(null);
+                      }}
+                      className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        (activeTool === 'AREA'
+                          ? measureSubMode !== 'AUTO'
+                          : measureSubMode === 'P2P')
+                          ? 'bg-[#00E5FF] text-[#0B0F14]'
+                          : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {t.measureModeP2P}
+                    </button>
+                    {activeTool === 'DISTANCE' && (
+                      <button
+                        type="button"
+                        data-testid="measure-submode-arc"
+                        aria-pressed={measureSubMode === 'ARC'}
+                        onClick={() => {
+                          setMeasureSubMode('ARC');
+                          setDraftPoints([]);
+                          setDraftSegmentCurves([]);
+                          setPendingArcApex(null);
+                          setMeasurementSegmentMode('STRAIGHT');
+                          setHoveredShape(null);
+                          setHoveredSegment(null);
+                          setHoveredCenterline(null);
+                        }}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                          measureSubMode === 'ARC'
+                            ? 'bg-[#00E5FF] text-[#0B0F14]'
+                            : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {t.measureModeArc}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="measure-submode-auto"
+                      aria-pressed={measureSubMode === 'AUTO'}
+                      onClick={() => {
+                        setMeasureSubMode('AUTO');
+                        setDraftPoints([]);
+                        setDraftSegmentCurves([]);
+                        setPendingArcApex(null);
+                        setHoveredRadialPrimitive(null);
+                      }}
+                      className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        measureSubMode === 'AUTO'
+                          ? 'bg-[#34D399] text-[#0B0F14]'
+                          : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {t.measureModeAuto}
+                    </button>
+                  </>
                 )}
+
                 <button
                   type="button"
-                  data-testid="measure-submode-auto"
-                  aria-pressed={measureSubMode === 'AUTO'}
+                  data-testid="measure-pick-text-btn"
+                  aria-pressed={ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL'}
                   onClick={() => {
-                    setMeasureSubMode('AUTO');
-                    setDraftPoints([]);
-                    setDraftSegmentCurves([]);
-                    setPendingArcApex(null);
-                    setHoveredRadialPrimitive(null);
+                    tagReadMarqueeRef.current = null;
+                    setTagReadMarqueeRect(null);
+                    setDuctLeaderPickTarget((prev) =>
+                      prev?.mode === 'MEASUREMENT_DRAFT_LABEL'
+                        ? null
+                        : { mode: 'MEASUREMENT_DRAFT_LABEL' }
+                    );
                   }}
-                  className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
-                    measureSubMode === 'AUTO'
-                      ? 'bg-[#34D399] text-[#0B0F14]'
-                      : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                  title={t.measurePickTextBtn}
+                  className={`flex items-center gap-1 rounded-md border px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                    ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL'
+                      ? 'border-[#00E5FF] bg-[#00E5FF] text-[#0B0F14]'
+                      : draftMeasurementLabel
+                        ? 'border-[#00E5FF]/65 bg-[#00E5FF]/15 text-[#00E5FF]'
+                        : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#00E5FF]/60 hover:text-[#00E5FF]'
                   }`}
                 >
-                  {t.measureModeAuto}
+                  <ScanText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t.measurePickTextBtn}</span>
                 </button>
+
+                {draftMeasurementLabel && (
+                  <span
+                    data-testid="measure-draft-info-chip"
+                    className="flex max-w-[190px] items-center gap-1 rounded-md border border-[#00E5FF]/45 bg-[#00E5FF]/12 px-2 py-0.5 text-[10.5px] font-semibold text-[#E0F2FE]"
+                  >
+                    <span className="truncate">{t.measureDraftInfoBadge(draftMeasurementLabel)}</span>
+                    <button
+                      type="button"
+                      data-testid="measure-clear-draft-info-btn"
+                      aria-label={t.measureClearDraftInfoAria}
+                      onClick={() => setDraftMeasurementLabel('')}
+                      className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#FB7185]"
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </span>
+                )}
+
                 {activeTool === 'DISTANCE' && measureSubMode === 'ARC' && (
                   <div
                     data-testid="measure-arc-method-bar"
@@ -21884,6 +22642,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     ? focusedVertex.vertexIndex
                     : null
                 }
+                selectedVertexIndices={
+                  focusedVertex &&
+                  ((editingDuctMeasurement &&
+                    focusedVertex.scope === 'MEASUREMENT' &&
+                    focusedVertex.itemId === editingDuctMeasurement.id) ||
+                    (!editingDuctMeasurement && focusedVertex.scope === 'DRAFT'))
+                    ? focusedVertex.selectedIndices
+                    : undefined
+                }
                 onSelectVertex={(vIdx) => {
                   if (vIdx === null) {
                     setFocusedVertex(null);
@@ -21894,9 +22661,38 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       scope: 'MEASUREMENT',
                       itemId: editingDuctMeasurement.id,
                       vertexIndex: vIdx,
+                      selectedIndices: [vIdx],
                     });
                   } else {
-                    setFocusedVertex({ scope: 'DRAFT', vertexIndex: vIdx });
+                    setFocusedVertex({
+                      scope: 'DRAFT',
+                      vertexIndex: vIdx,
+                      selectedIndices: [vIdx],
+                    });
+                  }
+                }}
+                onSelectVertexIndices={(indices) => {
+                  const ptsLen = editingDuctMeasurement
+                    ? editingDuctMeasurement.points.length
+                    : draftPoints.length;
+                  const norm = normalizeSelectedVertexIndices(indices, null, ptsLen);
+                  if (norm.length === 0) {
+                    setFocusedVertex(null);
+                    return;
+                  }
+                  if (editingDuctMeasurement) {
+                    setFocusedVertex({
+                      scope: 'MEASUREMENT',
+                      itemId: editingDuctMeasurement.id,
+                      vertexIndex: norm[0],
+                      selectedIndices: norm,
+                    });
+                  } else {
+                    setFocusedVertex({
+                      scope: 'DRAFT',
+                      vertexIndex: norm[0],
+                      selectedIndices: norm,
+                    });
                   }
                 }}
                 onDeleteVertex={(vIdx) => {
@@ -22204,6 +23000,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     editingDuctMeasurement?.id
                   )
                 }
+                onNudgeSelectedVertices={(indices, dxPx, dyPx) =>
+                  handleNudgeVertices(
+                    editingDuctMeasurement ? 'MEASUREMENT' : 'DRAFT',
+                    indices,
+                    dxPx,
+                    dyPx,
+                    editingDuctMeasurement?.id
+                  )
+                }
                 isPickingLeader={Boolean(ductLeaderPickTarget)}
                 isAiReadingLeader={isAiReadingLeader}
                 onTogglePickLeader={() => {
@@ -22365,7 +23170,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 <CornerUpRight className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
               )}
               <span className="min-w-0 flex-1 font-medium leading-snug">
-                {isAiReadingLeader ? t.ductPickLeaderReadingAi : t.ductPickLeaderActiveHint}
+                {ductLeaderPickTarget.mode === 'MEASUREMENT_LABEL' ||
+                ductLeaderPickTarget.mode === 'MEASUREMENT_DRAFT_LABEL'
+                  ? isAiReadingLeader
+                    ? t.measurePickTextReading
+                    : t.measurePickTextActiveHint
+                  : isAiReadingLeader
+                    ? t.ductPickLeaderReadingAi
+                    : t.ductPickLeaderActiveHint}
               </span>
               <button
                 type="button"
@@ -22599,13 +23411,33 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     ? focusedVertex.vertexIndex
                     : null
                 }
+                selectedVertexIndices={
+                  focusedVertex?.scope === 'MEASUREMENT' &&
+                  focusedVertex.itemId === selectedMeasurement.id
+                    ? focusedVertex.selectedIndices
+                    : undefined
+                }
                 onSelectVertex={(vIdx) =>
                   setFocusedVertex({
                     scope: 'MEASUREMENT',
                     itemId: selectedMeasurement.id,
                     vertexIndex: vIdx,
+                    selectedIndices: [vIdx],
                   })
                 }
+                onSelectVertexIndices={(indices) => {
+                  const norm = normalizeSelectedVertexIndices(
+                    indices,
+                    focusedVertex?.vertexIndex ?? 0,
+                    selectedMeasurement.points.length
+                  );
+                  setFocusedVertex({
+                    scope: 'MEASUREMENT',
+                    itemId: selectedMeasurement.id,
+                    vertexIndex: norm[0] ?? 0,
+                    selectedIndices: norm,
+                  });
+                }}
                 onInsertMidpointAfterVertex={(vIdx) => {
                   if (selectedMeasurement.points.length < 2) return;
                   const segIdx = Math.min(vIdx, selectedMeasurement.points.length - 2);
@@ -22649,6 +23481,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     scope: 'MEASUREMENT',
                     itemId: selectedMeasurement.id,
                     vertexIndex: segIdx + 1,
+                    selectedIndices: [segIdx + 1],
                   });
                 }}
                 onDeleteVertex={(vIdx) =>
@@ -22657,7 +23490,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 onNudgeVertex={(vIdx, dxPx, dyPx) =>
                   handleNudgeVertex('MEASUREMENT', vIdx, dxPx, dyPx, selectedMeasurement.id)
                 }
+                onNudgeSelectedVertices={(indices, dxPx, dyPx) =>
+                  handleNudgeVertices('MEASUREMENT', indices, dxPx, dyPx, selectedMeasurement.id)
+                }
                 onUpdateLabel={handleUpdateLabel}
+                onPickTextForLabel={(item) => {
+                  tagReadMarqueeRef.current = null;
+                  setTagReadMarqueeRect(null);
+                  setDuctLeaderPickTarget({
+                    mode: 'MEASUREMENT_LABEL',
+                    itemId: item.id,
+                  });
+                }}
                 onUpdateStyle={handleUpdateStyle}
                 onOpenEditDuctSpecs={(item) => handleOpenEditDuctMeta(item)}
                 onTransformCurve={handleTransformCurveMeasurement}
@@ -23319,6 +24163,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   setActiveTool(mode);
                   resetDuctDraftState();
                   setMeasurementSegmentMode('STRAIGHT');
+                  setDraftMeasurementLabel('');
                   setHoveredRadialPrimitive(null);
                   setLockedClearanceSource(null);
                   setLiveClearanceProbe(null);

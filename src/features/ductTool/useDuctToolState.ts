@@ -178,7 +178,12 @@ export function useDuctToolState({
   const [isSmartAiScanning, setIsSmartAiScanning] = useState(false);
   const [draftAttachedSymbols, setDraftAttachedSymbols] = useState<DuctAttachedSymbol[]>([]);
   const [ductLeaderPickTarget, setDuctLeaderPickTarget] = useState<{
-    mode: 'DRAFT_MAIN' | 'DRAFT_SEGMENT' | 'MEASUREMENT_SEGMENT';
+    mode:
+      | 'DRAFT_MAIN'
+      | 'DRAFT_SEGMENT'
+      | 'MEASUREMENT_SEGMENT'
+      | 'MEASUREMENT_LABEL'
+      | 'MEASUREMENT_DRAFT_LABEL';
     itemId?: string;
     segIdx?: number;
     returnToDrawer?: 'QUANTITIES' | 'DUCT_ORDER';

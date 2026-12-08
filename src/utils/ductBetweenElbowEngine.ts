@@ -34,6 +34,8 @@ export interface Vec2Iso {
 
 export type DuctTerminalEnd = 'START' | 'END';
 
+export type DuctAnyPointKind = 'START' | 'END' | 'VERTEX' | 'SEGMENT_POINT';
+
 export interface DuctRunTerminal {
   measurement: MeasurementItem;
   end: DuctTerminalEnd;
@@ -43,6 +45,13 @@ export interface DuctRunTerminal {
   /** Unit vector in isotropic coords pointing AWAY from the elbow gap along the straight run. */
   alongRunDirIso: Vec2Iso;
   distIso?: number;
+}
+
+export interface DuctRunPointSnap extends DuctRunTerminal {
+  pointKind: DuctAnyPointKind;
+  vertexIndex?: number;
+  segmentIndex: number;
+  tRatio?: number;
 }
 
 export interface BetweenPointsElbowSolution {
@@ -253,6 +262,165 @@ export function findDuctRunTerminalSnap(
   }
 
   return best;
+}
+
+function closestPointOnSegmentNorm(
+  probePt: NormalizedPoint,
+  a: NormalizedPoint,
+  b: NormalizedPoint,
+  w: number,
+  h: number
+): { point: NormalizedPoint; distPx: number; t: number } {
+  const px = probePt.x * w;
+  const py = probePt.y * h;
+  const ax = a.x * w;
+  const ay = a.y * h;
+  const bx = b.x * w;
+  const by = b.y * h;
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-6) {
+    return { point: a, distPx: Math.hypot(px - ax, py - ay), t: 0 };
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+  return {
+    point: {
+      x: a.x + (b.x - a.x) * t,
+      y: a.y + (b.y - a.y) * t,
+    },
+    distPx: Math.hypot(px - (ax + dx * t), py - (ay + dy * t)),
+    t,
+  };
+}
+
+/**
+ * Snaps to ANY point along an existing saved duct run (or optionally any DISTANCE line):
+ * - Priority 1: `START` (vertex 0), `END` (vertex n-1), or any intermediate `VERTEX` (1..n-2).
+ * - Priority 2: Closest point along any straight or curved (`ELBOW_ARC`) segment (`SEGMENT_POINT`).
+ * Allows seamless continuation or mid-run branching from literally any point on an existing line.
+ */
+export function findDuctRunPointSnap(
+  probePt: NormalizedPoint,
+  measurements: readonly MeasurementItem[],
+  options: {
+    pageWidthScreenPx: number;
+    pageHeightScreenPx: number;
+    tolerancePx?: number;
+    segmentTolerancePx?: number;
+    excludeMeasurementId?: string;
+    excludePointIso?: { point: NormalizedPoint; minDistIso: number };
+    includeGenericDistance?: boolean;
+  }
+): DuctRunPointSnap | null {
+  const w = Math.max(1, options.pageWidthScreenPx || 1000);
+  const h = Math.max(1, options.pageHeightScreenPx || 1000);
+  const aspect = w / h;
+  const vertexTolPx = options.tolerancePx ?? 22;
+  const segTolPx = options.segmentTolerancePx ?? Math.max(12, Math.round(vertexTolPx * 0.72));
+
+  let bestVertexSnap: DuctRunPointSnap | null = null;
+  let bestVertexPx = vertexTolPx;
+  let bestSegSnap: DuctRunPointSnap | null = null;
+  let bestSegPx = segTolPx;
+
+  for (const m of measurements) {
+    if (m.points.length < 2 || m.clearanceMeta || m.type !== 'DISTANCE') continue;
+    if (!options.includeGenericDistance && !isSavedDuctMeasurement(m)) continue;
+    if (options.excludeMeasurementId && m.id === options.excludeMeasurementId) continue;
+
+    const pts = m.points;
+    const segCount = pts.length - 1;
+
+    // Priority 1: Any vertex on the line (START, END, or intermediate VERTEX)
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (options.excludePointIso) {
+        const exD = isotropicDistance(p, options.excludePointIso.point, aspect);
+        if (exD < options.excludePointIso.minDistIso) continue;
+      }
+      const dPx = Math.hypot((probePt.x - p.x) * w, (probePt.y - p.y) * h);
+      if (dPx >= bestVertexPx) continue;
+
+      const isStart = i === 0;
+      const isEnd = i === pts.length - 1;
+      const pointKind: DuctAnyPointKind = isStart ? 'START' : isEnd ? 'END' : 'VERTEX';
+      const end: DuctTerminalEnd = isStart ? 'START' : 'END';
+      let intoElbowDirIso: Vec2Iso | null = null;
+      if (isStart) {
+        intoElbowDirIso = getTerminalDirectionIso(pts, 'START', aspect);
+      } else if (isEnd) {
+        intoElbowDirIso = getTerminalDirectionIso(pts, 'END', aspect);
+      } else {
+        const prevDir = computeIncomingDirectionIso(pts[i - 1], pts[i], aspect);
+        if (prevDir) intoElbowDirIso = { x: -prevDir.y, y: prevDir.x };
+      }
+      const dirSafe = intoElbowDirIso ?? { x: 1, y: 0 };
+      const adjSegIdx = isStart ? 0 : Math.max(0, Math.min(segCount - 1, i - 1));
+      bestVertexPx = dPx;
+      bestVertexSnap = {
+        measurement: m,
+        pointKind,
+        end,
+        vertexIndex: i,
+        segmentIndex: adjSegIdx,
+        point: p,
+        intoElbowDirIso: dirSafe,
+        alongRunDirIso: { x: -dirSafe.x, y: -dirSafe.y },
+        distIso: isotropicDistance(probePt, p, aspect),
+      };
+    }
+
+    if (bestVertexSnap && bestVertexPx <= Math.min(vertexTolPx * 0.65, 10)) {
+      continue;
+    }
+
+    // Priority 2: Closest point anywhere along any segment (straight or ELBOW_ARC)
+    const curveBySeg = new Map<number, DuctSegmentCurve>();
+    if (m.ductMeta?.segmentCurves) {
+      for (const c of m.ductMeta.segmentCurves) curveBySeg.set(c.segmentIndex, c);
+    } else if (m.segmentCurves) {
+      for (const c of m.segmentCurves) curveBySeg.set(c.segmentIndex, c);
+    }
+
+    for (let sIdx = 0; sIdx < segCount; sIdx++) {
+      const a = pts[sIdx];
+      const b = pts[sIdx + 1];
+      const curve = curveBySeg.get(sIdx);
+      const polyPts =
+        curve?.kind === 'ELBOW_ARC' && curve.apex
+          ? solveCircularArcFromThreePoints(a, curve.apex, b, aspect).samplePoints(12)
+          : [a, b];
+
+      for (let k = 0; k < polyPts.length - 1; k++) {
+        const hit = closestPointOnSegmentNorm(probePt, polyPts[k], polyPts[k + 1], w, h);
+        if (hit.distPx >= bestSegPx) continue;
+        if (options.excludePointIso) {
+          const exD = isotropicDistance(hit.point, options.excludePointIso.point, aspect);
+          if (exD < options.excludePointIso.minDistIso) continue;
+        }
+        const tangent = computeIncomingDirectionIso(polyPts[k], polyPts[k + 1], aspect) ?? {
+          x: 1,
+          y: 0,
+        };
+        const perp = { x: -tangent.y, y: tangent.x };
+        bestSegPx = hit.distPx;
+        bestSegSnap = {
+          measurement: m,
+          pointKind: 'SEGMENT_POINT',
+          end: 'END',
+          segmentIndex: sIdx,
+          tRatio: polyPts.length === 2 ? hit.t : (k + hit.t) / Math.max(1, polyPts.length - 1),
+          point: hit.point,
+          intoElbowDirIso: perp,
+          alongRunDirIso: tangent,
+          distIso: isotropicDistance(probePt, hit.point, aspect),
+        };
+      }
+    }
+  }
+
+  return bestVertexSnap ?? bestSegSnap;
 }
 
 /**
@@ -850,9 +1018,9 @@ export interface DuctTerminalContinuationDraft {
     sizeTagSource?: 'AUTO_TEXT' | 'AUTO_WALL_WIDTH' | 'MANUAL' | 'AI';
     elbowRadiusMode: DuctElbowRadiusRef;
     defaultElbowRadiusMm: string;
-    parentRunId: undefined;
-    branchVertexIndex: undefined;
-    branchLabel: undefined;
+    parentRunId?: string;
+    branchVertexIndex?: number;
+    branchLabel?: string;
   };
 }
 
@@ -997,6 +1165,187 @@ export function extractTerminalContinuationDraft(
       defaultElbowRadiusMm,
       parentRunId: undefined,
       branchVertexIndex: undefined,
+      branchLabel: undefined,
+    },
+  };
+}
+
+export interface DuctPointContinuationDraft extends DuctTerminalContinuationDraft {
+  pointKind: DuctAnyPointKind;
+  isMidRunBranch: boolean;
+  vertexIndex?: number;
+  segmentIndex: number;
+}
+
+/**
+ * Extracts continuation specs & Order Group / parent linkage from ANY point along an existing line/duct:
+ * - `START` / `END`: delegates cleanly to `extractTerminalContinuationDraft` (extends the same line/group).
+ * - `VERTEX` / `SEGMENT_POINT`: resolves the exact section specs (including upstream reducer changes,
+ *   elevation, CFM, shape, and Order Group) at that segment/vertex so the user can seamlessly continue
+ *   or branch from anywhere along the run.
+ */
+export function extractPointContinuationDraft(
+  snap: Pick<DuctRunPointSnap, 'measurement' | 'end' | 'pointKind' | 'vertexIndex' | 'segmentIndex'>,
+  measurements: readonly MeasurementItem[],
+  language: AppLanguage
+): DuctPointContinuationDraft {
+  if (snap.pointKind === 'START' || snap.pointKind === 'END') {
+    const base = extractTerminalContinuationDraft(snap, measurements, language);
+    return {
+      ...base,
+      pointKind: snap.pointKind,
+      isMidRunBranch: false,
+      vertexIndex: snap.pointKind === 'START' ? 0 : Math.max(0, snap.measurement.points.length - 1),
+      segmentIndex:
+        snap.pointKind === 'START' ? 0 : Math.max(0, snap.measurement.points.length - 2),
+    };
+  }
+
+  const m = snap.measurement;
+  const dm = m.ductMeta;
+  const segCount = Math.max(1, m.points.length - 1);
+  const segIdx = Math.max(0, Math.min(segCount - 1, snap.segmentIndex));
+  const vertexIdx = snap.vertexIndex;
+
+  const segSpec = dm?.segments?.find((s) => s.segmentIndex === segIdx);
+  const segCurve = dm?.segmentCurves?.find((c) => c.segmentIndex === segIdx);
+  const vertexEvent =
+    vertexIdx !== undefined ? dm?.events?.find((ev) => ev.vertexIndex === vertexIdx) : undefined;
+
+  // Inherit any reducer size change that already took effect at or before this vertex/segment
+  let effectiveReducerW: number | undefined;
+  let effectiveReducerH: number | undefined;
+  let effectiveReducerDia: number | undefined;
+  const maxUpstreamIdx = vertexIdx !== undefined ? vertexIdx : segIdx;
+  if (dm?.segmentCurves) {
+    for (const sc of dm.segmentCurves) {
+      if (sc.kind === 'REDUCER' && sc.segmentIndex < maxUpstreamIdx) {
+        if (sc.endWidthMm) effectiveReducerW = sc.endWidthMm;
+        if (sc.endHeightMm) effectiveReducerH = sc.endHeightMm;
+        if (sc.endDiameterMm) effectiveReducerDia = sc.endDiameterMm;
+      }
+    }
+  }
+  if (vertexEvent?.endWidthMm) effectiveReducerW = vertexEvent.endWidthMm;
+  if (vertexEvent?.endHeightMm) effectiveReducerH = vertexEvent.endHeightMm;
+  if (vertexEvent?.endDiameterMm) effectiveReducerDia = vertexEvent.endDiameterMm;
+  if (snap.pointKind === 'SEGMENT_POINT' && segCurve?.kind === 'REDUCER') {
+    // Mid-reducer point: fall back to segment spec if present, else main meta
+    effectiveReducerW = segSpec?.widthMm ?? effectiveReducerW;
+    effectiveReducerH = segSpec?.heightMm ?? effectiveReducerH;
+    effectiveReducerDia = segSpec?.diameterMm ?? effectiveReducerDia;
+  }
+
+  const baseShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' =
+    segSpec?.shape ?? dm?.shape ?? 'RECTANGULAR';
+  const resolvedShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' =
+    effectiveReducerDia && effectiveReducerDia > 0 && !(effectiveReducerW && effectiveReducerW > 0)
+      ? baseShape === 'FLEX'
+        ? 'FLEX'
+        : 'ROUND'
+      : effectiveReducerW && effectiveReducerW > 0
+        ? 'RECTANGULAR'
+        : baseShape;
+
+  const rawWidthMm =
+    resolvedShape === 'RECTANGULAR'
+      ? (segSpec?.widthMm ?? effectiveReducerW ?? dm?.widthMm)
+      : undefined;
+  const rawHeightMm =
+    resolvedShape === 'RECTANGULAR'
+      ? (segSpec?.heightMm ?? effectiveReducerH ?? dm?.heightMm)
+      : undefined;
+  const rawDiaMm =
+    resolvedShape === 'ROUND' || resolvedShape === 'FLEX'
+      ? (segSpec?.diameterMm ?? effectiveReducerDia ?? dm?.diameterMm)
+      : undefined;
+
+  const widthMm =
+    rawWidthMm && Number.isFinite(rawWidthMm) && rawWidthMm > 0
+      ? String(Math.round(rawWidthMm))
+      : '';
+  const heightMm =
+    rawHeightMm && Number.isFinite(rawHeightMm) && rawHeightMm > 0
+      ? String(Math.round(rawHeightMm))
+      : '';
+  const diameterMm =
+    rawDiaMm && Number.isFinite(rawDiaMm) && rawDiaMm > 0
+      ? String(Math.round(rawDiaMm))
+      : '';
+
+  const rawElev =
+    vertexEvent?.downstreamElevationMm ?? segSpec?.elevationMm ?? dm?.elevationMm;
+  const elevationMm =
+    rawElev !== undefined && Number.isFinite(rawElev) ? String(Math.round(rawElev)) : '';
+  const elevationRef: DuctElevationRef = segSpec?.elevationRef ?? dm?.elevationRef ?? 'CL';
+
+  const rawCfm = vertexEvent?.downstreamCfm ?? segSpec?.cfm ?? dm?.cfm;
+  const cfm =
+    rawCfm !== undefined && Number.isFinite(rawCfm) && rawCfm > 0
+      ? String(Math.round(rawCfm))
+      : '';
+
+  const system: HvacSystemCategory = dm?.system ?? 'SUPPLY';
+  const elbowRadiusMode: DuctElbowRadiusRef = dm?.elbowRadiusMode ?? 'CENTERLINE';
+  const defaultElbowRadiusMm =
+    dm?.defaultElbowRadiusMm && dm.defaultElbowRadiusMm > 0
+      ? String(Math.round(dm.defaultElbowRadiusMm))
+      : '';
+  const mainLineName = dm?.mainLineName?.trim() ?? '';
+  const notes = dm?.notes?.trim() ?? '';
+
+  const ductRuns = measurements.filter((item) => Boolean(item.ductMeta));
+  const idxInRuns = ductRuns.findIndex((item) => item.id === m.id);
+  const fallbackIndex = idxInRuns >= 0 ? idxInRuns : 0;
+  const optionGroup = resolveDuctRunOptionGroupName({
+    optionGroup: dm?.optionGroup,
+    mainLineName: dm?.mainLineName,
+    lineNumber: dm?.lineNumber,
+    fallbackIndex,
+    language,
+  });
+
+  const hasExplicitSize = Boolean(widthMm || heightMm || diameterMm);
+  const sizeSummary =
+    resolvedShape === 'ROUND' || resolvedShape === 'FLEX'
+      ? diameterMm
+        ? resolvedShape === 'FLEX'
+          ? `Ø${diameterMm} FLEX`
+          : `Ø${diameterMm}`
+        : ''
+      : widthMm && heightMm
+        ? `${widthMm}×${heightMm}`
+        : widthMm
+          ? `${widthMm}`
+          : '';
+
+  return {
+    parentMeasurementId: m.id,
+    end: snap.end,
+    pointKind: snap.pointKind,
+    isMidRunBranch: true,
+    vertexIndex: vertexIdx,
+    segmentIndex: segIdx,
+    optionGroup,
+    sizeSummary,
+    hasExplicitSize,
+    draftMeta: {
+      mainLineName,
+      optionGroup,
+      system,
+      shape: resolvedShape,
+      widthMm,
+      heightMm,
+      diameterMm,
+      elevationMm,
+      elevationRef,
+      cfm,
+      notes,
+      ...(hasExplicitSize ? { sizeTagSource: 'MANUAL' as const } : {}),
+      elbowRadiusMode,
+      defaultElbowRadiusMm,
+      parentRunId: dm ? m.id : undefined,
+      branchVertexIndex: vertexIdx,
       branchLabel: undefined,
     },
   };

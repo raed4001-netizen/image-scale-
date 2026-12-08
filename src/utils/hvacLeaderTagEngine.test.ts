@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   detectLeaderTagForDuctSegment,
+  formatMeasurementInfoFromCallout,
   gatherStackedCalloutCluster,
   hasNumericDuctSpec,
   parseElevationDetailedFromCadText,
@@ -9,6 +10,8 @@ import {
   parseHvacCalloutTexts,
   readDuctTagInBox,
   readDuctTagOrLeaderAtClick,
+  readMeasurementTextAtClick,
+  readMeasurementTextInBox,
   traceLeaderChainFromPoint,
 } from './hvacLeaderTagEngine';
 import { detectLocalSegmentDuctInfo, sanitizeDuctSegmentsList } from './ductMainLineSegments';
@@ -416,6 +419,77 @@ describe('hvacLeaderTagEngine', () => {
     assert.equal(cmhCallout.elevationMm, 3100);
     assert.equal(cmhCallout.elevationRef, 'BOP');
     assert.equal(cmhCallout.cfm, 1413);
+  });
+
+  it('readMeasurementTextAtClick and readMeasurementTextInBox extract general CAD/PDF info (e.g. duct 30830, room labels) without needing numeric duct sizes', () => {
+    const segments: PdfVectorSegment[] = [
+      seg(0.25, 0.55, 0.35, 0.42, 3),
+      seg(0.35, 0.42, 0.42, 0.42, 3),
+    ];
+    const annotations: CadTextAnnotation[] = [
+      { text: 'duct 30830', x: 0.45, y: 0.42, layerIndex: 3 },
+      { text: 'DESIGN LAB', x: 0.62, y: 0.25, layerIndex: 1 },
+      { text: 'HIDDEN TAG', x: 0.15, y: 0.15, layerIndex: 9 },
+    ];
+    const hidden = new Set<number>([9]);
+
+    // 1) Click directly on general label
+    const labHit = readMeasurementTextAtClick({
+      clickPoint: { x: 0.625, y: 0.252 },
+      targetPoints: [{ x: 0.6, y: 0.2 }, { x: 0.7, y: 0.2 }],
+      segments,
+      textAnnotations: annotations,
+      hiddenLayerIndices: hidden,
+      aspectRatio: 1.4,
+    });
+    assert.equal(labHit.detection.found, true);
+    assert.equal(labHit.detection.needsAiFallback, false);
+    assert.equal(labHit.formattedText, 'DESIGN LAB');
+
+    // 2) Click on leader pointing to "duct 30830"
+    const leaderHit = readMeasurementTextAtClick({
+      clickPoint: { x: 0.30, y: 0.485 },
+      targetPoints: [{ x: 0.20, y: 0.55 }, { x: 0.30, y: 0.55 }],
+      segments,
+      textAnnotations: annotations,
+      hiddenLayerIndices: hidden,
+      aspectRatio: 1,
+    });
+    assert.equal(leaderHit.detection.found, true);
+    assert.equal(leaderHit.detection.needsAiFallback, false);
+    assert.equal(leaderHit.formattedText, 'duct 30830');
+
+    // 3) Box capture strictly inside marquee
+    const boxHit = readMeasurementTextInBox({
+      boxRect: { x: 0.43, y: 0.39, w: 0.08, h: 0.06 },
+      segments,
+      textAnnotations: annotations,
+      hiddenLayerIndices: hidden,
+      aspectRatio: 1,
+    });
+    assert.equal(boxHit.detection.found, true);
+    assert.equal(boxHit.formattedText, 'duct 30830');
+
+    // 4) Hidden layer text is ignored and triggers AI raster fallback
+    const hiddenMiss = readMeasurementTextAtClick({
+      clickPoint: { x: 0.15, y: 0.15 },
+      segments: [],
+      textAnnotations: annotations,
+      hiddenLayerIndices: hidden,
+      aspectRatio: 1,
+    });
+    assert.equal(hiddenMiss.detection.found, false);
+    assert.equal(hiddenMiss.detection.needsAiFallback, true);
+    assert.equal(hiddenMiss.formattedText, '');
+
+    // 5) Formatting deduplicates and skips bare punctuation
+    assert.equal(
+      formatMeasurementInfoFromCallout({
+        found: true,
+        rawTexts: ['duct 30830', '-', 'DUCT 30830', 'SUPPLY'],
+      }),
+      'duct 30830 · SUPPLY'
+    );
   });
 });
 

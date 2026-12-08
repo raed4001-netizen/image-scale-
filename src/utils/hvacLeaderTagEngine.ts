@@ -58,6 +58,65 @@ export function hasNumericDuctSpec(
   );
 }
 
+/**
+ * Formats a concise, single-line measurement info label from either raw CAD/OCR callout lines
+ * (e.g. "Duct 30830", "MEETING BAY", "AHU-1 · 600x400") or structured HVAC fields.
+ */
+export function formatMeasurementInfoFromCallout(
+  parsed: ParsedHvacCalloutInfo | null | undefined,
+  options?: { maxLength?: number }
+): string {
+  if (!parsed) return '';
+  const maxLen = options?.maxLength ?? 120;
+  const seen = new Set<string>();
+  const cleanLines: string[] = [];
+
+  for (const raw of parsed.rawTexts ?? []) {
+    const collapsed = raw.replace(/\s+/g, ' ').trim();
+    if (!collapsed) continue;
+    if (/^[-–—_./\\|,;:()[\]]+$/.test(collapsed)) continue;
+    const key = collapsed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    cleanLines.push(collapsed);
+  }
+
+  let result = '';
+  if (cleanLines.length > 0) {
+    result = cleanLines.slice(0, 4).join(' · ');
+  } else if (parsed.info && parsed.info.trim()) {
+    result = parsed.info.replace(/\s+/g, ' ').trim();
+  } else {
+    const parts: string[] = [];
+    if (parsed.name) parts.push(parsed.name.trim());
+    if (parsed.matchedSizeTag) {
+      parts.push(parsed.matchedSizeTag);
+    } else if (parsed.diameterMm) {
+      parts.push(`Ø${parsed.diameterMm}`);
+    } else if (parsed.widthMm && parsed.heightMm) {
+      parts.push(`${parsed.widthMm}×${parsed.heightMm}`);
+    } else if (parsed.widthMm) {
+      parts.push(`${parsed.widthMm}mm`);
+    }
+    if (parsed.elevationMm !== undefined) {
+      parts.push(
+        `${parsed.matchedElevationPrefix ?? parsed.elevationRef ?? 'EL'} ${parsed.elevationMm >= 0 ? '+' : ''}${parsed.elevationMm}`
+      );
+    }
+    if (parsed.cfm !== undefined) {
+      parts.push(`${parsed.cfm} CFM`);
+    } else if (parsed.lps !== undefined) {
+      parts.push(`${parsed.lps} L/s`);
+    }
+    result = parts.filter(Boolean).join(' · ');
+  }
+
+  if (result.length > maxLen) {
+    return `${result.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+  }
+  return result;
+}
+
 const ELEVATION_WITH_REF_RE =
   /(?:^|[^A-Za-z0-9])(B\.?\s*O\.?\s*D\.?|B\.?\s*O\.?\s*P\.?|B\.?\s*O\.?\s*E\.?|B\.?\s*O\.?\s*C\.?|B\.?\s*O\.?\s*T\.?|B\.?\s*O\.?\s*S\.?|B\.?\s*O\.?\s*F\.?|O\.?\s*B\.?\s*D\.?|B\.?\/?D\.?|BTM|BOTTOM(?:\s+OF\s+(?:DUCT|PIPE))?|UND(?:ERSIDE)?|U\/S|SOFFIT|SOF|T\.?\s*O\.?\s*D\.?|T\.?\s*O\.?\s*P\.?|T\.?\s*O\.?\s*S\.?|T\.?\s*O\.?\s*F\.?|T\.?\s*O\.?\s*C\.?|T\.?\s*O\.?\s*B\.?|T\.?\s*O\.?\s*I\.?|T\.?\/?D\.?|TOP(?:\s+OF\s+(?:DUCT|PIPE))?|I\.?\s*LVL\.?|I\/LVL|ILVL|ILV|INV(?:ERT)?(?:\s*\.?\s*(?:LEVEL|LVL|EL(?:EV)?))?|I\.?\s*L\.?|I\/L|F\.?\s*L\.?\s*L\.?|F\/LL|FLL|F\.?\s*F\.?\s*L\.?|F\/FL|FFL|S\.?\s*F\.?\s*L\.?|SFL|S\.?\s*S\.?\s*L\.?|SSL|C\.?\s*L\.?|C\/L|CLVL|C\.?LVL|ELEV(?:ATION)?|ELV|EL|LVL|LV|LEVEL|FL|RL|DATUM)(?:\s+(?:LEVEL|EL|ELEV|LVL))?\.?\s*(?:[:=@]|-\s+)?\s*([+-]?\s*(?:\d{1,2}(?:,\d{3})+|\d{1,5})(?:\.\d+)?)\s*(mm|cm|m)?(?![\d.]|\s*(?:[x×*\/]\s*\d|CFM|L\s*[\/.\\]\s*S|LPS|LS\b|CMH|M[³3]))(?=$|[^A-Za-z0-9])/i;
 
@@ -768,6 +827,7 @@ export function detectLeaderTagForDuctSegment(input: {
 
     const cluster = gatherStackedCalloutCluster(farTip, textAnnotations, aspect, {
       seedRadiusIso: 0.045,
+      hiddenLayerIndices,
     });
     if (cluster.texts.length === 0) continue;
 
@@ -817,10 +877,12 @@ export function detectLeaderTagForDuctSegment(input: {
 /**
  * Interactive "Pick Tag / Arrow" click resolver:
  * 1) If user clicked directly on/near CAD text, gathers the stacked callout cluster AND traces any
- *    touching leader polyline toward the duct so a visual tether is built.
+ *    touching leader polyline toward the duct/measurement so a visual tether is built.
  * 2) If user clicked on a leader line or arrowhead, traces the leader chain to find the distant
- *    callout cluster at its landing shelf and connects back to the duct.
- * 3) If no local CAD text exists (raster PDF / image or unlabeled vector leader), signals
+ *    callout cluster at its landing shelf and connects back to the target.
+ * 3) When `textMode === 'GENERAL'`, any readable CAD/PDF text cluster counts as `found: true`
+ *    without requiring HVAC dimensions/elevation/CFM, avoiding unnecessary AI OCR fallback.
+ * 4) If no local CAD text exists (raster PDF / image or unlabeled vector leader), signals
  *    `needsAiFallback: true` with `suggestedCropCenter` for `/api/ai/read-callout-tag`.
  */
 export function readDuctTagOrLeaderAtClick(input: {
@@ -832,6 +894,7 @@ export function readDuctTagOrLeaderAtClick(input: {
   hiddenLayerIndices?: ReadonlySet<number>;
   spatialIndex?: SpatialIndexLike;
   aspectRatio: number;
+  textMode?: 'HVAC' | 'GENERAL';
 }): LeaderTagDetectionResult {
   const {
     clickPoint,
@@ -842,8 +905,10 @@ export function readDuctTagOrLeaderAtClick(input: {
     hiddenLayerIndices,
     spatialIndex,
     aspectRatio,
+    textMode = 'HVAC',
   } = input;
 
+  const isGeneral = textMode === 'GENERAL';
   const aspect = Math.max(0.1, aspectRatio || 1);
   const attachFromDuct =
     ductPoints.length > 0
@@ -857,25 +922,33 @@ export function readDuctTagOrLeaderAtClick(input: {
     companionDxIso: 0.036,
     companionDyIso: 0.018,
     maxClusterRadiusIso: 0.044,
+    hiddenLayerIndices,
   });
   const tightParsed =
     tightCluster.texts.length > 0 ? parseHvacCalloutTexts(tightCluster.texts) : null;
 
-  const tightHasSize = Boolean(tightParsed?.widthMm || tightParsed?.diameterMm);
-  const mediumCluster = tightHasSize
+  const tightEnough = isGeneral
+    ? Boolean(tightParsed && tightParsed.rawTexts.length > 0)
+    : Boolean(tightParsed?.widthMm || tightParsed?.diameterMm);
+  const mediumCluster = tightEnough
     ? tightCluster
     : gatherStackedCalloutCluster(clickPoint, textAnnotations, aspect, {
-        seedRadiusIso: 0.032,
+        seedRadiusIso: isGeneral ? 0.044 : 0.032,
         companionDxIso: 0.055,
         companionDyIso: 0.022,
-        maxClusterRadiusIso: 0.075,
+        maxClusterRadiusIso: isGeneral ? 0.085 : 0.075,
+        hiddenLayerIndices,
       });
-  const directCluster = tightHasSize ? tightCluster : mediumCluster;
-  const directParsed = tightHasSize
+  const directCluster = tightEnough ? tightCluster : mediumCluster;
+  const rawDirectParsed = tightEnough
     ? tightParsed
     : directCluster.texts.length > 0
       ? parseHvacCalloutTexts(directCluster.texts)
       : null;
+  const directParsed =
+    isGeneral && rawDirectParsed && rawDirectParsed.rawTexts.length > 0
+      ? { ...rawDirectParsed, found: true }
+      : rawDirectParsed;
 
   // 2) Trace any vector leader passing near clickPoint
   const chainAtClick =
@@ -888,7 +961,11 @@ export function readDuctTagOrLeaderAtClick(input: {
         })
       : null;
 
-  if (directParsed?.found && (hasNumericDuctSpec(directParsed) || !chainAtClick)) {
+  const directSatisfied = isGeneral
+    ? Boolean(directParsed && directParsed.rawTexts.length > 0)
+    : Boolean(directParsed?.found && (hasNumericDuctSpec(directParsed) || !chainAtClick));
+
+  if (directParsed && directSatisfied) {
     let ductAttach = attachFromDuct;
     let leaderPolyline: NormalizedPoint[] | undefined = [attachFromDuct, directCluster.anchor];
 
@@ -929,7 +1006,7 @@ export function readDuctTagOrLeaderAtClick(input: {
     return {
       found: true,
       parsed: directParsed,
-      needsAiFallback: !hasNumericDuctSpec(directParsed),
+      needsAiFallback: isGeneral ? false : !hasNumericDuctSpec(directParsed),
       suggestedCropCenter: directCluster.anchor,
       leaderLink: {
         tagAnchor: directCluster.anchor,
@@ -946,27 +1023,51 @@ export function readDuctTagOrLeaderAtClick(input: {
       chainAtClick.startPoint,
       textAnnotations,
       aspect,
-      { seedRadiusIso: 0.048, companionDxIso: 0.058, companionDyIso: 0.024, maxClusterRadiusIso: 0.082 }
+      {
+        seedRadiusIso: 0.048,
+        companionDxIso: 0.058,
+        companionDyIso: 0.024,
+        maxClusterRadiusIso: 0.082,
+        hiddenLayerIndices,
+      }
     );
     const endCluster = gatherStackedCalloutCluster(
       chainAtClick.endPoint,
       textAnnotations,
       aspect,
-      { seedRadiusIso: 0.048, companionDxIso: 0.058, companionDyIso: 0.024, maxClusterRadiusIso: 0.082 }
+      {
+        seedRadiusIso: 0.048,
+        companionDxIso: 0.058,
+        companionDyIso: 0.024,
+        maxClusterRadiusIso: 0.082,
+        hiddenLayerIndices,
+      }
     );
 
-    const startParsed =
+    const rawStartParsed =
       startCluster.texts.length > 0 ? parseHvacCalloutTexts(startCluster.texts) : null;
-    const endParsed =
+    const rawEndParsed =
       endCluster.texts.length > 0 ? parseHvacCalloutTexts(endCluster.texts) : null;
+    const startParsed =
+      isGeneral && rawStartParsed && rawStartParsed.rawTexts.length > 0
+        ? { ...rawStartParsed, found: true }
+        : rawStartParsed;
+    const endParsed =
+      isGeneral && rawEndParsed && rawEndParsed.rawTexts.length > 0
+        ? { ...rawEndParsed, found: true }
+        : rawEndParsed;
 
     let chosenCluster = endCluster;
     let chosenParsed = endParsed;
     let otherTip = chainAtClick.startPoint;
     let orderedPolyline = chainAtClick.polyline;
 
-    const startHasNum = hasNumericDuctSpec(startParsed);
-    const endHasNum = hasNumericDuctSpec(endParsed);
+    const startHasNum = isGeneral
+      ? Boolean(startParsed && startParsed.rawTexts.length > 0)
+      : hasNumericDuctSpec(startParsed);
+    const endHasNum = isGeneral
+      ? Boolean(endParsed && endParsed.rawTexts.length > 0)
+      : hasNumericDuctSpec(endParsed);
 
     if ((startHasNum && !endHasNum) || (startParsed?.found && !endParsed?.found)) {
       chosenCluster = startCluster;
@@ -1007,7 +1108,7 @@ export function readDuctTagOrLeaderAtClick(input: {
       return {
         found: true,
         parsed: finalParsed,
-        needsAiFallback: !hasNumericDuctSpec(finalParsed),
+        needsAiFallback: isGeneral ? false : !hasNumericDuctSpec(finalParsed),
         suggestedCropCenter: chosenCluster.anchor,
         leaderLink: {
           tagAnchor: chosenCluster.anchor,
@@ -1063,9 +1164,9 @@ export function readDuctTagOrLeaderAtClick(input: {
 }
 
 /**
- * Reads HVAC callout text STRICTLY inside a user-drawn marquee box (`boxRect`), ignoring
- * neighboring clutter outside the box. Falls back to AI box OCR when inside-box CAD text
- * lacks readable dimensions / elevation / CFM.
+ * Reads callout or general drawing text STRICTLY inside a user-drawn marquee box (`boxRect`),
+ * ignoring neighboring clutter outside the box. Falls back to AI box OCR when inside-box CAD
+ * text is absent (or in `'HVAC'` mode when it lacks readable dimensions / elevation / CFM).
  */
 export function readDuctTagInBox(input: {
   boxRect: NormalizedRect;
@@ -1076,6 +1177,7 @@ export function readDuctTagInBox(input: {
   hiddenLayerIndices?: ReadonlySet<number>;
   spatialIndex?: SpatialIndexLike;
   aspectRatio: number;
+  textMode?: 'HVAC' | 'GENERAL';
 }): LeaderTagDetectionResult {
   const {
     boxRect,
@@ -1086,8 +1188,10 @@ export function readDuctTagInBox(input: {
     hiddenLayerIndices,
     spatialIndex,
     aspectRatio,
+    textMode = 'HVAC',
   } = input;
 
+  const isGeneral = textMode === 'GENERAL';
   const aspect = Math.max(0.1, aspectRatio || 1);
   const edgePad = 0.0025;
   const minX = Math.min(boxRect.x, boxRect.x + boxRect.w) - edgePad;
@@ -1120,7 +1224,10 @@ export function readDuctTagInBox(input: {
     .sort((a, b) => (Math.abs(a.y - b.y) > 0.006 ? a.y - b.y : a.x - b.x));
 
   const texts = inside.map((a) => a.text.trim());
-  const parsed = texts.length > 0 ? parseHvacCalloutTexts(texts) : { found: false, rawTexts: [] };
+  const rawParsed: ParsedHvacCalloutInfo =
+    texts.length > 0 ? parseHvacCalloutTexts(texts) : { found: false, rawTexts: [] };
+  const parsed: ParsedHvacCalloutInfo =
+    isGeneral && rawParsed.rawTexts.length > 0 ? { ...rawParsed, found: true } : rawParsed;
 
   const anchor: NormalizedPoint =
     inside.length > 0
@@ -1158,7 +1265,11 @@ export function readDuctTagInBox(input: {
     }
   }
 
-  if (parsed.found && hasNumericDuctSpec(parsed)) {
+  const boxComplete = isGeneral
+    ? parsed.rawTexts.length > 0
+    : parsed.found && hasNumericDuctSpec(parsed);
+
+  if (boxComplete) {
     return {
       found: true,
       parsed,
@@ -1185,5 +1296,66 @@ export function readDuctTagInBox(input: {
         ? { rawTagText: parsed.rawTexts.slice(0, 3).join(' · ') }
         : {}),
     },
+  };
+}
+
+/**
+ * Convenience reader for Measurement tools: extracts any CAD/PDF text or leader-linked info
+ * (e.g. room labels, duct IDs like "duct 30830", or HVAC specs) without filtering out non-numeric notes.
+ */
+export function readMeasurementTextAtClick(input: {
+  clickPoint: NormalizedPoint;
+  targetPoints?: NormalizedPoint[];
+  segments: PdfVectorSegment[];
+  textAnnotations?: CadTextAnnotation[];
+  layers?: CadLayerInfo[];
+  hiddenLayerIndices?: ReadonlySet<number>;
+  spatialIndex?: SpatialIndexLike;
+  aspectRatio: number;
+}): { detection: LeaderTagDetectionResult; formattedText: string } {
+  const detection = readDuctTagOrLeaderAtClick({
+    clickPoint: input.clickPoint,
+    ductPoints: input.targetPoints ?? [],
+    segments: input.segments,
+    textAnnotations: input.textAnnotations,
+    layers: input.layers,
+    hiddenLayerIndices: input.hiddenLayerIndices,
+    spatialIndex: input.spatialIndex,
+    aspectRatio: input.aspectRatio,
+    textMode: 'GENERAL',
+  });
+  return {
+    detection,
+    formattedText: formatMeasurementInfoFromCallout(detection.parsed),
+  };
+}
+
+/**
+ * Convenience box reader for Measurement tools: captures any CAD/PDF text strictly inside `boxRect`.
+ */
+export function readMeasurementTextInBox(input: {
+  boxRect: NormalizedRect;
+  targetPoints?: NormalizedPoint[];
+  segments: PdfVectorSegment[];
+  textAnnotations?: CadTextAnnotation[];
+  layers?: CadLayerInfo[];
+  hiddenLayerIndices?: ReadonlySet<number>;
+  spatialIndex?: SpatialIndexLike;
+  aspectRatio: number;
+}): { detection: LeaderTagDetectionResult; formattedText: string } {
+  const detection = readDuctTagInBox({
+    boxRect: input.boxRect,
+    ductPoints: input.targetPoints ?? [],
+    segments: input.segments,
+    textAnnotations: input.textAnnotations,
+    layers: input.layers,
+    hiddenLayerIndices: input.hiddenLayerIndices,
+    spatialIndex: input.spatialIndex,
+    aspectRatio: input.aspectRatio,
+    textMode: 'GENERAL',
+  });
+  return {
+    detection,
+    formattedText: formatMeasurementInfoFromCallout(detection.parsed),
   };
 }

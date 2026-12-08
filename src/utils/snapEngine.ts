@@ -11,7 +11,11 @@ import {
   SnapResult,
   SpatialIndexLike,
 } from '../types/scalemeter';
-import { isPointInPolygonNorm, pointToSegmentDistancePx } from './geometry';
+import {
+  isPointInPolygonNorm,
+  pointToSegmentDistancePx,
+  solveCircularArcFromThreePoints,
+} from './geometry';
 import { resolveSnapToGeometryCenterline } from './ductCenterlineEngine';
 
 export const HVAC_POLAR_ANGLES_DEG: readonly number[] = [
@@ -534,6 +538,77 @@ export function findMagneticSnap(
     return { point: bestVertex, kind: 'VERTEX' };
   }
 
+  // 1b. Existing measurement segments (closest point & midpoint along any drawn line/duct/polygon)
+  // so users can branch/continue seamlessly from ANY point on an existing line even without CAD vectors underneath.
+  let bestMeasMid: NormalizedPoint | null = null;
+  let bestMeasMidDist = Math.min(screenTolerancePx * 0.72, 11);
+  let bestMeasEdge: NormalizedPoint | null = null;
+  let bestMeasEdgeDist = Math.min(screenTolerancePx * 0.85, 13);
+  const measAspect = pageWidthScreenPx / Math.max(1, pageHeightScreenPx);
+
+  for (const m of measurements) {
+    if (m.points.length < 2 || m.type === 'NOTE') continue;
+    const isClosed = m.type === 'AREA' || Boolean(m.curveMeta?.closed);
+    const segTotal = isClosed ? m.points.length : m.points.length - 1;
+    for (let i = 0; i < segTotal; i++) {
+      const a = m.points[i];
+      const b = m.points[(i + 1) % m.points.length];
+      const mx = (a.x + b.x) * 0.5;
+      const my = (a.y + b.y) * 0.5;
+      const dm = Math.hypot(
+        rawScreenX - mx * pageWidthScreenPx,
+        rawScreenY - my * pageHeightScreenPx
+      );
+      if (dm < bestMeasMidDist) {
+        bestMeasMidDist = dm;
+        bestMeasMid = { x: mx, y: my };
+      }
+
+      const segCurve = m.ductMeta?.segmentCurves?.find((c) => c.segmentIndex === i);
+      if (segCurve?.kind === 'ELBOW_ARC' && segCurve.apex) {
+        const arcSamples = solveCircularArcFromThreePoints(
+          a,
+          segCurve.apex,
+          b,
+          measAspect
+        ).samplePoints(12);
+        for (let k = 0; k < arcSamples.length - 1; k++) {
+          const cl = closestPointOnSegment(
+            rawScreenX,
+            rawScreenY,
+            arcSamples[k].x * pageWidthScreenPx,
+            arcSamples[k].y * pageHeightScreenPx,
+            arcSamples[k + 1].x * pageWidthScreenPx,
+            arcSamples[k + 1].y * pageHeightScreenPx
+          );
+          if (cl.dist < bestMeasEdgeDist) {
+            bestMeasEdgeDist = cl.dist;
+            bestMeasEdge = {
+              x: cl.x / pageWidthScreenPx,
+              y: cl.y / pageHeightScreenPx,
+            };
+          }
+        }
+      } else {
+        const cl = closestPointOnSegment(
+          rawScreenX,
+          rawScreenY,
+          a.x * pageWidthScreenPx,
+          a.y * pageHeightScreenPx,
+          b.x * pageWidthScreenPx,
+          b.y * pageHeightScreenPx
+        );
+        if (cl.dist < bestMeasEdgeDist) {
+          bestMeasEdgeDist = cl.dist;
+          bestMeasEdge = {
+            x: cl.x / pageWidthScreenPx,
+            y: cl.y / pageHeightScreenPx,
+          };
+        }
+      }
+    }
+  }
+
   const radNormX = (screenTolerancePx * 1.35) / Math.max(1, pageWidthScreenPx);
   const radNormY = (screenTolerancePx * 1.35) / Math.max(1, pageHeightScreenPx);
 
@@ -887,6 +962,13 @@ export function findMagneticSnap(
     return { point: bestTangent, kind: 'TANGENT' };
   } else if (bestCurveEdge) {
     return { point: bestCurveEdge, kind: 'EDGE' };
+  }
+
+  if (bestMeasMid) {
+    return { point: bestMeasMid, kind: 'MIDPOINT' };
+  }
+  if (bestMeasEdge) {
+    return { point: bestMeasEdge, kind: 'EDGE' };
   }
 
   // 6. Raster pixel corner/edge fallback ONLY for scanned PDFs and photos (no vector CAD geometry)

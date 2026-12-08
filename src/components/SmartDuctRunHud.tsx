@@ -72,6 +72,11 @@ import {
   pickAutoDuctTargetLayerIndices,
   toggleDuctTargetLayerIndex,
 } from '../utils/ductLayerFilter';
+import {
+  computeSegmentEndpointIndices,
+  normalizeSelectedVertexIndices,
+  toggleMultiVertexSelection,
+} from '../utils/geometry';
 import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 
 export interface SmartDuctDraftMetaState {
@@ -120,7 +125,9 @@ interface SmartDuctRunHudProps {
   onReducerContinueNewSize?: () => void;
   focusSizeInputSignal?: number;
   focusedVertexIndex?: number | null;
+  selectedVertexIndices?: number[];
   onSelectVertex?: (vertexIndex: number | null) => void;
+  onSelectVertexIndices?: (indices: number[]) => void;
   onDeleteVertex?: (vertexIndex: number) => void;
   onBranchFromVertex?: (vertexIndex: number) => void;
   draftPoints: NormalizedPoint[];
@@ -154,6 +161,7 @@ interface SmartDuctRunHudProps {
   onSnapToStopLine?: () => void;
   ductLineInfo?: DuctLineInfoSnapshot | null;
   onNudgeVertex?: (vertexIndex: number, dxPx: number, dyPx: number) => void;
+  onNudgeSelectedVertices?: (indices: number[], dxPx: number, dyPx: number) => void;
   shapeManuallyLocked?: boolean;
   onToggleShapeLock?: () => void;
   onTraceLineWithBranches?: () => void;
@@ -332,7 +340,9 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   onReducerContinueNewSize,
   focusSizeInputSignal = 0,
   focusedVertexIndex,
+  selectedVertexIndices,
   onSelectVertex,
+  onSelectVertexIndices,
   onDeleteVertex,
   onBranchFromVertex,
   draftPoints,
@@ -364,6 +374,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   onSnapToStopLine,
   ductLineInfo = null,
   onNudgeVertex,
+  onNudgeSelectedVertices,
   shapeManuallyLocked = false,
   onToggleShapeLock,
   onTraceLineWithBranches,
@@ -491,6 +502,15 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   }, [draftMeta.cfm]);
   const selectedVertexIdx =
     focusedVertexIndex !== undefined ? focusedVertexIndex : localSelectedVertexIdx;
+  const resolvedSelectedVertexIndices = useMemo(
+    () =>
+      normalizeSelectedVertexIndices(
+        selectedVertexIndices,
+        selectedVertexIdx,
+        draftPoints.length
+      ),
+    [selectedVertexIndices, selectedVertexIdx, draftPoints.length]
+  );
   const setSelectedVertexIdx = (idx: number | null) => {
     setLocalSelectedVertexIdx(idx);
     onSelectVertex?.(idx);
@@ -3221,19 +3241,76 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
       {/* Vertex Fitting Chips */}
       {draftPoints.length >= 2 && (
         <div className="space-y-1.5 rounded-lg border border-[#243040] bg-[#0B0F14]/80 p-2">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
             <span className="text-[10px] font-semibold text-[#94A3B8]">
               {t.ductVertexEventsTitle} ({fittingEvents.length})
             </span>
-            <span className="truncate text-[10px] text-[#64748B]">
-              {t.vertexDragOrMidpointHint}
-            </span>
+            <div className="flex items-center gap-1">
+              {onSelectVertexIndices && draftPoints.length >= 2 && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="duct-select-seg-btn"
+                    onClick={() => {
+                      const baseSeg =
+                        selectedSegmentIdx !== null && selectedSegmentIdx !== undefined
+                          ? selectedSegmentIdx
+                          : Math.min(
+                              draftPoints.length - 2,
+                              Math.max(0, selectedVertexIdx ?? draftPoints.length - 2)
+                            );
+                      onSelectVertexIndices(
+                        computeSegmentEndpointIndices(baseSeg, draftPoints.length, false)
+                      );
+                    }}
+                    className={`rounded border px-1.5 py-0.5 text-[9.5px] font-bold whitespace-nowrap transition-colors ${
+                      resolvedSelectedVertexIndices.length === 2 &&
+                      draftPoints.length > 2
+                        ? 'border-[#38BDF8]/60 bg-[#38BDF8]/20 text-[#38BDF8]'
+                        : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#38BDF8]/50'
+                    }`}
+                  >
+                    {t.editBarSegBtn}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="duct-select-all-btn"
+                    onClick={() => {
+                      if (resolvedSelectedVertexIndices.length >= draftPoints.length) {
+                        onSelectVertexIndices([selectedVertexIdx ?? 0]);
+                      } else {
+                        onSelectVertexIndices(draftPoints.map((_, idx) => idx));
+                      }
+                    }}
+                    className={`rounded border px-1.5 py-0.5 text-[9.5px] font-bold whitespace-nowrap transition-colors ${
+                      resolvedSelectedVertexIndices.length >= draftPoints.length
+                        ? 'border-[#00E5FF]/60 bg-[#00E5FF]/20 text-[#00E5FF]'
+                        : 'border-[#243040] bg-[#131A22] text-[#CBD5E1] hover:border-[#00E5FF]/50'
+                    }`}
+                  >
+                    {t.editBarAllPtsBtn}
+                  </button>
+                  {resolvedSelectedVertexIndices.length > 1 && (
+                    <span
+                      data-testid="duct-selected-pts-count"
+                      className="font-mono-tabular text-[9.5px] font-bold text-[#00E5FF] whitespace-nowrap"
+                    >
+                      {t.editBarSelectedCount(resolvedSelectedVertexIndices.length)}
+                    </span>
+                  )}
+                </>
+              )}
+              <span className="truncate text-[10px] text-[#64748B]">
+                {t.vertexDragOrMidpointHint}
+              </span>
+            </div>
           </div>
 
           <div className="flex flex-wrap gap-1">
             {events.map((ev) => {
               const accent = getEventAccentColor(ev.fittingType);
               const isSelected = selectedVertexIdx === ev.vertexIndex;
+              const isInMulti = resolvedSelectedVertexIndices.includes(ev.vertexIndex);
               const adjSecIdx = Math.max(
                 0,
                 Math.min(Math.max(0, draftPoints.length - 2), ev.vertexIndex - 1)
@@ -3265,15 +3342,44 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                   key={ev.vertexIndex}
                   type="button"
                   data-testid={`duct-vertex-chip-${ev.vertexIndex}`}
-                  onClick={() =>
-                    setSelectedVertexIdx(isSelected ? null : ev.vertexIndex)
-                  }
+                  onClick={(e) => {
+                    if (e.shiftKey && onSelectVertexIndices) {
+                      const nextSel =
+                        resolvedSelectedVertexIndices.length > 0
+                          ? toggleMultiVertexSelection(
+                              resolvedSelectedVertexIndices,
+                              ev.vertexIndex,
+                              draftPoints.length
+                            )
+                          : [ev.vertexIndex];
+                      onSelectVertexIndices(nextSel);
+                    } else if (
+                      isSelected &&
+                      resolvedSelectedVertexIndices.length <= 1
+                    ) {
+                      setSelectedVertexIdx(null);
+                    } else {
+                      setSelectedVertexIdx(ev.vertexIndex);
+                      onSelectVertexIndices?.([ev.vertexIndex]);
+                    }
+                  }}
                   className={`font-mono-tabular flex min-h-[38px] items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] font-semibold transition-colors sm:min-h-0 sm:px-1.5 sm:text-[10px] ${
-                    isSelected
-                      ? 'bg-[#1B2430] ring-1 ring-white/40'
-                      : 'bg-[#131A22] hover:bg-[#1B2430]'
+                    isInMulti && resolvedSelectedVertexIndices.length > 1
+                      ? 'bg-[#1B2430] ring-1 ring-[#00E5FF]'
+                      : isSelected
+                        ? 'bg-[#1B2430] ring-1 ring-white/40'
+                        : 'bg-[#131A22] hover:bg-[#1B2430]'
                   }`}
-                  style={{ borderColor: accent, color: accent }}
+                  style={{
+                    borderColor:
+                      isInMulti && resolvedSelectedVertexIndices.length > 1
+                        ? '#00E5FF'
+                        : accent,
+                    color:
+                      isInMulti && resolvedSelectedVertexIndices.length > 1
+                        ? '#00E5FF'
+                        : accent,
+                  }}
                 >
                   <span>P{ev.vertexIndex + 1}</span>
                   {shortText && <span>· {shortText}</span>}
@@ -3281,6 +3387,78 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
               );
             })}
           </div>
+
+          {!activeVertexEvent &&
+            resolvedSelectedVertexIndices.length > 1 &&
+            (onNudgeSelectedVertices || onNudgeVertex) && (
+              <div
+                data-testid="duct-vertex-nudge-pad"
+                className="flex items-center justify-between gap-1 rounded border border-[#00E5FF]/40 bg-[#131A22] px-1.5 py-1"
+                dir="ltr"
+              >
+                <span className="font-mono-tabular text-[10px] font-semibold text-[#00E5FF]">
+                  {t.nudgeVertexTitle} · {t.editBarSelectedCount(resolvedSelectedVertexIndices.length)}
+                </span>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    data-testid="duct-nudge-left"
+                    onClick={() =>
+                      onNudgeSelectedVertices
+                        ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, -nudgeStepPx, 0)
+                        : onNudgeVertex?.(resolvedSelectedVertexIndices[0], -nudgeStepPx, 0)
+                    }
+                    className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
+                  >
+                    <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="duct-nudge-up"
+                    onClick={() =>
+                      onNudgeSelectedVertices
+                        ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, 0, -nudgeStepPx)
+                        : onNudgeVertex?.(resolvedSelectedVertexIndices[0], 0, -nudgeStepPx)
+                    }
+                    className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="duct-nudge-down"
+                    onClick={() =>
+                      onNudgeSelectedVertices
+                        ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, 0, nudgeStepPx)
+                        : onNudgeVertex?.(resolvedSelectedVertexIndices[0], 0, nudgeStepPx)
+                    }
+                    className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="duct-nudge-right"
+                    onClick={() =>
+                      onNudgeSelectedVertices
+                        ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, nudgeStepPx, 0)
+                        : onNudgeVertex?.(resolvedSelectedVertexIndices[0], nudgeStepPx, 0)
+                    }
+                    className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
+                  >
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="duct-nudge-step-toggle"
+                    onClick={() => setNudgeStepPx((s) => (s === 1 ? 5 : 1))}
+                    className="font-mono-tabular min-h-[38px] rounded px-2 text-[10.5px] font-bold text-[#F59E0B] hover:bg-[#1B2430] sm:min-h-[24px] sm:px-1.5 sm:text-[10px]"
+                  >
+                    {nudgeStepPx === 1 ? t.nudgeStepFine : t.nudgeStepCoarse}
+                  </button>
+                </div>
+              </div>
+            )}
 
           {activeVertexEvent && (
             <div
@@ -3339,20 +3517,26 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                 )}
               </div>
 
-              {onNudgeVertex && (
+              {(onNudgeVertex || onNudgeSelectedVertices) && (
                 <div
                   data-testid="duct-vertex-nudge-pad"
                   className="flex items-center justify-between gap-1 rounded border border-[#243040] bg-[#131A22] px-1.5 py-1"
                   dir="ltr"
                 >
                   <span className="text-[10px] font-medium text-[#94A3B8]">
-                    {t.nudgeVertexTitle} P{activeVertexEvent.vertexIndex + 1}
+                    {resolvedSelectedVertexIndices.length > 1
+                      ? `${t.nudgeVertexTitle} (${t.editBarSelectedCount(resolvedSelectedVertexIndices.length)})`
+                      : `${t.nudgeVertexTitle} P${activeVertexEvent.vertexIndex + 1}`}
                   </span>
                   <div className="flex items-center gap-0.5">
                     <button
                       type="button"
                       data-testid="duct-nudge-left"
-                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, -nudgeStepPx, 0)}
+                      onClick={() =>
+                        resolvedSelectedVertexIndices.length > 1 && onNudgeSelectedVertices
+                          ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, -nudgeStepPx, 0)
+                          : onNudgeVertex?.(activeVertexEvent.vertexIndex, -nudgeStepPx, 0)
+                      }
                       className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
@@ -3360,7 +3544,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                     <button
                       type="button"
                       data-testid="duct-nudge-up"
-                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, 0, -nudgeStepPx)}
+                      onClick={() =>
+                        resolvedSelectedVertexIndices.length > 1 && onNudgeSelectedVertices
+                          ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, 0, -nudgeStepPx)
+                          : onNudgeVertex?.(activeVertexEvent.vertexIndex, 0, -nudgeStepPx)
+                      }
                       className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -3368,7 +3556,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                     <button
                       type="button"
                       data-testid="duct-nudge-down"
-                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, 0, nudgeStepPx)}
+                      onClick={() =>
+                        resolvedSelectedVertexIndices.length > 1 && onNudgeSelectedVertices
+                          ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, 0, nudgeStepPx)
+                          : onNudgeVertex?.(activeVertexEvent.vertexIndex, 0, nudgeStepPx)
+                      }
                       className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
@@ -3376,7 +3568,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                     <button
                       type="button"
                       data-testid="duct-nudge-right"
-                      onClick={() => onNudgeVertex(activeVertexEvent.vertexIndex, nudgeStepPx, 0)}
+                      onClick={() =>
+                        resolvedSelectedVertexIndices.length > 1 && onNudgeSelectedVertices
+                          ? onNudgeSelectedVertices(resolvedSelectedVertexIndices, nudgeStepPx, 0)
+                          : onNudgeVertex?.(activeVertexEvent.vertexIndex, nudgeStepPx, 0)
+                      }
                       className="flex min-h-[38px] min-w-[34px] items-center justify-center rounded text-[#CBD5E1] hover:bg-[#1B2430] hover:text-[#00E5FF] sm:min-h-[24px] sm:min-w-[28px]"
                     >
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />

@@ -137,7 +137,12 @@ export interface FocusedVertexState {
 }
 
 export interface DuctLeaderPickTargetState {
-  mode: 'DRAFT_MAIN' | 'DRAFT_SEGMENT' | 'MEASUREMENT_SEGMENT';
+  mode:
+    | 'DRAFT_MAIN'
+    | 'DRAFT_SEGMENT'
+    | 'MEASUREMENT_SEGMENT'
+    | 'MEASUREMENT_LABEL'
+    | 'MEASUREMENT_DRAFT_LABEL';
   itemId?: string;
   segIdx?: number;
   returnToDrawer?: 'QUANTITIES' | 'DUCT_ORDER';
@@ -4740,6 +4745,7 @@ export function useDuctToolController(params: UseDuctToolControllerParams) {
     }) => {
       const { parsed, resolvedLink, sourceUsed, target, targetItem, anchorPoint, keepMode } = opts;
       if (!renderedPage) return;
+      if (target.mode === 'MEASUREMENT_LABEL' || target.mode === 'MEASUREMENT_DRAFT_LABEL') return;
 
       if (!parsed.found) {
         showToast(t.ductPickLeaderNoTagToast);

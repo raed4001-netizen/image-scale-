@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NormalizedPoint } from '../types/scalemeter';
+import { MeasurementItem, NormalizedPoint } from '../types/scalemeter';
 import {
   applyCommonAngleSnap,
   clampCommonAngleThresholdDeg,
   DEFAULT_COMMON_ANGLE_THRESHOLD_45_DEG,
   DEFAULT_COMMON_ANGLE_THRESHOLD_90_DEG,
+  findMagneticSnap,
   formatVisualPolarAngleDeg,
 } from './snapEngine';
 
@@ -179,3 +180,84 @@ test('applyCommonAngleSnap intersects snapped polar ray with sliding CAD edge se
   assert.ok(Math.abs(res.point.x - 0.65) < 1e-6);
   assert.ok(Math.abs(res.point.y - 0.5) < 1e-6);
 });
+
+test('findMagneticSnap snaps to existing measurement midpoints and segment edges (including ELBOW_ARC)', () => {
+  const existingRun: MeasurementItem = {
+    id: 'm-snap',
+    projectId: 'p1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.1, y: 0.2 },
+      { x: 0.5, y: 0.2 },
+      { x: 0.7, y: 0.4 },
+    ],
+    label: 'Run',
+    color: '#00E5FF',
+    createdAt: 1,
+    ductMeta: {
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 300,
+      events: [],
+      segmentCurves: [
+        { segmentIndex: 1, kind: 'ELBOW_ARC', apex: { x: 0.64, y: 0.26 } },
+      ],
+    },
+  };
+
+  // Near midpoint of straight segment 0 -> MIDPOINT at (0.3, 0.2)
+  const midSnap = findMagneticSnap(
+    { x: 0.303, y: 0.204 },
+    null,
+    [existingRun],
+    undefined,
+    [],
+    [],
+    null,
+    1000,
+    1000,
+    15
+  );
+  assert.ok(midSnap);
+  assert.equal(midSnap.kind, 'MIDPOINT');
+  assert.ok(Math.abs(midSnap.point.x - 0.3) < 1e-6);
+  assert.ok(Math.abs(midSnap.point.y - 0.2) < 1e-6);
+
+  // Near quarter point of straight segment 0 -> EDGE at (0.2, 0.2)
+  const edgeSnap = findMagneticSnap(
+    { x: 0.2, y: 0.205 },
+    null,
+    [existingRun],
+    undefined,
+    [],
+    [],
+    null,
+    1000,
+    1000,
+    15
+  );
+  assert.ok(edgeSnap);
+  assert.equal(edgeSnap.kind, 'EDGE');
+  assert.ok(Math.abs(edgeSnap.point.x - 0.2) < 1e-6);
+  assert.ok(Math.abs(edgeSnap.point.y - 0.2) < 1e-6);
+
+  // Near apex of curved ELBOW_ARC segment 1 -> snaps onto curved arc EDGE
+  const arcSnap = findMagneticSnap(
+    { x: 0.643, y: 0.263 },
+    null,
+    [existingRun],
+    undefined,
+    [],
+    [],
+    null,
+    1000,
+    1000,
+    15
+  );
+  assert.ok(arcSnap);
+  assert.equal(arcSnap.kind, 'EDGE');
+  assert.ok(Math.hypot(arcSnap.point.x - 0.64, arcSnap.point.y - 0.26) < 0.01);
+});
+
