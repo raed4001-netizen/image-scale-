@@ -591,6 +591,9 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
       const { item, primary, secondary, ductDetails } = row;
       const runBd = breakdown.byRunId[item.id];
       const dm = item.ductMeta;
+      const gh = !dm && row.generalHvac?.hasDuctSpecs ? row.generalHvac : undefined;
+      const effShape = dm?.shape ?? gh?.shape;
+      const effSystem = dm?.system ?? gh?.system;
       const rowCategory = dm
         ? 'DUCT'
         : item.clearanceMeta
@@ -626,8 +629,63 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
               : `<span class="status status-clash">✕ ${escapeHtml(t.clearanceClashLabel)} (-${Math.round(row.clearanceStatus.deficitMm ?? 0)}mm)</span>`
           : '<span class="muted">—</span>';
 
-      const isRect = dm ? dm.shape === 'RECTANGULAR' : false;
-      const isRound = dm ? dm.shape === 'ROUND' || dm.shape === 'FLEX' : false;
+      const isRect = effShape === 'RECTANGULAR';
+      const isRound = effShape === 'ROUND' || effShape === 'FLEX';
+      const endIsRect = gh?.endShape === 'RECTANGULAR';
+      const endIsRound = gh?.endShape === 'ROUND' || gh?.endShape === 'FLEX';
+
+      const formatTransitionDim = (start?: number, end?: number): string => {
+        const hasStart = start !== undefined && start > 0;
+        const hasEnd = end !== undefined && end > 0;
+        if (hasStart && hasEnd && Math.round(start) !== Math.round(end)) {
+          return `${Math.round(start)} → ${Math.round(end)}`;
+        }
+        if (hasStart) return `${Math.round(start)}`;
+        if (hasEnd) return `${Math.round(end)}`;
+        return '—';
+      };
+
+      const wCell = dm
+        ? fmtDimCell(dm.widthMm, isRect)
+        : gh
+          ? gh.isReducer && (isRect || endIsRect)
+            ? formatTransitionDim(
+                isRect ? gh.widthMm : undefined,
+                endIsRect ? gh.endWidthMm : undefined
+              )
+            : fmtDimCell(gh.widthMm, isRect)
+          : '—';
+      const hCell = dm
+        ? fmtDimCell(dm.heightMm, isRect)
+        : gh
+          ? gh.isReducer && (isRect || endIsRect)
+            ? formatTransitionDim(
+                isRect ? gh.heightMm : undefined,
+                endIsRect ? gh.endHeightMm : undefined
+              )
+            : fmtDimCell(gh.heightMm, isRect)
+          : '—';
+      const dCell = dm
+        ? fmtDiaCell(dm.diameterMm, isRound)
+        : gh
+          ? gh.isReducer && (isRound || endIsRound)
+            ? isRound &&
+              endIsRound &&
+              gh.diameterMm &&
+              gh.endDiameterMm &&
+              Math.round(gh.diameterMm) !== Math.round(gh.endDiameterMm)
+              ? `Ø${Math.round(gh.diameterMm)} → Ø${Math.round(gh.endDiameterMm)}`
+              : fmtDiaCell(
+                  isRound ? gh.diameterMm : gh.endDiameterMm,
+                  Boolean(isRound || endIsRound)
+                )
+            : fmtDiaCell(gh.diameterMm, isRound)
+          : '—';
+
+      const wAttrVal = dm ? (isRect ? dm.widthMm : undefined) : gh && isRect ? gh.widthMm : undefined;
+      const hAttrVal = dm ? (isRect ? dm.heightMm : undefined) : gh && isRect ? gh.heightMm : undefined;
+      const dAttrVal = dm ? (isRound ? dm.diameterMm : undefined) : gh && isRound ? gh.diameterMm : undefined;
+
       const lMeters = ductDetails?.netLengthMeters;
       const lMm = lMeters !== undefined ? Math.round(lMeters * 1000) : undefined;
       const weightCell =
@@ -646,11 +704,14 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         `data-row-kind="${dm ? 'run' : item.clearanceMeta ? 'clearance' : 'measurement'}"`,
         strAttr('data-id', item.id),
         strAttr('data-run', desc),
-        strAttr('data-system', dm?.system),
-        strAttr('data-shape', dm?.shape),
-        numAttr('data-w-mm', isRect ? dm?.widthMm : undefined),
-        numAttr('data-h-mm', isRect ? dm?.heightMm : undefined),
-        numAttr('data-d-mm', isRound ? dm?.diameterMm : undefined),
+        strAttr('data-system', effSystem),
+        strAttr('data-shape', effShape),
+        numAttr('data-w-mm', wAttrVal),
+        numAttr('data-h-mm', hAttrVal),
+        numAttr('data-d-mm', dAttrVal),
+        numAttr('data-end-w-mm', gh?.isReducer && endIsRect ? gh.endWidthMm : undefined),
+        numAttr('data-end-h-mm', gh?.isReducer && endIsRect ? gh.endHeightMm : undefined),
+        numAttr('data-end-d-mm', gh?.isReducer && endIsRound ? gh.endDiameterMm : undefined),
         numAttr('data-l-m', lMeters, 3),
         numAttr('data-l-mm', lMm),
         strAttr('data-gauge', ductDetails?.gaugeLabel),
@@ -668,10 +729,10 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
           <div class="row-title">${escapeHtml(desc)}</div>
           ${subText ? `<div class="row-sub">${escapeHtml(subText)}</div>` : ''}
         </td>
-        <td class="num muted">${dm ? escapeHtml(shapeShortLabel(dm.shape, ar)) : '—'}</td>
-        <td class="num strong" dir="ltr">${escapeHtml(fmtDimCell(dm?.widthMm, isRect))}</td>
-        <td class="num strong" dir="ltr">${escapeHtml(fmtDimCell(dm?.heightMm, isRect))}</td>
-        <td class="num strong" dir="ltr">${escapeHtml(fmtDiaCell(dm?.diameterMm, isRound))}</td>
+        <td class="num muted">${effShape ? escapeHtml(shapeShortLabel(effShape, ar)) : '—'}</td>
+        <td class="num strong" dir="ltr">${escapeHtml(wCell)}</td>
+        <td class="num strong" dir="ltr">${escapeHtml(hCell)}</td>
+        <td class="num strong" dir="ltr">${escapeHtml(dCell)}</td>
         <td class="num strong" dir="ltr">${
           item.type === 'NOTE'
             ? '—'

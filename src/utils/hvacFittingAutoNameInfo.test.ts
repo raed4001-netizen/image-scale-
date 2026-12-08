@@ -177,9 +177,9 @@ describe('hvacFittingAutoNameInfo', () => {
     });
 
     assert.equal(offCm.kind, 'OFFSET');
-    assert.equal(offCm.autoName, 'Offset');
-    assert.equal(offCm.displayName, 'Offset');
-    assert.equal(offCm.displayInfo, '40×40 cm · L 31.6cm · Drop ↓ 10cm (2×45°)');
+    assert.equal(offCm.autoName, 'Offset Down');
+    assert.equal(offCm.displayName, 'Offset Down');
+    assert.equal(offCm.displayInfo, '40×40 cm · L 31.6cm · Down ↓ 10cm (2×45°)');
 
     const offAr = resolveDuctSegmentDisplayNameAndInfo({
       segmentIndex: 1,
@@ -208,7 +208,7 @@ describe('hvacFittingAutoNameInfo', () => {
       dimUnit: 'mm',
     });
 
-    assert.equal(offAr.displayName, 'أوفست');
+    assert.equal(offAr.displayName, 'أوفست صعود');
     assert.ok(offAr.displayInfo.includes('400×400 مم'));
     assert.ok(offAr.displayInfo.includes('L 539مم'));
     assert.ok(offAr.displayInfo.includes('صعود ↑ 200مم (2×45°)'));
@@ -236,8 +236,8 @@ describe('hvacFittingAutoNameInfo', () => {
     assert.equal(clElbow.displayName, 'Arc Elbow');
     assert.ok(clElbow.displayInfo.includes('40×30 cm'));
     assert.ok(clElbow.displayInfo.includes('90°'));
-    assert.ok(clElbow.displayInfo.includes('R 60cm (Heel 80cm)'));
-    assert.ok(clElbow.displayInfo.includes('L 94.2cm'));
+    assert.ok(clElbow.displayInfo.includes('R 60cm · Heel R 80cm'));
+    assert.ok(clElbow.displayInfo.includes('L 94.2cm · Heel L 125.7cm'));
 
     const heelElbow = resolveDuctVertexFittingDisplayNameAndInfo({
       event: {
@@ -258,6 +258,7 @@ describe('hvacFittingAutoNameInfo', () => {
     assert.equal(heelElbow.displayName, 'Elbow 90°');
     assert.ok(heelElbow.displayInfo.includes('400×300 mm · 90°'));
     assert.ok(heelElbow.displayInfo.includes('Heel R 700mm (CL 500mm)'));
+    assert.ok(heelElbow.displayInfo.includes('Heel L 1100mm'));
 
     const arElbow = resolveDuctVertexFittingDisplayNameAndInfo({
       event: {
@@ -277,7 +278,8 @@ describe('hvacFittingAutoNameInfo', () => {
     assert.equal(arElbow.displayName, 'كوع 45°');
     assert.ok(arElbow.displayInfo.includes('Ø30 سم'));
     assert.ok(arElbow.displayInfo.includes('45°'));
-    assert.ok(arElbow.displayInfo.includes('R 45سم (Heel 60سم)'));
+    assert.ok(arElbow.displayInfo.includes('R 45سم · Heel R 60سم'));
+    assert.ok(arElbow.displayInfo.includes('Heel L'));
   });
 
   it('respects manual segment Name/Info and vertex note overrides, and reverts cleanly when cleared', () => {
@@ -453,9 +455,9 @@ describe('hvacFittingAutoNameInfo', () => {
     assert.equal(qtyDetails.sections[1].name, 'Reducer');
     assert.ok(qtyDetails.sections[1].info?.includes('40×40 → 40×30 cm'));
     assert.ok(qtyDetails.sections[1].info?.includes('Flat Top (FOT)'));
-    assert.equal(qtyDetails.sections[3].name, 'Offset');
+    assert.equal(qtyDetails.sections[3].name, 'Offset Down');
     assert.ok(qtyDetails.sections[3].info?.includes('40×30 cm'));
-    assert.ok(qtyDetails.sections[3].info?.includes('Drop ↓ 10cm (2×45°)'));
+    assert.ok(qtyDetails.sections[3].info?.includes('Down ↓ 10cm (2×45°)'));
 
     const cutList = buildHvacFabricationCutList({
       measurements: [run],
@@ -472,11 +474,12 @@ describe('hvacFittingAutoNameInfo', () => {
     assert.equal(redFitting.label, 'Reducer');
     assert.ok(redFitting.sizeDetail.includes('40×40 → 40×30 cm'));
     assert.ok(offFitting);
-    assert.equal(offFitting.label, 'Offset');
-    assert.ok(offFitting.sizeDetail.includes('Drop ↓ 10cm (2×45°)'));
+    assert.equal(offFitting.label, 'Offset Down');
+    assert.ok(offFitting.sizeDetail.includes('Down ↓ 10cm (2×45°)'));
     assert.ok(elbFitting);
     assert.equal(elbFitting.label, 'Elbow 90°');
     assert.ok(elbFitting.sizeDetail.includes('Heel R 70cm'));
+    assert.ok(elbFitting.sizeDetail.includes('Heel L'));
 
     const orderRows = extractDrawnDuctRuns({
       measurements: [run],
@@ -491,10 +494,11 @@ describe('hvacFittingAutoNameInfo', () => {
     assert.equal(orderRows.length, 1);
     assert.equal(orderRows[0].segments[1].name, 'Reducer');
     assert.ok(orderRows[0].segments[1].info?.includes('40×40 → 40×30 cm'));
-    assert.equal(orderRows[0].segments[3].name, 'Offset');
-    assert.ok(orderRows[0].segments[3].info?.includes('Drop ↓ 10cm (2×45°)'));
+    assert.equal(orderRows[0].segments[3].name, 'Offset Down');
+    assert.ok(orderRows[0].segments[3].info?.includes('Down ↓ 10cm (2×45°)'));
     assert.equal(orderRows[0].pointDetails[0].label, 'Elbow 90°');
     assert.ok(orderRows[0].pointDetails[0].detail.includes('Heel R 70cm'));
+    assert.ok(orderRows[0].pointDetails[0].detail.includes('Heel L'));
 
     const { csvContent } = buildMeasurementsCsv(
       project,
@@ -508,8 +512,9 @@ describe('hvacFittingAutoNameInfo', () => {
     );
     assert.ok(csvContent.includes('-> S2: Reducer'));
     assert.ok(csvContent.includes('40×40 → 40×30 cm'));
-    assert.ok(csvContent.includes('-> S4: Offset'));
-    assert.ok(csvContent.includes('Drop ↓ 10cm (2×45°)'));
+    assert.ok(csvContent.includes('-> S4: Offset Down'));
+    assert.ok(csvContent.includes('Down ↓ 10cm (2×45°)'));
     assert.ok(csvContent.includes('Heel R 70cm'));
+    assert.ok(csvContent.includes('Heel L'));
   });
 });

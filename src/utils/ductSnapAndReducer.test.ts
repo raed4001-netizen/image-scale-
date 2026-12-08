@@ -1125,5 +1125,68 @@ test('reconcileDuctRunTransitions auto-promotes P2-P3 to REDUCER between differi
   assert.deepEqual(widths, [800, 800, 400]);
 });
 
+test('reconcileDuctRunTransitions records boundary vertex OFFSET Up/Down on direct level steps (>=25mm) and cleans up when leveled', () => {
+  const stepUp = reconcileDuctRunTransitions({
+    segmentCount: 2,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 300,
+      elevationMm: 3000,
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3000 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3040 }, // +40mm rise (>= 25mm)
+    ],
+    segmentCurves: [],
+    events: [],
+    segmentLengthsMeters: [3.0, 3.0],
+    trigger: { kind: 'SEGMENT_EL', segmentIndex: 1 },
+  });
 
+  const vtxOffset = stepUp.events.find((e) => e.vertexIndex === 1 && e.fittingType === 'OFFSET');
+  assert.ok(vtxOffset, 'Expected auto boundary vertex OFFSET event at P2');
+  assert.equal(vtxOffset.offsetDirection, 'RISE');
+  assert.equal(vtxOffset.offsetDepthMm, 40);
 
+  // Returning seg 1 to 3000mm cleans up the auto-generated boundary OFFSET event
+  const leveled = reconcileDuctRunTransitions({
+    segmentCount: 2,
+    baseMeta: {
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 300,
+      elevationMm: 3000,
+    },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3000 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3000 },
+    ],
+    segmentCurves: [],
+    events: stepUp.events,
+    segmentLengthsMeters: [3.0, 3.0],
+    trigger: { kind: 'SEGMENT_EL', segmentIndex: 1 },
+  });
+  assert.equal(
+    leveled.events.some((e) => e.vertexIndex === 1 && e.fittingType === 'OFFSET'),
+    false
+  );
+
+  // Sub-25mm delta (15mm) must NOT emit boundary OFFSET
+  const subThreshold = reconcileDuctRunTransitions({
+    segmentCount: 2,
+    baseMeta: { shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3000 },
+    segments: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3000 },
+      { segmentIndex: 1, shape: 'RECTANGULAR', widthMm: 400, heightMm: 300, elevationMm: 3015 },
+    ],
+    segmentCurves: [],
+    events: [],
+    segmentLengthsMeters: [3.0, 3.0],
+    trigger: { kind: 'SEGMENT_EL', segmentIndex: 1 },
+  });
+  assert.equal(
+    subThreshold.events.some((e) => e.fittingType === 'OFFSET'),
+    false
+  );
+});

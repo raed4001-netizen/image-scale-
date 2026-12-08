@@ -177,8 +177,21 @@ describe('radialArcMeasureEngine', () => {
 
     const lines = formatRadialMeasurementBadgeLines(metrics, { language: 'en' });
     assert.equal(lines.length, 2);
-    assert.match(lines[0], /R 600\.0 mm · Ø 1200\.0 mm/);
-    assert.match(lines[1], /90\.0°/);
+    assert.match(lines[0], /^Elbow 90\.0°$/);
+    assert.match(lines[1], /Heel R 600\.0 mm · Heel L 942\.\d mm/);
+
+    // When optional ductWidthMm is set on an open centerline arc, Heel R & Heel L offset outward by W/2
+    const clMetrics = computeCurveMeasurementMetrics(
+      { ...item, curveMeta: { ...item.curveMeta!, ductWidthMm: 400 } },
+      1600,
+      1000,
+      CAL_MM,
+      'mm',
+      'en'
+    );
+    const clLines = formatRadialMeasurementBadgeLines(clMetrics, { language: 'en' });
+    assert.match(clLines[0], /^Elbow 90\.0°$/);
+    assert.match(clLines[1], /Heel R 800\.0 mm · Heel L 1256\.\d mm · CL R 600\.0 mm/);
   });
 
   it('builds exact 90° elbow quarter-circle and 180° half-circle from 2 endpoint clicks', () => {

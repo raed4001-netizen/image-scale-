@@ -1189,6 +1189,10 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                   : ev.heelRadiusMm;
             const arcLenMm =
               ev.arcLengthMm ?? computeElbowArcLengthMm(ev.arcRadiusMm, ev.angleDeg);
+            const effHeelRForLen = resolvedHeelR ?? ev.arcRadiusMm;
+            const heelArcLenMm =
+              (resolvedHeelR && ev.heelArcLengthMm ? ev.heelArcLengthMm : undefined) ??
+              computeElbowArcLengthMm(effHeelRForLen, ev.angleDeg);
 
             return (
               <div
@@ -1491,12 +1495,22 @@ export const DuctMainLineExpandedEditor: React.FC<DuctMainLineExpandedEditorProp
                               className="font-mono-tabular min-h-[40px] w-full rounded border border-[#34D399]/40 bg-[#131A22] px-2.5 py-1 text-sm text-[#34D399] outline-none focus:border-[#34D399] sm:min-h-[28px] sm:px-2 sm:py-0.5 sm:text-[11px]"
                             />
                           </label>
-                          {arcLenMm && (
+                          {(arcLenMm || heelArcLenMm) && (
                             <div
                               dir="ltr"
                               className="col-span-2 font-mono-tabular text-[10px] text-[#A7F3D0]"
                             >
-                              {t.ductTotalArcLengthLabel}: {arcLenMm} mm ({(arcLenMm / 1000).toFixed(2)} m)
+                              {[
+                                resolvedHeelR ? `Heel R ${resolvedHeelR} mm` : '',
+                                heelArcLenMm
+                                  ? `Heel L ${heelArcLenMm} mm (${(heelArcLenMm / 1000).toFixed(2)} m)`
+                                  : '',
+                                arcLenMm && arcLenMm !== heelArcLenMm
+                                  ? `CL L ${arcLenMm} mm (${(arcLenMm / 1000).toFixed(2)} m)`
+                                  : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
                             </div>
                           )}
                         </>

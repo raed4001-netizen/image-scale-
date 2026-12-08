@@ -99,6 +99,10 @@ export interface FloatingEditBarsOverlayProps {
   onUpdateLabel: (id: string, label: string) => void;
   onPickTextForLabel?: (item: MeasurementItem) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
+  onUpdateMeasurementFields?: (
+    id: string,
+    patch: Partial<Pick<MeasurementItem, 'curveMeta' | 'segmentSpecs'>>
+  ) => void;
   onOpenEditDuctSpecs: (item: MeasurementItem) => void;
   onDeleteById: (id: string) => void;
   onClearSelectedMeasurement: () => void;
@@ -194,6 +198,7 @@ const FloatingEditBarsOverlayComponent: React.FC<FloatingEditBarsOverlayProps> =
   onUpdateLabel,
   onPickTextForLabel,
   onUpdateStyle,
+  onUpdateMeasurementFields,
   onOpenEditDuctSpecs,
   onDeleteById,
   onClearSelectedMeasurement,
@@ -316,6 +321,7 @@ const FloatingEditBarsOverlayComponent: React.FC<FloatingEditBarsOverlayProps> =
             onUpdateLabel={onUpdateLabel}
             onPickTextForLabel={onPickTextForLabel}
             onUpdateStyle={onUpdateStyle}
+            onUpdateMeasurementFields={onUpdateMeasurementFields}
             onOpenEditDuctSpecs={onOpenEditDuctSpecs}
             onDeleteItem={onDeleteById}
             onClose={onClearSelectedMeasurement}

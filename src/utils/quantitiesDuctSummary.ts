@@ -27,6 +27,11 @@ import {
 import { formatRadialMeasurementBadgeLines } from './radialArcMeasureEngine';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
 import {
+  classifyGeneralMeasurementFittings,
+  ResolvedGeneralMeasurementHvac,
+  resolveGeneralMeasurementHvacSummary,
+} from './generalMeasureFittingEngine';
+import {
   computeEquivalentRoundMm,
   resolveRunSectionsWithElevations,
 } from './hvacSectionSizingEngine';
@@ -142,6 +147,7 @@ export interface QuantitiesComputedRow {
   lengthInUnit: number;
   areaInUnitSq: number;
   ductDetails: QuantitiesDuctRunDetails | null;
+  generalHvac?: ResolvedGeneralMeasurementHvac;
   clearanceStatus?: ClearanceEvaluation;
 }
 
@@ -572,6 +578,146 @@ export function computeQuantitiesDuctDetails(
   };
 }
 
+function buildGeneralQuantitiesDuctDetails(
+  item: MeasurementItem,
+  resolved: ResolvedGeneralMeasurementHvac,
+  language: AppLanguage
+): QuantitiesDuctRunDetails {
+  const ar = language === 'ar';
+  const ltr = (s: string) => (ar ? `\u2066${s}\u2069` : s);
+
+  const fittingCounts: DuctFittingSummaryCounts = {
+    elbows90: 0,
+    elbows60: 0,
+    elbows45: 0,
+    elbows30: 0,
+    elbowsArc: resolved.isCurveElbow ? 1 : resolved.fittings.elbowCount,
+    offsets:
+      resolved.fittings.offsetUpCount + resolved.fittings.offsetDownCount,
+    connections: 0,
+    reducers: resolved.isReducer ? Math.max(1, resolved.fittings.reducerCount) : resolved.fittings.reducerCount,
+    dampers: 0,
+    diffusers: 0,
+    vavUnits: 0,
+    endCaps: 0,
+    riserElbows: 0,
+    riserCount: 0,
+    totalFittings:
+      (resolved.isCurveElbow ? 1 : resolved.fittings.elbowCount) +
+      resolved.fittings.offsetUpCount +
+      resolved.fittings.offsetDownCount +
+      (resolved.isReducer
+        ? Math.max(1, resolved.fittings.reducerCount)
+        : resolved.fittings.reducerCount),
+  };
+
+  const sections: DuctSectionSizingSegment[] = resolved.segments.map((s) => ({
+    segmentIndex: s.segmentIndex,
+    shape: s.shape,
+    sizeText: s.sizeText,
+    widthMm: s.widthMm,
+    heightMm: s.heightMm,
+    diameterMm: s.diameterMm,
+    elevationMm: s.elevationMm,
+    cfm: s.cfm,
+    ...(s.isReducer
+      ? {
+          isReducer: true,
+          startShape: s.startShape,
+          startWidthMm: s.startWidthMm,
+          startHeightMm: s.startHeightMm,
+          startDiameterMm: s.startDiameterMm,
+        }
+      : {}),
+    ...(s.isOffset
+      ? {
+          isOffset: true,
+          offsetDirection: s.offsetDirection,
+          offsetDepthMm: s.offsetDepthMm,
+        }
+      : {}),
+    hasOverride: true,
+    riserDeltaMm: s.isOffset && s.offsetDepthMm ? s.offsetDepthMm : 0,
+    riserLengthMeters: s.isOffset && s.offsetDepthMm ? s.offsetDepthMm / 1000 : 0,
+    riserElbowsAdded: 0,
+    horizontalLengthMeters: s.lengthMeters,
+    totalLengthMeters: s.lengthMeters,
+    surfaceAreaSqM: s.surfaceAreaSqM,
+    gaugeLabel: s.gaugeLabel,
+    velocityStatus: 'UNRATED',
+  }));
+
+  const bits: string[] = [];
+  if (resolved.sizeText && resolved.sizeText !== '—') bits.push(ltr(resolved.sizeText));
+  if (resolved.gaugeLabel && resolved.gaugeLabel !== '—') bits.push(ltr(resolved.gaugeLabel));
+  if (resolved.elevationMm !== undefined) {
+    bits.push(
+      ar ? `منسوب ${ltr(String(resolved.elevationMm))}` : `EL:${resolved.elevationMm}`
+    );
+  }
+  if (fittingCounts.elbowsArc > 0) {
+    const degTag = resolved.elbowAngleDeg ? ` ${ltr(`${resolved.elbowAngleDeg}°`)}` : '';
+    bits.push(
+      ar
+        ? `${ltr(String(fittingCounts.elbowsArc))} كوع${degTag}`
+        : `${fittingCounts.elbowsArc} Elbow${degTag}`
+    );
+  }
+  if (fittingCounts.offsets > 0) {
+    bits.push(
+      ar
+        ? `${ltr(String(fittingCounts.offsets))} أوفست`
+        : `${fittingCounts.offsets} Offset`
+    );
+  }
+  if (fittingCounts.reducers > 0) {
+    bits.push(
+      ar
+        ? `${ltr(String(fittingCounts.reducers))} نقّاص`
+        : `${fittingCounts.reducers} Red`
+    );
+  }
+
+  let equivalentRoundMm: number | undefined;
+  if ((resolved.shape === 'ROUND' || resolved.shape === 'FLEX') && resolved.diameterMm) {
+    equivalentRoundMm = resolved.diameterMm;
+  } else if (resolved.widthMm && resolved.heightMm) {
+    const eq = computeEquivalentRoundMm(resolved.widthMm, resolved.heightMm);
+    if (eq > 0) equivalentRoundMm = Math.round(eq);
+  }
+
+  const ductAreaText =
+    resolved.giAreaSqM > 0
+      ? `${resolved.giAreaSqM.toFixed(1)} ${ar ? 'م²' : 'm²'}`
+      : null;
+
+  return {
+    mainLineDisplayName:
+      item.label?.trim() ||
+      (item.type === 'CURVE' && !item.curveMeta?.closed
+        ? ar
+          ? 'كوع'
+          : 'Elbow'
+        : ar
+          ? 'قياس دكت'
+          : 'Duct Line'),
+    sizeText: resolved.sizeText,
+    gaugeLabel: resolved.gaugeLabel,
+    totalGiAreaSqM: resolved.giAreaSqM,
+    totalInsulationSqM: resolved.insulationSqM,
+    totalWeightKg: resolved.weightKg,
+    estimatedSheets: resolved.estimatedSheets,
+    ...(equivalentRoundMm !== undefined ? { equivalentRoundMm } : {}),
+    ductAreaText,
+    netLengthMeters: resolved.lengthMeters,
+    riserLengthMeters: resolved.riserLengthMeters,
+    sections,
+    fittingCounts,
+    pointEvents: [],
+    ductSummaryLine: bits.length > 0 ? bits.join(' · ') : null,
+  };
+}
+
 export function computeQuantitiesRowsAndTotals(
   filtered: MeasurementItem[],
   calibrations: Record<number, PageCalibration | undefined>,
@@ -609,6 +755,7 @@ export function computeQuantitiesRowsAndTotals(
     let lengthInUnit = 0;
     let areaInUnitSq = 0;
     let ductDetails: QuantitiesDuctRunDetails | null = null;
+    let generalHvac: ResolvedGeneralMeasurementHvac | undefined;
     let clearanceStatus: ClearanceEvaluation | undefined;
 
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
@@ -619,7 +766,7 @@ export function computeQuantitiesRowsAndTotals(
         cal,
         displayUnit,
         language,
-        item.ductMeta?.segmentCurves
+        item.ductMeta?.segmentCurves ?? item.segmentCurves
       );
       primary = poly.text;
       if (item.clearanceMeta) {
@@ -683,8 +830,59 @@ export function computeQuantitiesRowsAndTotals(
               ductDetails.fittingCounts.elbowsArc +
               ductDetails.fittingCounts.riserElbows;
           }
-        } else if (poly.calibrated) {
-          lengthInUnit = poly.totalValue;
+        } else {
+          const resolvedGen = resolveGeneralMeasurementHvacSummary(
+            item,
+            w,
+            h,
+            cal,
+            displayUnit,
+            language,
+            ductDimUnit,
+            {
+              gaugeGuideline,
+              insulationEnabled: engOptions?.insulationEnabled,
+              insulationThicknessMm: engOptions?.insulationThicknessMm,
+              sheetWidthM: engOptions?.sheetWidthM,
+              sheetLengthM: engOptions?.sheetLengthM,
+              wastePercent: engOptions?.wastePercent,
+            }
+          );
+          const genClass =
+            resolvedGen?.fittings ??
+            classifyGeneralMeasurementFittings(
+              item,
+              w,
+              h,
+              cal,
+              displayUnit,
+              language,
+              ductDimUnit
+            );
+          if (genClass.hasAnyFitting && genClass.summaryText) {
+            secondary =
+              secondary !== '—'
+                ? `${secondary} · ${genClass.summaryText}`
+                : genClass.summaryText;
+          } else if (resolvedGen?.isReducer && resolvedGen.fromSizeText && resolvedGen.toSizeText) {
+            const redNote = `${language === 'ar' ? 'نقّاص' : 'Reducer'} ${resolvedGen.fromSizeText} → ${resolvedGen.toSizeText}`;
+            secondary = secondary !== '—' ? `${secondary} · ${redNote}` : redNote;
+          }
+          if (resolvedGen?.hasDuctSpecs) {
+            generalHvac = resolvedGen;
+            ductDetails = buildGeneralQuantitiesDuctDetails(item, resolvedGen, language);
+            ductRunCount++;
+            totalDuctGiAreaSqM += ductDetails.totalGiAreaSqM;
+            totalDuctInsulationSqM += ductDetails.totalInsulationSqM;
+            totalDuctWeightKg += ductDetails.totalWeightKg;
+            totalDuctSheets += ductDetails.estimatedSheets;
+            totalDuctFittingsCount += ductDetails.fittingCounts.totalFittings;
+            totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
+            totalDuctElbowsCount += ductDetails.fittingCounts.elbowsArc;
+          }
+          if (poly.calibrated) {
+            lengthInUnit = poly.totalValue;
+          }
         }
 
         totalLength += lengthInUnit;
@@ -692,18 +890,67 @@ export function computeQuantitiesRowsAndTotals(
     } else if (item.type === 'CURVE' && item.points.length >= 2) {
       const cm = computeCurveMeasurementMetrics(item, w, h, cal, displayUnit, language);
       primary = cm.lengthText;
-      secondary = cm.radiusText
-        ? [
-            `R ${cm.radiusText}`,
-            cm.diameterText ? `Ø ${cm.diameterText}` : '',
-            !item.curveMeta?.closed && cm.sweepDeg ? `${Math.round(cm.sweepDeg)}°` : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-        : formatRadialMeasurementBadgeLines(cm, {
-            closed: Boolean(item.curveMeta?.closed),
-            language,
-          }).join(' · ');
+      if (!item.curveMeta?.closed) {
+        const elbowWord = language === 'ar' ? 'كوع' : 'Elbow';
+        const degText = cm.sweepDeg ? ` ${Math.round(cm.sweepDeg)}°` : '';
+        const heelR = cm.heelRadiusText ?? cm.radiusText;
+        const heelL = cm.heelLengthText ?? cm.lengthText;
+        secondary = [
+          `${elbowWord}${degText}`,
+          heelR ? `Heel R ${heelR}` : '',
+          `Heel L ${heelL}`,
+          cm.radiusText && cm.heelRadiusText && cm.radiusText !== cm.heelRadiusText
+            ? `CL R ${cm.radiusText}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+      } else {
+        secondary = cm.radiusText
+          ? [
+              `R ${cm.radiusText}`,
+              cm.diameterText ? `Ø ${cm.diameterText}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : formatRadialMeasurementBadgeLines(cm, {
+              closed: true,
+              language,
+            }).join(' · ');
+      }
+      const resolvedGen = resolveGeneralMeasurementHvacSummary(
+        item,
+        w,
+        h,
+        cal,
+        displayUnit,
+        language,
+        ductDimUnit,
+        {
+          gaugeGuideline,
+          insulationEnabled: engOptions?.insulationEnabled,
+          insulationThicknessMm: engOptions?.insulationThicknessMm,
+          sheetWidthM: engOptions?.sheetWidthM,
+          sheetLengthM: engOptions?.sheetLengthM,
+          wastePercent: engOptions?.wastePercent,
+        }
+      );
+      if (resolvedGen?.hasDuctSpecs) {
+        generalHvac = resolvedGen;
+        if (resolvedGen.isReducer && resolvedGen.fromSizeText && resolvedGen.toSizeText) {
+          const redLabel = `${language === 'ar' ? 'نقّاص' : 'Reducer'} ${resolvedGen.fromSizeText} → ${resolvedGen.toSizeText}`;
+          secondary = secondary !== '—' ? `${secondary} · ${redLabel}` : redLabel;
+        }
+        ductDetails = buildGeneralQuantitiesDuctDetails(item, resolvedGen, language);
+        ductRunCount++;
+        totalDuctGiAreaSqM += ductDetails.totalGiAreaSqM;
+        totalDuctInsulationSqM += ductDetails.totalInsulationSqM;
+        totalDuctWeightKg += ductDetails.totalWeightKg;
+        totalDuctSheets += ductDetails.estimatedSheets;
+        totalDuctFittingsCount += ductDetails.fittingCounts.totalFittings;
+        totalDuctOffsetsCount += ductDetails.fittingCounts.offsets;
+        totalDuctElbowsCount += ductDetails.fittingCounts.elbowsArc;
+      }
       if (cm.calibrated) {
         lengthInUnit = cm.lengthValue;
         totalLength += cm.lengthValue;
@@ -741,6 +988,7 @@ export function computeQuantitiesRowsAndTotals(
       lengthInUnit,
       areaInUnitSq,
       ductDetails,
+      ...(generalHvac ? { generalHvac } : {}),
       ...(clearanceStatus ? { clearanceStatus } : {}),
     };
   });

@@ -17,6 +17,10 @@ import {
 
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
 import {
+  classifyGeneralMeasurementFittings,
+  resolveGeneralMeasurementHvacSummary,
+} from './generalMeasureFittingEngine';
+import {
   DuctDimUnit,
   resolveDuctSegmentDisplayNameAndInfo,
 } from './hvacFittingAutoNameInfo';
@@ -103,6 +107,29 @@ export function buildMeasurementsCsv(
     let secondary = '—';
     const calState = cal ? t.calibratedStatus : t.uncalibratedStatus;
 
+    const resolvedGeneral =
+      !item.ductMeta &&
+      !item.clearanceMeta &&
+      (item.type === 'DISTANCE' || item.type === 'CURVE') &&
+      item.points.length >= 2
+        ? resolveGeneralMeasurementHvacSummary(
+            item,
+            dims.width,
+            dims.height,
+            cal,
+            displayUnit,
+            language,
+            ductDimUnit,
+            {
+              gaugeGuideline: options?.gaugeGuideline,
+              insulationEnabled: options?.insulationEnabled,
+              insulationThicknessMm: options?.insulationThicknessMm,
+              sheetWidthM: options?.sheetWidthM,
+              sheetLengthM: options?.sheetLengthM,
+            }
+          )
+        : undefined;
+
     if (item.type === 'DISTANCE' && item.points.length >= 2) {
       const dist = computePolylineMetrics(
         item.points,
@@ -111,7 +138,7 @@ export function buildMeasurementsCsv(
         cal,
         displayUnit,
         language,
-        item.ductMeta?.segmentCurves
+        item.segmentCurves ?? item.ductMeta?.segmentCurves
       );
       primary = dist.text;
       if (item.clearanceMeta) {
@@ -135,8 +162,33 @@ export function buildMeasurementsCsv(
               : '';
         secondary = `${t.clearanceSurfaceNames[item.clearanceMeta.sourceKind]} ↔ ${t.clearanceSurfaceNames[item.clearanceMeta.targetKind]} · ${statusWord}${diffPart}`;
       } else {
+        const secParts: string[] = [];
         if (item.points.length > 2) {
-          secondary = `${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`;
+          secParts.push(`${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`);
+        }
+        if (resolvedGeneral?.hasDuctSpecs && resolvedGeneral.sizeText) {
+          secParts.push(
+            resolvedGeneral.isReducer && resolvedGeneral.fromSizeText && resolvedGeneral.toSizeText
+              ? `${t.quantitiesCatReducer} ${resolvedGeneral.fromSizeText} → ${resolvedGeneral.toSizeText}`
+              : resolvedGeneral.sizeText
+          );
+        }
+        if (!item.ductMeta && (item.segmentSpecs?.length || item.segmentCurves?.length)) {
+          const genFittings = classifyGeneralMeasurementFittings(
+            item,
+            dims.width,
+            dims.height,
+            cal,
+            displayUnit,
+            language,
+            ductDimUnit
+          );
+          if (genFittings.hasAnyFitting && genFittings.summaryText) {
+            secParts.push(genFittings.summaryText);
+          }
+        }
+        if (secParts.length > 0) {
+          secondary = secParts.join(' | ');
         }
         if (dist.calibrated) {
           totalLength += dist.totalValue;
@@ -169,9 +221,30 @@ export function buildMeasurementsCsv(
       );
       primary = cm.lengthText;
       const parts: string[] = [];
-      if (cm.radiusText) parts.push(`R: ${cm.radiusText}`);
-      if (cm.sweepDeg !== undefined) parts.push(`${cm.sweepDeg.toFixed(1)}°`);
-      if (cm.areaText) parts.push(cm.areaText);
+      if (
+        resolvedGeneral?.hasDuctSpecs &&
+        resolvedGeneral.isReducer &&
+        resolvedGeneral.fromSizeText &&
+        resolvedGeneral.toSizeText
+      ) {
+        parts.push(
+          `${t.quantitiesCatReducer} ${resolvedGeneral.fromSizeText} → ${resolvedGeneral.toSizeText}`
+        );
+      } else if (resolvedGeneral?.hasDuctSpecs && resolvedGeneral.sizeText) {
+        parts.push(resolvedGeneral.sizeText);
+      }
+      if (!item.curveMeta?.closed) {
+        parts.push(language === 'ar' ? 'كوع' : 'Elbow');
+        if (cm.sweepDeg !== undefined) parts.push(`${cm.sweepDeg.toFixed(1)}°`);
+        if (cm.heelRadiusText) parts.push(`Heel R: ${cm.heelRadiusText}`);
+        else if (cm.radiusText) parts.push(`Heel R: ${cm.radiusText}`);
+        if (cm.heelLengthText) parts.push(`Heel L: ${cm.heelLengthText}`);
+        else parts.push(`Heel L: ${cm.lengthText}`);
+      } else {
+        if (cm.radiusText) parts.push(`R: ${cm.radiusText}`);
+        if (cm.sweepDeg !== undefined) parts.push(`${cm.sweepDeg.toFixed(1)}°`);
+        if (cm.areaText) parts.push(cm.areaText);
+      }
       secondary = parts.length > 0 ? parts.join(' | ') : '—';
       if (cm.calibrated) {
         totalLength += cm.lengthValue;
@@ -261,6 +334,21 @@ export function buildMeasurementsCsv(
             : evalRes.status === 'CLASH'
               ? t.clearanceClashLabel
               : '—';
+    } else if (resolvedGeneral?.hasDuctSpecs) {
+      const hasGauge = Boolean(resolvedGeneral.gaugeLabel && resolvedGeneral.gaugeLabel !== '—');
+      if (resolvedGeneral.weightKg > 0) {
+        gaugeWeightSummary = `${resolvedGeneral.gaugeLabel || '—'} · ${resolvedGeneral.weightKg.toFixed(1)} kg${
+          resolvedGeneral.giAreaSqM > 0 ? ` · ${resolvedGeneral.giAreaSqM.toFixed(1)} m²` : ''
+        }${resolvedGeneral.estimatedSheets > 0 ? ` · ${resolvedGeneral.estimatedSheets} sh` : ''}${
+          resolvedGeneral.insulationSqM > 0
+            ? ` · Ins ${resolvedGeneral.insulationSqM.toFixed(1)} m²`
+            : ''
+        }`;
+      } else if (resolvedGeneral.giAreaSqM > 0) {
+        gaugeWeightSummary = `${resolvedGeneral.gaugeLabel || '—'} · ${resolvedGeneral.giAreaSqM.toFixed(1)} m²`;
+      } else if (hasGauge) {
+        gaugeWeightSummary = resolvedGeneral.gaugeLabel;
+      }
     }
 
     rows.push([

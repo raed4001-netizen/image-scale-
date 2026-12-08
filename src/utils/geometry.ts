@@ -1001,6 +1001,10 @@ export interface ComputedCurveMetrics {
   radiusValue?: number;
   radiusText?: string;
   diameterText?: string;
+  heelRadiusValue?: number;
+  heelRadiusText?: string;
+  heelLengthValue?: number;
+  heelLengthText?: string;
   areaValue?: number;
   areaText?: string;
   sweepDeg?: number;
@@ -1069,17 +1073,46 @@ export function computeCurveMeasurementMetrics(
   const lenUnit = TRANSLATIONS[language].units[displayUnit].short;
   const areaUnit = TRANSLATIONS[language].areaUnits[displayUnit];
 
+  const isOpenArc = !meta?.closed && (meta?.kind === 'ARC' || meta?.kind === undefined);
+
   if (scalePerHeight !== null) {
     const lengthValue = safeLenIso * scalePerHeight;
     const radiusValue = radiusIso !== undefined ? radiusIso * scalePerHeight : undefined;
     const areaValue = areaIso !== undefined && areaIso > 0 ? areaIso * scalePerHeight * scalePerHeight : undefined;
     const chordVal = chordIso !== undefined ? chordIso * scalePerHeight : undefined;
+    let heelRadiusValue = isOpenArc ? radiusValue : undefined;
+    let heelLengthValue = isOpenArc ? lengthValue : undefined;
+    if (isOpenArc && radiusValue !== undefined && meta?.ductWidthMm && meta.ductWidthMm > 0) {
+      const unitScaleMm =
+        displayUnit === 'mm'
+          ? 1
+          : displayUnit === 'cm'
+            ? 10
+            : displayUnit === 'm'
+              ? 1000
+              : displayUnit === 'in'
+                ? 25.4
+                : 304.8;
+      const halfWidthInDisplayUnit = (meta.ductWidthMm * 0.5) / unitScaleMm;
+      heelRadiusValue = radiusValue + halfWidthInDisplayUnit;
+      const sweepRad =
+        sweepDeg !== undefined && Number.isFinite(sweepDeg) && sweepDeg > 0
+          ? (sweepDeg * Math.PI) / 180
+          : radiusValue > 0
+            ? lengthValue / radiusValue
+            : Math.PI / 2;
+      heelLengthValue = heelRadiusValue * sweepRad;
+    }
     return {
       lengthValue,
       lengthText: `${formatNumeric(lengthValue)} ${lenUnit}`,
       radiusValue,
       radiusText: radiusValue !== undefined ? `${formatNumeric(radiusValue)} ${lenUnit}` : undefined,
       diameterText: radiusValue !== undefined ? `${formatNumeric(radiusValue * 2)} ${lenUnit}` : undefined,
+      heelRadiusValue,
+      heelRadiusText: heelRadiusValue !== undefined ? `${formatNumeric(heelRadiusValue)} ${lenUnit}` : undefined,
+      heelLengthValue,
+      heelLengthText: heelLengthValue !== undefined ? `${formatNumeric(heelLengthValue)} ${lenUnit}` : undefined,
       areaValue,
       areaText: areaValue !== undefined ? `${formatNumeric(areaValue)} ${areaUnit}` : undefined,
       sweepDeg,
@@ -1100,6 +1133,14 @@ export function computeCurveMeasurementMetrics(
     radiusValue: radiusPx,
     radiusText: radiusPx !== undefined ? `${Math.round(radiusPx)} px` : undefined,
     diameterText: radiusPx !== undefined ? `${Math.round(radiusPx * 2)} px` : undefined,
+    ...(isOpenArc
+      ? {
+          heelRadiusValue: radiusPx,
+          heelRadiusText: radiusPx !== undefined ? `${Math.round(radiusPx)} px` : undefined,
+          heelLengthValue: lengthPx,
+          heelLengthText: `${Math.round(lengthPx)} px`,
+        }
+      : {}),
     areaValue: areaPx,
     areaText: areaPx !== undefined ? `${Math.round(areaPx).toLocaleString()} px²` : undefined,
     sweepDeg,

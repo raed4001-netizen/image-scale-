@@ -228,6 +228,7 @@ export interface CurveMeasurementMeta {
   sweepDeg?: number;
   chordIso?: number;
   center?: NormalizedPoint;
+  ductWidthMm?: number;
 }
 
 export type ClearanceLaserMode = 'AUTO_PAIR' | 'FOUR_WAY_CROSS' | 'PICK_SOURCE';
@@ -271,6 +272,7 @@ export interface MeasurementItem {
   createdAt: number;
   ductMeta?: DuctRunMetadata;
   segmentCurves?: DuctSegmentCurve[];
+  segmentSpecs?: DuctSegmentSpec[];
 }
 
 export type SmacnaGaugeCode = '26 Ga' | '24 Ga' | '22 Ga' | '20 Ga' | '18 Ga' | '16 Ga';
@@ -1059,6 +1061,7 @@ export interface DuctSectionSizingSegment {
   offsetElbowAngleDeg?: number;
   offsetSlantLengthMeters?: number;
   riserDeltaMm: number;
+  riserDirection?: 'RISE' | 'DROP';
   riserLengthMeters: number;
   riserElbowsAdded: number;
   horizontalLengthMeters: number;

@@ -31,6 +31,7 @@ import {
   normalizeSelectedVertexIndices,
   toggleMultiVertexSelection,
 } from '../utils/geometry';
+import { classifyGeneralMeasurementFittings } from '../utils/generalMeasureFittingEngine';
 
 interface FloatingMeasurementEditBarProps {
   item: MeasurementItem;
@@ -50,6 +51,10 @@ interface FloatingMeasurementEditBarProps {
   onUpdateLabel: (id: string, label: string) => void;
   onPickTextForLabel?: (item: MeasurementItem) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
+  onUpdateMeasurementFields?: (
+    id: string,
+    patch: Partial<Pick<MeasurementItem, 'curveMeta' | 'segmentSpecs'>>
+  ) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onTransformCurve?: (id: string, action: 'FLIP' | 'SET_90' | 'SET_180' | 'SET_360') => void;
   onDeleteItem: (id: string) => void;
@@ -76,6 +81,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
   onUpdateLabel,
   onPickTextForLabel,
   onUpdateStyle,
+  onUpdateMeasurementFields,
   onOpenEditDuctSpecs,
   onTransformCurve,
   onDeleteItem,
@@ -158,7 +164,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
         calibration,
         displayUnit,
         language,
-        item.ductMeta?.segmentCurves
+        item.ductMeta?.segmentCurves ?? item.segmentCurves
       ).text;
     }
     if (item.type === 'ANGLE' && item.points.length >= 3) {
@@ -178,7 +184,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
         calibration,
         displayUnit,
         language,
-        item.ductMeta?.segmentCurves
+        item.ductMeta?.segmentCurves ?? item.segmentCurves
       ).areaText;
     }
     if (item.type === 'CURVE' && item.points.length >= 2) {
@@ -190,17 +196,79 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
         displayUnit,
         language
       );
+      if (!item.curveMeta?.closed) {
+        const elbowWord = language === 'ar' ? 'كوع' : 'Elbow';
+        const degPart =
+          cm.sweepDeg !== undefined && Number.isFinite(cm.sweepDeg)
+            ? `${elbowWord} ${cm.sweepDeg.toFixed(1)}°`
+            : elbowWord;
+        const heelR = cm.heelRadiusText ?? cm.radiusText;
+        const heelL = cm.heelLengthText ?? cm.lengthText;
+        return [
+          degPart,
+          heelR ? `Heel R ${heelR}` : '',
+          `Heel L ${heelL}`,
+          cm.radiusText && cm.heelRadiusText && cm.radiusText !== cm.heelRadiusText
+            ? `CL R ${cm.radiusText}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
+      }
       const parts: string[] = [];
       if (cm.radiusText) parts.push(`R ${cm.radiusText}`);
       if (cm.diameterText) parts.push(`Ø ${cm.diameterText}`);
       parts.push(`L ${cm.lengthText}`);
-      if (cm.sweepDeg !== undefined && !item.curveMeta?.closed) {
-        parts.push(`${cm.sweepDeg.toFixed(1)}°`);
-      }
       return parts.join(' · ');
     }
     return t.typeNames[item.type];
   }, [item, pageWidthPx, pageHeightPx, calibration, displayUnit, language, t.typeNames]);
+
+  const generalFittings = useMemo(() => {
+    if (item.type !== 'DISTANCE' || item.ductMeta || item.points.length < 2) return null;
+    return classifyGeneralMeasurementFittings(
+      item,
+      pageWidthPx,
+      pageHeightPx,
+      calibration,
+      displayUnit,
+      language,
+      displayUnit === 'cm' ? 'cm' : 'mm'
+    );
+  }, [item, pageWidthPx, pageHeightPx, calibration, displayUnit, language]);
+
+  const generalSegCount = Math.max(0, item.points.length - 1);
+  const focusedGeneralSegIdx =
+    generalSegCount > 0 ? Math.max(0, Math.min(generalSegCount - 1, activePtIdx)) : 0;
+  const focusedGeneralSpec = item.segmentSpecs?.find(
+    (s) => s.segmentIndex === focusedGeneralSegIdx
+  );
+
+  const updateFocusedGeneralSpec = (
+    patch: Partial<{
+      elevationMm: number | undefined;
+      widthMm: number | undefined;
+      heightMm: number | undefined;
+    }>
+  ) => {
+    if (!onUpdateMeasurementFields) return;
+    const existing = item.segmentSpecs ?? [];
+    const current = existing.find((s) => s.segmentIndex === focusedGeneralSegIdx) ?? {
+      segmentIndex: focusedGeneralSegIdx,
+    };
+    const merged = { ...current, ...patch, segmentIndex: focusedGeneralSegIdx };
+    const nextSpecs = [
+      ...existing.filter((s) => s.segmentIndex !== focusedGeneralSegIdx),
+      ...(merged.elevationMm !== undefined ||
+      merged.widthMm !== undefined ||
+      merged.heightMm !== undefined
+        ? [merged]
+        : []),
+    ].sort((a, b) => a.segmentIndex - b.segmentIndex);
+    onUpdateMeasurementFields(item.id, {
+      segmentSpecs: nextSpecs.length > 0 ? nextSpecs : undefined,
+    });
+  };
 
   const ductSizeBadge = useMemo(() => {
     const dm = item.ductMeta;
@@ -536,6 +604,34 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
             </div>
           )}
 
+          {item.type === 'CURVE' &&
+            !item.curveMeta?.closed &&
+            onUpdateMeasurementFields && (
+              <label className="flex items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10px] text-[#94A3B8]">
+                <span className="whitespace-nowrap">{t.measureHeelWidthLabel}</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step={50}
+                  dir="ltr"
+                  data-testid="floating-edit-curve-width-input"
+                  value={item.curveMeta?.ductWidthMm ?? ''}
+                  placeholder="mm"
+                  onChange={(e) => {
+                    const val = e.target.value ? Number(e.target.value) : undefined;
+                    onUpdateMeasurementFields(item.id, {
+                      curveMeta: {
+                        ...(item.curveMeta ?? { kind: 'ARC', closed: false }),
+                        ductWidthMm: val && val > 0 ? val : undefined,
+                      },
+                    });
+                  }}
+                  className="font-mono-tabular w-14 bg-transparent text-end text-[11px] font-semibold text-[#34D399] placeholder-[#475569] outline-none"
+                />
+              </label>
+            )}
+
           {item.type === 'DISTANCE' && item.points.length >= 2 && onOpenEditDuctSpecs && (
             <button
               type="button"
@@ -574,6 +670,91 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
           </button>
         </div>
       </div>
+
+      {/* Row 3 (General DISTANCE only): Segment Level / Size quick inputs + Auto Offset / Elbow / Reducer detection */}
+      {item.type === 'DISTANCE' &&
+        !item.ductMeta &&
+        !item.clearanceMeta &&
+        generalSegCount > 0 &&
+        onUpdateMeasurementFields && (
+          <div
+            data-testid="floating-edit-general-seg-specs"
+            className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
+          >
+            <span className="font-mono-tabular font-bold text-[#38BDF8]">
+              S{focusedGeneralSegIdx + 1}/{generalSegCount}
+            </span>
+
+            <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
+              <span className="whitespace-nowrap">{t.measureSegLevelLabel}</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                step={50}
+                dir="ltr"
+                data-testid="floating-edit-general-el-input"
+                value={focusedGeneralSpec?.elevationMm ?? ''}
+                placeholder="EL mm"
+                onChange={(e) => {
+                  const val = e.target.value !== '' ? Number(e.target.value) : undefined;
+                  updateFocusedGeneralSpec({
+                    elevationMm:
+                      val !== undefined && Number.isFinite(val) ? Math.round(val) : undefined,
+                  });
+                }}
+                className="font-mono-tabular w-16 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
+              />
+            </label>
+
+            <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
+              <span className="whitespace-nowrap">W×H</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step={50}
+                dir="ltr"
+                data-testid="floating-edit-general-width-input"
+                value={focusedGeneralSpec?.widthMm ?? ''}
+                placeholder="W"
+                onChange={(e) => {
+                  const val = e.target.value ? Number(e.target.value) : undefined;
+                  updateFocusedGeneralSpec({
+                    widthMm: val && val > 0 ? Math.round(val) : undefined,
+                  });
+                }}
+                className="font-mono-tabular w-12 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
+              />
+              <span className="text-[#475569]">×</span>
+              <input
+                type="number"
+                inputMode="decimal"
+                min={0}
+                step={50}
+                dir="ltr"
+                data-testid="floating-edit-general-height-input"
+                value={focusedGeneralSpec?.heightMm ?? ''}
+                placeholder="H"
+                onChange={(e) => {
+                  const val = e.target.value ? Number(e.target.value) : undefined;
+                  updateFocusedGeneralSpec({
+                    heightMm: val && val > 0 ? Math.round(val) : undefined,
+                  });
+                }}
+                className="font-mono-tabular w-12 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
+              />
+            </label>
+
+            {generalFittings?.hasAnyFitting && (
+              <span
+                data-testid="floating-edit-general-fitting-summary"
+                className="font-mono-tabular ms-auto font-semibold text-[#34D399]"
+              >
+                {generalFittings.summaryText}
+              </span>
+            )}
+          </div>
+        )}
     </aside>
   );
 };

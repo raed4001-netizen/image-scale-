@@ -166,4 +166,89 @@ describe('quantitiesBreakdown', () => {
     assert.equal(breakdown.reducers[0].toSizeText, '40×30');
     assert.ok(breakdown.offsets[0].directionText.includes('نزول'));
   });
+
+  it('includes general CURVE reducers/elbows and labeled DISTANCE runs in quantities totals & breakdown without affecting non-HVAC items', () => {
+    // At CALIBRATION (0.1 norm = 10m -> 1.0 norm = 100m): 0.0147m norm = 1.47m
+    const curveReducer: MeasurementItem = {
+      id: 'gen-curve-1',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'CURVE',
+      points: [
+        { x: 0.2, y: 0.2 },
+        { x: 0.2 + 0.00938, y: 0.2 + 0.00938 },
+      ],
+      curveMeta: {
+        kind: 'ARC',
+        lengthIso: (Math.PI / 2) * 0.00938,
+        radiusIso: 0.00938,
+        sweepDeg: 90,
+      },
+      label: 'EAD 750x450 mm · BOD=3825 mm · EAD 500x350 mm · Flow= 1560.0 L/s',
+      color: '#00E5FF',
+      createdAt: 200,
+    };
+    const labeledDist: MeasurementItem = {
+      id: 'gen-dist-1',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.4 },
+        { x: 0.15, y: 0.4 }, // 5m
+      ],
+      label: 'SAD 600x400 mm · BOD +3200',
+      color: '#00E5FF',
+      createdAt: 201,
+    };
+    const plainDist: MeasurementItem = {
+      id: 'gen-plain-1',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.6 },
+        { x: 0.13, y: 0.6 },
+      ],
+      label: 'Wall Check',
+      color: '#00E5FF',
+      createdAt: 202,
+    };
+
+    const summary = computeQuantitiesRowsAndTotals(
+      [curveReducer, labeledDist, plainDist],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'ar',
+      'ملاحظة',
+      'mm'
+    );
+    assert.equal(summary.rows.length, 3);
+    assert.ok(summary.rows[0].ductDetails);
+    assert.equal(summary.rows[0].generalHvac?.isReducer, true);
+    assert.ok(summary.rows[1].ductDetails);
+    assert.equal(summary.rows[1].generalHvac?.widthMm, 600);
+    assert.equal(summary.rows[2].ductDetails, null);
+
+    assert.ok(summary.totalDuctGiAreaSqM > 12);
+    assert.ok(summary.totalDuctWeightKg > 50);
+    assert.equal(summary.totalDuctElbowsCount, 1);
+
+    const breakdown = buildQuantitiesBreakdown(summary.rows, 'ar', 'mm');
+    assert.equal(breakdown.runs.length, 2);
+    assert.equal(breakdown.totals.totalReducerCount, 1);
+    assert.equal(breakdown.totals.totalElbowCount, 1);
+    assert.equal(breakdown.reducers.length, 1);
+    assert.equal(breakdown.reducers[0].fromWidthMm, 750);
+    assert.equal(breakdown.reducers[0].fromHeightMm, 450);
+    assert.equal(breakdown.reducers[0].toWidthMm, 500);
+    assert.equal(breakdown.reducers[0].toHeightMm, 350);
+    assert.equal(breakdown.elbowsAndFittings.length, 1);
+    assert.equal(breakdown.straights.length, 1);
+    assert.equal(breakdown.straights[0].widthMm, 600);
+    assert.equal(breakdown.straights[0].heightMm, 400);
+  });
 });
+

@@ -289,7 +289,10 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
     [rows, language, ductDimUnit]
   );
 
-  const visibleDuctRows = useMemo(() => rows.filter((r) => Boolean(r.ductDetails)), [rows]);
+  const visibleDuctRows = useMemo(
+    () => rows.filter((r) => Boolean(r.item.ductMeta && r.ductDetails)),
+    [rows]
+  );
   const areAllDuctsExpanded =
     visibleDuctRows.length > 0 && visibleDuctRows.every((r) => Boolean(expandedDuctIds[r.item.id]));
 
@@ -626,7 +629,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   };
 
   const getDisplayTitle = (row: QuantitiesComputedRow) => {
-    const { item, ductDetails } = row;
+    const { item, ductDetails, secondary } = row;
     if (item.ductMeta) {
       return (
         item.ductMeta.mainLineName?.trim() ||
@@ -635,7 +638,20 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
         t.toolDuct
       );
     }
-    return item.label.trim() || (item.clearanceMeta ? t.typeNames.CLEARANCE : t.typeNames[item.type]);
+    if (item.label.trim()) return item.label.trim();
+    if (item.clearanceMeta) return t.typeNames.CLEARANCE;
+    if (item.type === 'CURVE' && !item.curveMeta?.closed) {
+      return t.ductElbowName;
+    }
+    if (
+      item.type === 'DISTANCE' &&
+      secondary &&
+      secondary !== '—' &&
+      (item.segmentSpecs?.length || item.segmentCurves?.length)
+    ) {
+      return `${t.typeNames.DISTANCE} · ${secondary.split(' · ')[0]}`;
+    }
+    return t.typeNames[item.type];
   };
 
   return (
@@ -1478,7 +1494,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                   <Crosshair className="h-4 w-4" aria-hidden="true" />
                                 </button>
 
-                                {ductDetails ? (
+                                {item.ductMeta && ductDetails ? (
                                   <button
                                     type="button"
                                     data-testid={`quantity-expand-mobile-${item.id}`}
@@ -1550,8 +1566,8 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                             )}
                           </div>
 
-                          {ductDetails && isExpanded && renderExpandedMainLinePanel(row)}
-                          {!ductDetails && isEditingStandard && renderStandardInlineEditor(item)}
+                          {item.ductMeta && ductDetails && isExpanded && renderExpandedMainLinePanel(row)}
+                          {(!item.ductMeta || !ductDetails) && isEditingStandard && renderStandardInlineEditor(item)}
                         </div>
                       );
                     })}
@@ -1790,7 +1806,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                       {item.cadLayerName}
                                     </div>
                                   )}
-                                  {ductDetails && !isWideView && (
+                                  {item.ductMeta && ductDetails && !isWideView && (
                                     <div
                                       className="pt-0.5"
                                       onClick={(e) => e.stopPropagation()}
@@ -1835,29 +1851,31 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                           jumpToDuctChildAndPlan(item, { vertexIndex })
                                         }
                                       />
-                                      <button
-                                        type="button"
-                                        data-testid={`quantity-expand-${item.id}`}
-                                        aria-expanded={isExpanded}
-                                        onClick={(e) => {
-                                          e.stopPropagation();
-                                          toggleDuctExpanded(item.id);
-                                        }}
-                                        className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
-                                      >
-                                        <span>
-                                          {t.quantitiesExpandSummary(
-                                            item.points.length,
-                                            segCount,
-                                            ductDetails.fittingCounts.totalFittings
+                                      {item.ductMeta && (
+                                        <button
+                                          type="button"
+                                          data-testid={`quantity-expand-${item.id}`}
+                                          aria-expanded={isExpanded}
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            toggleDuctExpanded(item.id);
+                                          }}
+                                          className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#00E5FF] transition-colors hover:text-[#7DD3FC]"
+                                        >
+                                          <span>
+                                            {t.quantitiesExpandSummary(
+                                              item.points.length,
+                                              segCount,
+                                              ductDetails.fittingCounts.totalFittings
+                                            )}
+                                          </span>
+                                          {isExpanded ? (
+                                            <ChevronUp className="h-3 w-3" aria-hidden="true" />
+                                          ) : (
+                                            <ChevronDown className="h-3 w-3" aria-hidden="true" />
                                           )}
-                                        </span>
-                                        {isExpanded ? (
-                                          <ChevronUp className="h-3 w-3" aria-hidden="true" />
-                                        ) : (
-                                          <ChevronDown className="h-3 w-3" aria-hidden="true" />
-                                        )}
-                                      </button>
+                                        </button>
+                                      )}
                                     </div>
                                   ) : (
                                     <span className="text-[11px] text-[#64748B]">
@@ -1935,20 +1953,22 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                   <button
                                     type="button"
                                     data-testid={
-                                      ductDetails
+                                      item.ductMeta && ductDetails
                                         ? `quantity-edit-${item.id}`
                                         : `quantity-style-${item.id}`
                                     }
                                     title={t.quantitiesEditItemBtn}
                                     aria-label={t.quantitiesEditItemBtn}
-                                    aria-expanded={ductDetails ? isExpanded : isEditingStandard}
+                                    aria-expanded={
+                                      item.ductMeta && ductDetails ? isExpanded : isEditingStandard
+                                    }
                                     onClick={() => {
-                                      if (ductDetails) toggleDuctExpanded(item.id);
+                                      if (item.ductMeta && ductDetails) toggleDuctExpanded(item.id);
                                       else
                                         setEditingItemId(isEditingStandard ? null : item.id);
                                     }}
                                     className={`flex min-h-[28px] min-w-[26px] items-center justify-center rounded p-1 transition-colors ${
-                                      (ductDetails ? isExpanded : isEditingStandard)
+                                      (item.ductMeta && ductDetails ? isExpanded : isEditingStandard)
                                         ? 'bg-[#00E5FF]/15 text-[#00E5FF]'
                                         : 'text-[#64748B] hover:bg-[#0B0F14] hover:text-[#00E5FF]'
                                     }`}
@@ -2003,7 +2023,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                               </tr>
                             )}
 
-                            {ductDetails && isExpanded && (
+                            {item.ductMeta && ductDetails && isExpanded && (
                               <tr>
                                 <td colSpan={isWideView ? 6 : 5} className="p-0">
                                   {renderExpandedMainLinePanel(row)}
@@ -2011,7 +2031,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                               </tr>
                             )}
 
-                            {!ductDetails && isEditingStandard && (
+                            {(!item.ductMeta || !ductDetails) && isEditingStandard && (
                               <tr>
                                 <td colSpan={isWideView ? 6 : 5} className="p-0">
                                   {renderStandardInlineEditor(item)}

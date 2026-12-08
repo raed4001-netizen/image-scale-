@@ -759,6 +759,9 @@ export interface TranslationDict {
   ductOffsetDropLabel: string;
   ductOffsetRiseLabel: string;
   ductOffsetLateralLabel: string;
+  ductOffsetUpName: string;
+  ductOffsetDownName: string;
+  ductElbowName: string;
   ductOffsetSlantLabel: string;
   ductOffsetElbowsLabel: (deg: number) => string;
   ductOffsetAutoSyncedHint: string;
@@ -771,6 +774,10 @@ export interface TranslationDict {
   ductAutoTag: string;
   ductAutoReducerToast: (segLabel: string, fromSize: string, toSize: string) => string;
   ductAutoOffsetToast: (segLabel: string, depthText: string) => string;
+  measureHeelWidthLabel: string;
+  measureSegLevelLabel: string;
+  measureSegSizeLabel: string;
+  measureGeneralFittingBadgeLabel: string;
   quantitiesExportHtml: string;
   quantitiesWideViewBtn: string;
   quantitiesCompactViewBtn: string;
@@ -1919,9 +1926,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductElRefCl: 'CL',
     ductElRefBop: 'BOP',
     ductElRefTop: 'TOP',
-    ductOffsetDropLabel: 'Drop ↓',
-    ductOffsetRiseLabel: 'Rise ↑',
+    ductOffsetDropLabel: 'Offset Down ↓',
+    ductOffsetRiseLabel: 'Offset Up ↑',
     ductOffsetLateralLabel: 'Lateral ↔',
+    ductOffsetUpName: 'Offset Up',
+    ductOffsetDownName: 'Offset Down',
+    ductElbowName: 'Elbow',
     ductOffsetSlantLabel: '3D Len',
     ductOffsetElbowsLabel: (deg) => `2×${deg}° Elbows`,
     ductOffsetAutoSyncedHint: 'Auto from ΔEL',
@@ -1936,6 +1946,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       `${segLabel} auto-detected as Reducer (${fromSize} → ${toSize})`,
     ductAutoOffsetToast: (segLabel, depthText) =>
       `${segLabel} auto-detected as Offset (${depthText})`,
+    measureHeelWidthLabel: 'W (Heel)',
+    measureSegLevelLabel: 'Lvl / EL',
+    measureSegSizeLabel: 'Size (W×H)',
+    measureGeneralFittingBadgeLabel: 'Auto Fitting',
     quantitiesExportHtml: 'Offline HTML',
     quantitiesWideViewBtn: 'Wide Table',
     quantitiesCompactViewBtn: 'Compact',
@@ -3117,9 +3131,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductElRefCl: 'CL',
     ductElRefBop: 'BOP',
     ductElRefTop: 'TOP',
-    ductOffsetDropLabel: 'هبوط ↓',
-    ductOffsetRiseLabel: 'صعود ↑',
+    ductOffsetDropLabel: 'أوفست نزول ↓',
+    ductOffsetRiseLabel: 'أوفست صعود ↑',
     ductOffsetLateralLabel: 'إزاحة ↔',
+    ductOffsetUpName: 'أوفست صعود',
+    ductOffsetDownName: 'أوفست نزول',
+    ductElbowName: 'كوع',
     ductOffsetSlantLabel: 'الطول 3D',
     ductOffsetElbowsLabel: (deg) => `2× كوع ${deg}°`,
     ductOffsetAutoSyncedHint: 'محسوب تلقائياً من فرق المنسوب',
@@ -3134,6 +3151,10 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       `تم تحويل ${segLabel} تلقائياً إلى نقّاص (${fromSize} ← ${toSize})`,
     ductAutoOffsetToast: (segLabel, depthText) =>
       `تم تحويل ${segLabel} تلقائياً إلى أوفست (${depthText})`,
+    measureHeelWidthLabel: 'العرض (للكوع)',
+    measureSegLevelLabel: 'المنسوب Lvl',
+    measureSegSizeLabel: 'المقاس W×H',
+    measureGeneralFittingBadgeLabel: 'تصنيف تلقائي',
     quantitiesExportHtml: 'تصدير HTML أوفلاين',
     quantitiesWideViewBtn: 'توسيع الجدول',
     quantitiesCompactViewBtn: 'تصغير',

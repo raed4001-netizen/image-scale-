@@ -297,6 +297,7 @@ import {
   computeVertexNudgeNorm,
   resolveDuctLineInfo,
 } from '../utils/ductLineInfoEngine';
+import { classifyGeneralMeasurementFittings } from '../utils/generalMeasureFittingEngine';
 import {
   ActiveDuctZoneState,
   applyCalloutToActiveDuctZone,
@@ -7722,6 +7723,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [pushUndoSnapshot]
   );
 
+  const handleUpdateGeneralMeasurementFields = useCallback(
+    (
+      id: string,
+      patch: Partial<Pick<MeasurementItem, 'curveMeta' | 'segmentSpecs'>>
+    ) => {
+      pushUndoSnapshot();
+      setMeasurements((prev) =>
+        prev.map((m) => (m.id === id ? { ...m, ...patch } : m))
+      );
+    },
+    [pushUndoSnapshot]
+  );
+
   const handleClearCalibration = useCallback(
     (clearAllPages = false) => {
       if (!currentCalibration && Object.keys(calibrations).length === 0) return;
@@ -13812,15 +13826,29 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const cctx = cropCanvas.getContext('2d');
     if (cctx) {
       cctx.save();
-      cctx.strokeStyle = '#00E5FF';
       if (isBoxSelection && highlightBoxNorm) {
         const bx = ((highlightBoxNorm.x - roi.x) / Math.max(1e-6, roi.w)) * cropW;
         const by = ((highlightBoxNorm.y - roi.y) / Math.max(1e-6, roi.h)) * cropH;
         const bw = (highlightBoxNorm.w / Math.max(1e-6, roi.w)) * cropW;
         const bh = (highlightBoxNorm.h / Math.max(1e-6, roi.h)) * cropH;
+        const ix1 = Math.max(0, bx);
+        const iy1 = Math.max(0, by);
+        const ix2 = Math.min(cropW, bx + bw);
+        const iy2 = Math.min(cropH, by + bh);
+        // Mask out everything outside the drawn square so neighboring tags never bleed into OCR
+        cctx.fillStyle =
+          cadDarkMode && doc?.sourceType === 'DWG'
+            ? 'rgba(11, 15, 20, 0.94)'
+            : 'rgba(248, 250, 252, 0.94)';
+        if (iy1 > 0) cctx.fillRect(0, 0, cropW, iy1);
+        if (iy2 < cropH) cctx.fillRect(0, iy2, cropW, cropH - iy2);
+        if (ix1 > 0 && iy2 > iy1) cctx.fillRect(0, iy1, ix1, iy2 - iy1);
+        if (ix2 < cropW && iy2 > iy1) cctx.fillRect(ix2, iy1, cropW - ix2, iy2 - iy1);
+        cctx.strokeStyle = '#00E5FF';
         cctx.lineWidth = 3;
         cctx.strokeRect(bx, by, bw, bh);
       } else {
+        cctx.strokeStyle = '#00E5FF';
         const cx = ((crosshairCenterNorm.x - roi.x) / Math.max(1e-6, roi.w)) * cropW;
         const cy = ((crosshairCenterNorm.y - roi.y) / Math.max(1e-6, roi.h)) * cropH;
         cctx.lineWidth = 2;
@@ -13869,9 +13897,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     }
 
     const rawParsed = aiJson.rawText ? parseHvacCalloutTexts([aiJson.rawText]) : null;
-    const widthMm = aiJson.widthMm || rawParsed?.widthMm;
-    const heightMm = aiJson.heightMm || rawParsed?.heightMm;
-    const diameterMm = aiJson.diameterMm || rawParsed?.diameterMm;
+    // Prefer deterministic order from rawParsed when multiple sizes (reducer) are present
+    const widthMm = rawParsed?.isReducer
+      ? rawParsed.widthMm ?? aiJson.widthMm
+      : aiJson.widthMm || rawParsed?.widthMm;
+    const heightMm = rawParsed?.isReducer
+      ? rawParsed.heightMm ?? aiJson.heightMm
+      : aiJson.heightMm || rawParsed?.heightMm;
+    const diameterMm = rawParsed?.isReducer
+      ? rawParsed.diameterMm ?? aiJson.diameterMm
+      : aiJson.diameterMm || rawParsed?.diameterMm;
     const elevationMm =
       aiJson.elevationMm !== undefined ? aiJson.elevationMm : rawParsed?.elevationMm;
     const elevationRef = aiJson.elevationRef ?? rawParsed?.elevationRef;
@@ -13886,7 +13921,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     const system = aiJson.system ?? rawParsed?.system;
     const name = aiJson.name ?? rawParsed?.name;
     const shape =
-      aiJson.shape ??
+      (rawParsed?.isReducer ? rawParsed.shape : aiJson.shape) ??
       rawParsed?.shape ??
       (diameterMm ? 'ROUND' : widthMm ? 'RECTANGULAR' : undefined);
     const anyDetected = Boolean(
@@ -13908,6 +13943,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ...(widthMm ? { widthMm } : {}),
       ...(heightMm ? { heightMm } : {}),
       ...(diameterMm ? { diameterMm } : {}),
+      ...(rawParsed?.isReducer ? { isReducer: true } : {}),
+      ...(rawParsed?.endShape ? { endShape: rawParsed.endShape } : {}),
+      ...(rawParsed?.endWidthMm ? { endWidthMm: rawParsed.endWidthMm } : {}),
+      ...(rawParsed?.endHeightMm ? { endHeightMm: rawParsed.endHeightMm } : {}),
+      ...(rawParsed?.endDiameterMm ? { endDiameterMm: rawParsed.endDiameterMm } : {}),
+      ...(rawParsed?.matchedEndSizeTag ? { matchedEndSizeTag: rawParsed.matchedEndSizeTag } : {}),
       ...(elevationMm !== undefined ? { elevationMm } : {}),
       ...(elevationRef ? { elevationRef } : {}),
       ...(matchedElevationPrefix ? { matchedElevationPrefix } : {}),
@@ -14189,7 +14230,90 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     if (target.mode === 'MEASUREMENT_LABEL' && targetItem) {
       pushUndoSnapshot();
-      handleUpdateLabel(targetItem.id, pickedText);
+      const hasNumericSpecs = Boolean(
+        parsed.widthMm ||
+          parsed.heightMm ||
+          parsed.diameterMm ||
+          parsed.elevationMm !== undefined ||
+          parsed.cfm !== undefined
+      );
+      setMeasurements((prev) =>
+        prev.map((m) => {
+          if (m.id !== targetItem.id) return m;
+          const nextItem: MeasurementItem = { ...m, label: pickedText };
+          if (!m.ductMeta && !m.clearanceMeta && hasNumericSpecs) {
+            if (m.type === 'CURVE') {
+              const firstW = parsed.widthMm ?? parsed.diameterMm;
+              if (firstW && firstW > 0 && !m.curveMeta?.closed) {
+                nextItem.curveMeta = {
+                  ...(m.curveMeta ?? { kind: 'ARC', closed: false }),
+                  ductWidthMm: firstW,
+                };
+              }
+              const startSpec: DuctSegmentSpec = {
+                segmentIndex: 0,
+                ...(parsed.shape ? { shape: parsed.shape } : {}),
+                ...(parsed.widthMm ? { widthMm: parsed.widthMm } : {}),
+                ...(parsed.heightMm ? { heightMm: parsed.heightMm } : {}),
+                ...(parsed.diameterMm ? { diameterMm: parsed.diameterMm } : {}),
+                ...(parsed.elevationMm !== undefined ? { elevationMm: parsed.elevationMm } : {}),
+                ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
+                ...(parsed.cfm !== undefined ? { cfm: parsed.cfm } : {}),
+                source: 'CAD',
+              };
+              const specs: DuctSegmentSpec[] = [startSpec];
+              if (parsed.isReducer && (parsed.endWidthMm || parsed.endDiameterMm)) {
+                specs.push({
+                  segmentIndex: 1,
+                  ...(parsed.endShape ? { shape: parsed.endShape } : {}),
+                  ...(parsed.endWidthMm ? { widthMm: parsed.endWidthMm } : {}),
+                  ...(parsed.endHeightMm ? { heightMm: parsed.endHeightMm } : {}),
+                  ...(parsed.endDiameterMm ? { diameterMm: parsed.endDiameterMm } : {}),
+                  source: 'CAD',
+                });
+              }
+              nextItem.segmentSpecs = specs;
+            } else if (m.type === 'DISTANCE' && m.points.length >= 2) {
+              const segCount = m.points.length - 1;
+              const startSegIdx =
+                target.segIdx !== undefined
+                  ? Math.max(0, Math.min(segCount - 1, target.segIdx))
+                  : 0;
+              const existingSpecs = [...(m.segmentSpecs ?? [])];
+              const upsertSpec = (segIdx: number, patch: Partial<DuctSegmentSpec>) => {
+                const idx = existingSpecs.findIndex((s) => s.segmentIndex === segIdx);
+                if (idx >= 0) {
+                  existingSpecs[idx] = { ...existingSpecs[idx], ...patch, segmentIndex: segIdx };
+                } else {
+                  existingSpecs.push({ segmentIndex: segIdx, ...patch });
+                }
+              };
+              upsertSpec(startSegIdx, {
+                ...(parsed.shape ? { shape: parsed.shape } : {}),
+                ...(parsed.widthMm ? { widthMm: parsed.widthMm } : {}),
+                ...(parsed.heightMm ? { heightMm: parsed.heightMm } : {}),
+                ...(parsed.diameterMm ? { diameterMm: parsed.diameterMm } : {}),
+                ...(parsed.elevationMm !== undefined ? { elevationMm: parsed.elevationMm } : {}),
+                ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
+                ...(parsed.cfm !== undefined ? { cfm: parsed.cfm } : {}),
+                source: 'CAD',
+              });
+              if (parsed.isReducer && (parsed.endWidthMm || parsed.endDiameterMm)) {
+                const endSegIdx = startSegIdx + 1 < segCount ? startSegIdx + 1 : 1;
+                upsertSpec(endSegIdx, {
+                  ...(parsed.endShape ? { shape: parsed.endShape } : {}),
+                  ...(parsed.endWidthMm ? { widthMm: parsed.endWidthMm } : {}),
+                  ...(parsed.endHeightMm ? { heightMm: parsed.endHeightMm } : {}),
+                  ...(parsed.endDiameterMm ? { diameterMm: parsed.endDiameterMm } : {}),
+                  source: 'CAD',
+                });
+              }
+              nextItem.segmentSpecs = existingSpecs.sort((a, b) => a.segmentIndex - b.segmentIndex);
+            }
+          }
+          return nextItem;
+        })
+      );
       setSelectedId(targetItem.id);
       showToast(t.measurePickTextAppliedToast(pickedText));
     } else if (target.mode === 'MEASUREMENT_DRAFT_LABEL') {
@@ -14370,8 +14494,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     if (shouldFallbackAi) {
       setIsAiReadingLeader(true);
       try {
-        const padX = Math.max(0.014, boxRect.w * 0.18);
-        const padY = Math.max(0.014, boxRect.h * 0.18);
+        const padX = Math.min(0.005, Math.max(0.0015, boxRect.w * 0.05));
+        const padY = Math.min(0.005, Math.max(0.0015, boxRect.h * 0.05));
         const rx1 = Math.max(0, boxRect.x - padX);
         const ry1 = Math.max(0, boxRect.y - padY);
         const rx2 = Math.min(1, boxRect.x + boxRect.w + padX);
@@ -14379,8 +14503,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         const roi: NormalizedRect = {
           x: rx1,
           y: ry1,
-          w: Math.max(0.02, rx2 - rx1),
-          h: Math.max(0.02, ry2 - ry1),
+          w: Math.max(0.012, rx2 - rx1),
+          h: Math.max(0.012, ry2 - ry1),
         };
         const aiParsed = await runAiCalloutOcr({
           roi,
@@ -17131,6 +17255,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             W / Math.max(1, H)
                           )
                         : null;
+                      const generalFittings =
+                        !liveRenderDuctMeta && !item.clearanceMeta
+                          ? classifyGeneralMeasurementFittings(
+                              item,
+                              W,
+                              H,
+                              currentCalibration,
+                              displayUnit,
+                              language,
+                              ductDimUnit
+                            )
+                          : null;
                       const savedFallbackW =
                         liveRenderDuctMeta?.shape === 'ROUND' ||
                         liveRenderDuctMeta?.shape === 'FLEX'
@@ -17390,7 +17526,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         }`;
                         const lines = item.label.trim()
                           ? [item.label.trim(), `${polyMetrics.text} (${segCountLabel})`]
-                          : [`${polyMetrics.text} · ${segCountLabel}`];
+                          : generalFittings?.hasAnyFitting && generalFittings.summaryText
+                            ? [polyMetrics.text, generalFittings.summaryText]
+                            : [`${polyMetrics.text} · ${segCountLabel}`];
                         return (
                           <g key={item.id}>
                             {doubleWallNode}
@@ -17462,7 +17600,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                       s.diameterMm ||
                                       s.shape
                                   ) ||
-                                    savedSectionsRes?.sections.some((s) => s.isReducer || s.isOffset)
+                                    savedSectionsRes?.sections.some((s) => s.isReducer || s.isOffset) ||
+                                    generalFittings?.hasAnyFitting ||
+                                    Boolean(item.segmentSpecs?.length)
                                 )) &&
                               polyMetrics.segmentDistances.map((segDist, idx) => {
                                 const segSpec = item.ductMeta?.segments?.find(
@@ -17483,6 +17623,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                       dimUnit: ductDimUnit,
                                     })
                                   : null;
+                                const genSeg = generalFittings?.segments[idx];
                                 let segLines: string[] = [];
                                 if (
                                   segDisp &&
@@ -17504,6 +17645,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                     .filter(Boolean)
                                     .join(' · ');
                                   if (sizeLine) segLines = [sizeLine];
+                                } else if (genSeg && genSeg.fittingKind !== 'STRAIGHT') {
+                                  segLines = [
+                                    genSeg.fittingLabel,
+                                    genSeg.fittingInfo || (showSegmentLengths ? segDist.text : ''),
+                                  ].filter(Boolean);
+                                } else if (genSeg && (genSeg.sizeText || genSeg.elevationText)) {
+                                  const metaLine = [
+                                    genSeg.sizeText,
+                                    genSeg.elevationText,
+                                    showSegmentLengths ? segDist.text : '',
+                                  ]
+                                    .filter(Boolean)
+                                    .join(' · ');
+                                  if (metaLine) segLines = [metaLine];
                                 } else if (showSegmentLengths) {
                                   segLines = [segDist.text];
                                 }
@@ -17679,6 +17834,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               ? `✓ ${t.clearancePassLabel}`
                               : null
                         : null;
+                      const generalTwoPtLine =
+                        !item.label.trim() && generalFittings?.hasAnyFitting
+                          ? generalFittings.summaryText
+                          : !item.label.trim() && generalFittings?.segments[0]
+                            ? [
+                                generalFittings.segments[0].sizeText,
+                                generalFittings.segments[0].elevationText,
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')
+                            : '';
                       const lines = item.label.trim()
                         ? [
                             item.label.trim(),
@@ -17686,11 +17852,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               ? `${polyMetrics.text} · ${clearanceStatusLine}`
                               : polyMetrics.text,
                           ]
-                        : [
-                            clearanceStatusLine
-                              ? `${polyMetrics.text} · ${clearanceStatusLine}`
-                              : polyMetrics.text,
-                          ];
+                        : clearanceStatusLine
+                          ? [`${polyMetrics.text} · ${clearanceStatusLine}`]
+                          : generalTwoPtLine
+                            ? [polyMetrics.text, generalTwoPtLine]
+                            : [polyMetrics.text];
                       const isP0Focused =
                         focusedVertex?.scope === 'MEASUREMENT' &&
                         focusedVertex.itemId === item.id &&
@@ -18337,6 +18503,26 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               language
                             ).text
                         : `${Math.round(Math.hypot(hx - draftPoints[0].x * W, hy - draftPoints[0].y * H))} px`;
+                    const liveDistFittingInfo =
+                      activeTool === 'DISTANCE' && liveDistCurves.length > 0
+                        ? classifyGeneralMeasurementFittings(
+                            {
+                              type: 'DISTANCE',
+                              points: livePts,
+                              label: '',
+                              segmentCurves: liveDistCurves,
+                            },
+                            W,
+                            H,
+                            currentCalibration,
+                            displayUnit,
+                            language,
+                            ductDimUnit
+                          ).summaryText
+                        : '';
+                    const liveDistBadgeLines = liveDistFittingInfo
+                      ? [previewLabel, liveDistFittingInfo]
+                      : [previewLabel];
                     const x1 = draftPoints[0].x * W;
                     const y1 = draftPoints[0].y * H;
 
@@ -18388,7 +18574,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         {renderCalloutSvg(
                           (draftPoints[draftPoints.length - 1].x * W + hx) / 2,
                           (draftPoints[draftPoints.length - 1].y * H + hy) / 2 - 18 * inv,
-                          [previewLabel],
+                          liveDistBadgeLines,
                           color,
                           true
                         )}
@@ -18564,31 +18750,28 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           (crosshairResolved.arcElbowHit
                             ? (() => {
                                 const h = crosshairResolved.arcElbowHit;
-                                const totalArcMm =
-                                  ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelArcLengthMm
+                                const effHeelR = h.heelRadiusMm ?? h.radiusMm;
+                                const effHeelL =
+                                  (h.heelRadiusMm && h.heelArcLengthMm
                                     ? h.heelArcLengthMm
-                                    : h.arcLengthMm;
-                                const rPrimary =
-                                  ductDraftMeta.elbowRadiusMode === 'HEEL' && h.heelRadiusMm
-                                    ? `RH${h.heelRadiusMm}`
-                                    : h.radiusMm
-                                      ? `R${h.radiusMm}`
-                                      : '';
-                                const rSecondary =
-                                  ductDraftMeta.elbowRadiusMode === 'HEEL'
-                                    ? h.radiusMm && h.radiusMm !== h.heelRadiusMm
-                                      ? `R${h.radiusMm}`
-                                      : ''
-                                    : h.heelRadiusMm && h.heelRadiusMm !== h.radiusMm
-                                      ? `RH${h.heelRadiusMm}`
-                                      : '';
+                                    : undefined) ??
+                                  (effHeelR
+                                    ? Math.max(
+                                        1,
+                                        Math.round(effHeelR * ((h.sweepDeg * Math.PI) / 180))
+                                      )
+                                    : h.arcLengthMm);
                                 return {
                                   hit: h,
                                   label: [
-                                    `${Math.round(h.sweepDeg)}°`,
-                                    rPrimary,
-                                    rSecondary,
-                                    totalArcMm ? `L=${totalArcMm}mm` : '',
+                                    language === 'ar'
+                                      ? `كوع ${Math.round(h.sweepDeg)}°`
+                                      : `Elbow ${Math.round(h.sweepDeg)}°`,
+                                    effHeelR ? `Heel R ${effHeelR}mm` : '',
+                                    effHeelL ? `Heel L ${effHeelL}mm` : '',
+                                    h.radiusMm && effHeelR && h.radiusMm !== effHeelR
+                                      ? `CL R ${h.radiusMm}mm`
+                                      : '',
                                   ]
                                     .filter(Boolean)
                                     .join(' · '),
@@ -23503,6 +23686,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   });
                 }}
                 onUpdateStyle={handleUpdateStyle}
+                onUpdateMeasurementFields={handleUpdateGeneralMeasurementFields}
                 onOpenEditDuctSpecs={(item) => handleOpenEditDuctMeta(item)}
                 onTransformCurve={handleTransformCurveMeasurement}
                 onDeleteItem={handleDeleteById}

@@ -312,9 +312,48 @@ export function formatRadialMeasurementBadgeLines(
     language?: AppLanguage;
   }
 ): string[] {
+  const ar = options?.language === 'ar';
+  const rawTitle = options?.title?.trim() ?? '';
+  const isOpenArc = !options?.closed;
+
+  if (isOpenArc) {
+    const elbowWord = ar ? 'كوع' : 'Elbow';
+    const degText =
+      metrics.sweepDeg !== undefined && Number.isFinite(metrics.sweepDeg)
+        ? `${metrics.sweepDeg.toFixed(1)}°`
+        : '';
+    const hasElbowWord = /elbow|كوع/i.test(rawTitle);
+    const headerTitle = rawTitle
+      ? hasElbowWord
+        ? rawTitle
+        : `${rawTitle} · ${elbowWord}${degText ? ` ${degText}` : ''}`
+      : `${elbowWord}${degText ? ` ${degText}` : ''}`;
+
+    const effHeelR = metrics.heelRadiusText ?? metrics.radiusText;
+    const effHeelL = metrics.heelLengthText ?? metrics.lengthText;
+
+    if (options?.compact) {
+      if (effHeelR) {
+        return [headerTitle, `Heel R ${effHeelR} · Heel L ${effHeelL}`];
+      }
+      return [headerTitle, `Heel L ${effHeelL}`];
+    }
+
+    const detailParts: string[] = [];
+    if (effHeelR) detailParts.push(`Heel R ${effHeelR}`);
+    detailParts.push(`Heel L ${effHeelL}`);
+    if (metrics.radiusText && metrics.heelRadiusText && metrics.radiusText !== metrics.heelRadiusText) {
+      detailParts.push(`CL R ${metrics.radiusText}`);
+    }
+    if (metrics.chordText && metrics.radiusText) {
+      detailParts.push(`C ${metrics.chordText}`);
+    }
+    return [headerTitle, detailParts.join(' · ')];
+  }
+
   const lines: string[] = [];
-  if (options?.title?.trim()) {
-    lines.push(options.title.trim());
+  if (rawTitle) {
+    lines.push(rawTitle);
   }
 
   if (options?.compact) {

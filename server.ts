@@ -232,10 +232,10 @@ Tasks:
 
       const focusInstruction = isGeneralTextMode
         ? isBoxSelection
-          ? 'A bright cyan rectangle is drawn on this image. Read ONLY the drawing text, label, duct ID, room name, note, or tag located STRICTLY INSIDE that cyan rectangle. Completely ignore all other text outside the cyan rectangle.'
+          ? 'A bright cyan rectangle is drawn on this image (outside areas are dimmed/masked). Read ONLY the drawing text, label, duct ID, room name, note, or tag located STRICTLY INSIDE that unmasked cyan rectangle. Completely ignore all text outside or dimmed around the border.'
           : 'Read ONLY the single blueprint label, tag, duct ID, room name, or annotation directly at the bright cyan crosshair/circle reticle center (ignore unrelated neighboring text elsewhere in the image).'
         : isBoxSelection
-          ? 'A bright cyan rectangle is drawn on this image. Read ONLY the HVAC mechanical duct callout / size / elevation / airflow text located STRICTLY INSIDE that cyan rectangle. Completely ignore all other callouts, duct sizes, and numbers outside the cyan rectangle.'
+          ? 'A bright cyan rectangle is drawn on this image (outside areas are dimmed/masked). Read ONLY the HVAC mechanical duct callout / size / elevation / airflow text located STRICTLY INSIDE that unmasked cyan rectangle. Completely ignore all other callouts, duct sizes, and numbers outside the cyan rectangle.'
           : 'Read ONLY the single HVAC mechanical duct callout / annotation tag directly at the bright cyan crosshair/circle reticle center (ignore neighboring callouts elsewhere in the image).';
 
       const foundRule = isGeneralTextMode

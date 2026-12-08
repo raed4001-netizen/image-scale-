@@ -96,6 +96,16 @@ export function formatReducerAlignmentSpec(
   return alignText;
 }
 
+export function formatOffsetDisplayName(
+  dir: DuctOffsetDirection | undefined,
+  language: AppLanguage
+): string {
+  const ar = language === 'ar';
+  if (dir === 'RISE') return ar ? 'أوفست صعود' : 'Offset Up';
+  if (dir === 'DROP') return ar ? 'أوفست نزول' : 'Offset Down';
+  return ar ? 'أوفست' : 'Offset';
+}
+
 export function formatOffsetDirectionSpec(
   dir: DuctOffsetDirection | undefined,
   depthMm: number | undefined,
@@ -110,11 +120,11 @@ export function formatOffsetDirectionSpec(
     dir === 'DROP'
       ? ar
         ? 'نزول'
-        : 'Drop'
+        : 'Down'
       : dir === 'RISE'
         ? ar
           ? 'صعود'
-          : 'Rise'
+          : 'Up'
         : ar
           ? 'جانبي'
           : 'Lateral';
@@ -204,7 +214,8 @@ export function resolveDuctSegmentDisplayNameAndInfo(
 
     autoInfo = parts.filter(Boolean).join(' · ');
   } else if (isOffset) {
-    autoName = ar ? 'أوفست' : 'Offset';
+    const offDir = spec?.offsetDirection ?? curve?.offsetDirection ?? section?.offsetDirection;
+    autoName = formatOffsetDisplayName(offDir, language);
     const effShape = spec?.shape ?? section?.shape ?? 'RECTANGULAR';
     const effW = spec?.widthMm ?? section?.widthMm;
     const effH = spec?.heightMm ?? section?.heightMm;
@@ -222,7 +233,6 @@ export function resolveDuctSegmentDisplayNameAndInfo(
       parts.push(`L ${formatMmForUnit(lenMm, dimUnit)}${unit}`);
     }
 
-    const offDir = spec?.offsetDirection ?? curve?.offsetDirection ?? section?.offsetDirection;
     const offDepth = spec?.offsetDepthMm ?? curve?.offsetDepthMm ?? section?.offsetDepthMm;
     const offAngle =
       spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? section?.offsetElbowAngleDeg ?? 45;
@@ -345,21 +355,31 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
       throatR = Math.max(10, Math.round(heelR - wForHeel));
     }
 
+    const effHeelR = heelR ?? clR;
     let radiusText = '';
-    if (radiusMode === 'HEEL' && heelR) {
-      const mate = clR && clR !== heelR ? ` (CL ${formatMmForUnit(clR, dimUnit)}${unit})` : '';
-      radiusText = `Heel R ${formatMmForUnit(heelR, dimUnit)}${unit}${mate}`;
-    } else if (clR) {
-      const mate = heelR && heelR !== clR ? ` (Heel ${formatMmForUnit(heelR, dimUnit)}${unit})` : '';
-      radiusText = `R ${formatMmForUnit(clR, dimUnit)}${unit}${mate}`;
-    } else if (heelR) {
-      radiusText = `Heel R ${formatMmForUnit(heelR, dimUnit)}${unit}`;
+    if (radiusMode === 'HEEL' && effHeelR) {
+      const mate = clR && clR !== effHeelR ? ` (CL ${formatMmForUnit(clR, dimUnit)}${unit})` : '';
+      radiusText = `Heel R ${formatMmForUnit(effHeelR, dimUnit)}${unit}${mate}`;
+    } else if (clR && effHeelR && effHeelR !== clR) {
+      radiusText = `R ${formatMmForUnit(clR, dimUnit)}${unit} · Heel R ${formatMmForUnit(effHeelR, dimUnit)}${unit}`;
+    } else if (effHeelR) {
+      radiusText = `Heel R ${formatMmForUnit(effHeelR, dimUnit)}${unit}`;
     }
 
-    const activeR = radiusMode === 'HEEL' ? heelR ?? clR : clR ?? heelR;
-    const arcLenMm =
-      (radiusMode === 'HEEL' && ev.heelArcLengthMm ? ev.heelArcLengthMm : ev.arcLengthMm) ??
-      (ev.fittingType === 'ELBOW_ARC' || clR || heelR ? calcElbowArcLenMm(activeR, deg) : undefined);
+    const clArcLenMm =
+      ev.arcLengthMm ??
+      (clR && (ev.fittingType === 'ELBOW_ARC' || ev.arcRadiusMm || ev.heelRadiusMm || baseMeta?.defaultElbowRadiusMm)
+        ? calcElbowArcLenMm(clR, deg)
+        : undefined);
+    const heelArcLenMm =
+      (heelR && ev.heelArcLengthMm ? ev.heelArcLengthMm : undefined) ??
+      (effHeelR &&
+      (ev.fittingType === 'ELBOW_ARC' ||
+        ev.arcRadiusMm ||
+        ev.heelRadiusMm ||
+        baseMeta?.defaultElbowRadiusMm)
+        ? calcElbowArcLenMm(effHeelR, deg)
+        : undefined);
 
     const parts: string[] = [];
     if (sizeTuple) parts.push(`${sizeTuple} ${unit}`);
@@ -373,7 +393,17 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
     ) {
       parts.push(`Throat ${formatMmForUnit(throatR, dimUnit)}${unit}`);
     }
-    if (arcLenMm) parts.push(`L ${formatMmForUnit(arcLenMm, dimUnit)}${unit}`);
+    if (radiusMode !== 'HEEL' && clArcLenMm && heelArcLenMm && clArcLenMm !== heelArcLenMm) {
+      parts.push(`L ${formatMmForUnit(clArcLenMm, dimUnit)}${unit}`);
+      parts.push(`Heel L ${formatMmForUnit(heelArcLenMm, dimUnit)}${unit}`);
+    } else if (heelArcLenMm) {
+      parts.push(`Heel L ${formatMmForUnit(heelArcLenMm, dimUnit)}${unit}`);
+      if (clArcLenMm && clArcLenMm !== heelArcLenMm) {
+        parts.push(`CL L ${formatMmForUnit(clArcLenMm, dimUnit)}${unit}`);
+      }
+    } else if (clArcLenMm) {
+      parts.push(`L ${formatMmForUnit(clArcLenMm, dimUnit)}${unit}`);
+    }
     if (ev.radiusSource === 'picked from drawing') {
       parts.push(ar ? 'مختار من المخطط' : 'picked from drawing');
     }
@@ -439,14 +469,14 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
   }
 
   if (ev.fittingType === 'OFFSET') {
-    const autoName = ar ? 'أوفست' : 'Offset';
+    const dir = ev.offsetDirection ?? section?.offsetDirection;
+    const autoName = formatOffsetDisplayName(dir, language);
     const parts: string[] = [];
     if (sizeTuple) parts.push(`${sizeTuple} ${unit}`);
     const lenMm = Math.round(
       (section?.offsetSlantLengthMeters ?? section?.totalLengthMeters ?? 0) * 1000
     );
     if (lenMm > 0) parts.push(`L ${formatMmForUnit(lenMm, dimUnit)}${unit}`);
-    const dir = ev.offsetDirection ?? section?.offsetDirection;
     const depth = ev.offsetDepthMm ?? section?.offsetDepthMm;
     const ang = ev.angleDeg ?? section?.offsetElbowAngleDeg ?? 45;
     parts.push(formatOffsetDirectionSpec(dir, depth, ang, dimUnit, language));
@@ -507,6 +537,7 @@ export function formatPickedElbowSummaryLabel(params: {
   heelRadiusMm?: number;
   angleDeg?: number;
   arcLengthMm?: number;
+  heelArcLengthMm?: number;
   dimUnit?: DuctDimUnit;
   language?: AppLanguage;
   includeSource?: boolean;
@@ -517,29 +548,41 @@ export function formatPickedElbowSummaryLabel(params: {
     heelRadiusMm,
     angleDeg,
     arcLengthMm,
+    heelArcLengthMm,
     dimUnit = 'mm',
     language = 'en',
     includeSource = false,
   } = params;
   const unit = getUnitShort(dimUnit, language);
-  const parts: string[] = [];
-  if (throatRadiusMm && throatRadiusMm > 0) {
-    parts.push(`Throat ${formatMmForUnit(throatRadiusMm, dimUnit)}${unit}`);
-  }
-  if (arcRadiusMm && arcRadiusMm > 0) {
-    parts.push(`Center ${formatMmForUnit(arcRadiusMm, dimUnit)}${unit}`);
-  }
-  if (heelRadiusMm && heelRadiusMm > 0) {
-    parts.push(`Heel ${formatMmForUnit(heelRadiusMm, dimUnit)}${unit}`);
-  }
+  const ar = language === 'ar';
+  const parts: string[] = [ar ? 'كوع' : 'Elbow'];
   if (angleDeg && Number.isFinite(angleDeg) && angleDeg > 0) {
     parts.push(`${Math.round(angleDeg)}°`);
   }
-  if (arcLengthMm && arcLengthMm > 0) {
-    parts.push(`Arc ${formatMmForUnit(arcLengthMm, dimUnit)}${unit}`);
+  const effHeelR = heelRadiusMm && heelRadiusMm > 0 ? heelRadiusMm : arcRadiusMm;
+  const effHeelLen =
+    heelArcLengthMm && heelArcLengthMm > 0
+      ? heelArcLengthMm
+      : effHeelR && angleDeg
+        ? calcElbowArcLenMm(effHeelR, angleDeg)
+        : arcLengthMm;
+  if (effHeelR && effHeelR > 0) {
+    parts.push(`Heel R ${formatMmForUnit(effHeelR, dimUnit)}${unit}`);
+  }
+  if (effHeelLen && effHeelLen > 0) {
+    parts.push(`Heel L ${formatMmForUnit(effHeelLen, dimUnit)}${unit}`);
+  }
+  if (arcRadiusMm && arcRadiusMm > 0 && effHeelR && arcRadiusMm !== effHeelR) {
+    parts.push(`CL R ${formatMmForUnit(arcRadiusMm, dimUnit)}${unit}`);
+  }
+  if (throatRadiusMm && throatRadiusMm > 0) {
+    parts.push(`Throat ${formatMmForUnit(throatRadiusMm, dimUnit)}${unit}`);
+  }
+  if (arcLengthMm && arcLengthMm > 0 && effHeelLen && arcLengthMm !== effHeelLen) {
+    parts.push(`CL L ${formatMmForUnit(arcLengthMm, dimUnit)}${unit}`);
   }
   if (includeSource) {
-    parts.push(language === 'ar' ? 'مختار من المخطط' : 'picked from drawing');
+    parts.push(ar ? 'مختار من المخطط' : 'picked from drawing');
   }
   return parts.join(' · ');
 }

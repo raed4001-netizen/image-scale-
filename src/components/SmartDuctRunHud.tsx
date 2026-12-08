@@ -3651,6 +3651,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                     heelRadiusMm: displayedHeel,
                     angleDeg: activeVertexEvent.angleDeg,
                     arcLengthMm: displayedArcLenMm,
+                    heelArcLengthMm: displayedHeelArcLenMm,
                     dimUnit,
                     language,
                     includeSource: activeVertexEvent.radiusSource === 'picked from drawing',

@@ -225,12 +225,15 @@ describe('ductArcPickEngine (Tap arc to set elbow)', () => {
       assert.ok(Math.abs(resInner.startPoint.x - resOuter.startPoint.x) < 1e-6);
       assert.ok(Math.abs(resInner.endPoint.y - resCenter.endPoint.y) < 1e-6);
 
-      // Verify label includes Throat, Center, Heel, angle, arc length, and 'picked from drawing'
+      // Verify label includes Elbow, angle, Heel R, Heel L, CL R, Throat, CL L, and 'picked from drawing'
+      const expectedHeelArcLen = computeElbowArcLengthMm(800, angleDeg);
+      assert.ok(resInner.label.includes('Elbow'));
       assert.ok(resInner.label.includes('Throat 400mm'));
-      assert.ok(resInner.label.includes('Center 600mm'));
-      assert.ok(resInner.label.includes('Heel 800mm'));
+      assert.ok(resInner.label.includes('CL R 600mm'));
+      assert.ok(resInner.label.includes('Heel R 800mm'));
+      assert.ok(resInner.label.includes(`Heel L ${expectedHeelArcLen}mm`));
       assert.ok(resInner.label.includes(`${angleDeg}°`));
-      assert.ok(resInner.label.includes(`Arc ${expectedArcLen}mm`));
+      assert.ok(resInner.label.includes(`CL L ${expectedArcLen}mm`));
       assert.ok(resInner.label.includes('picked from drawing'));
 
       const fittingDisplay = resolveDuctVertexFittingDisplayNameAndInfo({
@@ -240,7 +243,8 @@ describe('ductArcPickEngine (Tap arc to set elbow)', () => {
         dimUnit: 'mm',
       });
       assert.ok(fittingDisplay.displayInfo.includes('Throat 400mm'));
-      assert.ok(fittingDisplay.displayInfo.includes('Heel 800mm'));
+      assert.ok(fittingDisplay.displayInfo.includes('Heel R 800mm'));
+      assert.ok(fittingDisplay.displayInfo.includes(`Heel L ${expectedHeelArcLen}mm`));
       assert.ok(fittingDisplay.displayInfo.includes('picked from drawing'));
     });
 

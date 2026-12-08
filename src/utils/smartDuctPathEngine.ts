@@ -3547,42 +3547,54 @@ export function getDuctFittingEventShortLabel(
         ? `كوع ${ev.angleDeg ?? 30}°`
         : `${ev.angleDeg ?? 30}° Elbow`) + elTag;
     case 'ELBOW_ARC': {
-      const activeR =
-        elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
-          ? ev.heelRadiusMm
-          : ev.arcRadiusMm ?? ev.heelRadiusMm;
-      const radiusSuffix =
-        elbowRadiusMode === 'HEEL' && ev.heelRadiusMm
-          ? ` RH${formatMmForUnit(ev.heelRadiusMm, dimUnit)}`
-          : ev.arcRadiusMm
-            ? ` R${formatMmForUnit(ev.arcRadiusMm, dimUnit)}`
-            : ev.heelRadiusMm
-              ? ` RH${formatMmForUnit(ev.heelRadiusMm, dimUnit)}`
-              : '';
-      const arcLenMm =
-        (elbowRadiusMode === 'HEEL' && ev.heelArcLengthMm
-          ? ev.heelArcLengthMm
-          : ev.arcLengthMm) ??
-        computeElbowArcLengthMm(activeR, ev.angleDeg);
-      const lenSuffix = arcLenMm
-        ? ar
-          ? ` قوس ${formatMmForUnit(arcLenMm, dimUnit)}${unitTag}`
-          : ` L${formatMmForUnit(arcLenMm, dimUnit)}${unitTag}`
-        : '';
+      const effHeelR = ev.heelRadiusMm ?? ev.arcRadiusMm;
+      const clLenMm =
+        ev.arcLengthMm ?? computeElbowArcLengthMm(ev.arcRadiusMm, ev.angleDeg);
+      const heelLenMm =
+        (ev.heelRadiusMm && ev.heelArcLengthMm ? ev.heelArcLengthMm : undefined) ??
+        computeElbowArcLengthMm(effHeelR, ev.angleDeg);
+      const rParts: string[] = [];
+      if (ev.arcRadiusMm) rParts.push(`R${formatMmForUnit(ev.arcRadiusMm, dimUnit)}`);
+      if (effHeelR && effHeelR !== ev.arcRadiusMm) {
+        rParts.push(`RH${formatMmForUnit(effHeelR, dimUnit)}`);
+      } else if (effHeelR && !ev.arcRadiusMm) {
+        rParts.push(`RH${formatMmForUnit(effHeelR, dimUnit)}`);
+      }
+      const radiusSuffix = rParts.length > 0 ? ` ${rParts.join(' · ')}` : '';
+      const lParts: string[] = [];
+      if (clLenMm) {
+        lParts.push(
+          ar
+            ? `قوس ${formatMmForUnit(clLenMm, dimUnit)}${unitTag}`
+            : `L${formatMmForUnit(clLenMm, dimUnit)}${unitTag}`
+        );
+      }
+      if (heelLenMm && heelLenMm !== clLenMm) {
+        lParts.push(`Heel L${formatMmForUnit(heelLenMm, dimUnit)}${unitTag}`);
+      } else if (heelLenMm && !clLenMm) {
+        lParts.push(`Heel L${formatMmForUnit(heelLenMm, dimUnit)}${unitTag}`);
+      }
+      const lenSuffix = lParts.length > 0 ? ` ${lParts.join(' · ')}` : '';
       return (ar
         ? `كوع آرك ${ev.angleDeg ?? 90}°${lenSuffix}${radiusSuffix}`
         : `Arc ${ev.angleDeg ?? 90}°${lenSuffix}${radiusSuffix}`) + elTag;
     }
     case 'OFFSET': {
-      const dirSym =
+      const dirName =
         ev.offsetDirection === 'DROP'
-          ? ' ↓'
+          ? ar
+            ? 'أوفست نزول ↓'
+            : 'Offset Down ↓'
           : ev.offsetDirection === 'RISE'
-            ? ' ↑'
-            : '';
-      return (ar
-        ? `أوفست${ev.offsetDepthMm ? ` ${formatMmForUnit(ev.offsetDepthMm, dimUnit)}${unitTag}` : ''}${dirSym}`
-        : `Offset${ev.offsetDepthMm ? ` ${formatMmForUnit(ev.offsetDepthMm, dimUnit)}${unitTag}` : ''}${dirSym}`) + elTag;
+            ? ar
+              ? 'أوفست صعود ↑'
+              : 'Offset Up ↑'
+            : ar
+              ? 'أوفست'
+              : 'Offset';
+      return (
+        `${dirName}${ev.offsetDepthMm ? ` ${formatMmForUnit(ev.offsetDepthMm, dimUnit)}${unitTag}` : ''}`
+      ) + elTag;
     }
     case 'TEE_CONNECTION':
       return (ar

@@ -565,6 +565,7 @@ export function buildResolvedPickedElbow(params: {
     heelRadiusMm,
     angleDeg,
     arcLengthMm,
+    heelArcLengthMm,
     dimUnit,
     language,
     includeSource: true,

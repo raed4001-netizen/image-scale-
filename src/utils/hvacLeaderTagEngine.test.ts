@@ -491,5 +491,43 @@ describe('hvacLeaderTagEngine', () => {
       'duct 30830 · SUPPLY'
     );
   });
+
+  it('parses two-size reducer callouts preserving start -> end order and strictly excludes adjacent box tags', () => {
+    const parsed = parseHvacCalloutTexts([
+      'EAD 750x450 mm · BOD=3825 mm · EAD 500x350 mm · Flow= 1560.0 L/s',
+    ]);
+    assert.equal(parsed.found, true);
+    assert.equal(parsed.system, 'EXHAUST');
+    assert.equal(parsed.shape, 'RECTANGULAR');
+    assert.equal(parsed.widthMm, 750);
+    assert.equal(parsed.heightMm, 450);
+    assert.equal(parsed.isReducer, true);
+    assert.equal(parsed.endShape, 'RECTANGULAR');
+    assert.equal(parsed.endWidthMm, 500);
+    assert.equal(parsed.endHeightMm, 350);
+    assert.equal(parsed.elevationMm, 3825);
+    assert.equal(parsed.elevationRef, 'BOP');
+    assert.equal(parsed.lps, 1560);
+
+    // Adjacent neighboring callout sitting just outside the box edge must NOT leak inside
+    const textAnnotations: CadTextAnnotation[] = [
+      { text: '500x350', x: 0.51, y: 0.505, layerIndex: 2 },
+      { text: 'BOP +3825', x: 0.51, y: 0.518, layerIndex: 2 },
+      // Right outside box bottom/right edge
+      { text: '1200x800', x: 0.59, y: 0.51, layerIndex: 2 },
+      { text: '900x500', x: 0.51, y: 0.545, layerIndex: 2 },
+    ];
+    const strictBox = readDuctTagInBox({
+      boxRect: { x: 0.49, y: 0.49, w: 0.08, h: 0.045 },
+      ductPoints: [],
+      segments: [],
+      textAnnotations,
+      aspectRatio: 1,
+    });
+    assert.equal(strictBox.found, true);
+    assert.equal(strictBox.parsed.widthMm, 500);
+    assert.equal(strictBox.parsed.heightMm, 350);
+    assert.equal(strictBox.parsed.isReducer, undefined);
+  });
 });
 

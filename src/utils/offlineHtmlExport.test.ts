@@ -265,6 +265,105 @@ describe('offlineHtmlExport', () => {
     assert.equal(payload.calculatorItems.length, 1);
     assert.equal(payload.calculatorItems[0].sheetCount, 2);
   });
-});
 
+  it('populates Shape, W, H, Reducer Start->End, Run Breakdown, GI area & weight for general CURVE and DISTANCE measurements in Offline HTML', () => {
+    const curveReducer: MeasurementItem = {
+      id: 'gen-curve-html',
+      projectId: 'proj-html',
+      pageIndex: 0,
+      type: 'CURVE',
+      points: [
+        { x: 0.2, y: 0.2 },
+        { x: 0.2 + 0.00938, y: 0.2 + 0.00938 },
+      ],
+      curveMeta: {
+        kind: 'ARC',
+        lengthIso: (Math.PI / 2) * 0.00938,
+        radiusIso: 0.00938,
+        sweepDeg: 90,
+      },
+      label: 'EAD 750x450 mm · BOD=3825 mm · EAD 500x350 mm · Flow= 1560.0 L/s',
+      color: '#00E5FF',
+      createdAt: 10,
+    };
+    const labeledDist: MeasurementItem = {
+      id: 'gen-dist-html',
+      projectId: 'proj-html',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.5 },
+        { x: 0.15, y: 0.5 }, // 5m
+      ],
+      label: 'SAD 600x400 mm · BOD +3200',
+      color: '#00E5FF',
+      createdAt: 11,
+    };
+    const plainDist: MeasurementItem = {
+      id: 'gen-plain-html',
+      projectId: 'proj-html',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.7 },
+        { x: 0.12, y: 0.7 },
+      ],
+      label: 'Wall Check',
+      color: '#00E5FF',
+      createdAt: 12,
+    };
+
+    const arRes = buildQuantitiesOfflineHtml({
+      project: PROJECT,
+      measurements: [curveReducer, labeledDist, plainDist],
+      calibrations: { 0: CALIBRATION },
+      pageDimensions: { 0: { width: 1000, height: 1000 } },
+      displayUnit: 'm',
+      language: 'ar',
+      ductDimUnit: 'mm',
+    });
+
+    assert.ok(!/https?:\/\//i.test(arRes.htmlContent));
+    assert.ok(arRes.htmlContent.includes('data-cat="CURVE"'));
+    assert.ok(arRes.htmlContent.includes('750 → 500'));
+    assert.ok(arRes.htmlContent.includes('450 → 350'));
+    assert.ok(arRes.htmlContent.includes('مستطيل'));
+    assert.ok(arRes.htmlContent.includes('نقّاص 1 · كوع 1'));
+    assert.ok(arRes.htmlContent.includes('data-w-mm="750"'));
+    assert.ok(arRes.htmlContent.includes('data-end-w-mm="500"'));
+    assert.ok(arRes.htmlContent.includes('data-w-mm="600"'));
+    assert.ok(arRes.htmlContent.includes('data-h-mm="400"'));
+
+    const payload = extractOfflineHtmlCalculatorData(arRes.htmlContent);
+    assert.ok(payload);
+    assert.equal(payload.runs.length, 2);
+    assert.equal(payload.reducers.length, 1);
+    assert.equal(payload.reducers[0].fromWidthMm, 750);
+    assert.equal(payload.reducers[0].fromHeightMm, 450);
+    assert.equal(payload.reducers[0].toWidthMm, 500);
+    assert.equal(payload.reducers[0].toHeightMm, 350);
+    assert.equal(payload.elbowsAndFittings.length, 1);
+    assert.equal(payload.straights.length, 1);
+    assert.ok(payload.summary.totalGiAreaSqM > 12);
+    assert.ok(payload.summary.totalWeightKg > 50);
+
+    // Non-HVAC Wall Check row has no fabricated W/H data attributes
+    const wallRowMatch = arRes.htmlContent.match(/<tr class="q-row"[^>]*data-id="gen-plain-html"[^>]*>/);
+    assert.ok(wallRowMatch);
+    assert.ok(!wallRowMatch[0].includes('data-w-mm='));
+
+    const enRes = buildQuantitiesOfflineHtml({
+      project: PROJECT,
+      measurements: [curveReducer],
+      calibrations: { 0: CALIBRATION },
+      pageDimensions: { 0: { width: 1000, height: 1000 } },
+      displayUnit: 'm',
+      language: 'en',
+      ductDimUnit: 'mm',
+    });
+    assert.ok(enRes.htmlContent.includes('Reducer 1 · Elbow 1'));
+    assert.ok(enRes.htmlContent.includes('750 → 500'));
+    assert.ok(enRes.htmlContent.includes('450 → 350'));
+  });
+});
 

@@ -1593,7 +1593,7 @@ export function reconcileDuctRunTransitions(
         downSp.elevationRef ?? midSp?.elevationRef ?? up.elevationRef,
         downVertH
       );
-      if (Math.abs(Math.round(downTriad.clMm - up.triad.clMm)) < 30) {
+      if (Math.abs(Math.round(downTriad.clMm - up.triad.clMm)) < 25) {
         curveMap.delete(k);
         const ev = findSegEvent(k);
         if (ev) {
@@ -1730,7 +1730,7 @@ export function reconcileDuctRunTransitions(
       const deltaCl = downTriad.clMm - up.triad.clMm;
       const absDelta = Math.abs(Math.round(deltaCl));
 
-      if (absDelta >= 30) {
+      if (absDelta >= 25) {
         const lenK = input.segmentLengthsMeters?.[k];
         const lenPrev = input.segmentLengthsMeters?.[k - 1] ?? 0;
         const lenNext = input.segmentLengthsMeters?.[k + 1] ?? 0;
@@ -2060,7 +2060,11 @@ export function reconcileDuctRunTransitions(
 
   // Step B: Parametric Elevation Offset Calculation
   for (let k = 0; k < segCount; k++) {
-    if (!isOffsetSeg(k)) continue;
+    const isExplicitSegOffset =
+      curveMap.get(k)?.kind === 'OFFSET' ||
+      (trigger?.segmentIndex === k &&
+        (trigger.kind === 'OFFSET_TOGGLE' || trigger.kind === 'OFFSET_DEPTH'));
+    if (!isExplicitSegOffset) continue;
     const up = getUpstreamState(k);
     const sp = segMap.get(k);
     const cv = curveMap.get(k);
@@ -2244,6 +2248,67 @@ export function reconcileDuctRunTransitions(
       offsetDirection: fallbackDir,
       detectedFromCad: endEv?.detectedFromCad ?? false,
     });
+  }
+
+  // Step C: Auto-detect boundary vertex OFFSET Up/Down on direct elevation steps between equal-size adjacent runs
+  for (let vIdx = 1; vIdx < segCount; vIdx++) {
+    if (isReducerSeg(vIdx - 1) || isReducerSeg(vIdx)) continue;
+    if (curveMap.get(vIdx - 1)?.kind === 'OFFSET' || curveMap.get(vIdx)?.kind === 'OFFSET') continue;
+    const prevUp = getUpstreamState(vIdx);
+    const curSp = segMap.get(vIdx);
+    const existingEv = eventMap.get(vIdx);
+    if (
+      existingEv &&
+      existingEv.fittingType !== 'NONE' &&
+      !(existingEv.fittingType === 'OFFSET' && !existingEv.detectedFromCad)
+    ) {
+      continue;
+    }
+    const curElRaw = curSp?.elevationMm;
+    if (
+      prevUp.triad !== undefined &&
+      curElRaw !== undefined &&
+      Number.isFinite(curElRaw)
+    ) {
+      const curNorm = normalizeSpecSizeTuple(curSp, prevUp);
+      if (!ductSizesOrShapesMatch(prevUp, curNorm)) continue;
+      const curVertH = getDuctSectionVerticalHeightMm(
+        curNorm.shape,
+        curNorm.heightMm,
+        curNorm.widthMm,
+        curNorm.diameterMm
+      );
+      const curRef = curSp?.elevationRef ?? prevUp.elevationRef;
+      const curTriad = computeElevationTriad(curElRaw, curRef, curVertH);
+      const deltaCl = curTriad.clMm - prevUp.triad.clMm;
+      const absDelta = Math.abs(Math.round(deltaCl));
+      if (absDelta >= 25) {
+        const dir: DuctOffsetDirection = deltaCl < 0 ? 'DROP' : 'RISE';
+        const { downstreamElevationMm: _omitDownEl, segmentIndex: _omitSegIdx, ...restEv } =
+          existingEv ?? { vertexIndex: vIdx };
+        eventMap.set(vIdx, {
+          ...restEv,
+          vertexIndex: vIdx,
+          fittingType: 'OFFSET',
+          angleDeg: existingEv?.angleDeg ?? 45,
+          offsetDepthMm: absDelta,
+          offsetDirection: dir,
+          detectedFromCad: false,
+        });
+      } else if (existingEv?.fittingType === 'OFFSET' && !existingEv.detectedFromCad) {
+        eventMap.set(vIdx, {
+          vertexIndex: vIdx,
+          fittingType: 'NONE',
+          detectedFromCad: false,
+        });
+      }
+    } else if (existingEv?.fittingType === 'OFFSET' && !existingEv.detectedFromCad) {
+      eventMap.set(vIdx, {
+        vertexIndex: vIdx,
+        fittingType: 'NONE',
+        detectedFromCad: false,
+      });
+    }
   }
 
   return {

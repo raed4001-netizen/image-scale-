@@ -383,15 +383,20 @@ export function resolveRunSectionsWithElevations(
     const isStartEvConsumedTransition = elConsumedAtVertex === i;
 
     let riserDeltaMm = 0;
+    let riserDirection: 'RISE' | 'DROP' | undefined;
     if (
       startVertexEv?.downstreamElevationMm !== undefined &&
       Number.isFinite(startVertexEv.downstreamElevationMm)
     ) {
       const nextEl = Math.round(startVertexEv.downstreamElevationMm);
       if (!isStartEvConsumedTransition && currEl !== undefined && Number.isFinite(currEl)) {
-        riserDeltaMm = Math.abs(nextEl - currEl);
+        const signed = nextEl - currEl;
+        riserDeltaMm = Math.abs(signed);
+        if (riserDeltaMm >= 25) {
+          riserDirection = signed >= 0 ? 'RISE' : 'DROP';
+        }
       }
-      if (riserDeltaMm >= 50) {
+      if (riserDeltaMm >= 25) {
         hasElevationChanges = true;
       }
       currEl = nextEl;
@@ -483,9 +488,13 @@ export function resolveRunSectionsWithElevations(
       Number.isFinite(prevSectionEl) &&
       !isStartEvConsumedTransition
     ) {
-      const segElDelta = Math.abs(effEl! - prevSectionEl);
-      if (segElDelta >= 50) {
-        riserDeltaMm = Math.max(riserDeltaMm, segElDelta);
+      const signedSegDelta = effEl! - prevSectionEl;
+      const segElDelta = Math.abs(signedSegDelta);
+      if (segElDelta >= 25) {
+        if (segElDelta >= riserDeltaMm) {
+          riserDeltaMm = segElDelta;
+          riserDirection = signedSegDelta >= 0 ? 'RISE' : 'DROP';
+        }
         hasElevationChanges = true;
       }
     }
@@ -561,7 +570,7 @@ export function resolveRunSectionsWithElevations(
       segOffsetDepthMm > 0 &&
       (segOffsetDir === 'DROP' || segOffsetDir === 'RISE');
 
-    let segRiserM = !isOffsetSeg && riserDeltaMm >= 50 ? riserDeltaMm / 1000 : 0;
+    let segRiserM = !isOffsetSeg && riserDeltaMm >= 25 ? riserDeltaMm / 1000 : 0;
     let segRiserElbows = segRiserM > 0 ? 2 : 0;
     let segTotalM = segHorizM + segRiserM;
 
@@ -572,6 +581,7 @@ export function resolveRunSectionsWithElevations(
       segRiserM = 0;
       segRiserElbows = 2;
       riserDeltaMm = segOffsetDepthMm;
+      riserDirection = segOffsetDir === 'DROP' ? 'DROP' : 'RISE';
       elConsumedAtVertex = i + 1;
     } else if (isOffsetSeg) {
       segOffsetSlantM = segHorizM;
@@ -722,6 +732,7 @@ export function resolveRunSectionsWithElevations(
           }
         : {}),
       riserDeltaMm,
+      ...(riserDirection ? { riserDirection } : {}),
       riserLengthMeters: segRiserM,
       riserElbowsAdded: segRiserElbows,
       horizontalLengthMeters: segHorizM,
@@ -744,8 +755,9 @@ export function resolveRunSectionsWithElevations(
     prevSectionEl !== undefined &&
     elConsumedAtVertex !== points.length - 1
   ) {
-    const endDelta = Math.abs(Math.round(lastEv.downstreamElevationMm) - prevSectionEl);
-    if (endDelta >= 50) {
+    const signedEnd = Math.round(lastEv.downstreamElevationMm) - prevSectionEl;
+    const endDelta = Math.abs(signedEnd);
+    if (endDelta >= 25) {
       const endRiserM = endDelta / 1000;
       const lastSec = sections[sections.length - 1];
       const lastShape = lastSec?.shape ?? meta.shape;
@@ -763,6 +775,7 @@ export function resolveRunSectionsWithElevations(
       totalSurfaceAreaSqM += endAreaM2;
       if (lastSec) {
         lastSec.riserDeltaMm += endDelta;
+        lastSec.riserDirection = signedEnd >= 0 ? 'RISE' : 'DROP';
         lastSec.riserLengthMeters += endRiserM;
         lastSec.riserElbowsAdded += 2;
         lastSec.totalLengthMeters += endRiserM;

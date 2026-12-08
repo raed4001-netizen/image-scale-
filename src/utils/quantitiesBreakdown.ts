@@ -125,6 +125,7 @@ export interface ElbowFittingBreakdown {
   radiusClMm?: number;
   radiusHeelMm?: number;
   arcLengthMm?: number;
+  heelArcLengthMm?: number;
   connectionSize?: string;
   elevationMm?: number;
   cfm?: number;
@@ -195,8 +196,8 @@ function formatOffsetDirectionLabel(
   language: AppLanguage
 ): string {
   const ar = language === 'ar';
-  if (dir === 'DROP') return ar ? 'نزول ↓' : 'Drop ↓';
-  if (dir === 'RISE') return ar ? 'صعود ↑' : 'Rise ↑';
+  if (dir === 'DROP') return ar ? 'أوفست نزول ↓' : 'Offset Down ↓';
+  if (dir === 'RISE') return ar ? 'أوفست صعود ↑' : 'Offset Up ↑';
   return ar ? 'جانبي ↔' : 'Lateral ↔';
 }
 
@@ -231,9 +232,315 @@ export function buildQuantitiesBreakdown(
   let totalGiAreaSqM = 0;
 
   for (const row of rows) {
-    const { item, ductDetails } = row;
+    const { item, ductDetails, generalHvac } = row;
     const dm = item.ductMeta;
-    if (!dm || !ductDetails) continue;
+    if ((!dm && !generalHvac?.hasDuctSpecs) || !ductDetails) continue;
+
+    if (!dm && generalHvac?.hasDuctSpecs) {
+      const gh = generalHvac;
+      const runName = ductDetails.mainLineDisplayName;
+      const system = gh.system;
+      const systemLabel = t.ductSystems[system];
+
+      const straights: StraightPieceBreakdown[] = [];
+      const reducers: ReducerPieceBreakdown[] = [];
+      const offsets: OffsetPieceBreakdown[] = [];
+      const elbows: ElbowFittingBreakdown[] = [];
+      const otherFittings: ElbowFittingBreakdown[] = [];
+
+      if (item.type === 'CURVE') {
+        if (gh.isReducer) {
+          const fromShape = gh.shape;
+          const toShape = gh.endShape ?? gh.shape;
+          const fromSizeText =
+            formatDuctSizeTupleForUnit(fromShape, gh.widthMm, gh.heightMm, gh.diameterMm, ductDimUnit) ||
+            '—';
+          const toSizeText =
+            formatDuctSizeTupleForUnit(toShape, gh.endWidthMm, gh.endHeightMm, gh.endDiameterMm, ductDimUnit) ||
+            '—';
+          const redRow: ReducerPieceBreakdown = {
+            measurementId: item.id,
+            runName,
+            system,
+            segmentIndex: 0,
+            code: 'S1',
+            fromShape,
+            fromWidthMm: gh.widthMm,
+            fromHeightMm: gh.heightMm,
+            fromDiameterMm: gh.diameterMm,
+            toShape,
+            toWidthMm: gh.endWidthMm,
+            toHeightMm: gh.endHeightMm,
+            toDiameterMm: gh.endDiameterMm,
+            fromSizeText,
+            toSizeText,
+            lengthMeters: gh.lengthMeters,
+            lengthMm: Math.round(gh.lengthMeters * 1000),
+            gaugeLabel: gh.gaugeLabel,
+            giAreaSqM: gh.giAreaSqM,
+            weightKg: gh.weightKg,
+            alignment: 'MIDDLE',
+            eccentricSide: 'CENTER',
+            alignmentText: formatReducerAlignmentSpec('MIDDLE', 'CENTER', language),
+            info: `${fromSizeText} → ${toSizeText} ${unitTag}`,
+          };
+          reducers.push(redRow);
+          allReducers.push(redRow);
+        } else {
+          const stRow: StraightPieceBreakdown = {
+            measurementId: item.id,
+            runName,
+            system,
+            segmentIndex: 0,
+            code: 'S1',
+            name: runName,
+            shape: gh.shape,
+            widthMm: gh.widthMm,
+            heightMm: gh.heightMm,
+            diameterMm: gh.diameterMm,
+            sizeText: gh.sizeText,
+            gaugeLabel: gh.gaugeLabel,
+            lengthMeters: gh.lengthMeters,
+            lengthMm: Math.round(gh.lengthMeters * 1000),
+            giAreaSqM: gh.giAreaSqM,
+            insulationSqM: gh.insulationSqM,
+            weightKg: gh.weightKg,
+            elevationMm: gh.elevationMm,
+            cfm: gh.cfm,
+            riserDeltaMm: 0,
+            riserLengthMeters: 0,
+            sourceLabel: ar ? 'قياس قوس' : 'Arc Measure',
+            info: gh.sizeText,
+          };
+          straights.push(stRow);
+          allStraights.push(stRow);
+        }
+
+        if (gh.isCurveElbow) {
+          const deg = gh.elbowAngleDeg ?? 90;
+          const elbowParts: string[] = [];
+          if (gh.elbowRadiusHeelMm) {
+            elbowParts.push(`Heel R ${formatMmForUnit(gh.elbowRadiusHeelMm, ductDimUnit)}${unitTag}`);
+          }
+          if (gh.elbowHeelArcLengthMm) {
+            elbowParts.push(`Heel L ${formatMmForUnit(gh.elbowHeelArcLengthMm, ductDimUnit)}${unitTag}`);
+          }
+          const elbowRow: ElbowFittingBreakdown = {
+            measurementId: item.id,
+            runName,
+            system,
+            vertexIndex: 0,
+            code: 'P1',
+            fittingType: 'ELBOW_ARC',
+            category: 'ELBOW',
+            name: ar ? `كوع ${deg}°` : `Elbow ${deg}°`,
+            shape: gh.shape,
+            widthMm: gh.widthMm,
+            heightMm: gh.heightMm,
+            diameterMm: gh.diameterMm,
+            sizeText: gh.sizeText,
+            angleDeg: deg,
+            radiusClMm: gh.elbowRadiusClMm,
+            radiusHeelMm: gh.elbowRadiusHeelMm,
+            arcLengthMm: gh.elbowHeelArcLengthMm,
+            heelArcLengthMm: gh.elbowHeelArcLengthMm,
+            elevationMm: gh.elevationMm,
+            cfm: gh.cfm,
+            info: elbowParts.join(' · '),
+          };
+          elbows.push(elbowRow);
+          allElbowsAndFittings.push(elbowRow);
+        }
+      } else {
+        for (const seg of gh.segments) {
+          const code = `S${seg.segmentIndex + 1}`;
+          if (seg.isReducer) {
+            const fromShape = seg.startShape ?? gh.shape;
+            const fromSizeText =
+              formatDuctSizeTupleForUnit(
+                fromShape,
+                seg.startWidthMm,
+                seg.startHeightMm,
+                seg.startDiameterMm,
+                ductDimUnit
+              ) || '—';
+            const toSizeText =
+              formatDuctSizeTupleForUnit(
+                seg.shape,
+                seg.widthMm,
+                seg.heightMm,
+                seg.diameterMm,
+                ductDimUnit
+              ) || seg.sizeText;
+            const redRow: ReducerPieceBreakdown = {
+              measurementId: item.id,
+              runName,
+              system,
+              segmentIndex: seg.segmentIndex,
+              code,
+              fromShape,
+              fromWidthMm: seg.startWidthMm,
+              fromHeightMm: seg.startHeightMm,
+              fromDiameterMm: seg.startDiameterMm,
+              toShape: seg.shape,
+              toWidthMm: seg.widthMm,
+              toHeightMm: seg.heightMm,
+              toDiameterMm: seg.diameterMm,
+              fromSizeText,
+              toSizeText,
+              lengthMeters: seg.lengthMeters,
+              lengthMm: Math.round(seg.lengthMeters * 1000),
+              gaugeLabel: seg.gaugeLabel,
+              giAreaSqM: seg.surfaceAreaSqM,
+              weightKg: seg.weightKg,
+              alignment: 'MIDDLE',
+              eccentricSide: 'CENTER',
+              alignmentText: formatReducerAlignmentSpec('MIDDLE', 'CENTER', language),
+              info: seg.fittingInfo || `${fromSizeText} → ${toSizeText} ${unitTag}`,
+            };
+            reducers.push(redRow);
+            allReducers.push(redRow);
+          } else if (seg.isOffset) {
+            const dir: DuctOffsetDirection = seg.offsetDirection ?? 'LATERAL';
+            const offRow: OffsetPieceBreakdown = {
+              measurementId: item.id,
+              runName,
+              system,
+              segmentIndex: seg.segmentIndex,
+              code,
+              shape: seg.shape,
+              widthMm: seg.widthMm,
+              heightMm: seg.heightMm,
+              diameterMm: seg.diameterMm,
+              sizeText: seg.sizeText,
+              direction: dir,
+              directionText: formatOffsetDirectionLabel(dir, language),
+              depthMm: seg.offsetDepthMm,
+              depthText:
+                seg.offsetDepthMm && seg.offsetDepthMm > 0
+                  ? `${formatMmForUnit(seg.offsetDepthMm, ductDimUnit)} ${unitTag}`
+                  : '—',
+              angleDeg: 45,
+              travelMeters: seg.lengthMeters,
+              travelMm: Math.round(seg.lengthMeters * 1000),
+              horizRunMeters: seg.lengthMeters,
+              horizRunMm: Math.round(seg.lengthMeters * 1000),
+              gaugeLabel: seg.gaugeLabel,
+              giAreaSqM: seg.surfaceAreaSqM,
+              weightKg: seg.weightKg,
+              info: seg.fittingInfo,
+            };
+            offsets.push(offRow);
+            allOffsets.push(offRow);
+          } else {
+            const stRow: StraightPieceBreakdown = {
+              measurementId: item.id,
+              runName,
+              system,
+              segmentIndex: seg.segmentIndex,
+              code,
+              name: `${t.ductSegmentPrefix} ${seg.segmentIndex + 1}`,
+              shape: seg.shape,
+              widthMm: seg.widthMm,
+              heightMm: seg.heightMm,
+              diameterMm: seg.diameterMm,
+              sizeText: seg.sizeText,
+              gaugeLabel: seg.gaugeLabel,
+              lengthMeters: seg.lengthMeters,
+              lengthMm: Math.round(seg.lengthMeters * 1000),
+              giAreaSqM: seg.surfaceAreaSqM,
+              insulationSqM: seg.insulationSqM,
+              weightKg: seg.weightKg,
+              elevationMm: seg.elevationMm,
+              cfm: seg.cfm,
+              riserDeltaMm: 0,
+              riserLengthMeters: 0,
+              sourceLabel: ar ? 'أداة المسافة' : 'Distance Tool',
+              info: seg.fittingInfo,
+            };
+            straights.push(stRow);
+            allStraights.push(stRow);
+          }
+
+          if (seg.isElbowArc) {
+            const deg = seg.elbowAngleDeg ?? 90;
+            const elbowRow: ElbowFittingBreakdown = {
+              measurementId: item.id,
+              runName,
+              system,
+              vertexIndex: seg.segmentIndex,
+              code: `P${seg.segmentIndex + 1}`,
+              fittingType: 'ELBOW_ARC',
+              category: 'ELBOW',
+              name: ar ? `كوع ${deg}°` : `Elbow ${deg}°`,
+              shape: seg.shape,
+              widthMm: seg.widthMm,
+              heightMm: seg.heightMm,
+              diameterMm: seg.diameterMm,
+              sizeText: seg.sizeText,
+              angleDeg: deg,
+              radiusHeelMm: seg.elbowHeelRadiusMm,
+              arcLengthMm: seg.elbowHeelLengthMm,
+              heelArcLengthMm: seg.elbowHeelLengthMm,
+              elevationMm: seg.elevationMm,
+              cfm: seg.cfm,
+              info: seg.fittingInfo,
+            };
+            elbows.push(elbowRow);
+            allElbowsAndFittings.push(elbowRow);
+          }
+        }
+      }
+
+      const straightLengthMeters = straights.reduce((s, r) => s + r.lengthMeters, 0);
+      const straightGiAreaSqM = straights.reduce((s, r) => s + r.giAreaSqM, 0);
+      const elbowCount = elbows.length;
+
+      const runSummary: DuctRunBreakdown = {
+        measurementId: item.id,
+        runName,
+        system,
+        systemLabel,
+        pageNumber: item.pageIndex + 1,
+        shape: gh.shape,
+        widthMm: gh.widthMm,
+        heightMm: gh.heightMm,
+        diameterMm: gh.diameterMm,
+        gaugeLabel: gh.gaugeLabel,
+        netLengthMeters: gh.lengthMeters,
+        netLengthMm: Math.round(gh.lengthMeters * 1000),
+        totalGiAreaSqM: gh.giAreaSqM,
+        totalInsulationSqM: gh.insulationSqM,
+        totalWeightKg: gh.weightKg,
+        estimatedSheets: gh.estimatedSheets,
+        cfm: gh.cfm,
+        elevationMm: gh.elevationMm,
+        straights,
+        reducers,
+        offsets,
+        elbows,
+        otherFittings,
+        straightLengthMeters,
+        straightGiAreaSqM,
+        reducerCount: reducers.length,
+        offsetCount: offsets.length,
+        elbowCount,
+        otherCount: 0,
+      };
+
+      byRunId[item.id] = runSummary;
+      runs.push(runSummary);
+
+      totalStraightLengthMeters += straightLengthMeters;
+      totalStraightCount += straights.length;
+      totalReducerCount += reducers.length;
+      totalOffsetCount += offsets.length;
+      totalElbowCount += elbowCount;
+      totalGiAreaSqM += gh.giAreaSqM;
+      continue;
+    }
+
+    if (!dm) continue;
 
     const runName = ductDetails.mainLineDisplayName;
     const system = dm.system;
@@ -611,6 +918,24 @@ export function buildQuantitiesBreakdown(
           ? centerlineToHeelRadiusMm(ev.arcRadiusMm, adjEffWidth)
           : undefined);
 
+      const fittingAngle =
+        ev.angleDeg ??
+        (ev.fittingType === 'ELBOW_30'
+          ? 30
+          : ev.fittingType === 'ELBOW_45'
+            ? 45
+            : ev.fittingType === 'ELBOW_60'
+              ? 60
+              : ev.fittingType === 'ELBOW_90'
+                ? 90
+                : undefined);
+      const effHeelRForLen = heelR ?? ev.arcRadiusMm;
+      const computedHeelArcLenMm =
+        (heelR && ev.heelArcLengthMm ? ev.heelArcLengthMm : undefined) ??
+        (effHeelRForLen && fittingAngle
+          ? Math.max(1, Math.round(effHeelRForLen * ((fittingAngle * Math.PI) / 180)))
+          : ev.arcLengthMm);
+
       const fittingRow: ElbowFittingBreakdown = {
         measurementId: item.id,
         runName,
@@ -625,20 +950,11 @@ export function buildQuantitiesBreakdown(
         heightMm: adjSec?.heightMm ?? dm.heightMm,
         diameterMm: adjSec?.diameterMm ?? dm.diameterMm,
         sizeText: adjSec?.sizeText ?? ductDetails.sizeText,
-        angleDeg:
-          ev.angleDeg ??
-          (ev.fittingType === 'ELBOW_30'
-            ? 30
-            : ev.fittingType === 'ELBOW_45'
-              ? 45
-              : ev.fittingType === 'ELBOW_60'
-                ? 60
-                : ev.fittingType === 'ELBOW_90'
-                  ? 90
-                  : undefined),
+        angleDeg: fittingAngle,
         radiusClMm: ev.arcRadiusMm,
-        radiusHeelMm: heelR,
+        radiusHeelMm: effHeelRForLen,
         arcLengthMm: ev.arcLengthMm,
+        heelArcLengthMm: isElbow ? computedHeelArcLenMm : undefined,
         connectionSize: ev.connectionSize,
         elevationMm: ev.downstreamElevationMm,
         cfm: ev.downstreamCfm,

@@ -20,6 +20,12 @@ export interface ParsedHvacCalloutInfo {
   widthMm?: number;
   heightMm?: number;
   diameterMm?: number;
+  endShape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  endWidthMm?: number;
+  endHeightMm?: number;
+  endDiameterMm?: number;
+  isReducer?: boolean;
+  matchedEndSizeTag?: string;
   elevationMm?: number;
   elevationRef?: DuctElevationRef;
   matchedElevationPrefix?: string;
@@ -250,7 +256,7 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     if (!raw) continue;
     const splitLines = raw
       .replace(/\\P/gi, '\n')
-      .split(/\r?\n|(?:\s*[;|]\s*)/)
+      .split(/\r?\n|(?:\s*[;|·•]\s*)|(?:\s*(?:→|->|=>)\s*)/)
       .map((s) => s.trim())
       .filter(Boolean);
     for (const part of splitLines) {
@@ -275,6 +281,11 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
   let widthMm: number | undefined;
   let heightMm: number | undefined;
   let diameterMm: number | undefined;
+  let endShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' | undefined;
+  let endWidthMm: number | undefined;
+  let endHeightMm: number | undefined;
+  let endDiameterMm: number | undefined;
+  let isReducer = false;
   let elevationMm: number | undefined;
   let elevationRef: DuctElevationRef | undefined;
   let matchedElevationPrefix: string | undefined;
@@ -283,22 +294,46 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
   let system: HvacSystemCategory | undefined;
   let name: string | undefined;
   let matchedSizeTag: string | undefined;
+  let matchedEndSizeTag: string | undefined;
   let matchedElevationTag: string | undefined;
   let matchedCfmTag: string | undefined;
   const noteParts: string[] = [];
 
   for (const line of candidateLines) {
     const sizeMatch = parseDuctSizeTag(line);
-    if (sizeMatch && !widthMm && !diameterMm) {
-      matchedSizeTag =
-        line.length <= 28 ? line : sizeMatch.sizeKey.replace(/\s*mm$/i, '');
-      if (sizeMatch.shape === 'ROUND') {
-        shape = /\bFLEX\b/i.test(line) ? 'FLEX' : 'ROUND';
-        diameterMm = sizeMatch.widthMm;
-      } else {
-        shape = 'RECTANGULAR';
-        widthMm = sizeMatch.widthMm;
-        heightMm = sizeMatch.heightMm;
+    if (sizeMatch) {
+      const curShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' =
+        sizeMatch.shape === 'ROUND'
+          ? /\bFLEX\b/i.test(line)
+            ? 'FLEX'
+            : 'ROUND'
+          : 'RECTANGULAR';
+      const curW = curShape === 'RECTANGULAR' ? sizeMatch.widthMm : undefined;
+      const curH = curShape === 'RECTANGULAR' ? sizeMatch.heightMm : undefined;
+      const curD = curShape !== 'RECTANGULAR' ? sizeMatch.widthMm : undefined;
+
+      if (!widthMm && !diameterMm) {
+        matchedSizeTag =
+          line.length <= 28 ? line : sizeMatch.sizeKey.replace(/\s*mm$/i, '');
+        shape = curShape;
+        widthMm = curW;
+        heightMm = curH;
+        diameterMm = curD;
+      } else if (!endWidthMm && !endDiameterMm) {
+        const differs =
+          curShape !== shape ||
+          (curShape === 'RECTANGULAR'
+            ? curW !== widthMm || curH !== heightMm
+            : curD !== diameterMm);
+        if (differs) {
+          isReducer = true;
+          endShape = curShape;
+          endWidthMm = curW;
+          endHeightMm = curH;
+          endDiameterMm = curD;
+          matchedEndSizeTag =
+            line.length <= 28 ? line : sizeMatch.sizeKey.replace(/\s*mm$/i, '');
+        }
       }
     }
 
@@ -357,6 +392,12 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     ...(widthMm ? { widthMm } : {}),
     ...(heightMm ? { heightMm } : {}),
     ...(diameterMm ? { diameterMm } : {}),
+    ...(isReducer ? { isReducer: true } : {}),
+    ...(endShape ? { endShape } : {}),
+    ...(endWidthMm ? { endWidthMm } : {}),
+    ...(endHeightMm ? { endHeightMm } : {}),
+    ...(endDiameterMm ? { endDiameterMm } : {}),
+    ...(matchedEndSizeTag ? { matchedEndSizeTag } : {}),
     ...(elevationMm !== undefined ? { elevationMm } : {}),
     ...(elevationRef ? { elevationRef } : {}),
     ...(matchedElevationPrefix ? { matchedElevationPrefix } : {}),
@@ -364,7 +405,7 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     ...(lps !== undefined ? { lps } : {}),
     ...(system ? { system } : {}),
     ...(name ? { name } : {}),
-    ...(lines.length > 0 ? { info: (noteParts.length > 0 ? noteParts : lines).slice(0, 4).join(' · ') } : {}),
+    ...(lines.length > 0 ? { info: (noteParts.length > 0 ? noteParts : lines).slice(0, 6).join(' · ') } : {}),
     ...(matchedSizeTag ? { matchedSizeTag } : {}),
     ...(matchedElevationTag ? { matchedElevationTag } : {}),
     ...(matchedCfmTag ? { matchedCfmTag } : {}),
@@ -1193,15 +1234,19 @@ export function readDuctTagInBox(input: {
 
   const isGeneral = textMode === 'GENERAL';
   const aspect = Math.max(0.1, aspectRatio || 1);
-  const edgePad = 0.0025;
-  const minX = Math.min(boxRect.x, boxRect.x + boxRect.w) - edgePad;
-  const maxX = Math.max(boxRect.x, boxRect.x + boxRect.w) + edgePad;
-  const minY = Math.min(boxRect.y, boxRect.y + boxRect.h) - edgePad;
-  const maxY = Math.max(boxRect.y, boxRect.y + boxRect.h) + edgePad;
+  const rawMinX = Math.min(boxRect.x, boxRect.x + boxRect.w);
+  const rawMaxX = Math.max(boxRect.x, boxRect.x + boxRect.w);
+  const rawMinY = Math.min(boxRect.y, boxRect.y + boxRect.h);
+  const rawMaxY = Math.max(boxRect.y, boxRect.y + boxRect.h);
+  const edgePad = 0.0012;
+  const minX = rawMinX - edgePad;
+  const maxX = rawMaxX + edgePad;
+  const minY = rawMinY - edgePad;
+  const maxY = rawMaxY + edgePad;
 
   const boxCenter: NormalizedPoint = {
-    x: (minX + maxX) * 0.5,
-    y: (minY + maxY) * 0.5,
+    x: (rawMinX + rawMaxX) * 0.5,
+    y: (rawMinY + rawMaxY) * 0.5,
   };
 
   const attachFromDuct =
@@ -1211,7 +1256,8 @@ export function readDuctTagInBox(input: {
 
   const inside = textAnnotations
     .filter((ann) => {
-      if (!ann.text || !ann.text.trim()) return false;
+      const trimmed = ann.text?.trim();
+      if (!trimmed) return false;
       if (
         hiddenLayerIndices &&
         ann.layerIndex !== undefined &&
@@ -1219,7 +1265,13 @@ export function readDuctTagInBox(input: {
       ) {
         return false;
       }
-      return ann.x >= minX && ann.x <= maxX && ann.y >= minY && ann.y <= maxY;
+      if (ann.y < minY || ann.y > maxY) return false;
+      if (ann.x >= minX && ann.x <= maxX) return true;
+      // If text anchor sits slightly left of the drawn square while its body runs inside it, check overlap
+      const estSpanX = Math.min(0.14, Math.max(0.012, (trimmed.length * 0.0042) / aspect));
+      const textRight = ann.x + estSpanX;
+      const overlapX = Math.min(rawMaxX, textRight) - Math.max(rawMinX, ann.x);
+      return overlapX > 0 && overlapX / estSpanX >= 0.55;
     })
     .sort((a, b) => (Math.abs(a.y - b.y) > 0.006 ? a.y - b.y : a.x - b.x));
 
