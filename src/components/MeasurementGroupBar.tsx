@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { FolderPlus, Layers, RotateCcw, ScanText, X } from 'lucide-react';
+import { FolderPlus, Layers, RotateCcw, ScanText, Wind, X } from 'lucide-react';
 import { AppLanguage, MeasurementGroupSession } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { DuctDimUnit, formatDuctSizeTupleForUnit } from '../utils/hvacFittingAutoNameInfo';
@@ -26,6 +26,8 @@ interface MeasurementGroupBarProps {
   onEndGroup: () => void;
   onClearCarriedSpec: () => void;
   onToggleDraftReadInfo: () => void;
+  eligibleConvertCount?: number;
+  onConvertGroupToDuct?: () => void;
 }
 
 export const MeasurementGroupBar: React.FC<MeasurementGroupBarProps> = ({
@@ -39,6 +41,8 @@ export const MeasurementGroupBar: React.FC<MeasurementGroupBarProps> = ({
   onEndGroup,
   onClearCarriedSpec,
   onToggleDraftReadInfo,
+  eligibleConvertCount = 0,
+  onConvertGroupToDuct,
 }) => {
   const t = TRANSLATIONS[language];
   const ar = language === 'ar';
@@ -248,6 +252,18 @@ export const MeasurementGroupBar: React.FC<MeasurementGroupBarProps> = ({
           <ScanText className="h-3 w-3" />
           <span>{t.groupBarReadInfoBtn}</span>
         </button>
+
+        {eligibleConvertCount > 0 && onConvertGroupToDuct && (
+          <button
+            type="button"
+            data-testid="group-bar-convert-to-duct-btn"
+            onClick={onConvertGroupToDuct}
+            className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-[#F59E0B]/55 bg-[#F59E0B]/15 px-2 py-0.5 text-[11px] font-semibold text-[#F59E0B] transition-colors hover:bg-[#F59E0B]/28"
+          >
+            <Wind className="h-3 w-3" aria-hidden="true" />
+            <span>{`${t.convertGroupToDuctBtn} (${eligibleConvertCount})`}</span>
+          </button>
+        )}
 
         {(carriedSummary || pendingText) && (
           <button

@@ -213,6 +213,10 @@ export interface DuctRunMetadata {
   exportStatus?: 'PENDING' | 'EXPORTED';
   exportedAt?: number;
   notes?: string;
+  tracedFromLineMode?: 'CENTERLINE' | 'OUTER_EDGE';
+  tracedEdgeOffsetSign?: 1 | -1;
+  tracedOuterPoints?: NormalizedPoint[];
+  tracedOuterCurves?: DuctSegmentCurve[];
   events: DuctVertexEvent[];
   segmentCurves?: DuctSegmentCurve[];
   segments?: DuctSegmentSpec[];

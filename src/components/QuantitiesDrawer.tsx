@@ -18,6 +18,7 @@ import {
   SlidersHorizontal,
   TableProperties,
   Trash2,
+  Wind,
   X,
   XCircle,
 } from 'lucide-react';
@@ -58,6 +59,11 @@ import {
   QuantitiesSortMode,
   sortQuantitiesRows,
 } from '../utils/quantitiesFocusAndSort';
+import {
+  isEligibleMeasurementForDuctConversion,
+  MeasurementToDuctLineMode,
+  OuterEdgeSideChoice,
+} from '../utils/measureToDuctOffsetEngine';
 import {
   DuctMainLineExpandedEditor,
   DuctMeasurementUpdatePayload,
@@ -109,7 +115,16 @@ interface QuantitiesDrawerProps {
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onDeleteMeasurement: (id: string) => void;
   onClearScopeMeasurements?: (scope: 'PAGE' | 'ALL') => void;
+  onConvertMeasurementsToDuct?: (opts: BatchConvertMeasurementsToDuctOptions) => void;
   onClose: () => void;
+}
+
+export interface BatchConvertMeasurementsToDuctOptions {
+  targetIds?: string[];
+  pageIndexFilter?: number;
+  lineMode: MeasurementToDuctLineMode;
+  sideChoice: OuterEdgeSideChoice;
+  defaultWidthMm?: number;
 }
 
 const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
@@ -144,6 +159,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   onOpenEditDuctSpecs,
   onDeleteMeasurement,
   onClearScopeMeasurements,
+  onConvertMeasurementsToDuct,
   onClose,
 }) => {
   const ductDimUnit: DuctDimUnit = propDuctDimUnit ?? (displayUnit === 'cm' ? 'cm' : 'mm');
@@ -163,6 +179,11 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   const [expandedDuctIds, setExpandedDuctIds] = useState<Record<string, boolean>>({});
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [isWideView, setIsWideView] = useState(false);
+  const [isConvertPanelOpen, setIsConvertPanelOpen] = useState(false);
+  const [convertLineMode, setConvertLineMode] = useState<MeasurementToDuctLineMode>('OUTER_EDGE');
+  const [convertSideChoice, setConvertSideChoice] = useState<OuterEdgeSideChoice>('AUTO');
+  const [convertScopeChoice, setConvertScopeChoice] = useState<'SELECTED' | 'ALL_VISIBLE'>('SELECTED');
+  const [convertFallbackWidthStr, setConvertFallbackWidthStr] = useState('');
   const [editorFocusTarget, setEditorFocusTarget] = useState<{
     runId: string;
     segIdx?: number;
@@ -294,6 +315,14 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   const selectedDuctItems = useMemo(
     () => rows.filter((r) => r.item.ductMeta && selectedExportIdSet.has(r.item.id)).map((r) => r.item),
     [rows, selectedExportIdSet]
+  );
+  const allEligibleConvertItems = useMemo(
+    () => rows.filter((r) => isEligibleMeasurementForDuctConversion(r.item)).map((r) => r.item),
+    [rows]
+  );
+  const selectedEligibleConvertItems = useMemo(
+    () => allEligibleConvertItems.filter((item) => selectedExportIdSet.has(item.id)),
+    [allEligibleConvertItems, selectedExportIdSet]
   );
 
   const breakdownSummary = useMemo(
@@ -716,6 +745,23 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
+            {onConvertMeasurementsToDuct && allEligibleConvertItems.length > 0 && (
+              <button
+                type="button"
+                data-testid="quantities-open-convert-duct-btn"
+                aria-expanded={isConvertPanelOpen}
+                onClick={() => setIsConvertPanelOpen((o) => !o)}
+                className={`flex min-h-[38px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap sm:min-h-[30px] ${
+                  isConvertPanelOpen
+                    ? 'border-[#F59E0B] bg-[#F59E0B] text-[#0B0F14]'
+                    : 'border-[#F59E0B]/55 bg-[#F59E0B]/15 text-[#F59E0B] hover:bg-[#F59E0B]/28'
+                }`}
+              >
+                <Wind className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{`${t.convertAllToDuctBtn} (${allEligibleConvertItems.length})`}</span>
+              </button>
+            )}
+
             {allScopeRows.length > 0 && (
               <button
                 type="button"
@@ -1233,6 +1279,172 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                 )}
               </div>
             )}
+
+            {/* Inline Batch Measurement -> Duct Tool Panel */}
+            {isConvertPanelOpen &&
+              onConvertMeasurementsToDuct &&
+              allEligibleConvertItems.length > 0 && (() => {
+                const hasPartialChecked =
+                  selectedEligibleConvertItems.length > 0 &&
+                  selectedEligibleConvertItems.length < allEligibleConvertItems.length;
+                const effScope = hasPartialChecked ? convertScopeChoice : 'ALL_VISIBLE';
+                const targetItems =
+                  effScope === 'SELECTED'
+                    ? selectedEligibleConvertItems
+                    : allEligibleConvertItems;
+                const fbWidthNum = Number(convertFallbackWidthStr);
+                const resolvedFbWidth =
+                  Number.isFinite(fbWidthNum) && fbWidthNum > 0 ? Math.round(fbWidthNum) : undefined;
+                return (
+                  <div
+                    data-testid="quantities-convert-duct-panel"
+                    className="space-y-2 rounded-xl border border-[#F59E0B]/45 bg-[#131A22] p-2.5 text-[11px] shadow-lg"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#F59E0B]">{t.convertBatchHeader(targetItems.length)}</span>
+                      <button
+                        type="button"
+                        aria-label={t.cancel}
+                        onClick={() => setIsConvertPanelOpen(false)}
+                        className="rounded p-0.5 text-[#94A3B8] hover:bg-[#1B2430] hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <p className="text-[10.5px] leading-snug text-[#94A3B8]">
+                      {t.convertBatchOuterHint}
+                    </p>
+
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-2 gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+                        <button
+                          type="button"
+                          data-testid="quantities-convert-mode-outer"
+                          aria-pressed={convertLineMode === 'OUTER_EDGE'}
+                          onClick={() => setConvertLineMode('OUTER_EDGE')}
+                          className={`min-h-[30px] rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                            convertLineMode === 'OUTER_EDGE'
+                              ? 'bg-[#00E5FF] text-[#0B0F14]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {t.ductTracedLineOuterBtn}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="quantities-convert-mode-center"
+                          aria-pressed={convertLineMode === 'CENTERLINE'}
+                          onClick={() => setConvertLineMode('CENTERLINE')}
+                          className={`min-h-[30px] rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap ${
+                            convertLineMode === 'CENTERLINE'
+                              ? 'bg-[#F59E0B] text-[#0B0F14]'
+                              : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                          }`}
+                        >
+                          {t.ductTracedLineCenterBtn}
+                        </button>
+                      </div>
+
+                      {convertLineMode === 'OUTER_EDGE' && (
+                        <div className="grid grid-cols-3 gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+                          {(
+                            [
+                              { id: 'AUTO' as const, label: t.ductSideSourceAutoCad },
+                              { id: 'LEFT' as const, label: t.ductSideSourceSideA },
+                              { id: 'RIGHT' as const, label: t.ductSideSourceSideB },
+                            ] as const
+                          ).map((sideOpt) => (
+                            <button
+                              key={sideOpt.id}
+                              type="button"
+                              data-testid={`quantities-convert-side-${sideOpt.id.toLowerCase()}`}
+                              aria-pressed={convertSideChoice === sideOpt.id}
+                              onClick={() => setConvertSideChoice(sideOpt.id)}
+                              className={`min-h-[30px] truncate rounded px-1.5 py-0.5 text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                                convertSideChoice === sideOpt.id
+                                  ? 'bg-[#34D399]/25 text-[#34D399] ring-1 ring-[#34D399]/50'
+                                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                              }`}
+                            >
+                              {sideOpt.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="flex items-center gap-1.5 rounded-lg border border-[#243040] bg-[#0B0F14] px-2 py-1 text-[10.5px] text-[#94A3B8]">
+                          <span className="whitespace-nowrap">{t.convertBatchFallbackWidthLabel}</span>
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            min={0}
+                            step={50}
+                            dir="ltr"
+                            data-testid="quantities-convert-fallback-width"
+                            value={convertFallbackWidthStr}
+                            placeholder="400"
+                            onChange={(e) => setConvertFallbackWidthStr(e.target.value)}
+                            className="font-mono-tabular w-16 bg-transparent text-end text-xs font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
+                          />
+                        </label>
+
+                        {hasPartialChecked && (
+                          <div className="flex items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() => setConvertScopeChoice('SELECTED')}
+                              className={`rounded px-2 py-0.5 font-semibold whitespace-nowrap ${
+                                effScope === 'SELECTED'
+                                  ? 'bg-[#1B2430] text-[#00E5FF]'
+                                  : 'text-[#94A3B8]'
+                              }`}
+                            >
+                              {`${t.convertBatchScopeSelectedBtn} (${selectedEligibleConvertItems.length})`}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConvertScopeChoice('ALL_VISIBLE')}
+                              className={`rounded px-2 py-0.5 font-semibold whitespace-nowrap ${
+                                effScope === 'ALL_VISIBLE'
+                                  ? 'bg-[#1B2430] text-[#00E5FF]'
+                                  : 'text-[#94A3B8]'
+                              }`}
+                            >
+                              {`${t.convertBatchScopePageBtn} (${allEligibleConvertItems.length})`}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="quantities-confirm-convert-duct-btn"
+                        disabled={targetItems.length === 0}
+                        onClick={() => {
+                          onConvertMeasurementsToDuct({
+                            targetIds: targetItems.map((it) => it.id),
+                            pageIndexFilter:
+                              scope === 'ALL' && project.pageCount > 1
+                                ? undefined
+                                : currentPageIndex,
+                            lineMode: convertLineMode,
+                            sideChoice: convertSideChoice,
+                            defaultWidthMm: resolvedFbWidth,
+                          });
+                          setIsConvertPanelOpen(false);
+                        }}
+                        className="ms-auto flex min-h-[32px] items-center gap-1.5 rounded-lg bg-[#F59E0B] px-3 py-1 text-xs font-bold text-[#0B0F14] transition-colors hover:bg-[#FBBF24] disabled:opacity-40 whitespace-nowrap"
+                      >
+                        <Wind className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>{t.convertBatchConfirmBtn(targetItems.length)}</span>
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
 
             {/* Slim Unboxed Category & Selection Strip */}
             {(ductRunCount > 0 || deselectedExportIds.size > 0) && (

@@ -70,6 +70,7 @@ interface FloatingMeasurementEditBarProps {
     >
   ) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
+  onFlipConvertedDuctEdge?: (item: MeasurementItem) => void;
   onTransformCurve?: (id: string, action: 'FLIP' | 'SET_90' | 'SET_180' | 'SET_360') => void;
   onDeleteItem: (id: string) => void;
   onClose: () => void;
@@ -97,6 +98,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
   onUpdateStyle,
   onUpdateMeasurementFields,
   onOpenEditDuctSpecs,
+  onFlipConvertedDuctEdge,
   onTransformCurve,
   onDeleteItem,
   onClose,
@@ -646,15 +648,30 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
               </label>
             )}
 
-          {item.type === 'DISTANCE' && item.points.length >= 2 && onOpenEditDuctSpecs && (
+          {!item.clearanceMeta &&
+            item.points.length >= 2 &&
+            (item.type === 'DISTANCE' || (item.type === 'CURVE' && !item.curveMeta?.closed)) &&
+            onOpenEditDuctSpecs && (
+              <button
+                type="button"
+                data-testid="inspector-edit-duct-btn"
+                onClick={() => onOpenEditDuctSpecs(item)}
+                className="font-mono-tabular flex min-h-[40px] items-center gap-1 rounded-lg border border-[#F59E0B]/55 bg-[#F59E0B]/15 px-2.5 text-[11px] font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/25 whitespace-nowrap sm:min-h-[28px] sm:px-2"
+              >
+                <Wind className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>{ductSizeBadge ?? t.editBarDuctShortBtn}</span>
+              </button>
+            )}
+
+          {item.ductMeta?.tracedFromLineMode === 'OUTER_EDGE' && onFlipConvertedDuctEdge && (
             <button
               type="button"
-              data-testid="inspector-edit-duct-btn"
-              onClick={() => onOpenEditDuctSpecs(item)}
-              className="font-mono-tabular flex min-h-[40px] items-center gap-1 rounded-lg border border-[#F59E0B]/55 bg-[#F59E0B]/15 px-2.5 text-[11px] font-semibold text-[#F59E0B] hover:bg-[#F59E0B]/25 whitespace-nowrap sm:min-h-[28px] sm:px-2"
+              data-testid="floating-edit-flip-duct-edge"
+              onClick={() => onFlipConvertedDuctEdge(item)}
+              className="flex min-h-[40px] items-center gap-1 rounded-lg border border-[#00E5FF]/55 bg-[#00E5FF]/15 px-2.5 text-[11px] font-semibold text-[#00E5FF] hover:bg-[#00E5FF]/25 whitespace-nowrap sm:min-h-[28px] sm:px-2"
             >
-              <Wind className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>{ductSizeBadge ?? t.editBarDuctShortBtn}</span>
+              <FlipHorizontal2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{t.ductFlipSideBtn}</span>
             </button>
           )}
 

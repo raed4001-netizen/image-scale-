@@ -1124,6 +1124,24 @@ export interface TranslationDict {
   anglePickSecondEdgeNotice: string;
   angleParallelNotice: string;
   angleNeedEdgeNotice: string;
+  ductTracedLineModeLabel: string;
+  ductTracedLineOuterBtn: string;
+  ductTracedLineCenterBtn: string;
+  ductFlipSideBtn: string;
+  ductSideSourceAutoCad: string;
+  ductSideSourceSideA: string;
+  ductSideSourceSideB: string;
+  ductEdgeFlippedNotice: string;
+  ductNeedWidthOuterNotice: string;
+  convertAllToDuctBtn: string;
+  convertGroupToDuctBtn: string;
+  convertBatchHeader: (count: number) => string;
+  convertBatchOuterHint: string;
+  convertBatchFallbackWidthLabel: string;
+  convertBatchConfirmBtn: (count: number) => string;
+  convertBatchDoneNotice: (count: number, isOuter: boolean) => string;
+  convertBatchScopeSelectedBtn: string;
+  convertBatchScopePageBtn: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -2421,6 +2439,28 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     anglePickSecondEdgeNotice: 'Edge 1 locked · Click second intersecting edge',
     angleParallelNotice: 'Lines are parallel — choose two intersecting edges',
     angleNeedEdgeNotice: 'Hover directly over a CAD or measurement line first',
+    ductTracedLineModeLabel: 'Traced Line',
+    ductTracedLineOuterBtn: 'Outer Wall → Center',
+    ductTracedLineCenterBtn: 'Centerline',
+    ductFlipSideBtn: 'Flip Side',
+    ductSideSourceAutoCad: 'CAD Auto',
+    ductSideSourceSideA: 'Side A',
+    ductSideSourceSideB: 'Side B',
+    ductEdgeFlippedNotice: 'Flipped duct side relative to traced outer line',
+    ductNeedWidthOuterNotice: 'Enter W (width) to shift outer edge to centerline',
+    convertAllToDuctBtn: 'To Duct Tool',
+    convertGroupToDuctBtn: 'To Duct',
+    convertBatchHeader: (count) =>
+      `Convert ${count} measurement${count === 1 ? '' : 's'} to Duct Tool`,
+    convertBatchOuterHint: 'Shifts straight edges & elbow arcs by W/2 onto centerline',
+    convertBatchFallbackWidthLabel: 'Fallback W',
+    convertBatchConfirmBtn: (count) => `Convert (${count})`,
+    convertBatchDoneNotice: (count, isOuter) =>
+      isOuter
+        ? `Converted ${count} measurement${count === 1 ? '' : 's'} from Outer Wall to Duct Centerline`
+        : `Converted ${count} measurement${count === 1 ? '' : 's'} to Duct Tool`,
+    convertBatchScopeSelectedBtn: 'Checked',
+    convertBatchScopePageBtn: 'All Page',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -3720,5 +3760,26 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     anglePickSecondEdgeNotice: 'تم تثبيت الضلع ١ · انقر الضلع ٢ المتقاطع معه',
     angleParallelNotice: 'الخطان متوازيان — اختر خطين متقاطعين',
     angleNeedEdgeNotice: 'حرّك المؤشر مباشرة فوق ضلع أو خط أولاً',
+    ductTracedLineModeLabel: 'مرجع الخط',
+    ductTracedLineOuterBtn: 'حافة خارجية ← المنتصف',
+    ductTracedLineCenterBtn: 'خط المنتصف',
+    ductFlipSideBtn: 'عكس الاتجاه',
+    ductSideSourceAutoCad: 'كشف CAD',
+    ductSideSourceSideA: 'الجهة أ',
+    ductSideSourceSideB: 'الجهة ب',
+    ductEdgeFlippedNotice: 'تم عكس جهة الدكت بالنسبة للخط الخارجي المرسوم',
+    ductNeedWidthOuterNotice: 'أدخل العرض (W) لإزاحة الخط الخارجي إلى المنتصف',
+    convertAllToDuctBtn: 'تحويل للدكت',
+    convertGroupToDuctBtn: 'تحويل للدكت',
+    convertBatchHeader: (count) => `تحويل ${count} قياس إلى أداة الدكت`,
+    convertBatchOuterHint: 'يزيح الخطوط والأكواع بمقدار نصف العرض (W/2) إلى خط المنتصف',
+    convertBatchFallbackWidthLabel: 'عرض افتراضي',
+    convertBatchConfirmBtn: (count) => `تحويل (${count})`,
+    convertBatchDoneNotice: (count, isOuter) =>
+      isOuter
+        ? `تم تحويل ${count} قياس من الحافة الخارجية إلى خط المنتصف للدكت`
+        : `تم تحويل ${count} قياس إلى أداة الدكت`,
+    convertBatchScopeSelectedBtn: 'المحدد',
+    convertBatchScopePageBtn: 'كل الصفحة',
   },
 };

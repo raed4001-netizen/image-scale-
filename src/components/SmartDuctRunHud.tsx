@@ -203,6 +203,11 @@ interface SmartDuctRunHudProps {
   onClearPickedArcElbow?: () => void;
   elbowSubMode?: 'AUTO' | 'THREE_PT';
   onChangeElbowSubMode?: (mode: 'AUTO' | 'THREE_PT') => void;
+  tracedLineMode?: 'OUTER_EDGE' | 'CENTERLINE';
+  onChangeTracedLineMode?: (mode: 'OUTER_EDGE' | 'CENTERLINE') => void;
+  tracedSideSourceLabel?: string | null;
+  onFlipTracedSide?: () => void;
+  isConvertingFromMeasurement?: boolean;
 }
 
 const VERTEX_TYPE_OPTIONS: DuctVertexFittingType[] = [
@@ -416,6 +421,11 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
   onClearPickedArcElbow,
   elbowSubMode = 'AUTO',
   onChangeElbowSubMode,
+  tracedLineMode,
+  onChangeTracedLineMode,
+  tracedSideSourceLabel,
+  onFlipTracedSide,
+  isConvertingFromMeasurement = false,
 }) => {
   const t = TRANSLATIONS[language];
   const [collapsed, setCollapsed] = useState(false);
@@ -651,8 +661,88 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
     return null;
   }, [ductLineInfo, t.ductSizeSourceTag, t.ductSizeSourceWall, t.ductSizeSourceManual]);
 
-  const renderDuctFormBody = () => (
+  const renderDuctFormBody = () => {
+    const missingConvertWidth =
+      isConvertingFromMeasurement &&
+      tracedLineMode === 'OUTER_EDGE' &&
+      !(Number(draftMeta.widthMm) > 0 || Number(draftMeta.diameterMm) > 0);
+    return (
     <div className="space-y-2 p-2.5 sm:p-2.5">
+      {/* Measurement -> Duct Traced Line Offset Mode Bar */}
+      {(onChangeTracedLineMode || onFlipTracedSide) && tracedLineMode && (
+        <div
+          data-testid="smart-duct-traced-line-bar"
+          className="space-y-1.5 rounded-lg border border-[#00E5FF]/40 bg-[#0B0F14]/95 px-2.5 py-2 text-[10.5px]"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-1.5">
+            <span className="font-semibold text-[#00E5FF] whitespace-nowrap">
+              {t.ductTracedLineModeLabel}
+            </span>
+            {tracedLineMode === 'OUTER_EDGE' && (
+              <div className="flex items-center gap-1.5">
+                {tracedSideSourceLabel && (
+                  <span
+                    data-testid="smart-duct-traced-side-badge"
+                    className="rounded border border-[#34D399]/40 bg-[#34D399]/12 px-1.5 py-0.5 text-[9.5px] font-semibold text-[#34D399] whitespace-nowrap"
+                  >
+                    {tracedSideSourceLabel}
+                  </span>
+                )}
+                {onFlipTracedSide && (
+                  <button
+                    type="button"
+                    data-testid="smart-duct-flip-edge-side-btn"
+                    onClick={onFlipTracedSide}
+                    className="flex min-h-[28px] items-center gap-1 rounded border border-[#00E5FF]/60 bg-[#00E5FF]/15 px-2 py-0.5 text-[10px] font-bold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/28 whitespace-nowrap"
+                  >
+                    <ArrowRightLeft className="h-3 w-3" aria-hidden="true" />
+                    <span>{t.ductFlipSideBtn}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+          {onChangeTracedLineMode && (
+            <div className="grid grid-cols-2 gap-1 rounded-md border border-[#243040] bg-[#131A22] p-0.5">
+              <button
+                type="button"
+                data-testid="smart-duct-traced-outer-btn"
+                aria-pressed={tracedLineMode === 'OUTER_EDGE'}
+                onClick={() => onChangeTracedLineMode('OUTER_EDGE')}
+                className={`min-h-[32px] rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                  tracedLineMode === 'OUTER_EDGE'
+                    ? 'bg-[#00E5FF] text-[#0B0F14]'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {t.ductTracedLineOuterBtn}
+              </button>
+              <button
+                type="button"
+                data-testid="smart-duct-traced-center-btn"
+                aria-pressed={tracedLineMode === 'CENTERLINE'}
+                onClick={() => onChangeTracedLineMode('CENTERLINE')}
+                className={`min-h-[32px] rounded px-2 py-0.5 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[26px] ${
+                  tracedLineMode === 'CENTERLINE'
+                    ? 'bg-[#F59E0B] text-[#0B0F14]'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {t.ductTracedLineCenterBtn}
+              </button>
+            </div>
+          )}
+          {missingConvertWidth && (
+            <div
+              data-testid="smart-duct-need-width-hint"
+              className="text-[10px] font-medium text-[#F59E0B]"
+            >
+              {t.ductNeedWidthOuterNotice}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Instant Duct Line Info Card */}
       {ductLineInfo && (() => {
         const triggerApplyLineInfo = () => {
@@ -4020,7 +4110,8 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
         </button>
       </div>
     </div>
-  );
+    );
+  };
 
   // Mobile Phone Ergonomic Layout: Single-Row Top Strip (44px) + On-Demand Bottom Sheet
   if (isMobileViewport) {

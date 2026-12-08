@@ -381,7 +381,12 @@ import { ExportModal } from './ExportModal';
 import { MagnifierLoupe } from './MagnifierLoupe';
 import { ExistingGroupSummary, MeasurementGroupBar } from './MeasurementGroupBar';
 import { QuickScaleBar } from './QuickScaleBar';
-import { DuctMeasurementUpdatePayload, FocusPointsTarget, QuantitiesDrawer } from './QuantitiesDrawer';
+import {
+  BatchConvertMeasurementsToDuctOptions,
+  DuctMeasurementUpdatePayload,
+  FocusPointsTarget,
+  QuantitiesDrawer,
+} from './QuantitiesDrawer';
 import { WorkspaceSettingsPanel } from './WorkspaceSettingsPanel';
 import { WorkspaceSettingsTabId } from '../utils/settingsTabsConfig';
 import {
@@ -416,6 +421,20 @@ import {
   buildClearanceMeasurementPayload,
   formatClearanceVerdictText,
 } from '../features/clearanceTool/clearanceHelpers';
+import {
+  buildArcElbowSourceFromOpenCurve,
+  convertMeasurementListToDuctRuns,
+  convertSingleMeasurementToDuct,
+  detectInwardOffsetSideFromCad,
+  EdgeOffsetSideSource,
+  extractMeasurementHvacSpecsForDuctConversion,
+  getSegmentWidthsForOffset,
+  isEligibleMeasurementForDuctConversion,
+  MeasurementToDuctLineMode,
+  offsetPolylineFromEdgeToCenterline,
+  OuterEdgeSideChoice,
+  recomputeConvertedDuctRunEdgeSide,
+} from '../utils/measureToDuctOffsetEngine';
 import {
   buildDuctOuterCasingProfiles,
   ClearanceProbeResult,
@@ -955,6 +974,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [ductStopAtCrossLines, setDuctStopAtCrossLines] = useState(true);
   const [hoveredDuctGuide, setHoveredDuctGuide] = useState<DuctSmartCursorGuide | null>(null);
   const [editingDuctMeasurementId, setEditingDuctMeasurementId] = useState<string | null>(null);
+  const [convertTracedLineMode, setConvertTracedLineMode] =
+    useState<MeasurementToDuctLineMode>('OUTER_EDGE');
+  const [convertEdgeSideSign, setConvertEdgeSideSign] = useState<1 | -1>(1);
+  const [convertEdgeSideSource, setConvertEdgeSideSource] =
+    useState<EdgeOffsetSideSource>('GEOMETRY_DEFAULT');
+  const [convertingSourceCurves, setConvertingSourceCurves] = useState<DuctSegmentCurve[]>([]);
   const [ductHudSheetSignal, setDuctHudSheetSignal] = useState(0);
   const [focusDuctSizeSignal, setFocusDuctSizeSignal] = useState(0);
   const handleChangeDuctSnapMode = useCallback(
@@ -3685,14 +3710,137 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [editingDuctMeasurementId, currentPageMeasurements]
   );
 
-  const editingLiveDuctMeta = useMemo(() => {
-    if (!editingDuctMeasurement?.ductMeta) return null;
-    const saved = editingDuctMeasurement.ductMeta;
+  const editingConvertedSource = useMemo<{
+    sourcePoints: NormalizedPoint[];
+    sourceCurves: DuctSegmentCurve[];
+    isNewConversion: boolean;
+  } | null>(() => {
+    if (!editingDuctMeasurement || !renderedPage) return null;
+    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+    const mmPerH = currentCalibration
+      ? (getScaleFactorPerHeight(currentCalibration, 'mm') ?? undefined)
+      : undefined;
+    if (!editingDuctMeasurement.ductMeta) {
+      if (editingDuctMeasurement.type === 'CURVE' && !editingDuctMeasurement.curveMeta?.closed) {
+        const elbowSrc = buildArcElbowSourceFromOpenCurve(
+          editingDuctMeasurement.points,
+          aspect,
+          mmPerH,
+          editingDuctMeasurement.curveMeta?.ductWidthMm
+        );
+        if (elbowSrc.sourcePoints.length >= 2) {
+          return {
+            sourcePoints: elbowSrc.sourcePoints,
+            sourceCurves: elbowSrc.sourceCurves,
+            isNewConversion: true,
+          };
+        }
+      }
+      if (editingDuctMeasurement.points.length >= 2) {
+        return {
+          sourcePoints: editingDuctMeasurement.points,
+          sourceCurves:
+            convertingSourceCurves.length > 0
+              ? convertingSourceCurves
+              : (editingDuctMeasurement.segmentCurves ?? []),
+          isNewConversion: true,
+        };
+      }
+      return null;
+    }
+    return {
+      sourcePoints:
+        editingDuctMeasurement.ductMeta.tracedOuterPoints ?? editingDuctMeasurement.points,
+      sourceCurves:
+        editingDuctMeasurement.ductMeta.tracedOuterCurves ??
+        editingDuctMeasurement.ductMeta.segmentCurves ??
+        [],
+      isNewConversion: false,
+    };
+  }, [editingDuctMeasurement, renderedPage, currentCalibration, convertingSourceCurves]);
+
+  const editingConvertedGeometryPreview = useMemo(() => {
+    if (!editingDuctMeasurement || !editingConvertedSource || !renderedPage) return null;
+    if (!editingConvertedSource.isNewConversion) return null;
+    const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+    const mmPerH = currentCalibration
+      ? (getScaleFactorPerHeight(currentCalibration, 'mm') ?? undefined)
+      : undefined;
+    const wNum = Number(ductDraftMeta.widthMm);
+    const dNum = Number(ductDraftMeta.diameterMm);
+    const baseW = Number.isFinite(wNum) && wNum > 0 ? wNum : undefined;
+    const baseD = Number.isFinite(dNum) && dNum > 0 ? dNum : undefined;
+    const widths = getSegmentWidthsForOffset(
+      editingConvertedSource.sourcePoints,
+      editingConvertedSource.sourceCurves,
+      ductDraftSegments,
+      ductDraftMeta.shape,
+      baseW,
+      baseD
+    );
+    return offsetPolylineFromEdgeToCenterline({
+      sourcePoints: editingConvertedSource.sourcePoints,
+      sourceCurves: editingConvertedSource.sourceCurves,
+      startWidthsMm: widths.startWidthsMm,
+      endWidthsMm: widths.endWidthsMm,
+      side: convertEdgeSideSign,
+      aspectRatio: aspect,
+      mmPerHeight: mmPerH,
+      lineMode: convertTracedLineMode,
+    });
+  }, [
+    editingDuctMeasurement,
+    editingConvertedSource,
+    renderedPage,
+    currentCalibration,
+    ductDraftMeta.shape,
+    ductDraftMeta.widthMm,
+    ductDraftMeta.diameterMm,
+    ductDraftSegments,
+    convertEdgeSideSign,
+    convertTracedLineMode,
+  ]);
+
+  const editingLiveDuctMeta = useMemo<DuctRunMetadata | null>(() => {
+    if (!editingDuctMeasurement) return null;
     const wNum = Number(ductDraftMeta.widthMm);
     const hNum = Number(ductDraftMeta.heightMm);
     const dNum = Number(ductDraftMeta.diameterMm);
     const elNum = Number(ductDraftMeta.elevationMm);
     const cfmNum = Number(ductDraftMeta.cfm);
+    if (!editingDuctMeasurement.ductMeta) {
+      return {
+        ...(ductDraftMeta.mainLineName.trim()
+          ? { mainLineName: ductDraftMeta.mainLineName.trim() }
+          : {}),
+        ...(ductDraftMeta.optionGroup?.trim()
+          ? { optionGroup: ductDraftMeta.optionGroup.trim() }
+          : {}),
+        system: ductDraftMeta.system,
+        shape: ductDraftMeta.shape,
+        ...(Number.isFinite(wNum) && wNum > 0 ? { widthMm: Math.round(wNum) } : {}),
+        ...(Number.isFinite(hNum) && hNum > 0 ? { heightMm: Math.round(hNum) } : {}),
+        ...(Number.isFinite(dNum) && dNum > 0 ? { diameterMm: Math.round(dNum) } : {}),
+        ...(ductDraftMeta.elevationMm.trim() !== '' && Number.isFinite(elNum)
+          ? { elevationMm: Math.round(elNum) }
+          : {}),
+        ...(ductDraftMeta.elevationRef && ductDraftMeta.elevationRef !== 'CL'
+          ? { elevationRef: ductDraftMeta.elevationRef }
+          : {}),
+        ...(ductDraftMeta.cfm.trim() !== '' && Number.isFinite(cfmNum) && cfmNum > 0
+          ? { cfm: Math.round(cfmNum) }
+          : {}),
+        elbowRadiusMode: ductDraftMeta.elbowRadiusMode,
+        tracedFromLineMode: convertTracedLineMode,
+        tracedEdgeOffsetSign: convertEdgeSideSign,
+        ...(editingConvertedGeometryPreview?.segmentCurves.length
+          ? { segmentCurves: editingConvertedGeometryPreview.segmentCurves }
+          : {}),
+        ...(ductDraftSegments.length > 0 ? { segments: ductDraftSegments } : {}),
+        events: [],
+      };
+    }
+    const saved = editingDuctMeasurement.ductMeta;
     return overlayLiveMainDraftMetaOnDuctMeta(saved, {
       shape: ductDraftMeta.shape,
       widthMm: Number.isFinite(wNum) && wNum > 0 ? Math.round(wNum) : saved.widthMm,
@@ -3711,13 +3859,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       system: ductDraftMeta.system,
       notes: ductDraftMeta.notes.trim(),
     });
-  }, [editingDuctMeasurement, ductDraftMeta]);
+  }, [
+    editingDuctMeasurement,
+    ductDraftMeta,
+    ductDraftSegments,
+    convertTracedLineMode,
+    convertEdgeSideSign,
+    editingConvertedGeometryPreview,
+  ]);
 
   const activeDuctPoints = useMemo(() => {
-    if (editingDuctMeasurement) return editingDuctMeasurement.points;
+    if (editingDuctMeasurement) {
+      return editingConvertedGeometryPreview?.points ?? editingDuctMeasurement.points;
+    }
     if (activeTool === 'DUCT') return draftPoints;
     return [];
-  }, [editingDuctMeasurement, activeTool, draftPoints]);
+  }, [editingDuctMeasurement, editingConvertedGeometryPreview, activeTool, draftPoints]);
 
   const ductLineCounter = useMemo(
     () =>
@@ -3735,14 +3892,29 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const activeDuctCurves = useMemo<DuctSegmentCurve[]>(() => {
-    if (editingDuctMeasurement) return editingDuctMeasurement.ductMeta?.segmentCurves ?? [];
+    if (editingDuctMeasurement) {
+      return (
+        editingConvertedGeometryPreview?.segmentCurves ??
+        editingDuctMeasurement.ductMeta?.segmentCurves ??
+        convertingSourceCurves
+      );
+    }
     if (activeTool === 'DUCT') return draftSegmentCurves;
     return [];
-  }, [editingDuctMeasurement, activeTool, draftSegmentCurves]);
+  }, [
+    editingDuctMeasurement,
+    editingConvertedGeometryPreview,
+    convertingSourceCurves,
+    activeTool,
+    draftSegmentCurves,
+  ]);
 
   const activeDuctSegments = useMemo<DuctSegmentSpec[]>(() => {
     if (editingDuctMeasurement) {
-      return editingLiveDuctMeta?.segments ?? editingDuctMeasurement.ductMeta?.segments ?? [];
+      if (!editingDuctMeasurement.ductMeta) {
+        return ductDraftSegments;
+      }
+      return editingLiveDuctMeta?.segments ?? editingDuctMeasurement.ductMeta.segments ?? [];
     }
     if (activeTool === 'DUCT') return ductDraftSegments;
     return [];
@@ -4534,28 +4706,96 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setFocusedDuctSegmentIndex(initialSegIdx);
       setAiReadingSegmentIndex(null);
       const dm = item.ductMeta;
-      setDuctSystemManuallySet(Boolean(dm?.system));
+      if (!dm) {
+        const wPx = renderedPage?.width ?? 1000;
+        const hPx = renderedPage?.height ?? 1000;
+        const bundle = extractMeasurementHvacSpecsForDuctConversion(item, {
+          calibration: currentCalibration,
+          pageWidthPx: wPx,
+          pageHeightPx: hPx,
+          language,
+          displayUnit,
+          dimUnit: ductDimUnit,
+        });
+        const sideDet = detectInwardOffsetSideFromCad({
+          sourcePoints: bundle.sourcePoints,
+          sourceCurves: bundle.sourceCurves,
+          aspectRatio: wPx / Math.max(1, hPx),
+          mmPerHeight: currentCalibration
+            ? (getScaleFactorPerHeight(currentCalibration, 'mm') ?? undefined)
+            : undefined,
+          expectedWidthMm: bundle.widthMm ?? bundle.diameterMm,
+          vectorSegments: renderedPage?.vectorSegments,
+          curvePrimitives: renderedPage?.curvePrimitives,
+          hiddenLayerIndices,
+          spatialIndex: renderedPage?.spatialIndex,
+        });
+        const effW =
+          bundle.shape === 'ROUND' || bundle.shape === 'FLEX'
+            ? bundle.widthMm
+            : (bundle.widthMm ?? sideDet.detectedWidthMm);
+        const effD =
+          bundle.shape === 'ROUND' || bundle.shape === 'FLEX'
+            ? (bundle.diameterMm ?? sideDet.detectedWidthMm)
+            : bundle.diameterMm;
+
+        setDuctSystemManuallySet(true);
+        setDuctShapeManuallyLocked(true);
+        setConvertTracedLineMode('OUTER_EDGE');
+        setConvertEdgeSideSign(sideDet.sign);
+        setConvertEdgeSideSource(sideDet.source);
+        setConvertingSourceCurves(bundle.sourceCurves);
+        setDuctDraftSegments(bundle.segments);
+        setDuctDraftMeta({
+          mainLineName: bundle.mainLineName ?? '',
+          optionGroup: bundle.optionGroup ?? '',
+          system: bundle.system,
+          shape: bundle.shape,
+          widthMm: effW ? String(Math.round(effW)) : '',
+          heightMm: bundle.heightMm ? String(Math.round(bundle.heightMm)) : '',
+          diameterMm: effD ? String(Math.round(effD)) : '',
+          elevationMm:
+            bundle.elevationMm !== undefined ? String(Math.round(bundle.elevationMm)) : '',
+          elevationRef: bundle.elevationRef ?? 'CL',
+          cfm: bundle.cfm !== undefined ? String(Math.round(bundle.cfm)) : '',
+          notes: '',
+          elbowRadiusMode: 'CENTERLINE',
+          defaultElbowRadiusMm: '',
+        });
+        setDuctVertexOverrides({});
+        setAiReadDuctError(null);
+        setAiReadDuctSummary(null);
+        setDuctHudSheetSignal((s) => s + 1);
+        return;
+      }
+
+      setDuctSystemManuallySet(Boolean(dm.system));
       setDuctShapeManuallyLocked(true);
+      setConvertTracedLineMode(dm.tracedFromLineMode ?? 'CENTERLINE');
+      setConvertEdgeSideSign(dm.tracedEdgeOffsetSign ?? 1);
+      setConvertEdgeSideSource('USER');
+      setConvertingSourceCurves(dm.tracedOuterCurves ?? []);
+      setDuctDraftSegments(dm.segments ?? []);
       setDuctDraftMeta({
-        mainLineName: dm?.mainLineName ?? '',
-        optionGroup: dm?.optionGroup ?? '',
-        system: dm?.system ?? 'SUPPLY',
-        shape: dm?.shape ?? 'RECTANGULAR',
-        widthMm: dm?.widthMm ? String(dm.widthMm) : '',
-        heightMm: dm?.heightMm ? String(dm.heightMm) : '',
-        diameterMm: dm?.diameterMm ? String(dm.diameterMm) : '',
-        elevationMm: dm?.elevationMm !== undefined ? String(dm.elevationMm) : '',
-        elevationRef: dm?.elevationRef ?? 'CL',
-        cfm: dm?.cfm !== undefined ? String(dm.cfm) : '',
-        notes: dm?.notes ?? '',
-        elbowRadiusMode: dm?.elbowRadiusMode ?? 'CENTERLINE',
-        defaultElbowRadiusMm: dm?.defaultElbowRadiusMm ? String(dm.defaultElbowRadiusMm) : '',
-        parentRunId: dm?.parentRunId,
-        branchVertexIndex: dm?.branchVertexIndex,
-        branchLabel: dm?.branchLabel,
+        mainLineName: dm.mainLineName ?? '',
+        optionGroup: dm.optionGroup ?? '',
+        system: dm.system ?? 'SUPPLY',
+        shape: dm.shape ?? 'RECTANGULAR',
+        widthMm: dm.widthMm ? String(dm.widthMm) : '',
+        heightMm: dm.heightMm ? String(dm.heightMm) : '',
+        diameterMm: dm.diameterMm ? String(dm.diameterMm) : '',
+        elevationMm: dm.elevationMm !== undefined ? String(dm.elevationMm) : '',
+        elevationRef: dm.elevationRef ?? 'CL',
+        cfm: dm.cfm !== undefined ? String(dm.cfm) : '',
+        notes: dm.notes ?? '',
+        elbowRadiusMode: dm.elbowRadiusMode ?? 'CENTERLINE',
+        defaultElbowRadiusMm: dm.defaultElbowRadiusMm ? String(dm.defaultElbowRadiusMm) : '',
+        parentRunId: dm.parentRunId,
+        branchVertexIndex: dm.branchVertexIndex,
+        branchLabel: dm.branchLabel,
       });
       const ovMap: Record<number, Partial<DuctVertexEvent>> = {};
-      if (dm?.events) {
+      if (dm.events) {
         for (const ev of dm.events) {
           ovMap[ev.vertexIndex] = ev;
         }
@@ -4565,7 +4805,46 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setAiReadDuctSummary(null);
       setDuctHudSheetSignal((s) => s + 1);
     },
-    []
+    [
+      renderedPage,
+      currentCalibration,
+      language,
+      displayUnit,
+      ductDimUnit,
+      hiddenLayerIndices,
+    ]
+  );
+
+  const handleFlipConvertedDuctEdge = useCallback(
+    (item: MeasurementItem) => {
+      if (!renderedPage || !item.ductMeta) return;
+      const flipped = recomputeConvertedDuctRunEdgeSide(item, {
+        calibration: currentCalibration,
+        pageWidthPx: renderedPage.width,
+        pageHeightPx: renderedPage.height,
+        language,
+        displayUnit,
+      });
+      if (!flipped) return;
+      pushUndoSnapshot();
+      setMeasurements((prev) => prev.map((m) => (m.id === item.id ? flipped : m)));
+      if (editingDuctMeasurementId === item.id && flipped.ductMeta) {
+        setConvertTracedLineMode(flipped.ductMeta.tracedFromLineMode ?? 'OUTER_EDGE');
+        setConvertEdgeSideSign(flipped.ductMeta.tracedEdgeOffsetSign ?? 1);
+        setConvertEdgeSideSource('USER');
+      }
+      showToast(t.ductEdgeFlippedNotice);
+    },
+    [
+      renderedPage,
+      currentCalibration,
+      language,
+      displayUnit,
+      pushUndoSnapshot,
+      editingDuctMeasurementId,
+      showToast,
+      t,
+    ]
   );
 
   const focusDuctSegmentForQuickEdit = useCallback(
@@ -4665,11 +4944,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     ductMeta: {
                       ...m.ductMeta,
                       segmentCurves: tr.segmentCurves,
+                      tracedOuterPoints: undefined,
+                      tracedOuterCurves: undefined,
                     },
                   }
-                : m.segmentCurves && tr.segmentCurves
-                  ? { segmentCurves: tr.segmentCurves }
-                  : {}),
+                : m.ductMeta
+                  ? {
+                      ductMeta: {
+                        ...m.ductMeta,
+                        tracedOuterPoints: undefined,
+                        tracedOuterCurves: undefined,
+                      },
+                    }
+                  : m.segmentCurves && tr.segmentCurves
+                    ? { segmentCurves: tr.segmentCurves }
+                    : {}),
             };
           })
         );
@@ -4778,6 +5067,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           ...m.ductMeta,
                           events: del.events,
                           segmentCurves: del.segmentCurves,
+                          tracedOuterPoints: undefined,
+                          tracedOuterCurves: undefined,
                           ...(del.segments.length > 0 ? { segments: del.segments } : { segments: undefined }),
                         },
                       }
@@ -6197,8 +6488,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ? Math.round(cfmNum)
         : undefined;
 
+    const isConvertingNewDuct = Boolean(editingDuctMeasurement && !editingDuctMeasurement.ductMeta);
+    const pointsToSave = editingDuctMeasurement
+      ? (editingConvertedGeometryPreview?.points ?? editingDuctMeasurement.points)
+      : activeDuctPoints;
     const curvesToSave = editingDuctMeasurement
-      ? editingDuctMeasurement.ductMeta?.segmentCurves
+      ? isConvertingNewDuct
+        ? (editingConvertedGeometryPreview?.segmentCurves ?? convertingSourceCurves)
+        : editingDuctMeasurement.ductMeta?.segmentCurves
       : draftSegmentCurves;
 
     const attachToSave = editingDuctMeasurement
@@ -6230,14 +6527,66 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       : ductDraftSegments;
     const segmentsToSave = sanitizeDuctSegmentsList(
       baseSegmentsForSave,
-      Math.max(0, activeDuctPoints.length - 1)
+      Math.max(0, pointsToSave.length - 1)
     );
+
+    const eventsToSave = mergedDuctEvents.filter(
+      (ev) =>
+        ev.fittingType !== 'NONE' ||
+        Boolean(ev.note?.trim()) ||
+        ev.downstreamElevationMm !== undefined ||
+        ev.downstreamCfm !== undefined
+    );
+    if (isConvertingNewDuct && editingConvertedGeometryPreview?.elbowDetails.length) {
+      for (const ed of editingConvertedGeometryPreview.elbowDetails) {
+        const vIdx = ed.segmentIndex + 1 < pointsToSave.length ? ed.segmentIndex + 1 : ed.segmentIndex;
+        const existingIdx = eventsToSave.findIndex((ev) => ev.vertexIndex === vIdx);
+        const enrichedEvent: DuctVertexEvent = {
+          ...(existingIdx >= 0 ? eventsToSave[existingIdx] : {}),
+          vertexIndex: vIdx,
+          segmentIndex: ed.segmentIndex,
+          fittingType: 'ELBOW_ARC',
+          angleDeg: ed.angleDeg,
+          detectedFromCad: false,
+          arcRadiusMm: ed.arcRadiusMm,
+          heelRadiusMm: ed.heelRadiusMm,
+          throatRadiusMm: ed.throatRadiusMm,
+          arcLengthMm: ed.arcLengthMm,
+          heelArcLengthMm: ed.heelArcLengthMm,
+          radiusSource: ed.arcRadiusMm ? 'picked from drawing' : undefined,
+        };
+        if (existingIdx >= 0) {
+          eventsToSave[existingIdx] = enrichedEvent;
+        } else {
+          eventsToSave.push(enrichedEvent);
+        }
+      }
+      eventsToSave.sort((a, b) => a.vertexIndex - b.vertexIndex);
+    }
 
     const defaultTargetNum = Number(ductDraftMeta.defaultElbowRadiusMm);
     const resolvedLineNumber =
       editingDuctMeasurement?.ductMeta?.lineNumber ??
       getNextDuctLineNumber(currentPageMeasurements);
     const resolvedOptionGroup = ductDraftMeta.optionGroup?.trim() || undefined;
+    const preservedTracedMode = isConvertingNewDuct
+      ? convertTracedLineMode
+      : editingDuctMeasurement?.ductMeta?.tracedFromLineMode;
+    const preservedTracedSign = isConvertingNewDuct
+      ? convertEdgeSideSign
+      : editingDuctMeasurement?.ductMeta?.tracedEdgeOffsetSign;
+    const preservedOuterPoints = isConvertingNewDuct
+      ? editingConvertedSource?.sourcePoints.map((p) => ({ ...p }))
+      : editingDuctMeasurement?.ductMeta?.tracedOuterPoints;
+    const preservedOuterCurves = isConvertingNewDuct
+      ? (editingConvertedSource?.sourceCurves.length
+          ? editingConvertedSource.sourceCurves.map((c) => ({
+              ...c,
+              ...(c.apex ? { apex: { ...c.apex } } : {}),
+            }))
+          : undefined)
+      : editingDuctMeasurement?.ductMeta?.tracedOuterCurves;
+
     const finalMeta: DuctRunMetadata = {
       ...(ductDraftMeta.mainLineName.trim()
         ? { mainLineName: ductDraftMeta.mainLineName.trim() }
@@ -6270,13 +6619,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         ? { branchVertexIndex: ductDraftMeta.branchVertexIndex }
         : {}),
       ...(ductDraftMeta.branchLabel ? { branchLabel: ductDraftMeta.branchLabel } : {}),
-      events: mergedDuctEvents.filter(
-        (ev) =>
-          ev.fittingType !== 'NONE' ||
-          Boolean(ev.note?.trim()) ||
-          ev.downstreamElevationMm !== undefined ||
-          ev.downstreamCfm !== undefined
-      ),
+      ...(preservedTracedMode ? { tracedFromLineMode: preservedTracedMode } : {}),
+      ...(preservedTracedSign !== undefined ? { tracedEdgeOffsetSign: preservedTracedSign } : {}),
+      ...(preservedOuterPoints && preservedOuterPoints.length >= 2
+        ? { tracedOuterPoints: preservedOuterPoints }
+        : {}),
+      ...(preservedOuterCurves && preservedOuterCurves.length > 0
+        ? { tracedOuterCurves: preservedOuterCurves }
+        : {}),
+      events: eventsToSave,
       ...(curvesToSave && curvesToSave.length > 0 ? { segmentCurves: curvesToSave } : {}),
       ...(attachToSave && attachToSave.length > 0 ? { attachedSymbols: attachToSave } : {}),
       ...(segmentsToSave.length > 0 ? { segments: segmentsToSave } : {}),
@@ -6293,11 +6644,27 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setMeasurements((prev) =>
         prev.map((m) =>
           m.id === editingDuctMeasurement.id
-            ? { ...m, label, ductMeta: finalMeta, color: TOOL_COLORS.DUCT }
+            ? {
+                ...m,
+                type: 'DISTANCE',
+                points: pointsToSave,
+                label,
+                ductMeta: finalMeta,
+                color: TOOL_COLORS.DUCT,
+                ...(isConvertingNewDuct
+                  ? {
+                      curveMeta: undefined,
+                      segmentCurves: undefined,
+                      segmentSpecs: undefined,
+                    }
+                  : {}),
+              }
             : m
         )
       );
       setEditingDuctMeasurementId(null);
+      setConvertingSourceCurves([]);
+      setDuctDraftSegments([]);
       setDuctDraftMeta((prev) => ({
         ...prev,
         mainLineName: '',
@@ -6354,6 +6721,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ductDraftSegments,
     smartDuctAnalysis,
     editingDuctMeasurement,
+    editingConvertedGeometryPreview,
+    editingConvertedSource,
+    convertingSourceCurves,
+    convertTracedLineMode,
+    convertEdgeSideSign,
     draftSegmentCurves,
     draftAttachedSymbols,
     mergedDuctEvents,
@@ -8240,6 +8612,58 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       showToast(t.clearedMeasurementsNotice);
     },
     [pushUndoSnapshot, project.pageCount, currentPageIndex, showToast, t.clearedMeasurementsNotice]
+  );
+
+  const activeGroupEligibleConvertCount = useMemo(() => {
+    if (!activeMeasurementGroup) return 0;
+    return currentPageMeasurements.filter(
+      (m) =>
+        m.groupMeta?.groupId === activeMeasurementGroup.groupId &&
+        isEligibleMeasurementForDuctConversion(m)
+    ).length;
+  }, [activeMeasurementGroup, currentPageMeasurements]);
+
+  const handleBatchConvertMeasurementsToDuct = useCallback(
+    (opts: BatchConvertMeasurementsToDuctOptions) => {
+      if (!renderedPage) return;
+      const targetSet = opts.targetIds ? new Set(opts.targetIds) : undefined;
+      const res = convertMeasurementListToDuctRuns(measurements, {
+        targetIds: targetSet,
+        pageIndexFilter: opts.pageIndexFilter,
+        calibrations,
+        defaultPageWidthPx: renderedPage.width,
+        defaultPageHeightPx: renderedPage.height,
+        language,
+        displayUnit,
+        dimUnit: ductDimUnit,
+        lineMode: opts.lineMode,
+        sideChoice: opts.sideChoice,
+        defaultWidthMm: opts.defaultWidthMm,
+        vectorSegmentsByPage: { [currentPageIndex]: renderedPage.vectorSegments },
+        curvePrimitivesByPage: { [currentPageIndex]: renderedPage.curvePrimitives },
+        layersByPage: { [currentPageIndex]: dwgLayers },
+        hiddenLayerIndicesByPage: { [currentPageIndex]: hiddenLayerIndices },
+        spatialIndexByPage: { [currentPageIndex]: renderedPage.spatialIndex },
+      });
+      if (res.convertedCount === 0) return;
+      pushUndoSnapshot();
+      setMeasurements(res.measurements);
+      showToast(t.convertBatchDoneNotice(res.convertedCount, opts.lineMode === 'OUTER_EDGE'));
+    },
+    [
+      renderedPage,
+      measurements,
+      calibrations,
+      language,
+      displayUnit,
+      ductDimUnit,
+      currentPageIndex,
+      dwgLayers,
+      hiddenLayerIndices,
+      pushUndoSnapshot,
+      showToast,
+      t,
+    ]
   );
 
   const isCrosshairActive =
@@ -17814,10 +18238,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       ? getClearanceStatusStyle(savedClearanceEval.status)
                       : null;
                     const strokeColor =
-                      savedClearanceStyle
-                        ? savedClearanceStyle.stroke
-                        : item.color ||
-                          (item.type === 'CURVE' ? '#34D399' : TOOL_COLORS[item.type]);
+                      item.id === editingDuctMeasurementId && editingLiveDuctMeta
+                        ? TOOL_COLORS.DUCT
+                        : savedClearanceStyle
+                          ? savedClearanceStyle.stroke
+                          : item.color ||
+                            (item.type === 'CURVE' ? '#34D399' : TOOL_COLORS[item.type]);
                     const baseW = item.strokeWidth ?? 2.2;
                     const strokeW = (isHighlighted ? baseW + 1.4 : baseW) * inv;
                     const haloW = strokeW + 6 * inv;
@@ -18021,16 +18447,56 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         item.id === editingDuctMeasurementId && editingLiveDuctMeta
                           ? editingLiveDuctMeta
                           : item.ductMeta;
-                      const itemCurves = liveRenderDuctMeta?.segmentCurves ?? item.segmentCurves;
+                      const isEditingConvertedPreview = Boolean(
+                        item.id === editingDuctMeasurementId &&
+                          editingConvertedGeometryPreview &&
+                          editingConvertedGeometryPreview.points.length >= 2
+                      );
+                      const renderPts = isEditingConvertedPreview
+                        ? editingConvertedGeometryPreview!.points
+                        : item.points;
+                      const itemCurves = isEditingConvertedPreview
+                        ? editingConvertedGeometryPreview!.segmentCurves
+                        : (liveRenderDuctMeta?.segmentCurves ?? item.segmentCurves);
                       const hasItemArcCurves = Boolean(
                         itemCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex)
                       );
                       const curvedSvgPath = hasItemArcCurves
-                        ? buildSvgPathWithCurves(item.points, itemCurves, W, H)
+                        ? buildSvgPathWithCurves(renderPts, itemCurves, W, H)
                         : null;
+                      const outerGhostPoints =
+                        item.id === editingDuctMeasurementId &&
+                        (convertTracedLineMode === 'OUTER_EDGE' ||
+                          item.ductMeta?.tracedFromLineMode === 'OUTER_EDGE') &&
+                        editingConvertedSource &&
+                        editingConvertedSource.sourcePoints.length >= 2
+                          ? editingConvertedSource.sourcePoints
+                          : null;
+                      const outerGhostCurves = outerGhostPoints
+                        ? editingConvertedSource!.sourceCurves
+                        : undefined;
+                      const outerGhostPath = outerGhostPoints
+                        ? outerGhostCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex)
+                          ? buildSvgPathWithCurves(outerGhostPoints, outerGhostCurves, W, H)
+                          : `M ${outerGhostPoints.map((p) => `${p.x * W} ${p.y * H}`).join(' L ')}`
+                        : null;
+                      const convertingOuterGhostNode = outerGhostPath ? (
+                        <path
+                          data-testid="converting-outer-edge-ghost"
+                          d={outerGhostPath}
+                          fill="none"
+                          stroke="#38BDF8"
+                          strokeOpacity={0.8}
+                          strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                          strokeDasharray={`${5 * inv} ${4 * inv}`}
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          pointerEvents="none"
+                        />
+                      ) : null;
                       const savedSectionsRes = liveRenderDuctMeta
                         ? resolveRunSectionsWithElevations(
-                            item.points,
+                            renderPts,
                             liveRenderDuctMeta,
                             currentCalibration,
                             W / Math.max(1, H)
@@ -18061,12 +18527,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               savedFallbackW
                             )
                           : resolveDoubleWallSegmentStartWidthsFromMeta(
-                              Math.max(0, item.points.length - 1),
+                              Math.max(0, renderPts.length - 1),
                               liveRenderDuctMeta
                             );
                       const doubleWallData = liveRenderDuctMeta
                         ? buildDoubleWallDuctSvgData(
-                            item.points,
+                            renderPts,
                             itemCurves,
                             liveRenderDuctMeta.widthMm,
                             liveRenderDuctMeta.diameterMm,
@@ -18110,21 +18576,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         item.id === editingDuctMeasurementId &&
                         focusedDuctSegmentIndex !== null &&
                         focusedDuctSegmentIndex >= 0 &&
-                        focusedDuctSegmentIndex + 1 < item.points.length
+                        focusedDuctSegmentIndex + 1 < renderPts.length
                           ? itemCurves?.find((c) => c.segmentIndex === focusedDuctSegmentIndex)
                           : undefined;
                       const focusedSavedSegmentNode =
                         item.id === editingDuctMeasurementId &&
                         focusedDuctSegmentIndex !== null &&
                         focusedDuctSegmentIndex >= 0 &&
-                        focusedDuctSegmentIndex + 1 < item.points.length ? (
+                        focusedDuctSegmentIndex + 1 < renderPts.length ? (
                           focusedSavedCurve?.kind === 'ELBOW_ARC' && focusedSavedCurve.apex ? (
                             <path
                               data-testid="saved-focused-segment-highlight"
                               d={buildSvgPathWithCurves(
                                 [
-                                  item.points[focusedDuctSegmentIndex],
-                                  item.points[focusedDuctSegmentIndex + 1],
+                                  renderPts[focusedDuctSegmentIndex],
+                                  renderPts[focusedDuctSegmentIndex + 1],
                                 ],
                                 [{ ...focusedSavedCurve, segmentIndex: 0 }],
                                 W,
@@ -18139,10 +18605,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           ) : (
                             <line
                               data-testid="saved-focused-segment-highlight"
-                              x1={item.points[focusedDuctSegmentIndex].x * W}
-                              y1={item.points[focusedDuctSegmentIndex].y * H}
-                              x2={item.points[focusedDuctSegmentIndex + 1].x * W}
-                              y2={item.points[focusedDuctSegmentIndex + 1].y * H}
+                              x1={renderPts[focusedDuctSegmentIndex].x * W}
+                              y1={renderPts[focusedDuctSegmentIndex].y * H}
+                              x2={renderPts[focusedDuctSegmentIndex + 1].x * W}
+                              y2={renderPts[focusedDuctSegmentIndex + 1].y * H}
                               stroke="#00E5FF"
                               strokeOpacity={0.65}
                               strokeWidth={11 * inv}
@@ -18155,6 +18621,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         if (curvedSvgPath) {
                           return (
                             <g key={item.id}>
+                              {convertingOuterGhostNode}
                               {doubleWallNode}
                               {focusedSavedSegmentNode}
                               <path
@@ -18168,10 +18635,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             </g>
                           );
                         }
-                        if (item.points.length > 2) {
-                          const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                        if (renderPts.length > 2) {
+                          const ptsStr = renderPts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
                           return (
                             <g key={item.id}>
+                              {convertingOuterGhostNode}
                               {doubleWallNode}
                               {focusedSavedSegmentNode}
                               <polyline
@@ -18187,13 +18655,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         }
                         return (
                           <g key={item.id}>
+                            {convertingOuterGhostNode}
                             {doubleWallNode}
                             {focusedSavedSegmentNode}
                             <line
-                              x1={item.points[0].x * W}
-                              y1={item.points[0].y * H}
-                              x2={item.points[1].x * W}
-                              y2={item.points[1].y * H}
+                              x1={renderPts[0].x * W}
+                              y1={renderPts[0].y * H}
+                              x2={renderPts[1].x * W}
+                              y2={renderPts[1].y * H}
                               stroke={strokeColor}
                               strokeWidth={strokeW}
                             />
@@ -18201,7 +18670,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         );
                       }
                       const polyMetrics = computePolylineMetrics(
-                        item.points,
+                        renderPts,
                         W,
                         H,
                         currentCalibration,
@@ -18213,6 +18682,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         if (curvedSvgPath) {
                           return (
                             <g key={item.id}>
+                              {convertingOuterGhostNode}
                               {doubleWallNode}
                               {focusedSavedSegmentNode}
                               <path
@@ -18234,10 +18704,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             </g>
                           );
                         }
-                        if (item.points.length > 2) {
-                          const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                        if (renderPts.length > 2) {
+                          const ptsStr = renderPts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
                           return (
                             <g key={item.id}>
+                              {convertingOuterGhostNode}
                               {doubleWallNode}
                               {focusedSavedSegmentNode}
                               <polyline
@@ -18259,10 +18730,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             </g>
                           );
                         }
-                        const x1 = item.points[0].x * W;
-                        const y1 = item.points[0].y * H;
-                        const x2 = item.points[1].x * W;
-                        const y2 = item.points[1].y * H;
+                        const x1 = renderPts[0].x * W;
+                        const y1 = renderPts[0].y * H;
+                        const x2 = renderPts[1].x * W;
+                        const y2 = renderPts[1].y * H;
                         const compactClearanceText = savedClearanceEval
                           ? savedClearanceEval.status === 'CLASH'
                             ? `${polyMetrics.text} · ✕ ${t.clearanceClashLabel}`
@@ -18272,6 +18743,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           : polyMetrics.text;
                         return (
                           <g key={item.id}>
+                            {convertingOuterGhostNode}
                             {doubleWallNode}
                             {focusedSavedSegmentNode}
                             <line
@@ -18296,13 +18768,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           </g>
                         );
                       }
-                      if (item.points.length > 2 || curvedSvgPath) {
-                        const ptsStr = item.points.map((p) => `${p.x * W},${p.y * H}`).join(' ');
-                        const firstP = item.points[0];
-                        const secondP = item.points[1];
-                        const prevLastP = item.points[item.points.length - 2];
-                        const lastP = item.points[item.points.length - 1];
-                        const segCountLabel = `${item.points.length - 1} ${
+                      if (renderPts.length > 2 || curvedSvgPath) {
+                        const ptsStr = renderPts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
+                        const firstP = renderPts[0];
+                        const secondP = renderPts[1];
+                        const prevLastP = renderPts[renderPts.length - 2];
+                        const lastP = renderPts[renderPts.length - 1];
+                        const segCountLabel = `${renderPts.length - 1} ${
                           language === 'ar' ? 'أضلاع' : 'segs'
                         }`;
                         const lines = item.label.trim()
@@ -18312,6 +18784,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             : [`${polyMetrics.text} · ${segCountLabel}`];
                         return (
                           <g key={item.id}>
+                            {convertingOuterGhostNode}
                             {doubleWallNode}
                             {focusedSavedSegmentNode}
                             {isHighlighted &&
@@ -18444,8 +18917,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                   segLines = [segDist.text];
                                 }
                                 if (segLines.length === 0) return null;
-                                const a = item.points[idx];
-                                const b = item.points[idx + 1];
+                                const a = renderPts[idx];
+                                const b = renderPts[idx + 1];
                                 const ax = a.x * W;
                                 const ay = a.y * H;
                                 const bx = b.x * W;
@@ -18472,7 +18945,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                   </React.Fragment>
                                 );
                               })}
-                            {item.points.map((p, idx) => {
+                            {renderPts.map((p, idx) => {
                               const isPtFocused =
                                 focusedVertex?.scope === 'MEASUREMENT' &&
                                 focusedVertex.itemId === item.id &&
@@ -18515,8 +18988,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               );
                             })}
                             {selected &&
-                              item.points.slice(0, -1).map((p, idx) => {
-                                const next = item.points[idx + 1];
+                              renderPts.slice(0, -1).map((p, idx) => {
+                                const next = renderPts[idx + 1];
                                 const curveMatch = itemCurves?.find((c) => c.segmentIndex === idx);
                                 if (curveMatch?.kind === 'ELBOW_ARC' && curveMatch.apex) {
                                   return (
@@ -18547,11 +19020,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             {isHighlighted &&
                               item.ductMeta?.events?.map((ev) => {
                                 if (ev.fittingType === 'NONE') return null;
-                                const vp = item.points[ev.vertexIndex];
+                                const vp = renderPts[ev.vertexIndex];
                                 if (!vp) return null;
                                 const adjSecIdx = Math.max(
                                   0,
-                                  Math.min(Math.max(0, item.points.length - 2), ev.vertexIndex - 1)
+                                  Math.min(Math.max(0, renderPts.length - 2), ev.vertexIndex - 1)
                                 );
                                 const evDisp = resolveDuctVertexFittingDisplayNameAndInfo({
                                   event: ev,
@@ -18590,10 +19063,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         );
                       }
 
-                      const x1 = item.points[0].x * W;
-                      const y1 = item.points[0].y * H;
-                      const x2 = item.points[1].x * W;
-                      const y2 = item.points[1].y * H;
+                      const x1 = renderPts[0].x * W;
+                      const y1 = renderPts[0].y * H;
+                      const x2 = renderPts[1].x * W;
+                      const y2 = renderPts[1].y * H;
                       const dx = x2 - x1;
                       const dy = y2 - y1;
                       const segLen = Math.hypot(dx, dy) || 1;
@@ -18663,6 +19136,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           : focusedVertex.vertexIndex === 1);
                       return (
                         <g key={item.id}>
+                          {convertingOuterGhostNode}
                           {doubleWallNode}
                           {focusedSavedSegmentNode}
                           {isHighlighted && (
@@ -18937,6 +19411,111 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     }
 
                     if (item.type === 'CURVE' && item.points.length >= 2) {
+                      if (
+                        item.id === editingDuctMeasurementId &&
+                        editingLiveDuctMeta &&
+                        editingConvertedGeometryPreview &&
+                        editingConvertedGeometryPreview.points.length >= 2
+                      ) {
+                        const convPts = editingConvertedGeometryPreview.points;
+                        const convCurves = editingConvertedGeometryPreview.segmentCurves;
+                        const convPath = buildSvgPathWithCurves(convPts, convCurves, W, H);
+                        const convDw = buildDoubleWallDuctSvgData(
+                          convPts,
+                          convCurves,
+                          editingLiveDuctMeta.widthMm,
+                          editingLiveDuctMeta.diameterMm,
+                          editingLiveDuctMeta.shape,
+                          currentCalibration,
+                          W,
+                          H
+                        );
+                        const ghostSrcPts = editingConvertedSource?.sourcePoints ?? [];
+                        const ghostSrcCurves = editingConvertedSource?.sourceCurves ?? [];
+                        const ghostPath =
+                          ghostSrcPts.length >= 2
+                            ? buildSvgPathWithCurves(ghostSrcPts, ghostSrcCurves, W, H)
+                            : null;
+                        const convMetrics = computePolylineMetrics(
+                          convPts,
+                          W,
+                          H,
+                          currentCalibration,
+                          displayUnit,
+                          language,
+                          convCurves
+                        );
+                        return (
+                          <g key={item.id} data-testid={`saved-curve-converting-${item.id}`}>
+                            {ghostPath && convertTracedLineMode === 'OUTER_EDGE' && (
+                              <path
+                                data-testid="converting-outer-edge-ghost"
+                                d={ghostPath}
+                                fill="none"
+                                stroke="#38BDF8"
+                                strokeOpacity={0.85}
+                                strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                                strokeDasharray={`${5 * inv} ${4 * inv}`}
+                                strokeLinecap="round"
+                                pointerEvents="none"
+                              />
+                            )}
+                            {convDw && (
+                              <g data-testid="saved-double-wall-casing" pointerEvents="none">
+                                <path
+                                  d={convDw.casingPolygonPath}
+                                  fill={strokeColor}
+                                  fillOpacity={0.18}
+                                  stroke="none"
+                                />
+                                <path
+                                  d={convDw.leftWallPath}
+                                  fill="none"
+                                  stroke={strokeColor}
+                                  strokeOpacity={0.9}
+                                  strokeWidth={Math.max(1.1 * inv, strokeW * 0.72)}
+                                  strokeLinejoin="round"
+                                  strokeLinecap="round"
+                                />
+                                <path
+                                  d={convDw.rightWallPath}
+                                  fill="none"
+                                  stroke={strokeColor}
+                                  strokeOpacity={0.9}
+                                  strokeWidth={Math.max(1.1 * inv, strokeW * 0.72)}
+                                  strokeLinejoin="round"
+                                  strokeLinecap="round"
+                                />
+                              </g>
+                            )}
+                            <path
+                              d={convPath}
+                              fill="none"
+                              stroke={strokeColor}
+                              strokeWidth={strokeW}
+                              strokeLinecap="round"
+                            />
+                            {convPts.map((pt, idx) => (
+                              <circle
+                                key={idx}
+                                cx={pt.x * W}
+                                cy={pt.y * H}
+                                r={4.8 * inv}
+                                fill={strokeColor}
+                                stroke="#0B0F14"
+                                strokeWidth={1.4 * inv}
+                              />
+                            ))}
+                            {renderCalloutSvg(
+                              convMetrics.labelAnchor.x * W + offDx,
+                              convMetrics.labelAnchor.y * H - 18 * inv + offDy,
+                              [convMetrics.text],
+                              strokeColor,
+                              true
+                            )}
+                          </g>
+                        );
+                      }
                       const aspect = W / Math.max(1, H);
                       const cm = computeCurveMeasurementMetrics(
                         item,
@@ -23422,6 +24001,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   onResumeGroup={handleResumeMeasurementGroup}
                   onEndGroup={handleEndMeasurementGroup}
                   onClearCarriedSpec={handleClearGroupCarriedSpec}
+                  eligibleConvertCount={activeGroupEligibleConvertCount}
+                  onConvertGroupToDuct={() => {
+                    if (!activeMeasurementGroup) return;
+                    const ids = currentPageMeasurements
+                      .filter(
+                        (m) =>
+                          m.groupMeta?.groupId === activeMeasurementGroup.groupId &&
+                          isEligibleMeasurementForDuctConversion(m)
+                      )
+                      .map((m) => m.id);
+                    if (ids.length === 0) return;
+                    handleBatchConvertMeasurementsToDuct({
+                      targetIds: ids,
+                      pageIndexFilter: currentPageIndex,
+                      lineMode: 'OUTER_EDGE',
+                      sideChoice: 'AUTO',
+                    });
+                  }}
                   onToggleDraftReadInfo={() => {
                     tagReadMarqueeRef.current = null;
                     setTagReadMarqueeRect(null);
@@ -24350,8 +24947,63 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 onClearDraft={resetDuctDraftState}
                 onFinishRun={handleFinishSmartDuctRun}
                 isEditingExisting={Boolean(editingDuctMeasurement)}
+                tracedLineMode={editingDuctMeasurement ? convertTracedLineMode : undefined}
+                isConvertingFromMeasurement={Boolean(
+                  editingDuctMeasurement && !editingDuctMeasurement.ductMeta
+                )}
+                tracedSideSourceLabel={
+                  editingDuctMeasurement
+                    ? convertEdgeSideSource === 'CAD_ARC' || convertEdgeSideSource === 'CAD_WALL'
+                      ? t.ductSideSourceAutoCad
+                      : convertEdgeSideSign === 1
+                        ? t.ductSideSourceSideA
+                        : t.ductSideSourceSideB
+                    : null
+                }
+                onChangeTracedLineMode={
+                  editingDuctMeasurement
+                    ? (mode) => {
+                        setConvertTracedLineMode(mode);
+                        if (editingDuctMeasurement.ductMeta) {
+                          const updated = recomputeConvertedDuctRunEdgeSide(
+                            editingDuctMeasurement,
+                            {
+                              targetLineMode: mode,
+                              calibration: currentCalibration,
+                              pageWidthPx: renderedPage.width,
+                              pageHeightPx: renderedPage.height,
+                              language,
+                              displayUnit,
+                            }
+                          );
+                          if (updated) {
+                            pushUndoSnapshot();
+                            setMeasurements((prev) =>
+                              prev.map((m) =>
+                                m.id === editingDuctMeasurement.id ? updated : m
+                              )
+                            );
+                          }
+                        }
+                      }
+                    : undefined
+                }
+                onFlipTracedSide={
+                  editingDuctMeasurement
+                    ? () => {
+                        if (!editingDuctMeasurement.ductMeta) {
+                          setConvertEdgeSideSign((s) => (s === 1 ? -1 : 1));
+                          setConvertEdgeSideSource('USER');
+                        } else {
+                          handleFlipConvertedDuctEdge(editingDuctMeasurement);
+                        }
+                      }
+                    : undefined
+                }
                 onCloseEditor={() => {
                   setEditingDuctMeasurementId(null);
+                  setConvertingSourceCurves([]);
+                  setDuctDraftSegments([]);
                   setDuctSystemManuallySet(false);
                   setDuctShapeManuallyLocked(false);
                   setDuctDraftMeta((prev) => {
@@ -24963,6 +25615,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                     ...m.ductMeta,
                                     events: ins.events,
                                     segmentCurves: ins.segmentCurves,
+                                    tracedOuterPoints: undefined,
+                                    tracedOuterCurves: undefined,
                                     ...(ins.segments.length > 0 ? { segments: ins.segments } : {}),
                                   },
                                 }
@@ -24998,6 +25652,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 onUpdateStyle={handleUpdateStyle}
                 onUpdateMeasurementFields={handleUpdateGeneralMeasurementFields}
                 onOpenEditDuctSpecs={(item) => handleOpenEditDuctMeta(item)}
+                onFlipConvertedDuctEdge={handleFlipConvertedDuctEdge}
                 onTransformCurve={handleTransformCurveMeasurement}
                 onDeleteItem={handleDeleteById}
                 onClose={() => {
@@ -25623,6 +26278,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             }}
             onDeleteMeasurement={handleDeleteById}
             onClearScopeMeasurements={handleClearScopeMeasurements}
+            onConvertMeasurementsToDuct={handleBatchConvertMeasurementsToDuct}
             onClose={() => {
               setDrawerHoveredMeasurementId(null);
               setIsQuantitiesOpen(false);
