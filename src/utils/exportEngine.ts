@@ -10,7 +10,6 @@ import {
 import type { CustomOrderAccessoryItem } from './hvacProcurementOrder';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
-  computeAngleDegrees,
   computePolygonMetrics,
   computePolylineMetrics,
   formatDistanceLabel,
@@ -18,6 +17,7 @@ import {
   getPixelsPerDisplayUnit,
   solveCircularArcFromThreePoints,
 } from './geometry';
+import { resolveAngleSectorGeometry } from './angleMeasureEngine';
 import { LoadedDocument, renderDocumentPage } from './pdfEngine';
 import { buildQuantitiesOfflineHtml } from './offlineHtmlExport';
 import { exportDocumentToSvg } from './svgExport';
@@ -377,52 +377,66 @@ export async function renderAnnotatedPageCanvas(
       ctx.restore();
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
       const [p1, vertex, p2] = item.points;
-      const x1 = p1.x * W;
-      const y1 = p1.y * H;
+      const angGeo = resolveAngleSectorGeometry(p1, vertex, p2, aspect, item.angleMeta);
+      const r1 = angGeo.effectiveRay1;
+      const r2 = angGeo.effectiveRay2;
+      const rx1 = r1.x * W;
+      const ry1 = r1.y * H;
       const vx = vertex.x * W;
       const vy = vertex.y * H;
-      const x2 = p2.x * W;
-      const y2 = p2.y * H;
+      const rx2 = r2.x * W;
+      const ry2 = r2.y * H;
 
       ctx.save();
+      if (angGeo.spanMode === 'SUPPLEMENT') {
+        ctx.save();
+        ctx.strokeStyle = itemColor;
+        ctx.lineWidth = Math.max(1, strokeW * 0.75);
+        ctx.setLineDash([4 * sf, 4 * sf]);
+        ctx.beginPath();
+        ctx.moveTo(p1.x * W, p1.y * H);
+        ctx.lineTo(vx, vy);
+        ctx.stroke();
+        ctx.restore();
+      }
       ctx.strokeStyle = itemColor;
       ctx.lineWidth = strokeW;
       ctx.beginPath();
-      ctx.moveTo(x1, y1);
+      ctx.moveTo(rx1, ry1);
       ctx.lineTo(vx, vy);
-      ctx.lineTo(x2, y2);
+      ctx.lineTo(rx2, ry2);
       ctx.stroke();
 
-      // Arc
-      const a1 = Math.atan2(y1 - vy, x1 - vx);
-      const a2 = Math.atan2(y2 - vy, x2 - vx);
-      let diff = a2 - a1;
-      while (diff > Math.PI) diff -= 2 * Math.PI;
-      while (diff < -Math.PI) diff += 2 * Math.PI;
-      const r = Math.min(36 * sf, Math.hypot(x1 - vx, y1 - vy) * 0.45, Math.hypot(x2 - vx, y2 - vy) * 0.45);
+      const r = Math.min(
+        38 * sf,
+        Math.hypot(rx1 - vx, ry1 - vy) * 0.45,
+        Math.hypot(rx2 - vx, ry2 - vy) * 0.45
+      );
       if (r > 6) {
+        const endA = angGeo.startAngleRad + angGeo.sweepAngleRad;
         ctx.beginPath();
         ctx.moveTo(vx, vy);
-        ctx.arc(vx, vy, r, a1, a1 + diff, diff < 0);
+        ctx.arc(vx, vy, r, angGeo.startAngleRad, endA, angGeo.canvasAnticlockwise);
         ctx.closePath();
         ctx.fillStyle = `${itemColor}36`;
         ctx.fill();
 
         ctx.beginPath();
-        ctx.arc(vx, vy, r, a1, a1 + diff, diff < 0);
+        ctx.arc(vx, vy, r, angGeo.startAngleRad, endA, angGeo.canvasAnticlockwise);
         ctx.strokeStyle = itemColor;
         ctx.lineWidth = 2 * sf;
         ctx.stroke();
       }
 
-      const deg = computeAngleDegrees(p1, vertex, p2, aspect);
-      const midA = a1 + diff / 2;
       const labelDist = Math.max(48 * sf, r + 24 * sf);
+      const calloutLines = item.label.trim()
+        ? [item.label.trim(), angGeo.formattedSummary]
+        : [angGeo.formattedSummary];
       drawCalloutLabel(
         ctx,
-        vx + Math.cos(midA) * labelDist,
-        vy + Math.sin(midA) * labelDist,
-        [`${deg.toFixed(1)}°`],
+        vx + Math.cos(angGeo.midAngleRad) * labelDist,
+        vy + Math.sin(angGeo.midAngleRad) * labelDist,
+        calloutLines,
         itemColor,
         sf
       );

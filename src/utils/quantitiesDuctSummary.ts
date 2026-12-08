@@ -24,6 +24,7 @@ import {
   isotropicDistance,
   solveCircularArcFromThreePoints,
 } from './geometry';
+import { resolveAngleSectorGeometry } from './angleMeasureEngine';
 import { formatRadialMeasurementBadgeLines } from './radialArcMeasureEngine';
 import { getSmacnaGaugeLabel } from './hvacFittingsAndSizesEngine';
 import {
@@ -1006,7 +1007,32 @@ export function computeQuantitiesRowsAndTotals(
         totalArea += m.areaValue;
       }
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
-      primary = `${computeAngleDegrees(item.points[0], item.points[1], item.points[2], aspect).toFixed(1)}°`;
+      const angGeo = resolveAngleSectorGeometry(
+        item.points[0],
+        item.points[1],
+        item.points[2],
+        aspect,
+        item.angleMeta
+      );
+      primary = angGeo.formattedDeg;
+      const angleSecondaryParts: string[] = [];
+      if (angGeo.spanMode === 'REFLEX') angleSecondaryParts.push('>180°');
+      else if (angGeo.spanMode === 'SUPPLEMENT') angleSecondaryParts.push('180°−θ');
+      if (
+        angGeo.slopeText &&
+        (item.angleMeta?.showSlopePct ||
+          item.angleMeta?.mode === 'BASELINE_H' ||
+          item.angleMeta?.mode === 'BASELINE_V')
+      ) {
+        angleSecondaryParts.push(
+          angGeo.pitchRatioText
+            ? `${angGeo.slopeText} (${angGeo.pitchRatioText})`
+            : angGeo.slopeText
+        );
+      }
+      if (angleSecondaryParts.length > 0) {
+        secondary = angleSecondaryParts.join(' · ');
+      }
     } else if (item.type === 'NOTE') {
       primary = item.label || noteFallbackTitle;
     }

@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppLanguage,
   CadLayerInfo,
   CadTextAnnotation,
+  ClearanceAxisLock,
   ClearanceLaserMode,
+  ClearancePickAnchorMode,
   ClearanceRulePreset,
   MeasurementItem,
   MeasurementUnit,
@@ -116,10 +118,15 @@ export function useClearanceToolController({
   const [clearanceLaserMode, setClearanceLaserMode] = useState<ClearanceLaserMode>(
     initialClearanceLaserMode
   );
+  const [clearanceAxisLock, setClearanceAxisLock] = useState<ClearanceAxisLock>('AUTO');
+  const [clearancePickAnchorMode, setClearancePickAnchorMode] =
+    useState<ClearancePickAnchorMode>('POINT');
+  const [clearanceEdgeSnap, setClearanceEdgeSnap] = useState<boolean>(true);
   const [clearanceCrossDir, setClearanceCrossDir] =
     useState<ClearanceCrossDirection>('AUTO_SHORTEST');
   const [lockedClearanceSource, setLockedClearanceSource] =
     useState<LockedClearanceSource | null>(null);
+  const lastProbeRef = useRef<ClearanceProbeResult | null>(null);
 
   const solidObjectsOnPage = useMemo(
     () =>
@@ -314,7 +321,7 @@ export function useClearanceToolController({
       const pool = getFastRecognitionPool(rawNorm);
       const spatial =
         pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
-      return resolveClearanceProbe({
+      const res = resolveClearanceProbe({
         cursorNorm: rawNorm,
         mode: clearanceLaserMode,
         lockedSource: lockedClearanceSource,
@@ -336,7 +343,14 @@ export function useClearanceToolController({
         activeRulePreset,
         minClearanceMm: effectiveRuleMinMm,
         slabElevationMm,
+        zoom,
+        isCoarsePointer,
+        snapToEdges: clearanceEdgeSnap,
+        axisLock: clearanceAxisLock,
+        previousPrimaryOrientation: lastProbeRef.current?.primarySpan?.orientation,
       });
+      lastProbeRef.current = res;
+      return res;
     },
     [
       renderedPage,
@@ -355,6 +369,10 @@ export function useClearanceToolController({
       activeRulePreset,
       effectiveRuleMinMm,
       slabElevationMm,
+      zoom,
+      isCoarsePointer,
+      clearanceEdgeSnap,
+      clearanceAxisLock,
     ]
   );
 
@@ -378,12 +396,17 @@ export function useClearanceToolController({
           calibration: currentCalibration,
           pageWidthPx: renderedPage.width,
           pageHeightPx: renderedPage.height,
-          tolerancePx: Math.max(14, (isCoarsePointer ? 26 : 18) / Math.max(0.2, zoom)),
+          tolerancePx: Math.max(6, (isCoarsePointer ? 18 : 10) / Math.max(0.25, zoom)),
+          snapToEdges: clearanceEdgeSnap,
+          preferredAnchorMode: clearancePickAnchorMode,
         });
         if (picked) {
           setLockedClearanceSource(picked);
+          lastProbeRef.current = null;
           showToast(
-            t.clearanceLockedNotice(picked.label || t.clearanceSurfaceNames[picked.kind])
+            picked.kind === 'MANUAL' && !picked.label
+              ? t.clearancePointLockedNotice
+              : t.clearanceLockedNotice(picked.label || t.clearanceSurfaceNames[picked.kind])
           );
         } else {
           showToast(t.clearanceNoTargetHint);
@@ -413,6 +436,8 @@ export function useClearanceToolController({
       ductOuterCasingProfiles,
       currentCalibration,
       isCoarsePointer,
+      clearanceEdgeSnap,
+      clearancePickAnchorMode,
       showToast,
       t,
       runClearanceProbeAt,
@@ -461,18 +486,31 @@ export function useClearanceToolController({
     (nextMode: ClearanceLaserMode) => {
       setClearanceLaserMode(nextMode);
       setLockedClearanceSource(null);
+      lastProbeRef.current = null;
       onUpdatePreferences({ clearanceLaserMode: nextMode });
     },
     [onUpdatePreferences]
   );
 
+  const handleToggleClearanceEdgeSnap = useCallback(() => {
+    setClearanceEdgeSnap((prev) => !prev);
+  }, []);
+
   const handleUnlockClearanceSource = useCallback(() => {
     setLockedClearanceSource(null);
+    lastProbeRef.current = null;
   }, []);
 
   return {
     clearanceLaserMode,
     setClearanceLaserMode,
+    clearanceAxisLock,
+    setClearanceAxisLock,
+    clearancePickAnchorMode,
+    setClearancePickAnchorMode,
+    clearanceEdgeSnap,
+    setClearanceEdgeSnap,
+    handleToggleClearanceEdgeSnap,
     clearanceCrossDir,
     setClearanceCrossDir,
     lockedClearanceSource,

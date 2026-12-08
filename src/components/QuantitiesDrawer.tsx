@@ -99,7 +99,7 @@ interface QuantitiesDrawerProps {
     patch: Partial<
       Pick<
         MeasurementItem,
-        'curveMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
+        'curveMeta' | 'angleMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
       >
     >
   ) => void;

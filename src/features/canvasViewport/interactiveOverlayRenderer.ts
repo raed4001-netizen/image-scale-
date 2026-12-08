@@ -27,11 +27,11 @@ import {
 import {
   buildDoubleWallDuctSvgData,
   buildSvgPathWithCurves,
-  computeAngleDegrees,
   computePolygonMetrics,
   computePolylineMetrics,
   formatDistanceLabel,
 } from '../../utils/geometry';
+import { resolveAngleSectorGeometry } from '../../utils/angleMeasureEngine';
 import type { SmartDuctDraftAnalysis } from '../../utils/smartDuctPathEngine';
 import { formatVisualPolarAngleDeg } from '../../utils/snapEngine';
 import type {
@@ -845,12 +845,49 @@ export function renderInteractiveOverlayCanvas({
         }
         if (ptsNorm.length === 3) {
           const aspect = pageW / Math.max(1, pageH);
-          const deg = computeAngleDegrees(ptsNorm[0], ptsNorm[1], ptsNorm[2], aspect);
+          const angGeo = resolveAngleSectorGeometry(ptsNorm[0], ptsNorm[1], ptsNorm[2], aspect);
+          const vx = ptsScr[1].x;
+          const vy = ptsScr[1].y;
+          const r = Math.min(
+            42,
+            Math.hypot(ptsScr[0].x - vx, ptsScr[0].y - vy) * 0.48,
+            Math.hypot(ptsScr[2].x - vx, ptsScr[2].y - vy) * 0.48
+          );
+          if (r > 6 && !angGeo.isFullCircle) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.moveTo(vx, vy);
+            ctx.arc(
+              vx,
+              vy,
+              r,
+              angGeo.startAngleRad,
+              angGeo.startAngleRad + angGeo.sweepAngleRad,
+              angGeo.canvasAnticlockwise
+            );
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(251, 113, 133, 0.22)';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(
+              vx,
+              vy,
+              r,
+              angGeo.startAngleRad,
+              angGeo.startAngleRad + angGeo.sweepAngleRad,
+              angGeo.canvasAnticlockwise
+            );
+            ctx.strokeStyle = '#FB7185';
+            ctx.lineWidth = 1.8;
+            ctx.stroke();
+            ctx.restore();
+          }
+          const labelDist = Math.max(48, r + 24);
           drawCalloutCanvas(
             ctx,
-            ptsScr[1].x,
-            ptsScr[1].y - 28,
-            [`${deg.toFixed(1)}°`],
+            vx + Math.cos(angGeo.midAngleRad) * labelDist,
+            vy + Math.sin(angGeo.midAngleRad) * labelDist,
+            [angGeo.formattedSummary],
             '#FB7185',
             true
           );

@@ -31,7 +31,6 @@ import {
   resolveEffectiveMinClearanceMm,
 } from '../utils/clearanceMeasureEngine';
 import {
-  computeAngleDegrees,
   computeCurveMeasurementMetrics,
   computePolygonMetrics,
   computePolylineMetrics,
@@ -39,6 +38,7 @@ import {
   normalizeSelectedVertexIndices,
   toggleMultiVertexSelection,
 } from '../utils/geometry';
+import { resolveAngleSectorGeometry } from '../utils/angleMeasureEngine';
 import { classifyGeneralMeasurementFittings } from '../utils/generalMeasureFittingEngine';
 import { formatSmartGroupMeasurementLabel } from '../utils/measurementGroupEngine';
 
@@ -65,7 +65,7 @@ interface FloatingMeasurementEditBarProps {
     patch: Partial<
       Pick<
         MeasurementItem,
-        'curveMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
+        'curveMeta' | 'angleMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
       >
     >
   ) => void;
@@ -182,13 +182,13 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
       ).text;
     }
     if (item.type === 'ANGLE' && item.points.length >= 3) {
-      const deg = computeAngleDegrees(
+      return resolveAngleSectorGeometry(
         item.points[0],
         item.points[1],
         item.points[2],
-        pageWidthPx / Math.max(1, pageHeightPx)
-      );
-      return `${deg.toFixed(1)}°`;
+        pageWidthPx / Math.max(1, pageHeightPx),
+        item.angleMeta
+      ).formattedSummary;
     }
     if (item.type === 'AREA' && item.points.length >= 3) {
       return computePolygonMetrics(
@@ -960,6 +960,92 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
             }}
             className="min-h-[34px] min-w-[140px] flex-1 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[26px]"
           />
+        </div>
+      )}
+
+      {/* Row 3 (Angle Measurements): Span Mode (Interior / Supplement / Reflex >180°), Precision, Slope % */}
+      {item.type === 'ANGLE' && item.points.length >= 3 && onUpdateMeasurementFields && (
+        <div
+          data-testid="floating-edit-angle-bar"
+          className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
+        >
+          <div className="flex items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+            {(
+              [
+                { id: 'INTERIOR', label: t.angleSpanInterior, testId: 'floating-edit-angle-span-interior' },
+                { id: 'SUPPLEMENT', label: t.angleSpanSupplement, testId: 'floating-edit-angle-span-supplement' },
+                { id: 'REFLEX', label: t.angleSpanReflex, testId: 'floating-edit-angle-span-reflex' },
+              ] as const
+            ).map((opt) => {
+              const curSpan = item.angleMeta?.spanMode ?? 'INTERIOR';
+              const active = curSpan === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={opt.testId}
+                  aria-pressed={active}
+                  onClick={() =>
+                    onUpdateMeasurementFields(item.id, {
+                      angleMeta: {
+                        ...(item.angleMeta ?? {}),
+                        spanMode: opt.id,
+                      },
+                    })
+                  }
+                  className={`font-mono-tabular min-h-[34px] rounded px-2 py-0.5 font-semibold whitespace-nowrap transition-colors sm:min-h-[24px] ${
+                    active
+                      ? 'bg-[#FB7185] text-[#0B0F14]'
+                      : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            data-testid="floating-edit-angle-precision"
+            aria-pressed={(item.angleMeta?.precisionDecimals ?? 1) === 2}
+            onClick={() =>
+              onUpdateMeasurementFields(item.id, {
+                angleMeta: {
+                  ...(item.angleMeta ?? {}),
+                  precisionDecimals: item.angleMeta?.precisionDecimals === 2 ? 1 : 2,
+                },
+              })
+            }
+            className={`font-mono-tabular min-h-[34px] rounded-lg border px-2 py-0.5 font-semibold whitespace-nowrap transition-colors sm:min-h-[26px] ${
+              item.angleMeta?.precisionDecimals === 2
+                ? 'border-[#38BDF8] bg-[#38BDF8]/18 text-[#38BDF8]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            {item.angleMeta?.precisionDecimals === 2 ? '0.01°' : '0.1°'}
+          </button>
+
+          <button
+            type="button"
+            data-testid="floating-edit-angle-slope"
+            aria-pressed={Boolean(item.angleMeta?.showSlopePct)}
+            onClick={() =>
+              onUpdateMeasurementFields(item.id, {
+                angleMeta: {
+                  ...(item.angleMeta ?? {}),
+                  showSlopePct: !item.angleMeta?.showSlopePct,
+                },
+              })
+            }
+            className={`min-h-[34px] rounded-lg border px-2 py-0.5 font-semibold whitespace-nowrap transition-colors sm:min-h-[26px] ${
+              item.angleMeta?.showSlopePct
+                ? 'border-[#34D399] bg-[#34D399]/18 text-[#34D399]'
+                : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+            }`}
+          >
+            {t.angleSlopeBtn}
+          </button>
         </div>
       )}
     </aside>

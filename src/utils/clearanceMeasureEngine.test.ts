@@ -329,3 +329,342 @@ test('evaluateClearanceStatus classifies CLASH, WARN (20% buffer), PASS, and UNR
   assert.equal(unrated.status, 'UNRATED');
 });
 
+test('PICK_SOURCE scales snap tolerance by zoom and tracks cursor smoothly without teleporting to corners', () => {
+  const lockedSourceEdge = {
+    p1: { x: 0.2, y: 0.1 },
+    p2: { x: 0.2, y: 0.9 },
+    kind: 'CAD_WALL' as const,
+  };
+  const targetWall: PdfVectorSegment = {
+    p1: { x: 0.6, y: 0.2 },
+    p2: { x: 0.6, y: 0.8 },
+    lengthNorm: 0.6,
+    layerIndex: 0,
+  };
+
+  // At zoom=4, snap tolerance is ~10 / (1000 * 4) = 0.0025 norm.
+  // Cursor at x=0.594 is 0.006 away from targetWall (x=0.6) -> should NOT magnet-snap at zoom=4!
+  const resZoomedIn = resolveClearanceProbe({
+    cursorNorm: { x: 0.594, y: 0.5 },
+    mode: 'PICK_SOURCE',
+    lockedSource: {
+      kind: 'CAD_WALL',
+      edges: [lockedSourceEdge],
+    },
+    vectorSegments: [targetWall],
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+    zoom: 4,
+    snapToEdges: true,
+  });
+
+  assert.ok(resZoomedIn.primarySpan);
+  assert.equal(resZoomedIn.probePoint.x, 0.594);
+  assert.equal(resZoomedIn.primarySpan.p2.x, 0.594);
+  assert.equal(resZoomedIn.primarySpan.targetKind, 'MANUAL');
+
+  // When pointer moves directly to within zoom-scaled tolerance (0.0015 < 0.0025), it cleanly snaps to wall x=0.6
+  const resNear = resolveClearanceProbe({
+    cursorNorm: { x: 0.5985, y: 0.5 },
+    mode: 'PICK_SOURCE',
+    lockedSource: {
+      kind: 'CAD_WALL',
+      edges: [lockedSourceEdge],
+    },
+    vectorSegments: [targetWall],
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+    zoom: 4,
+    snapToEdges: true,
+  });
+
+  assert.ok(resNear.primarySpan);
+  assert.equal(resNear.primarySpan.p2.x, 0.6);
+  assert.equal(resNear.primarySpan.targetKind, 'CAD_WALL');
+
+  // With snapToEdges: false (Free Aim / Alt), even 0.0015 away stays unlocked at cursorNorm without jumping
+  const resFree = resolveClearanceProbe({
+    cursorNorm: { x: 0.5985, y: 0.5 },
+    mode: 'PICK_SOURCE',
+    lockedSource: {
+      kind: 'CAD_WALL',
+      edges: [lockedSourceEdge],
+    },
+    vectorSegments: [targetWall],
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+    zoom: 4,
+    snapToEdges: false,
+  });
+
+  assert.ok(resFree.primarySpan);
+  assert.equal(resFree.primarySpan.p2.x, 0.5985);
+  assert.equal(resFree.primarySpan.targetKind, 'MANUAL');
+});
+
+test('AUTO_PAIR near H/V wall corners ignores clamped endpoint angles and respects axisLock + hysteresis', () => {
+  // Rectangular room/corridor with walls at x=0.20..0.44 and y=0.30..0.70
+  // Cursor at (0.31, 0.27) is just outside a short vertical stub wall corner at (0.32, 0.29)->(0.32, 0.40)
+  // plus wide corridor walls at x=0.20 and x=0.46 (H gap = 0.26) and y=0.10 and y=0.50 (V gap = 0.40)
+  const segs: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.05 }, p2: { x: 0.2, y: 0.85 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.46, y: 0.05 }, p2: { x: 0.46, y: 0.85 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.1, y: 0.1 }, p2: { x: 0.8, y: 0.1 }, lengthNorm: 0.7, layerIndex: 0 },
+    { p1: { x: 0.1, y: 0.5 }, p2: { x: 0.8, y: 0.5 }, lengthNorm: 0.7, layerIndex: 0 },
+    // Orthogonal corner stub ending at (0.35, 0.30) whose clamped t=0 endpoint is close & oblique to cursor (0.32, 0.25)
+    { p1: { x: 0.35, y: 0.3 }, p2: { x: 0.35, y: 0.45 }, lengthNorm: 0.15, layerIndex: 0 },
+  ];
+
+  // Cursor at (0.32, 0.25) is near the corner of orthogonal wall (0.35, 0.30)
+  const noFakeDiag = resolveClearanceProbe({
+    cursorNorm: { x: 0.32, y: 0.25 },
+    mode: 'AUTO_PAIR',
+    vectorSegments: segs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+  assert.ok(noFakeDiag.primarySpan);
+  assert.notEqual(noFakeDiag.primarySpan.orientation, 'PERP');
+  assert.equal(noFakeDiag.primarySpan.orientation, 'H');
+
+  // Axis lock 'V' forces vertical span even though H gap (0.26) is smaller than V gap (0.40)
+  const lockedV = resolveClearanceProbe({
+    cursorNorm: { x: 0.32, y: 0.25 },
+    mode: 'AUTO_PAIR',
+    axisLock: 'V',
+    vectorSegments: segs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+  assert.ok(lockedV.primarySpan);
+  assert.equal(lockedV.primarySpan.orientation, 'V');
+  assert.equal(lockedV.primarySpan.trueGapMm, 4000);
+
+  // Hysteresis keeps 'V' when H is only slightly tighter (~10% tighter: H=0.20, V=0.22 -> 0.22 * 0.82 = 0.1804 < 0.20)
+  const hystSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.1 }, p2: { x: 0.2, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.4, y: 0.1 }, p2: { x: 0.4, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 }, // H = 0.20
+    { p1: { x: 0.1, y: 0.2 }, p2: { x: 0.9, y: 0.2 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.1, y: 0.42 }, p2: { x: 0.9, y: 0.42 }, lengthNorm: 0.8, layerIndex: 0 }, // V = 0.22
+  ];
+  const keepV = resolveClearanceProbe({
+    cursorNorm: { x: 0.3, y: 0.3 },
+    mode: 'AUTO_PAIR',
+    previousPrimaryOrientation: 'V',
+    vectorSegments: hystSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+  assert.equal(keepV.primarySpan?.orientation, 'V');
+
+  // When H is decisively tighter (H=0.14 vs V=0.22 -> 0.22*0.82 = 0.1804 > 0.14), it switches to 'H'
+  const switchSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.1 }, p2: { x: 0.2, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.34, y: 0.1 }, p2: { x: 0.34, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 }, // H = 0.14
+    { p1: { x: 0.1, y: 0.2 }, p2: { x: 0.9, y: 0.2 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.1, y: 0.42 }, p2: { x: 0.9, y: 0.42 }, lengthNorm: 0.8, layerIndex: 0 }, // V = 0.22
+  ];
+  const switchToH = resolveClearanceProbe({
+    cursorNorm: { x: 0.27, y: 0.3 },
+    mode: 'AUTO_PAIR',
+    previousPrimaryOrientation: 'V',
+    vectorSegments: switchSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+  assert.equal(switchToH.primarySpan?.orientation, 'H');
+});
+
+test('filterSheetBackgroundGridEdges ignores full-sheet drafting grid lines while keeping structural walls intact', () => {
+  const segs: PdfVectorSegment[] = [];
+  // Generate 16 uniform full-sheet vertical & horizontal background grid lines (like sampleBlueprint.ts)
+  for (let i = 1; i <= 16; i++) {
+    const pos = i * 0.055;
+    segs.push({ p1: { x: pos, y: 0.04 }, p2: { x: pos, y: 0.96 }, lengthNorm: 0.92, layerIndex: 0 });
+    segs.push({ p1: { x: 0.04, y: pos }, p2: { x: 0.96, y: pos }, lengthNorm: 0.92, layerIndex: 0 });
+  }
+  // Real room walls forming a corridor x=0.30..0.55
+  segs.push({ p1: { x: 0.3, y: 0.25 }, p2: { x: 0.3, y: 0.7 }, lengthNorm: 0.45, layerIndex: 0 });
+  segs.push({ p1: { x: 0.55, y: 0.25 }, p2: { x: 0.55, y: 0.7 }, lengthNorm: 0.45, layerIndex: 0 });
+
+  const res = resolveClearanceProbe({
+    cursorNorm: { x: 0.42, y: 0.47 },
+    mode: 'AUTO_PAIR',
+    vectorSegments: segs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+
+  assert.ok(res.primarySpan);
+  // Real walls are 0.25 apart = 2500 mm (must NOT snap to 0.055 = 550 mm drafting grid spacing!)
+  assert.equal(res.primarySpan.trueGapMm, 2500);
+});
+
+test('PICK_SOURCE in POINT mode locks open-space clicks or exact corners cleanly and honors axisLock', () => {
+  const wallSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.2 }, p2: { x: 0.2, y: 0.8 }, lengthNorm: 0.6, layerIndex: 0 },
+    { p1: { x: 0.2, y: 0.2 }, p2: { x: 0.7, y: 0.2 }, lengthNorm: 0.5, layerIndex: 0 },
+    { p1: { x: 0.65, y: 0.2 }, p2: { x: 0.65, y: 0.8 }, lengthNorm: 0.6, layerIndex: 0 },
+  ];
+
+  // 1) Open-space click far from any edge still creates a MANUAL POINT lock right where user clicked
+  const openPick = findClearanceSourceAtPoint({
+    cursorNorm: { x: 0.35, y: 0.52 },
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    preferredAnchorMode: 'POINT',
+    snapToEdges: true,
+    tolerancePx: 10,
+  });
+  assert.ok(openPick);
+  assert.equal(openPick.kind, 'MANUAL');
+  assert.equal(openPick.anchorMode, 'POINT');
+  assert.deepEqual(openPick.anchorHint, { x: 0.35, y: 0.52 });
+
+  // Moving target cursor away from locked open start keeps p1 pinned strictly at (0.35, 0.52)
+  const openProbe = resolveClearanceProbe({
+    cursorNorm: { x: 0.648, y: 0.6 },
+    mode: 'PICK_SOURCE',
+    lockedSource: openPick,
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+    zoom: 1,
+    snapToEdges: true,
+    axisLock: 'H',
+  });
+  assert.ok(openProbe.primarySpan);
+  assert.deepEqual(openProbe.primarySpan.p1, { x: 0.35, y: 0.52 });
+  assert.equal(openProbe.primarySpan.p2.y, 0.52);
+  assert.equal(openProbe.primarySpan.p2.x, 0.65);
+  assert.equal(openProbe.primarySpan.orientation, 'H');
+
+  // 2) Clicking near corner (0.2, 0.2) within tolerance snaps anchorHint cleanly to the exact corner without sliding along edges
+  const cornerPick = findClearanceSourceAtPoint({
+    cursorNorm: { x: 0.204, y: 0.204 },
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    preferredAnchorMode: 'POINT',
+    snapToEdges: true,
+    tolerancePx: 12,
+  });
+  assert.ok(cornerPick);
+  assert.equal(cornerPick.anchorMode, 'POINT');
+  assert.deepEqual(cornerPick.anchorHint, { x: 0.2, y: 0.2 });
+
+  // Moving pointer elsewhere does NOT slide p1 away from corner (0.2, 0.2)
+  const cornerProbe = resolveClearanceProbe({
+    cursorNorm: { x: 0.5, y: 0.6 },
+    mode: 'PICK_SOURCE',
+    lockedSource: cornerPick,
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+    snapToEdges: false,
+  });
+  assert.ok(cornerProbe.primarySpan);
+  assert.deepEqual(cornerProbe.primarySpan.p1, { x: 0.2, y: 0.2 });
+  assert.deepEqual(cornerProbe.primarySpan.p2, { x: 0.5, y: 0.6 });
+});
+
+test('Free Aim (snapToEdges: false) starts at exact cursor position in both PICK_SOURCE and AUTO_PAIR', () => {
+  const wallSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.1 }, p2: { x: 0.2, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.6, y: 0.1 }, p2: { x: 0.6, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+  ];
+
+  // Even clicking very close (0.203, 0.5) to wall x=0.20 ignores edge snap when snapToEdges=false
+  const freePick = findClearanceSourceAtPoint({
+    cursorNorm: { x: 0.203, y: 0.5 },
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    preferredAnchorMode: 'EDGE',
+    snapToEdges: false,
+    tolerancePx: 20,
+  });
+  assert.ok(freePick);
+  assert.equal(freePick.kind, 'MANUAL');
+  assert.deepEqual(freePick.anchorHint, { x: 0.203, y: 0.5 });
+
+  // AUTO_PAIR with snapToEdges=false measures directly from cursor position outward instead of wall-to-wall spanning
+  const freeAuto = resolveClearanceProbe({
+    cursorNorm: { x: 0.35, y: 0.5 },
+    mode: 'AUTO_PAIR',
+    snapToEdges: false,
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+  assert.ok(freeAuto.primarySpan);
+  assert.deepEqual(freeAuto.primarySpan.p1, { x: 0.35, y: 0.5 });
+  assert.equal(freeAuto.primarySpan.p2.x, 0.2);
+  assert.equal(freeAuto.primarySpan.trueGapMm, 1500);
+});
+

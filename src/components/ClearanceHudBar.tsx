@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Layers,
   Lock,
+  Magnet,
   ScanLine,
   SlidersHorizontal,
   Unlock,
@@ -11,7 +12,9 @@ import {
 } from 'lucide-react';
 import {
   AppLanguage,
+  ClearanceAxisLock,
   ClearanceLaserMode,
+  ClearancePickAnchorMode,
   ClearanceRulePreset,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
@@ -43,6 +46,12 @@ interface ClearanceHudBarProps {
   lockedSource: LockedClearanceSource | null;
   hasAuditableDucts?: boolean;
   onChangeMode: (next: ClearanceLaserMode) => void;
+  axisLock?: ClearanceAxisLock;
+  pickAnchorMode?: ClearancePickAnchorMode;
+  snapToEdges?: boolean;
+  onChangeAxisLock?: (next: ClearanceAxisLock) => void;
+  onChangePickAnchorMode?: (next: ClearancePickAnchorMode) => void;
+  onToggleSnapToEdges?: () => void;
   onChangeCrossDir: (dir: 'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W') => void;
   onChangeRulePreset?: (preset: ClearanceRulePreset) => void;
   onChangeMinClearanceMm?: (nextMm: number) => void;
@@ -198,7 +207,7 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
             )}
 
             {sourceSurfaceText && targetSurfaceText && (
-              <div className="hidden items-center gap-1.5 text-[11px] text-[#94A3B8] lg:flex">
+              <div className="hidden items-center gap-1.5 text-[11px] text-[#94A3B8] 2xl:flex">
                 <span
                   className={`max-w-[95px] truncate ${
                     primary?.sourceKind === 'DUCT_OUTER' ? 'text-[#34D399]' : ''
@@ -241,6 +250,12 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
   lockedSource,
   hasAuditableDucts = false,
   onChangeMode,
+  axisLock = 'AUTO',
+  pickAnchorMode = 'POINT',
+  snapToEdges = true,
+  onChangeAxisLock,
+  onChangePickAnchorMode,
+  onToggleSnapToEdges,
   onChangeCrossDir,
   onChangeRulePreset,
   onChangeMinClearanceMm,
@@ -269,7 +284,7 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
     <div
       data-testid="clearance-hud-bar"
       onPointerDown={(e) => e.stopPropagation()}
-      className="pointer-events-auto absolute top-2 inset-x-2 z-30 flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-[#243040] bg-[#131A22]/[0.98] px-2 py-1.5 text-xs shadow-2xl sm:top-3 sm:inset-x-auto sm:start-3 sm:max-w-[calc(100%-240px)] sm:flex-nowrap sm:gap-2 sm:bg-[#131A22]/96 sm:px-2.5 sm:backdrop-blur-sm"
+      className="pointer-events-auto absolute top-2 inset-x-2 z-30 flex flex-wrap items-center justify-start gap-1 overflow-hidden rounded-xl border border-[#243040] bg-[#131A22]/[0.98] px-1.5 py-1.5 text-xs shadow-2xl sm:top-3 sm:inset-x-auto sm:start-3 sm:max-w-[calc(100%-240px)] sm:flex-wrap sm:justify-start sm:gap-1.5 sm:bg-[#131A22]/96 sm:px-2.5 sm:backdrop-blur-sm 2xl:flex-nowrap"
     >
       {/* Mode Segmented Control */}
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
@@ -286,7 +301,7 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
             data-testid={`clearance-mode-${m.id.toLowerCase()}`}
             aria-pressed={mode === m.id}
             onClick={() => onChangeMode(m.id)}
-            className={`min-h-[44px] rounded-md px-2 py-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[30px] sm:px-2.5 ${
+            className={`min-h-[40px] rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[30px] sm:px-2.5 sm:text-[11px] ${
               mode === m.id
                 ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
                 : 'text-[#94A3B8] hover:text-[#F1F5F9]'
@@ -296,6 +311,73 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
           </button>
         ))}
       </div>
+
+      {/* Pick Anchor Mode (Point | Slide Edge) in PICK_SOURCE */}
+      {mode === 'PICK_SOURCE' && onChangePickAnchorMode && (
+        <div
+          className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5"
+          data-testid="clearance-pick-anchor-group"
+        >
+          {(['POINT', 'EDGE'] as const).map((am) => (
+            <button
+              key={am}
+              type="button"
+              data-testid={`clearance-pick-anchor-${am.toLowerCase()}`}
+              aria-pressed={pickAnchorMode === am}
+              onClick={() => onChangePickAnchorMode(am)}
+              className={`min-h-[40px] rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[30px] sm:px-2 sm:text-[10.5px] ${
+                pickAnchorMode === am
+                  ? 'bg-[#1B2430] font-semibold text-[#00E5FF]'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              {am === 'POINT' ? t.clearanceAnchorPointBtn : t.clearanceAnchorEdgeBtn}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Axis Lock (Auto / H / V) in AUTO_PAIR & PICK_SOURCE */}
+      {(mode === 'AUTO_PAIR' || mode === 'PICK_SOURCE') && onChangeAxisLock && (
+        <div
+          className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5"
+          data-testid="clearance-axis-lock-group"
+        >
+          {(['AUTO', 'H', 'V'] as const).map((ax) => (
+            <button
+              key={ax}
+              type="button"
+              data-testid={`clearance-axis-${ax.toLowerCase()}`}
+              aria-pressed={axisLock === ax}
+              onClick={() => onChangeAxisLock(ax)}
+              className={`min-h-[40px] rounded-md px-1.5 py-1 text-[10px] font-medium transition-colors whitespace-nowrap shrink-0 sm:min-h-[30px] sm:px-2 sm:text-[10.5px] ${
+                axisLock === ax
+                  ? 'bg-[#1B2430] font-semibold text-[#34D399]'
+                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+              }`}
+            >
+              {t.clearanceAxisLockLabels[ax]}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {onToggleSnapToEdges && (
+        <button
+          type="button"
+          data-testid="clearance-snap-toggle-btn"
+          aria-pressed={snapToEdges}
+          onClick={onToggleSnapToEdges}
+          className={`flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border px-2 py-1 text-[10.5px] font-semibold transition-colors whitespace-nowrap sm:min-h-[30px] sm:px-2 sm:text-[11px] ${
+            snapToEdges
+              ? 'border-[#00E5FF]/55 bg-[#00E5FF]/14 text-[#00E5FF] hover:bg-[#00E5FF]/22'
+              : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:border-[#34D399]/50 hover:text-[#34D399]'
+          }`}
+        >
+          <Magnet className="h-3 w-3 shrink-0" aria-hidden="true" />
+          <span>{snapToEdges ? t.clearanceSnapBtn : t.clearanceSnapOffBtn}</span>
+        </button>
+      )}
 
       {/* Rule Preset, Custom Min Limit & Optional Slab EL Popover */}
       {(onChangeMinClearanceMm || onChangeRulePreset) && (

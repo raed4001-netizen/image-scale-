@@ -233,6 +233,10 @@ export interface CurveMeasurementMeta {
 
 export type ClearanceLaserMode = 'AUTO_PAIR' | 'FOUR_WAY_CROSS' | 'PICK_SOURCE';
 
+export type ClearanceAxisLock = 'AUTO' | 'H' | 'V';
+
+export type ClearancePickAnchorMode = 'POINT' | 'EDGE';
+
 export type ClearanceSurfaceKind =
   | 'DUCT_OUTER'
   | 'CAD_WALL'
@@ -268,6 +272,17 @@ export interface ClearanceMeasurementMeta {
   isVerticalClash?: boolean;
   fixNote?: string;
   isAutoAudit?: boolean;
+}
+
+export type AngleMeasureMode = 'THREE_PT' | 'TWO_LINES' | 'BASELINE_H' | 'BASELINE_V';
+
+export type AngleMeasureSpanMode = 'INTERIOR' | 'REFLEX' | 'SUPPLEMENT';
+
+export interface AngleMeasurementMeta {
+  mode?: AngleMeasureMode;
+  spanMode?: AngleMeasureSpanMode;
+  precisionDecimals?: 1 | 2;
+  showSlopePct?: boolean;
 }
 
 export interface CarriedHvacSpecSnapshot {
@@ -335,6 +350,7 @@ export interface MeasurementItem {
   cadLayerIndex?: number;
   curveMeta?: CurveMeasurementMeta;
   clearanceMeta?: ClearanceMeasurementMeta;
+  angleMeta?: AngleMeasurementMeta;
   createdAt: number;
   ductMeta?: DuctRunMetadata;
   segmentCurves?: DuctSegmentCurve[];
@@ -381,6 +397,8 @@ export interface UserPreferences {
   ductSnapMode?: DuctSnapMode;
   ductDimensionUnit?: 'mm' | 'cm';
   clearanceLaserMode?: ClearanceLaserMode;
+  clearancePickAnchorMode?: ClearancePickAnchorMode;
+  clearanceEdgeSnap?: boolean;
   clearanceRulePreset?: ClearanceRulePreset;
   clearanceSlabElevationMm?: number;
   minClearanceMm?: number;
@@ -390,6 +408,7 @@ export interface UserPreferences {
   ductGaugeGuideline?: DuctGaugeGuidelineConfig;
   ductSheetWidthM?: number;
   ductSheetLengthM?: number;
+  angleMeasureMode?: AngleMeasureMode;
 }
 
 export interface PdfDimensionTextHint {

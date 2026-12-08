@@ -3,9 +3,11 @@ import {
   CadCurvePrimitive,
   CadLayerInfo,
   CadTextAnnotation,
+  ClearanceAxisLock,
   ClearanceAxisOrientation,
   ClearanceLaserMode,
   ClearanceMeasurementMeta,
+  ClearancePickAnchorMode,
   ClearanceRulePreset,
   ClearanceStatus,
   ClearanceSurfaceKind,
@@ -70,6 +72,7 @@ export interface LockedClearanceSource {
   ductItemId?: string;
   edges: ClearanceObstacleEdge[];
   anchorHint?: NormalizedPoint;
+  anchorMode?: ClearancePickAnchorMode;
   isContinuousChain?: boolean;
 }
 
@@ -141,6 +144,11 @@ export interface ResolveClearanceProbeInput {
   activeRulePreset?: ClearanceRulePreset;
   minClearanceMm?: number;
   slabElevationMm?: number;
+  zoom?: number;
+  isCoarsePointer?: boolean;
+  snapToEdges?: boolean;
+  axisLock?: ClearanceAxisLock;
+  previousPrimaryOrientation?: ClearanceAxisOrientation;
 }
 
 export const DEFAULT_MIN_CLEARANCE_MM = 100;
@@ -977,6 +985,95 @@ function filterDenseHatchNoise(
   return keep;
 }
 
+/**
+ * Filters uniform sheet-wide drafting/framing grids (>=6 nearly axis-aligned segments on the
+ * same layer spanning >=62% of page width/height at uniform spacing) so clearance beams
+ * never lock onto faint background grid lines instead of real walls/ducts.
+ */
+function filterSheetBackgroundGridEdges(
+  edges: ClearanceObstacleEdge[],
+  aspect: number
+): ClearanceObstacleEdge[] {
+  if (edges.length < 6) return edges;
+
+  const isUniformGridSet = (
+    items: Array<{ idx: number; coord: number }>
+  ): Set<number> | null => {
+    if (items.length < 6) return null;
+    items.sort((a, b) => a.coord - b.coord);
+    const uniqueLines: Array<{ coord: number; indices: number[] }> = [];
+    for (const item of items) {
+      const last = uniqueLines[uniqueLines.length - 1];
+      if (last && Math.abs(item.coord - last.coord) <= 0.002) {
+        last.indices.push(item.idx);
+      } else {
+        uniqueLines.push({ coord: item.coord, indices: [item.idx] });
+      }
+    }
+    if (uniqueLines.length < 6) return null;
+
+    const deltas: number[] = [];
+    for (let i = 1; i < uniqueLines.length; i++) {
+      const d = uniqueLines[i].coord - uniqueLines[i - 1].coord;
+      if (d > 0.004 && d <= 0.14) deltas.push(d);
+    }
+    if (deltas.length < 5) return null;
+    deltas.sort((a, b) => a - b);
+    const med = deltas[Math.floor(deltas.length / 2)];
+    const tol = Math.max(0.003, med * 0.18);
+
+    const gridIdx = new Set<number>();
+    let regularLinks = 0;
+    for (let i = 0; i < uniqueLines.length; i++) {
+      const dPrev = i > 0 ? uniqueLines[i].coord - uniqueLines[i - 1].coord : Infinity;
+      const dNext =
+        i + 1 < uniqueLines.length ? uniqueLines[i + 1].coord - uniqueLines[i].coord : Infinity;
+      const prevMatches = Math.abs(dPrev - med) <= tol;
+      const nextMatches = Math.abs(dNext - med) <= tol;
+      if (prevMatches || nextMatches) {
+        if (nextMatches) regularLinks++;
+        for (const edgeIdx of uniqueLines[i].indices) gridIdx.add(edgeIdx);
+      }
+    }
+    return regularLinks >= 4 ? gridIdx : null;
+  };
+
+  const vertByLayer = new Map<number, Array<{ idx: number; coord: number }>>();
+  const horizByLayer = new Map<number, Array<{ idx: number; coord: number }>>();
+  for (let i = 0; i < edges.length; i++) {
+    const ed = edges[i];
+    if (ed.ductItemId || ed.isCurveBoundary) continue;
+    const dxNorm = Math.abs(ed.p2.x - ed.p1.x);
+    const dyNorm = Math.abs(ed.p2.y - ed.p1.y);
+    const layerKey = ed.layerIndex ?? -1;
+    if (dxNorm * aspect <= 0.003 && dyNorm >= 0.62) {
+      const arr = vertByLayer.get(layerKey) ?? [];
+      arr.push({ idx: i, coord: (ed.p1.x + ed.p2.x) * 0.5 });
+      vertByLayer.set(layerKey, arr);
+    } else if (dyNorm <= 0.003 && dxNorm >= 0.62) {
+      const arr = horizByLayer.get(layerKey) ?? [];
+      arr.push({ idx: i, coord: (ed.p1.y + ed.p2.y) * 0.5 });
+      horizByLayer.set(layerKey, arr);
+    }
+  }
+
+  const dropIndices = new Set<number>();
+  for (const grp of vertByLayer.values()) {
+    const dropped = isUniformGridSet(grp);
+    if (dropped) {
+      for (const idx of dropped) dropIndices.add(idx);
+    }
+  }
+  for (const grp of horizByLayer.values()) {
+    const dropped = isUniformGridSet(grp);
+    if (dropped) {
+      for (const idx of dropped) dropIndices.add(idx);
+    }
+  }
+  if (dropIndices.size === 0) return edges;
+  return edges.filter((_, idx) => !dropIndices.has(idx));
+}
+
 function sampleCurvePrimitivesNear(
   primitives: CadCurvePrimitive[] | undefined,
   origin: NormalizedPoint,
@@ -1141,7 +1238,10 @@ function queryLocalObstacleEdges(params: {
     });
   }
 
-  const cleanCadEdges = filterDenseHatchNoise(cadEdges, aspect);
+  const cleanCadEdges = filterSheetBackgroundGridEdges(
+    filterDenseHatchNoise(cadEdges, aspect),
+    aspect
+  );
   const edges: ClearanceObstacleEdge[] = [...cleanCadEdges];
   let nearbyCurves: CadCurvePrimitive[] = [];
 
@@ -1538,6 +1638,8 @@ export function findClearanceSourceAtPoint(params: {
   pageWidthPx: number;
   pageHeightPx: number;
   tolerancePx?: number;
+  snapToEdges?: boolean;
+  preferredAnchorMode?: ClearancePickAnchorMode;
 }): LockedClearanceSource | null {
   const {
     cursorNorm,
@@ -1553,17 +1655,33 @@ export function findClearanceSourceAtPoint(params: {
     pageWidthPx,
     pageHeightPx,
     tolerancePx = 18,
+    snapToEdges = true,
+    preferredAnchorMode = 'EDGE',
   } = params;
 
+  if (!snapToEdges) {
+    return {
+      kind: 'MANUAL',
+      edges: [],
+      anchorHint: cursorNorm,
+      anchorMode: 'POINT',
+      isContinuousChain: false,
+    };
+  }
+
   const aspect = Math.max(0.05, pageWidthPx / Math.max(1, pageHeightPx));
-  const tolIso = Math.max(0.005, tolerancePx / Math.max(1, pageHeightPx));
+  const tolIso = Math.max(0.003, tolerancePx / Math.max(1, pageHeightPx));
   const ductProfiles =
     precomputedDuctProfiles ??
     buildDuctOuterCasingProfiles(savedDucts, calibration, pageWidthPx, pageHeightPx);
 
   // Priority 1: Check saved ducts & sized General runs (inside casing OR near outer face)
   const tolX = tolIso / aspect;
-  let bestDuct: { profile: DuctOuterCasingProfile; distIso: number } | null = null;
+  let bestDuct: {
+    profile: DuctOuterCasingProfile;
+    distIso: number;
+    projPoint: NormalizedPoint;
+  } | null = null;
   for (const dp of ductProfiles) {
     if (
       !doesProfileIntersectBounds(
@@ -1576,20 +1694,26 @@ export function findClearanceSourceAtPoint(params: {
     ) {
       continue;
     }
-    if (dp.isDuctCasing && dp.polygon.length >= 3 && isPointInPolygonNorm(cursorNorm, dp.polygon)) {
+    if (
+      preferredAnchorMode !== 'POINT' &&
+      dp.isDuctCasing &&
+      dp.polygon.length >= 3 &&
+      isPointInPolygonNorm(cursorNorm, dp.polygon)
+    ) {
       return {
         kind: 'DUCT_OUTER',
         label: dp.label,
         ductItemId: dp.item.id,
         edges: dp.edges,
         anchorHint: cursorNorm,
+        anchorMode: preferredAnchorMode,
         isContinuousChain: true,
       };
     }
     for (const edge of dp.edges) {
       const proj = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
       if (proj.distIso <= tolIso && (!bestDuct || proj.distIso < bestDuct.distIso)) {
-        bestDuct = { profile: dp, distIso: proj.distIso };
+        bestDuct = { profile: dp, distIso: proj.distIso, projPoint: proj.point };
       }
     }
   }
@@ -1599,20 +1723,36 @@ export function findClearanceSourceAtPoint(params: {
       label: bestDuct.profile.label,
       ductItemId: bestDuct.profile.item.id,
       edges: bestDuct.profile.edges,
-      anchorHint: cursorNorm,
-      isContinuousChain: true,
+      anchorHint: preferredAnchorMode === 'POINT' ? bestDuct.projPoint : cursorNorm,
+      anchorMode: preferredAnchorMode,
+      isContinuousChain: preferredAnchorMode === 'EDGE',
     };
   }
+  if (preferredAnchorMode === 'POINT') {
+    for (const dp of ductProfiles) {
+      if (dp.isDuctCasing && dp.polygon.length >= 3 && isPointInPolygonNorm(cursorNorm, dp.polygon)) {
+        return {
+          kind: 'DUCT_OUTER',
+          label: dp.label,
+          ductItemId: dp.item.id,
+          edges: dp.edges,
+          anchorHint: cursorNorm,
+          anchorMode: 'POINT',
+          isContinuousChain: false,
+        };
+      }
+    }
+  }
 
-  // Priority 2: Nearest clean CAD vector chain or curve primitive
+  // Priority 2: Nearest clean CAD vector chain, corner/endpoint, or curve primitive
   const layersByIndex = new Map<number, CadLayerInfo>();
   if (layers) {
     for (const l of layers) layersByIndex.set(l.index, l);
   }
   const textBoxes = buildTextExclusionBoxes(cadTextAnnotations);
-  const { edges: localEdges } = queryLocalObstacleEdges({
+  const { edges: localEdges, nearbyCurves } = queryLocalObstacleEdges({
     origin: cursorNorm,
-    maxRayIso: Math.max(0.28, tolIso * 6),
+    maxRayIso: Math.max(0.45, tolIso * 6),
     aspect,
     vectorSegments,
     curvePrimitives,
@@ -1623,6 +1763,9 @@ export function findClearanceSourceAtPoint(params: {
     ductProfiles: [],
   });
 
+  // Check corners / endpoints slightly ahead of interior segments in POINT mode so corners lock crisply
+  let bestCorner: { edge: ClearanceObstacleEdge; distIso: number; pt: NormalizedPoint } | null =
+    null;
   let bestEdge: { edge: ClearanceObstacleEdge; distIso: number; proj: NormalizedPoint } | null =
     null;
   for (const edge of localEdges) {
@@ -1630,7 +1773,64 @@ export function findClearanceSourceAtPoint(params: {
     if (p.distIso <= tolIso && (!bestEdge || p.distIso < bestEdge.distIso)) {
       bestEdge = { edge, distIso: p.distIso, proj: p.point };
     }
+    for (const ep of [edge.p1, edge.p2]) {
+      const dEp = isotropicDistance(cursorNorm, ep, aspect);
+      if (dEp <= tolIso * 0.85 && (!bestCorner || dEp < bestCorner.distIso)) {
+        bestCorner = { edge, distIso: dEp, pt: ep };
+      }
+    }
   }
+  for (const prim of nearbyCurves) {
+    const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
+    if (cp && cp.distIso <= tolIso && (!bestEdge || cp.distIso < bestEdge.distIso)) {
+      const layerName =
+        prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
+      bestEdge = {
+        edge: {
+          p1: cp.point,
+          p2: cp.point,
+          kind: classifyCadLayerSurfaceKind(layerName),
+          label: layerName,
+          layerIndex: prim.layerIndex,
+          isCurveBoundary: true,
+        },
+        distIso: cp.distIso,
+        proj: cp.point,
+      };
+    }
+  }
+
+  if (preferredAnchorMode === 'POINT') {
+    if (bestCorner && (!bestEdge || bestCorner.distIso <= bestEdge.distIso + tolIso * 0.2)) {
+      return {
+        kind: bestCorner.edge.kind,
+        label: bestCorner.edge.label,
+        edges: [bestCorner.edge],
+        anchorHint: bestCorner.pt,
+        anchorMode: 'POINT',
+        isContinuousChain: false,
+      };
+    }
+    if (bestEdge) {
+      return {
+        kind: bestEdge.edge.kind,
+        label: bestEdge.edge.label,
+        edges: [bestEdge.edge],
+        anchorHint: bestEdge.proj,
+        anchorMode: 'POINT',
+        isContinuousChain: false,
+      };
+    }
+    // Open coordinate click in POINT mode always starts right where clicked
+    return {
+      kind: 'MANUAL',
+      edges: [],
+      anchorHint: cursorNorm,
+      anchorMode: 'POINT',
+      isContinuousChain: false,
+    };
+  }
+
   if (bestEdge) {
     const chainedEdges = traceConnectedWallChain(bestEdge.edge, localEdges, aspect, 80);
     return {
@@ -1638,6 +1838,7 @@ export function findClearanceSourceAtPoint(params: {
       label: bestEdge.edge.label,
       edges: chainedEdges,
       anchorHint: bestEdge.proj,
+      anchorMode: 'EDGE',
       isContinuousChain: chainedEdges.length > 1,
     };
   }
@@ -1646,40 +1847,29 @@ export function findClearanceSourceAtPoint(params: {
 }
 
 /**
- * Computes shortest segment-to-segment pair between two edge sets (used for continuous Pick Lock
- * wall-to-wall / wall-to-duct minimum perpendicular span).
+ * Returns true only when an edge itself is genuinely oblique (neither horizontal nor vertical)
+ * and has meaningful length so H/V wall corner endpoints never trigger false diagonal snaps.
  */
-function findShortestLinkBetweenEdgeSets(
-  sourceEdges: ClearanceObstacleEdge[],
-  targetEdges: ClearanceObstacleEdge[],
-  aspect: number
-): { pSource: NormalizedPoint; pTarget: NormalizedPoint; distIso: number } | null {
-  let best: { pSource: NormalizedPoint; pTarget: NormalizedPoint; distIso: number } | null = null;
-  for (let i = 0; i < sourceEdges.length; i++) {
-    const se = sourceEdges[i];
-    for (let j = 0; j < targetEdges.length; j++) {
-      const te = targetEdges[j];
-      const cands = [
-        { a: se.p1, b: projectPointOnSegmentIso(se.p1, te.p1, te.p2, aspect) },
-        { a: se.p2, b: projectPointOnSegmentIso(se.p2, te.p1, te.p2, aspect) },
-      ];
-      for (const c of cands) {
-        if (!best || c.b.distIso < best.distIso) {
-          best = { pSource: c.a, pTarget: c.b.point, distIso: c.b.distIso };
-        }
-      }
-      const rands = [
-        { a: te.p1, b: projectPointOnSegmentIso(te.p1, se.p1, se.p2, aspect) },
-        { a: te.p2, b: projectPointOnSegmentIso(te.p2, se.p1, se.p2, aspect) },
-      ];
-      for (const c of rands) {
-        if (!best || c.b.distIso < best.distIso) {
-          best = { pSource: c.b.point, pTarget: c.a, distIso: c.b.distIso };
-        }
-      }
-    }
-  }
-  return best;
+function isGenuinelyDiagonalSegment(
+  edge: ClearanceObstacleEdge,
+  aspect: number,
+  minLenIso: number
+): boolean {
+  const dx = (edge.p2.x - edge.p1.x) * aspect;
+  const dy = edge.p2.y - edge.p1.y;
+  const len = Math.hypot(dx, dy);
+  if (len < minLenIso) return false;
+  const ux = Math.abs(dx / len);
+  const uy = Math.abs(dy / len);
+  return ux >= 0.04 && uy >= 0.04;
+}
+
+function effectiveGapWithHysteresis(
+  span: ClearanceSpanCandidate,
+  previousPrimaryOrientation?: ClearanceAxisOrientation
+): number {
+  if (!previousPrimaryOrientation) return span.gapIso;
+  return span.orientation === previousPrimaryOrientation ? span.gapIso * 0.82 : span.gapIso;
 }
 
 /**
@@ -1711,6 +1901,11 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     activeRulePreset,
     minClearanceMm,
     slabElevationMm,
+    zoom,
+    isCoarsePointer,
+    snapToEdges = true,
+    axisLock = 'AUTO',
+    previousPrimaryOrientation,
   } = input;
 
   const W = Math.max(1, pageWidthPx || 1000);
@@ -1733,11 +1928,15 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     (curvePrimitives?.length ?? 0) === 0 &&
     ductProfiles.length === 0;
 
-  // Mode: PICK_SOURCE when reference wall chain or duct is locked
-  if (mode === 'PICK_SOURCE' && lockedSource && lockedSource.edges.length > 0) {
+  // Mode: PICK_SOURCE when starting point or reference wall chain/duct is locked
+  if (
+    mode === 'PICK_SOURCE' &&
+    lockedSource &&
+    (lockedSource.anchorMode === 'POINT' || lockedSource.edges.length > 0)
+  ) {
     const { edges: rawLocalEdges, nearbyCurves } = queryLocalObstacleEdges({
       origin: cursorNorm,
-      maxRayIso: 0.08,
+      maxRayIso: 0.45,
       aspect,
       vectorSegments,
       curvePrimitives,
@@ -1751,7 +1950,10 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       (e) => !lockedSource.ductItemId || e.ductItemId !== lockedSource.ductItemId
     );
 
-    const snapTolIso = Math.max(0.012, 22 / H);
+    const effZoom = Math.max(0.25, zoom ?? 1);
+    const snapTolIso = !snapToEdges
+      ? 0
+      : Math.min(0.015, Math.max(0.0014, (isCoarsePointer ? 16 : 10) / (H * effZoom)));
     let hoveredTargetEdge: {
       edge: ClearanceObstacleEdge;
       point: NormalizedPoint;
@@ -1759,66 +1961,216 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       isCurve: boolean;
     } | null = null;
 
-    // Analytical curve hit check first for exact radial perpendicularity on circles/arcs
-    for (const prim of nearbyCurves) {
-      const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
-      if (cp && cp.distIso <= snapTolIso && (!hoveredTargetEdge || cp.distIso < hoveredTargetEdge.distIso)) {
-        const layerName =
-          prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
-        hoveredTargetEdge = {
-          edge: {
-            p1: cp.point,
-            p2: cp.point,
-            kind: classifyCadLayerSurfaceKind(layerName),
-            label: layerName,
-            layerIndex: prim.layerIndex,
-            isCurveBoundary: true,
-          },
-          point: cp.point,
-          distIso: cp.distIso,
-          isCurve: true,
-        };
+    if (snapTolIso > 0) {
+      // Check corners/endpoints first for crisp target locking
+      for (const edge of localEdges) {
+        for (const ep of [edge.p1, edge.p2]) {
+          const dEp = isotropicDistance(cursorNorm, ep, aspect);
+          if (
+            dEp <= snapTolIso * 0.78 &&
+            (!hoveredTargetEdge || dEp < hoveredTargetEdge.distIso)
+          ) {
+            hoveredTargetEdge = {
+              edge,
+              point: ep,
+              distIso: dEp,
+              isCurve: Boolean(edge.isCurveBoundary),
+            };
+          }
+        }
+      }
+
+      // Analytical curve hit check for exact radial perpendicularity on circles/arcs
+      for (const prim of nearbyCurves) {
+        const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
+        if (cp && cp.distIso <= snapTolIso && (!hoveredTargetEdge || cp.distIso < hoveredTargetEdge.distIso)) {
+          const layerName =
+            prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
+          hoveredTargetEdge = {
+            edge: {
+              p1: cp.point,
+              p2: cp.point,
+              kind: classifyCadLayerSurfaceKind(layerName),
+              label: layerName,
+              layerIndex: prim.layerIndex,
+              isCurveBoundary: true,
+            },
+            point: cp.point,
+            distIso: cp.distIso,
+            isCurve: true,
+          };
+        }
+      }
+
+      for (const edge of localEdges) {
+        const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
+        if (
+          p.distIso <= snapTolIso &&
+          (!hoveredTargetEdge || p.distIso < hoveredTargetEdge.distIso - snapTolIso * 0.15)
+        ) {
+          hoveredTargetEdge = {
+            edge,
+            point: p.point,
+            distIso: p.distIso,
+            isCurve: Boolean(edge.isCurveBoundary),
+          };
+        }
       }
     }
 
-    for (const edge of localEdges) {
-      const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
-      if (
-        p.distIso <= snapTolIso &&
-        (!hoveredTargetEdge || p.distIso < hoveredTargetEdge.distIso)
-      ) {
-        hoveredTargetEdge = {
-          edge,
-          point: p.point,
-          distIso: p.distIso,
-          isCurve: Boolean(edge.isCurveBoundary),
+    const rawTargetPt = hoveredTargetEdge ? hoveredTargetEdge.point : cursorNorm;
+
+    if (lockedSource.anchorMode === 'POINT' || lockedSource.edges.length === 0) {
+      const anchorPt = lockedSource.anchorHint ?? lockedSource.edges[0]?.p1 ?? cursorNorm;
+      let finalTargetPt = rawTargetPt;
+      let finalTargetEdge = hoveredTargetEdge;
+
+      if (axisLock === 'H') {
+        finalTargetPt = { x: rawTargetPt.x, y: anchorPt.y };
+        if (snapTolIso > 0) {
+          // If cursor aims horizontally onto an edge crossing y=anchorPt.y, snap X crisply onto that edge
+          let bestCrossX: { pt: NormalizedPoint; distIso: number; edge: ClearanceObstacleEdge } | null = null;
+          const probeAlongH: NormalizedPoint = { x: cursorNorm.x, y: anchorPt.y };
+          for (const ed of localEdges) {
+            const p = projectPointOnSegmentIso(probeAlongH, ed.p1, ed.p2, aspect);
+            if (p.distIso <= snapTolIso && (!bestCrossX || p.distIso < bestCrossX.distIso)) {
+              bestCrossX = {
+                pt: { x: p.point.x, y: anchorPt.y },
+                distIso: p.distIso,
+                edge: ed,
+              };
+            }
+          }
+          if (bestCrossX) {
+            finalTargetPt = bestCrossX.pt;
+            finalTargetEdge = {
+              edge: bestCrossX.edge,
+              point: bestCrossX.pt,
+              distIso: bestCrossX.distIso,
+              isCurve: Boolean(bestCrossX.edge.isCurveBoundary),
+            };
+          }
+        }
+      } else if (axisLock === 'V') {
+        finalTargetPt = { x: anchorPt.x, y: rawTargetPt.y };
+        if (snapTolIso > 0) {
+          let bestCrossY: { pt: NormalizedPoint; distIso: number; edge: ClearanceObstacleEdge } | null = null;
+          const probeAlongV: NormalizedPoint = { x: anchorPt.x, y: cursorNorm.y };
+          for (const ed of localEdges) {
+            const p = projectPointOnSegmentIso(probeAlongV, ed.p1, ed.p2, aspect);
+            if (p.distIso <= snapTolIso && (!bestCrossY || p.distIso < bestCrossY.distIso)) {
+              bestCrossY = {
+                pt: { x: anchorPt.x, y: p.point.y },
+                distIso: p.distIso,
+                edge: ed,
+              };
+            }
+          }
+          if (bestCrossY) {
+            finalTargetPt = bestCrossY.pt;
+            finalTargetEdge = {
+              edge: bestCrossY.edge,
+              point: bestCrossY.pt,
+              distIso: bestCrossY.distIso,
+              isCurve: Boolean(bestCrossY.edge.isCurveBoundary),
+            };
+          }
+        }
+      }
+
+      const spanDistIso = isotropicDistance(anchorPt, finalTargetPt, aspect);
+      if (spanDistIso <= minTIso) {
+        return {
+          mode,
+          probePoint: cursorNorm,
+          primarySpan: null,
+          crossSpans: [],
+          highlightedDuctOuterEdges:
+            lockedSource.edges.length > 0 ? lockedSource.edges : undefined,
         };
       }
+
+      const orientation: ClearanceAxisOrientation =
+        axisLock === 'H' || axisLock === 'V'
+          ? axisLock
+          : inferOrientationFromPoints(anchorPt, finalTargetPt, aspect);
+      const span = makeSpanCandidate({
+        id: 'pick-span',
+        p1: anchorPt,
+        p2: finalTargetPt,
+        sourceKind: lockedSource.kind,
+        targetKind: finalTargetEdge ? finalTargetEdge.edge.kind : 'MANUAL',
+        sourceLabel: lockedSource.label,
+        targetLabel: finalTargetEdge?.edge.label,
+        fromDuctRunId: lockedSource.ductItemId,
+        toDuctRunId: finalTargetEdge?.edge.ductItemId,
+        orientation,
+        directionTag: 'PICK',
+        calibration,
+        pageWidthPx: W,
+        pageHeightPx: H,
+        displayUnit,
+        language,
+        ductProfiles,
+        slabElevationMm,
+        activeRulePreset,
+        explicitMinClearanceMm: minClearanceMm,
+        isCurveHit: finalTargetEdge?.isCurve,
+      });
+      return {
+        mode,
+        probePoint: cursorNorm,
+        primarySpan: span,
+        crossSpans: [span],
+        highlightedDuctOuterEdges:
+          lockedSource.edges.length > 0 ? lockedSource.edges : undefined,
+      };
     }
 
-    const targetPt = hoveredTargetEdge ? hoveredTargetEdge.point : cursorNorm;
+    // EDGE slide mode: perpendicular projection (or axis-locked horizontal/vertical ray) onto locked edges
     let bestSourceProj: { point: NormalizedPoint; distIso: number } | null = null;
-    for (const srcEdge of lockedSource.edges) {
-      const p = projectPointOnSegmentIso(targetPt, srcEdge.p1, srcEdge.p2, aspect);
-      if (!bestSourceProj || p.distIso < bestSourceProj.distIso) {
-        bestSourceProj = { point: p.point, distIso: p.distIso };
+    if (axisLock === 'H' || axisLock === 'V') {
+      const dirs =
+        axisLock === 'H'
+          ? [
+              { dx: 1, dy: 0 },
+              { dx: -1, dy: 0 },
+            ]
+          : [
+              { dx: 0, dy: 1 },
+              { dx: 0, dy: -1 },
+            ];
+      for (const d of dirs) {
+        const hit = castVectorRay(
+          rawTargetPt,
+          d.dx,
+          d.dy,
+          lockedSource.edges,
+          aspect,
+          maxRayIso * 2,
+          minTIso
+        );
+        if (hit && (!bestSourceProj || hit.tIso < bestSourceProj.distIso)) {
+          bestSourceProj = { point: hit.point, distIso: hit.tIso };
+        }
+      }
+    } else {
+      for (const srcEdge of lockedSource.edges) {
+        const p = projectPointOnSegmentIso(rawTargetPt, srcEdge.p1, srcEdge.p2, aspect);
+        if (!bestSourceProj || p.distIso < bestSourceProj.distIso) {
+          bestSourceProj = { point: p.point, distIso: p.distIso };
+        }
       }
     }
 
     if (bestSourceProj && bestSourceProj.distIso > minTIso) {
-      let finalSourcePt = bestSourceProj.point;
-      let finalTargetPt = targetPt;
+      const finalSourcePt = bestSourceProj.point;
+      const finalTargetPt = rawTargetPt;
 
-      if (hoveredTargetEdge && !hoveredTargetEdge.isCurve) {
-        // Refine true perpendicular shortest segment between locked wall chain and hovered wall/duct segment
-        const link = findShortestLinkBetweenEdgeSets(lockedSource.edges, [hoveredTargetEdge.edge], aspect);
-        if (link && link.distIso > minTIso && isotropicDistance(link.pTarget, targetPt, aspect) <= 0.12) {
-          finalSourcePt = link.pSource;
-          finalTargetPt = link.pTarget;
-        }
-      }
-
-      const orientation = inferOrientationFromPoints(finalSourcePt, finalTargetPt, aspect);
+      const orientation =
+        axisLock === 'H' || axisLock === 'V'
+          ? axisLock
+          : inferOrientationFromPoints(finalSourcePt, finalTargetPt, aspect);
       const span = makeSpanCandidate({
         id: 'pick-span',
         p1: finalSourcePt,
@@ -1844,12 +2196,20 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       });
       return {
         mode,
-        probePoint: finalTargetPt,
+        probePoint: cursorNorm,
         primarySpan: span,
         crossSpans: [span],
         highlightedDuctOuterEdges: lockedSource.edges,
       };
     }
+
+    return {
+      mode,
+      probePoint: cursorNorm,
+      primarySpan: null,
+      crossSpans: [],
+      highlightedDuctOuterEdges: lockedSource.edges,
+    };
   }
 
   // Detect ALL duct casings containing the cursor (supports 2D crossing + 3D vertical Z clash checks!)
@@ -1999,7 +2359,8 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     }
 
     const perpCandidates: ClearanceSpanCandidate[] = [];
-    if (nearestWallProj) {
+    const allowInsidePerp = mode === 'AUTO_PAIR' && axisLock === 'AUTO' && snapToEdges;
+    if (allowInsidePerp && nearestWallProj) {
       const s1 = castOutFromDuctAxis(nearestWallProj.nx, nearestWallProj.ny, 'PERP', 'PERP');
       const s2 = castOutFromDuctAxis(-nearestWallProj.nx, -nearestWallProj.ny, 'PERP', 'PERP');
       if (s1) perpCandidates.push(s1);
@@ -2008,38 +2369,45 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
 
     // Also measure closest true perpendicular gap from the duct face to any angled wall / circular column nearby
     const angledDirsChecked: Array<{ dx: number; dy: number }> = [];
-    for (const prim of nearbyCurves) {
-      const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
-      if (!cp || cp.distIso > maxRayIso) continue;
-      const dxC = (cp.point.x - cursorNorm.x) * aspect;
-      const dyC = cp.point.y - cursorNorm.y;
-      const lenC = Math.hypot(dxC, dyC);
-      if (lenC > 1e-6) {
-        const sCurve = castOutFromDuctAxis(dxC / lenC, dyC / lenC, 'PERP', 'PERP');
-        if (sCurve) perpCandidates.push(sCurve);
+    if (allowInsidePerp) {
+      const minAngledLenIso = Math.min(0.012, 10 / H);
+      const insideAdaptiveRadiusIso = Math.min(maxRayIso * 0.55, 0.22);
+      for (const prim of nearbyCurves) {
+        const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
+        if (!cp || cp.distIso > insideAdaptiveRadiusIso) continue;
+        const dxC = (cp.point.x - cursorNorm.x) * aspect;
+        const dyC = cp.point.y - cursorNorm.y;
+        const lenC = Math.hypot(dxC, dyC);
+        if (lenC > 1e-6) {
+          const sCurve = castOutFromDuctAxis(dxC / lenC, dyC / lenC, 'PERP', 'PERP');
+          if (sCurve) perpCandidates.push(sCurve);
+        }
       }
-    }
-    for (let i = 0; i < extObstacleEdges.length; i++) {
-      const edge = extObstacleEdges[i];
-      const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
-      if (p.distIso > maxRayIso * 0.85) continue;
-      const dxE = (p.point.x - cursorNorm.x) * aspect;
-      const dyE = p.point.y - cursorNorm.y;
-      const lenE = Math.hypot(dxE, dyE);
-      if (lenE < 1e-6) continue;
-      const ux = dxE / lenE;
-      const uy = dyE / lenE;
-      const isNearHV = Math.abs(ux) < 0.035 || Math.abs(uy) < 0.035;
-      if (isNearHV) continue;
-      if (
-        angledDirsChecked.some((d) => Math.abs(d.dx * ux + d.dy * uy) > 0.985)
-      ) {
-        continue;
+      for (let i = 0; i < extObstacleEdges.length; i++) {
+        const edge = extObstacleEdges[i];
+        if (!edge.ductItemId && !isGenuinelyDiagonalSegment(edge, aspect, minAngledLenIso)) {
+          continue;
+        }
+        const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
+        if (p.distIso > insideAdaptiveRadiusIso || p.t <= 0.01 || p.t >= 0.99) continue;
+        const dxE = (p.point.x - cursorNorm.x) * aspect;
+        const dyE = p.point.y - cursorNorm.y;
+        const lenE = Math.hypot(dxE, dyE);
+        if (lenE < 1e-6) continue;
+        const ux = dxE / lenE;
+        const uy = dyE / lenE;
+        const isNearHV = Math.abs(ux) < 0.035 || Math.abs(uy) < 0.035;
+        if (isNearHV) continue;
+        if (
+          angledDirsChecked.some((d) => Math.abs(d.dx * ux + d.dy * uy) > 0.985)
+        ) {
+          continue;
+        }
+        angledDirsChecked.push({ dx: ux, dy: uy });
+        const sAng = castOutFromDuctAxis(ux, uy, 'PERP', 'PERP');
+        if (sAng) perpCandidates.push(sAng);
+        if (angledDirsChecked.length >= 6) break;
       }
-      angledDirsChecked.push({ dx: ux, dy: uy });
-      const sAng = castOutFromDuctAxis(ux, uy, 'PERP', 'PERP');
-      if (sAng) perpCandidates.push(sAng);
-      if (angledDirsChecked.length >= 6) break;
     }
 
     let primarySpan: ClearanceSpanCandidate | null = null;
@@ -2051,11 +2419,21 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
         primarySpan = [...crossSpans].sort((a, b) => a.gapIso - b.gapIso)[0];
       }
     } else {
-      const all = [...perpCandidates, ...crossSpans];
+      const axisFilteredCross =
+        axisLock === 'H'
+          ? crossSpans.filter((s) => s.orientation === 'H')
+          : axisLock === 'V'
+            ? crossSpans.filter((s) => s.orientation === 'V')
+            : crossSpans;
+      const all = axisLock === 'AUTO' ? [...perpCandidates, ...axisFilteredCross] : axisFilteredCross;
       if (all.length > 0) {
         all.sort((a, b) => {
-          const diff = a.gapIso - b.gapIso;
-          if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.005) {
+          const effA =
+            axisLock === 'AUTO' ? effectiveGapWithHysteresis(a, previousPrimaryOrientation) : a.gapIso;
+          const effB =
+            axisLock === 'AUTO' ? effectiveGapWithHysteresis(b, previousPrimaryOrientation) : b.gapIso;
+          const diff = effA - effB;
+          if (Math.abs(diff) <= Math.min(effA, effB) * 0.005) {
             const aHv = a.orientation === 'H' || a.orientation === 'V' ? 0 : 1;
             const bHv = b.orientation === 'H' || b.orientation === 'V' ? 0 : 1;
             if (aHv !== bHv) return aHv - bHv;
@@ -2211,11 +2589,11 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     };
   }
 
-  // AUTO_PAIR mode: build opposing cardinal pairs + ALL distinct true perpendicular pairs/single projections to angled walls & curves
+  // AUTO_PAIR mode: build opposing cardinal pairs + (when axis=AUTO & snapToEdges) distinct true perpendicular pairs/single projections to angled walls & curves
   const pairCandidates: ClearanceSpanCandidate[] = [];
   const singlePerpFallbacks: ClearanceSpanCandidate[] = [];
 
-  if (hitW && hitE) {
+  if (hitW && hitE && axisLock !== 'V') {
     const wIsDuct = hitW.edge.kind === 'DUCT_OUTER';
     const eIsDuct = hitE.edge.kind === 'DUCT_OUTER';
     const first = !wIsDuct && eIsDuct ? hitE : hitW;
@@ -2247,7 +2625,7 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     );
   }
 
-  if (hitN && hitS) {
+  if (hitN && hitS && axisLock !== 'H') {
     const nIsDuct = hitN.edge.kind === 'DUCT_OUTER';
     const sIsDuct = hitS.edge.kind === 'DUCT_OUTER';
     const first = !nIsDuct && sIsDuct ? hitS : hitN;
@@ -2279,218 +2657,229 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     );
   }
 
-  // Analytical curve perpendicular targets (CIRCLE / ARC)
-  const testedNormals: Array<{ nx: number; ny: number }> = [];
-  for (const prim of nearbyCurves) {
-    const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
-    if (!cp || cp.distIso <= minTIso || cp.distIso > maxRayIso * 0.85) continue;
-    const dx = (cp.point.x - cursorNorm.x) * aspect;
-    const dy = cp.point.y - cursorNorm.y;
-    const len = Math.hypot(dx, dy);
-    if (len < 1e-6) continue;
-    const ux = dx / len;
-    const uy = dy / len;
-    const layerName =
-      prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
-    const curveKind = classifyCadLayerSurfaceKind(layerName);
+  if (axisLock === 'AUTO' && snapToEdges) {
+    const adaptiveRadiusIso = Math.min(maxRayIso * 0.55, 0.22);
+    const minAngledLenIso = Math.min(0.012, 10 / H);
 
-    const oppHit = castCombinedRay({
-      origin: cursorNorm,
-      dxIso: -ux,
-      dyIso: -uy,
-      edges: localEdges,
-      aspect,
-      maxRayIso,
-      minTIso,
-      sourceCanvas,
-      useRasterFallback,
-    });
-    if (oppHit) {
-      const curveHitEdge: ClearanceObstacleEdge = {
-        p1: cp.point,
-        p2: cp.point,
-        kind: curveKind,
-        label: layerName,
-        layerIndex: prim.layerIndex,
-        isCurveBoundary: true,
-      };
-      const oppDuct = oppHit.edge.kind === 'DUCT_OUTER';
-      const p1 = oppDuct ? oppHit.point : cp.point;
-      const p2 = oppDuct ? cp.point : oppHit.point;
-      const e1 = oppDuct ? oppHit.edge : curveHitEdge;
-      const e2 = oppDuct ? curveHitEdge : oppHit.edge;
-      pairCandidates.push(
-        makeSpanCandidate({
-          id: `pair-curve-${pairCandidates.length}`,
-          p1,
-          p2,
-          sourceKind: e1.kind,
-          targetKind: e2.kind,
-          sourceLabel: e1.label,
-          targetLabel: e2.label,
-          fromDuctRunId: e1.ductItemId,
-          toDuctRunId: e2.ductItemId,
-          orientation: inferOrientationFromPoints(p1, p2, aspect),
-          directionTag: 'PERP',
-          calibration,
-          pageWidthPx: W,
-          pageHeightPx: H,
-          displayUnit,
-          language,
-          ductProfiles,
-          slabElevationMm,
-          activeRulePreset,
-          explicitMinClearanceMm: minClearanceMm,
-          isCurveHit: true,
-        })
-      );
-    } else {
-      singlePerpFallbacks.push(
-        makeSpanCandidate({
-          id: `single-curve-${singlePerpFallbacks.length}`,
-          p1: cursorNorm,
+    // Analytical curve perpendicular targets (CIRCLE / ARC)
+    const testedNormals: Array<{ nx: number; ny: number }> = [];
+    for (const prim of nearbyCurves) {
+      const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
+      if (!cp || cp.distIso <= minTIso || cp.distIso > adaptiveRadiusIso) continue;
+      const dx = (cp.point.x - cursorNorm.x) * aspect;
+      const dy = cp.point.y - cursorNorm.y;
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) continue;
+      const ux = dx / len;
+      const uy = dy / len;
+      const layerName =
+        prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
+      const curveKind = classifyCadLayerSurfaceKind(layerName);
+
+      const oppHit = castCombinedRay({
+        origin: cursorNorm,
+        dxIso: -ux,
+        dyIso: -uy,
+        edges: localEdges,
+        aspect,
+        maxRayIso,
+        minTIso,
+        sourceCanvas,
+        useRasterFallback,
+      });
+      if (oppHit) {
+        const curveHitEdge: ClearanceObstacleEdge = {
+          p1: cp.point,
           p2: cp.point,
-          sourceKind: 'MANUAL',
-          targetKind: curveKind,
-          targetLabel: layerName,
-          orientation: inferOrientationFromPoints(cursorNorm, cp.point, aspect),
-          directionTag: 'PERP',
-          calibration,
-          pageWidthPx: W,
-          pageHeightPx: H,
-          displayUnit,
-          language,
-          ductProfiles,
-          slabElevationMm,
-          activeRulePreset,
-          explicitMinClearanceMm: minClearanceMm,
-          isCurveHit: true,
-        })
-      );
+          kind: curveKind,
+          label: layerName,
+          layerIndex: prim.layerIndex,
+          isCurveBoundary: true,
+        };
+        const oppDuct = oppHit.edge.kind === 'DUCT_OUTER';
+        const p1 = oppDuct ? oppHit.point : cp.point;
+        const p2 = oppDuct ? cp.point : oppHit.point;
+        const e1 = oppDuct ? oppHit.edge : curveHitEdge;
+        const e2 = oppDuct ? curveHitEdge : oppHit.edge;
+        pairCandidates.push(
+          makeSpanCandidate({
+            id: `pair-curve-${pairCandidates.length}`,
+            p1,
+            p2,
+            sourceKind: e1.kind,
+            targetKind: e2.kind,
+            sourceLabel: e1.label,
+            targetLabel: e2.label,
+            fromDuctRunId: e1.ductItemId,
+            toDuctRunId: e2.ductItemId,
+            orientation: inferOrientationFromPoints(p1, p2, aspect),
+            directionTag: 'PERP',
+            calibration,
+            pageWidthPx: W,
+            pageHeightPx: H,
+            displayUnit,
+            language,
+            ductProfiles,
+            slabElevationMm,
+            activeRulePreset,
+            explicitMinClearanceMm: minClearanceMm,
+            isCurveHit: true,
+          })
+        );
+      } else {
+        singlePerpFallbacks.push(
+          makeSpanCandidate({
+            id: `single-curve-${singlePerpFallbacks.length}`,
+            p1: cursorNorm,
+            p2: cp.point,
+            sourceKind: 'MANUAL',
+            targetKind: curveKind,
+            targetLabel: layerName,
+            orientation: inferOrientationFromPoints(cursorNorm, cp.point, aspect),
+            directionTag: 'PERP',
+            calibration,
+            pageWidthPx: W,
+            pageHeightPx: H,
+            displayUnit,
+            language,
+            ductProfiles,
+            slabElevationMm,
+            activeRulePreset,
+            explicitMinClearanceMm: minClearanceMm,
+            isCurveHit: true,
+          })
+        );
+      }
     }
-  }
 
-  // True perpendicular projections across top closest distinct angled edges/walls
-  const angledTargets: Array<{
-    edge: ClearanceObstacleEdge;
-    point: NormalizedPoint;
-    nx: number;
-    ny: number;
-    distIso: number;
-  }> = [];
-  const adaptiveRadiusIso = maxRayIso * 0.85;
-  for (const edge of localEdges) {
-    const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
-    if (p.distIso <= adaptiveRadiusIso && p.distIso > minTIso) {
-      const dx = (p.point.x - cursorNorm.x) * aspect;
-      const dy = p.point.y - cursorNorm.y;
-      const dLen = Math.hypot(dx, dy);
-      if (dLen < 1e-6) continue;
-      const ux = dx / dLen;
-      const uy = dy / dLen;
-      const isNearHV = Math.abs(ux) < 0.035 || Math.abs(uy) < 0.035;
-      if (isNearHV) continue;
-      angledTargets.push({ edge, point: p.point, nx: ux, ny: uy, distIso: p.distIso });
+    // True perpendicular projections ONLY onto genuinely diagonal structural segments (interior t in (0.01, 0.99))
+    const angledTargets: Array<{
+      edge: ClearanceObstacleEdge;
+      point: NormalizedPoint;
+      nx: number;
+      ny: number;
+      distIso: number;
+    }> = [];
+    for (const edge of localEdges) {
+      if (!edge.ductItemId && !isGenuinelyDiagonalSegment(edge, aspect, minAngledLenIso)) {
+        continue;
+      }
+      const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
+      if (p.distIso <= adaptiveRadiusIso && p.distIso > minTIso && p.t > 0.01 && p.t < 0.99) {
+        const dx = (p.point.x - cursorNorm.x) * aspect;
+        const dy = p.point.y - cursorNorm.y;
+        const dLen = Math.hypot(dx, dy);
+        if (dLen < 1e-6) continue;
+        const ux = dx / dLen;
+        const uy = dy / dLen;
+        const isNearHV = Math.abs(ux) < 0.035 || Math.abs(uy) < 0.035;
+        if (isNearHV) continue;
+        angledTargets.push({ edge, point: p.point, nx: ux, ny: uy, distIso: p.distIso });
+      }
     }
-  }
-  angledTargets.sort((a, b) => a.distIso - b.distIso);
+    angledTargets.sort((a, b) => a.distIso - b.distIso);
 
-  for (const tgt of angledTargets) {
-    if (testedNormals.some((n) => Math.abs(n.nx * tgt.nx + n.ny * tgt.ny) > 0.965)) {
-      continue;
+    for (const tgt of angledTargets) {
+      if (testedNormals.some((n) => Math.abs(n.nx * tgt.nx + n.ny * tgt.ny) > 0.965)) {
+        continue;
+      }
+      testedNormals.push({ nx: tgt.nx, ny: tgt.ny });
+
+      const hitPos = castCombinedRay({
+        origin: cursorNorm,
+        dxIso: tgt.nx,
+        dyIso: tgt.ny,
+        edges: localEdges,
+        aspect,
+        maxRayIso,
+        minTIso,
+        sourceCanvas,
+        useRasterFallback,
+      });
+      const hitNeg = castCombinedRay({
+        origin: cursorNorm,
+        dxIso: -tgt.nx,
+        dyIso: -tgt.ny,
+        edges: localEdges,
+        aspect,
+        maxRayIso,
+        minTIso,
+        sourceCanvas,
+        useRasterFallback,
+      });
+
+      if (hitPos && hitNeg) {
+        const posDuct = hitPos.edge.kind === 'DUCT_OUTER';
+        const negDuct = hitNeg.edge.kind === 'DUCT_OUTER';
+        const first = !negDuct && posDuct ? hitPos : hitNeg;
+        const second = !negDuct && posDuct ? hitNeg : hitPos;
+        pairCandidates.push(
+          makeSpanCandidate({
+            id: `pair-perp-${testedNormals.length}`,
+            p1: first.point,
+            p2: second.point,
+            sourceKind: first.edge.kind,
+            targetKind: second.edge.kind,
+            sourceLabel: first.edge.label,
+            targetLabel: second.edge.label,
+            fromDuctRunId: first.edge.ductItemId,
+            toDuctRunId: second.edge.ductItemId,
+            orientation: 'PERP',
+            directionTag: 'PERP',
+            calibration,
+            pageWidthPx: W,
+            pageHeightPx: H,
+            displayUnit,
+            language,
+            ductProfiles,
+            slabElevationMm,
+            activeRulePreset,
+            explicitMinClearanceMm: minClearanceMm,
+            isCurveHit: Boolean(first.edge.isCurveBoundary || second.edge.isCurveBoundary),
+          })
+        );
+      } else if (hitPos || tgt.distIso <= adaptiveRadiusIso) {
+        const ptTarget = hitPos ? hitPos.point : tgt.point;
+        const edgeTarget = hitPos ? hitPos.edge : tgt.edge;
+        singlePerpFallbacks.push(
+          makeSpanCandidate({
+            id: `single-perp-${testedNormals.length}`,
+            p1: cursorNorm,
+            p2: ptTarget,
+            sourceKind: 'MANUAL',
+            targetKind: edgeTarget.kind,
+            targetLabel: edgeTarget.label,
+            toDuctRunId: edgeTarget.ductItemId,
+            orientation: 'PERP',
+            directionTag: 'PERP',
+            calibration,
+            pageWidthPx: W,
+            pageHeightPx: H,
+            displayUnit,
+            language,
+            ductProfiles,
+            slabElevationMm,
+            activeRulePreset,
+            explicitMinClearanceMm: minClearanceMm,
+            isCurveHit: Boolean(edgeTarget.isCurveBoundary),
+          })
+        );
+      }
+      if (testedNormals.length >= 6) break;
     }
-    testedNormals.push({ nx: tgt.nx, ny: tgt.ny });
-
-    const hitPos = castCombinedRay({
-      origin: cursorNorm,
-      dxIso: tgt.nx,
-      dyIso: tgt.ny,
-      edges: localEdges,
-      aspect,
-      maxRayIso,
-      minTIso,
-      sourceCanvas,
-      useRasterFallback,
-    });
-    const hitNeg = castCombinedRay({
-      origin: cursorNorm,
-      dxIso: -tgt.nx,
-      dyIso: -tgt.ny,
-      edges: localEdges,
-      aspect,
-      maxRayIso,
-      minTIso,
-      sourceCanvas,
-      useRasterFallback,
-    });
-
-    if (hitPos && hitNeg) {
-      const posDuct = hitPos.edge.kind === 'DUCT_OUTER';
-      const negDuct = hitNeg.edge.kind === 'DUCT_OUTER';
-      const first = !negDuct && posDuct ? hitPos : hitNeg;
-      const second = !negDuct && posDuct ? hitNeg : hitPos;
-      pairCandidates.push(
-        makeSpanCandidate({
-          id: `pair-perp-${testedNormals.length}`,
-          p1: first.point,
-          p2: second.point,
-          sourceKind: first.edge.kind,
-          targetKind: second.edge.kind,
-          sourceLabel: first.edge.label,
-          targetLabel: second.edge.label,
-          fromDuctRunId: first.edge.ductItemId,
-          toDuctRunId: second.edge.ductItemId,
-          orientation: 'PERP',
-          directionTag: 'PERP',
-          calibration,
-          pageWidthPx: W,
-          pageHeightPx: H,
-          displayUnit,
-          language,
-          ductProfiles,
-          slabElevationMm,
-          activeRulePreset,
-          explicitMinClearanceMm: minClearanceMm,
-          isCurveHit: Boolean(first.edge.isCurveBoundary || second.edge.isCurveBoundary),
-        })
-      );
-    } else if (hitPos || tgt.distIso <= adaptiveRadiusIso) {
-      const ptTarget = hitPos ? hitPos.point : tgt.point;
-      const edgeTarget = hitPos ? hitPos.edge : tgt.edge;
-      singlePerpFallbacks.push(
-        makeSpanCandidate({
-          id: `single-perp-${testedNormals.length}`,
-          p1: cursorNorm,
-          p2: ptTarget,
-          sourceKind: 'MANUAL',
-          targetKind: edgeTarget.kind,
-          targetLabel: edgeTarget.label,
-          toDuctRunId: edgeTarget.ductItemId,
-          orientation: 'PERP',
-          directionTag: 'PERP',
-          calibration,
-          pageWidthPx: W,
-          pageHeightPx: H,
-          displayUnit,
-          language,
-          ductProfiles,
-          slabElevationMm,
-          activeRulePreset,
-          explicitMinClearanceMm: minClearanceMm,
-          isCurveHit: Boolean(edgeTarget.isCurveBoundary),
-        })
-      );
-    }
-    if (testedNormals.length >= 6) break;
   }
 
   let primarySpan: ClearanceSpanCandidate | null = null;
-  if (pairCandidates.length > 0) {
+  if (snapToEdges && pairCandidates.length > 0) {
     pairCandidates.sort((a, b) => {
       const aHasDuct = a.sourceKind === 'DUCT_OUTER' || a.targetKind === 'DUCT_OUTER' ? 0 : 1;
       const bHasDuct = b.sourceKind === 'DUCT_OUTER' || b.targetKind === 'DUCT_OUTER' ? 0 : 1;
-      const diff = a.gapIso - b.gapIso;
-      if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.005) {
+      const effA =
+        axisLock === 'AUTO' ? effectiveGapWithHysteresis(a, previousPrimaryOrientation) : a.gapIso;
+      const effB =
+        axisLock === 'AUTO' ? effectiveGapWithHysteresis(b, previousPrimaryOrientation) : b.gapIso;
+      const diff = effA - effB;
+      if (Math.abs(diff) <= Math.min(effA, effB) * 0.005) {
         if (aHasDuct !== bHasDuct) return aHasDuct - bHasDuct;
         const aHv = a.orientation === 'H' || a.orientation === 'V' ? 0 : 1;
         const bHv = b.orientation === 'H' || b.orientation === 'V' ? 0 : 1;
@@ -2500,13 +2889,26 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     });
     primarySpan = pairCandidates[0];
   } else {
-    const allSingles = [...singlePerpFallbacks, ...crossSpans];
+    const axisFilteredCross =
+      axisLock === 'H'
+        ? crossSpans.filter((s) => s.orientation === 'H')
+        : axisLock === 'V'
+          ? crossSpans.filter((s) => s.orientation === 'V')
+          : crossSpans;
+    const allSingles =
+      snapToEdges && axisLock === 'AUTO'
+        ? [...singlePerpFallbacks, ...axisFilteredCross]
+        : axisFilteredCross;
     if (allSingles.length > 0) {
       allSingles.sort((a, b) => {
         const aHasDuct = a.targetKind === 'DUCT_OUTER' ? 0 : 1;
         const bHasDuct = b.targetKind === 'DUCT_OUTER' ? 0 : 1;
-        const diff = a.gapIso - b.gapIso;
-        if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.005 && aHasDuct !== bHasDuct) {
+        const effA =
+          axisLock === 'AUTO' ? effectiveGapWithHysteresis(a, previousPrimaryOrientation) : a.gapIso;
+        const effB =
+          axisLock === 'AUTO' ? effectiveGapWithHysteresis(b, previousPrimaryOrientation) : b.gapIso;
+        const diff = effA - effB;
+        if (Math.abs(diff) <= Math.min(effA, effB) * 0.005 && aHasDuct !== bHasDuct) {
           return aHasDuct - bHasDuct;
         }
         return diff;

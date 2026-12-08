@@ -14,6 +14,7 @@ import {
   computePolylineMetrics,
   formatNumeric,
 } from './geometry';
+import { resolveAngleSectorGeometry } from './angleMeasureEngine';
 
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
 import {
@@ -304,13 +305,24 @@ export function buildMeasurementsCsv(
         }
       }
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
-      const deg = computeAngleDegrees(
+      const angGeo = resolveAngleSectorGeometry(
         item.points[0],
         item.points[1],
         item.points[2],
-        aspect
+        aspect,
+        item.angleMeta
       );
-      primary = `${deg.toFixed(1)}°`;
+      primary = angGeo.formattedDeg;
+      if (
+        angGeo.slopeText &&
+        (item.angleMeta?.showSlopePct ||
+          item.angleMeta?.mode === 'BASELINE_H' ||
+          item.angleMeta?.mode === 'BASELINE_V')
+      ) {
+        secondary = angGeo.pitchRatioText
+          ? `${angGeo.slopeText} (${angGeo.pitchRatioText})`
+          : angGeo.slopeText;
+      }
     } else if (item.type === 'NOTE') {
       primary = item.label || t.typeNames.NOTE;
     }

@@ -61,14 +61,19 @@ import {
   AiSelectLineCandidate,
   AiSelectLineResult,
   AiSuggestedScale,
+  AngleMeasureMode,
+  AngleMeasureSpanMode,
+  AngleMeasurementMeta,
   AppLanguage,
   CadCurvePrimitive,
   CadDetectedShape,
   CadDiffAlignment,
   CadDiffViewMode,
   CadTraceHypothesis,
+  ClearanceAxisLock,
   ClearanceLaserMode,
   ClearanceMeasurementMeta,
+  ClearancePickAnchorMode,
   ClearanceRulePreset,
   CurveMeasurementMeta,
   DetectedDuctFitting,
@@ -120,7 +125,6 @@ import { TRANSLATIONS } from '../i18n/translations';
 import {
   buildDoubleWallDuctSvgData,
   buildSvgPathWithCurves,
-  computeAngleDegrees,
   computeArcFromThreePoints,
   computeCurveMeasurementMetrics,
   computeMeasurementsTotals,
@@ -146,6 +150,14 @@ import {
   toggleMultiVertexSelection,
   translateSelectedVertices,
 } from '../utils/geometry';
+import {
+  AngleTargetLineCandidate,
+  buildBaselineAnglePoints,
+  buildProtractorTickSegments,
+  findAngleTargetLineAtPoint,
+  intersectTwoLinesAsAngle,
+  resolveAngleSectorGeometry,
+} from '../utils/angleMeasureEngine';
 import {
   buildCadRadialMeasurementPayload,
   buildSmartTwoPointArcPayload,
@@ -733,9 +745,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [isMobileAssistsOpen, setIsMobileAssistsOpen] = useState(false);
   const [isHintDismissed, setIsHintDismissed] = useState(false);
   const [shiftHeld, setShiftHeld] = useState(false);
+  const [altHeld, setAltHeld] = useState(false);
   const [clearanceLaserMode, setClearanceLaserMode] = useState<ClearanceLaserMode>(
     () => preferences.clearanceLaserMode ?? 'AUTO_PAIR'
   );
+  const [clearanceAxisLock, setClearanceAxisLock] = useState<ClearanceAxisLock>('AUTO');
+  const [clearancePickAnchorMode, setClearancePickAnchorMode] =
+    useState<ClearancePickAnchorMode>(() => preferences.clearancePickAnchorMode ?? 'POINT');
+  const clearanceEdgeSnap = preferences.clearanceEdgeSnap ?? true;
   const [clearanceCrossDir, setClearanceCrossDir] = useState<
     'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W'
   >('AUTO_SHORTEST');
@@ -744,6 +761,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [liveClearanceProbe, setLiveClearanceProbe] = useState<ClearanceProbeResult | null>(
     null
   );
+  const [angleMeasureMode, setAngleMeasureMode] = useState<AngleMeasureMode>(
+    () => preferences.angleMeasureMode ?? 'THREE_PT'
+  );
+  const [draftAngleSpanMode, setDraftAngleSpanMode] =
+    useState<AngleMeasureSpanMode>('INTERIOR');
+  const [draftAnglePrecision, setDraftAnglePrecision] = useState<1 | 2>(1);
+  const [draftAngleShowSlope, setDraftAngleShowSlope] = useState<boolean>(false);
+  const [hoveredAngleLine, setHoveredAngleLine] =
+    useState<AngleTargetLineCandidate | null>(null);
+  const [lockedAngleFirstLine, setLockedAngleFirstLine] = useState<{
+    p1: NormalizedPoint;
+    p2: NormalizedPoint;
+    clickPt: NormalizedPoint;
+    layerIndex?: number;
+    label?: string;
+  } | null>(null);
+  const lastClearanceProbeRef = useRef<ClearanceProbeResult | null>(null);
+  const latestHoverNormRef = useRef<NormalizedPoint | null>(null);
   const [isCommandsOpen, setIsCommandsOpen] = useState(false);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -1695,11 +1730,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   useAndroidBackHandler(
-    Boolean(selectedId || isScaleSelected || lockedClearanceSource),
+    Boolean(selectedId || isScaleSelected || lockedClearanceSource || lockedAngleFirstLine),
     () => {
       setSelectedId(null);
       setIsScaleSelected(false);
       setLockedClearanceSource(null);
+      setLockedAngleFirstLine(null);
+      setHoveredAngleLine(null);
     },
     10
   );
@@ -2966,7 +3003,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         return { point: working, snap };
       }
 
-      if (allowSnap || geometrySnapEnabled) {
+      if (
+        (allowSnap || geometrySnapEnabled) &&
+        activeTool !== 'CLEARANCE' &&
+        activeTool !== 'PAN'
+      ) {
         const centerlinePool = geometrySnapEnabled
           ? getFastRecognitionPool(rawNorm)
           : undefined;
@@ -3284,7 +3325,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
   useEffect(() => {
     setLockedClearanceSource(null);
+    lastClearanceProbeRef.current = null;
     setLiveClearanceProbe(null);
+    setLockedAngleFirstLine(null);
+    setHoveredAngleLine(null);
   }, [currentPageIndex]);
 
   const commitClearanceSpan = useCallback(
@@ -3472,7 +3516,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               activeDwgScene?.texts,
               activeDwgScene?.paddedBounds
             );
-      return resolveClearanceProbe({
+      const res = resolveClearanceProbe({
         cursorNorm: rawNorm,
         mode: clearanceLaserMode,
         lockedSource: lockedClearanceSource,
@@ -3494,7 +3538,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         activeRulePreset: clearanceRulePreset,
         minClearanceMm: effectiveClearanceMinMm,
         slabElevationMm: clearanceSlabElevationMm,
+        zoom: liveTransformRef.current.zoom,
+        isCoarsePointer,
+        snapToEdges: clearanceEdgeSnap && !altHeld,
+        axisLock: clearanceAxisLock,
+        previousPrimaryOrientation: lastClearanceProbeRef.current?.primarySpan?.orientation,
       });
+      lastClearanceProbeRef.current = res;
+      return res;
     },
     [
       renderedPage,
@@ -3514,6 +3565,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       clearanceRulePreset,
       effectiveClearanceMinMm,
       clearanceSlabElevationMm,
+      isCoarsePointer,
+      clearanceEdgeSnap,
+      altHeld,
+      clearanceAxisLock,
     ]
   );
 
@@ -3544,12 +3599,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           calibration: currentCalibration,
           pageWidthPx: renderedPage.width,
           pageHeightPx: renderedPage.height,
-          tolerancePx: Math.max(14, (isCoarsePointer ? 26 : 18) / Math.max(0.2, zoom)),
+          tolerancePx: Math.max(6, (isCoarsePointer ? 18 : 10) / Math.max(0.25, zoom)),
+          snapToEdges: clearanceEdgeSnap && !altHeld,
+          preferredAnchorMode: clearancePickAnchorMode,
         });
         if (picked) {
           setLockedClearanceSource(picked);
+          lastClearanceProbeRef.current = null;
           showToast(
-            t.clearanceLockedNotice(picked.label || t.clearanceSurfaceNames[picked.kind])
+            picked.kind === 'MANUAL' && !picked.label
+              ? t.clearancePointLockedNotice
+              : t.clearanceLockedNotice(picked.label || t.clearanceSurfaceNames[picked.kind])
           );
         } else {
           showToast(t.clearanceNoTargetHint);
@@ -3581,6 +3641,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       ductOuterCasingProfiles,
       currentCalibration,
       isCoarsePointer,
+      clearanceEdgeSnap,
+      altHeld,
+      clearancePickAnchorMode,
       showToast,
       t,
       runClearanceProbeAt,
@@ -3589,15 +3652,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ]
   );
 
+  latestHoverNormRef.current = hoverNorm;
+
   useEffect(() => {
     if (activeTool !== 'CLEARANCE') {
+      lastClearanceProbeRef.current = null;
       setLiveClearanceProbe(null);
       return;
     }
-    if (hoverNorm && !isPanningGesture && !isDraggingAnyHandle) {
-      setLiveClearanceProbe(runClearanceProbeAt(hoverNorm));
+    const pt = latestHoverNormRef.current;
+    if (pt && !isPanningGesture && !isDraggingAnyHandle) {
+      setLiveClearanceProbe(runClearanceProbeAt(pt));
     }
-  }, [activeTool, hoverNorm, isPanningGesture, isDraggingAnyHandle, runClearanceProbeAt]);
+  }, [activeTool, isPanningGesture, isDraggingAnyHandle, runClearanceProbeAt]);
 
   const cadTextAnnotationsList = useMemo(() => {
     if (!renderedPage) return [];
@@ -6623,8 +6690,23 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   );
 
   const commitAngle = useCallback(
-    (p1: NormalizedPoint, vertex: NormalizedPoint, p2: NormalizedPoint) => {
+    (
+      p1: NormalizedPoint,
+      vertex: NormalizedPoint,
+      p2: NormalizedPoint,
+      angleMetaPatch?: AngleMeasurementMeta
+    ) => {
       pushUndoSnapshot();
+      const resolvedMeta: AngleMeasurementMeta = {
+        mode: angleMetaPatch?.mode ?? angleMeasureMode,
+        spanMode: angleMetaPatch?.spanMode ?? draftAngleSpanMode,
+        precisionDecimals: angleMetaPatch?.precisionDecimals ?? draftAnglePrecision,
+        showSlopePct:
+          angleMetaPatch?.showSlopePct ??
+          (draftAngleShowSlope ||
+            angleMeasureMode === 'BASELINE_H' ||
+            angleMeasureMode === 'BASELINE_V'),
+      };
       const baseItem: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
@@ -6635,6 +6717,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         color: TOOL_COLORS.ANGLE,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
+        angleMeta: resolvedMeta,
       };
       const grouped = applyGroupContextToNewMeasurement(
         baseItem,
@@ -6648,10 +6731,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
       setSelectedId(grouped.item.id);
       setDraftPoints([]);
+      setLockedAngleFirstLine(null);
+      setHoveredAngleLine(null);
       if (draftMeasurementLabel) setDraftMeasurementLabel('');
     },
     [
       pushUndoSnapshot,
+      angleMeasureMode,
+      draftAngleSpanMode,
+      draftAnglePrecision,
+      draftAngleShowSlope,
       draftMeasurementLabel,
       activeMeasurementGroup,
       language,
@@ -8092,7 +8181,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       patch: Partial<
         Pick<
           MeasurementItem,
-          'curveMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
+          'curveMeta' | 'angleMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
         >
       >
     ) => {
@@ -8211,6 +8300,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         centerlineHit: null as DuctCenterlineSnapResult | null,
         arcElbowHit: null as CadArcElbowHit | null,
         ductSmartGuide: null as DuctSmartCursorGuide | null,
+        angleLineHit: null as AngleTargetLineCandidate | null,
       };
     }
     if ((isGesturingFast || isPanningGesture) && adaptiveProfile.isMobileProfile) {
@@ -8223,6 +8313,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         centerlineHit: null,
         arcElbowHit: null,
         ductSmartGuide: null,
+        angleLineHit: null,
       };
     }
     const anchor = draftPoints.length > 0 ? draftPoints[draftPoints.length - 1] : null;
@@ -8569,8 +8660,30 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 }
               : snap;
 
+    const angleLineHit =
+      !isLayerPickerActive &&
+      !isAiTapMode &&
+      !isAiTraceMode &&
+      activeTool === 'ANGLE' &&
+      (angleMeasureMode === 'TWO_LINES' ||
+        ((angleMeasureMode === 'BASELINE_H' || angleMeasureMode === 'BASELINE_V') &&
+          draftPoints.length === 0))
+        ? findAngleTargetLineAtPoint({
+            cursorNorm: crosshairNorm,
+            vectorSegments: pool,
+            spatialIndex: poolSpatial,
+            hiddenLayerIndices,
+            layers: dwgLayers,
+            savedMeasurements: currentPageMeasurements,
+            pageWidthPx: pageW,
+            pageHeightPx: pageH,
+            isCoarsePointer,
+            excludeLine: angleMeasureMode === 'TWO_LINES' ? lockedAngleFirstLine : null,
+          })
+        : null;
+
     return {
-      point: resolvedCrosshairPt,
+      point: angleLineHit ? angleLineHit.snapPoint : resolvedCrosshairPt,
       snap: enrichedSnap,
       segmentHit,
       shapeHit,
@@ -8581,6 +8694,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       bridgeElbow,
       cadElbowHit: crosshairCadElbow,
       ductSmartGuide,
+      angleLineHit,
     };
   }, [
     crosshairNorm,
@@ -8600,6 +8714,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     zoom,
     isCoarsePointer,
     activeTool,
+    angleMeasureMode,
+    lockedAngleFirstLine,
     ductDrawMode,
     ductDraftMeta.shape,
     ductDraftMeta.widthMm,
@@ -8630,6 +8746,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         arcHit?: CadArcElbowHit | null;
         centerlineWidthIso?: number;
         stopBoundary?: DuctCorridorBoundary | null;
+        angleLineHit?: AngleTargetLineCandidate | null;
+        rawNorm?: NormalizedPoint;
       }
     ) => {
       if (!renderedPage) return;
@@ -8736,12 +8854,115 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (activeTool === 'ANGLE') {
+        const aspect = renderedPage.width / Math.max(1, renderedPage.height);
+        const resolveEdgeAtClick = (): AngleTargetLineCandidate | null => {
+          if (opts?.angleLineHit !== undefined) return opts.angleLineHit;
+          const queryNorm = opts?.rawNorm ?? pt;
+          const pool = getFastRecognitionPool(queryNorm);
+          const poolSpatial =
+            pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
+          return findAngleTargetLineAtPoint({
+            cursorNorm: queryNorm,
+            vectorSegments: pool,
+            spatialIndex: poolSpatial,
+            hiddenLayerIndices,
+            layers: dwgLayers,
+            savedMeasurements: currentPageMeasurements,
+            pageWidthPx: pageScreenW,
+            pageHeightPx: pageScreenH,
+            isCoarsePointer,
+            excludeLine:
+              angleMeasureMode === 'TWO_LINES' ? lockedAngleFirstLine : null,
+          });
+        };
+
+        if (angleMeasureMode === 'TWO_LINES') {
+          const hitLine = resolveEdgeAtClick();
+          if (!hitLine) {
+            showToast(t.angleNeedEdgeNotice);
+            return;
+          }
+          if (!lockedAngleFirstLine) {
+            setLockedAngleFirstLine({
+              p1: hitLine.p1,
+              p2: hitLine.p2,
+              clickPt: hitLine.snapPoint,
+              layerIndex: hitLine.layerIndex,
+              label: hitLine.label,
+            });
+            showToast(t.anglePickSecondEdgeNotice);
+            return;
+          }
+          const inter = intersectTwoLinesAsAngle(
+            lockedAngleFirstLine,
+            hitLine,
+            lockedAngleFirstLine.clickPt,
+            hitLine.snapPoint,
+            aspect
+          );
+          if (inter.status === 'PARALLEL' || !inter.p1 || !inter.vertex || !inter.p2) {
+            showToast(t.angleParallelNotice);
+            return;
+          }
+          commitAngle(inter.p1, inter.vertex, inter.p2, {
+            mode: 'TWO_LINES',
+            spanMode: draftAngleSpanMode,
+            precisionDecimals: draftAnglePrecision,
+            showSlopePct: draftAngleShowSlope,
+          });
+          setFocusedVertex(null);
+          return;
+        }
+
+        if (angleMeasureMode === 'BASELINE_H' || angleMeasureMode === 'BASELINE_V') {
+          const axis = angleMeasureMode === 'BASELINE_H' ? 'H' : 'V';
+          if (draftPoints.length === 0) {
+            const hitLine = resolveEdgeAtClick();
+            if (hitLine) {
+              const useP1AsStart =
+                axis === 'H'
+                  ? hitLine.p1.y >= hitLine.p2.y - 1e-4 &&
+                    (Math.abs(hitLine.p1.y - hitLine.p2.y) > 1e-4 ||
+                      hitLine.p1.x <= hitLine.p2.x)
+                  : hitLine.p1.x <= hitLine.p2.x;
+              const pStart = useP1AsStart ? hitLine.p1 : hitLine.p2;
+              const pEnd = useP1AsStart ? hitLine.p2 : hitLine.p1;
+              const basePts = buildBaselineAnglePoints(pStart, pEnd, axis, aspect);
+              commitAngle(basePts.p1, basePts.vertex, basePts.p2, {
+                mode: angleMeasureMode,
+                spanMode: draftAngleSpanMode,
+                precisionDecimals: draftAnglePrecision,
+                showSlopePct: true,
+              });
+              setFocusedVertex(null);
+              return;
+            }
+            setDraftPoints([pt]);
+            setFocusedVertex({ scope: 'DRAFT', vertexIndex: 0 });
+            return;
+          }
+          const basePts = buildBaselineAnglePoints(draftPoints[0], pt, axis, aspect);
+          commitAngle(basePts.p1, basePts.vertex, basePts.p2, {
+            mode: angleMeasureMode,
+            spanMode: draftAngleSpanMode,
+            precisionDecimals: draftAnglePrecision,
+            showSlopePct: true,
+          });
+          setFocusedVertex(null);
+          return;
+        }
+
         if (draftPoints.length < 2) {
           const nextIdx = draftPoints.length;
           setDraftPoints((prev) => [...prev, pt]);
           setFocusedVertex({ scope: 'DRAFT', vertexIndex: nextIdx });
         } else {
-          commitAngle(draftPoints[0], draftPoints[1], pt);
+          commitAngle(draftPoints[0], draftPoints[1], pt, {
+            mode: 'THREE_PT',
+            spanMode: draftAngleSpanMode,
+            precisionDecimals: draftAnglePrecision,
+            showSlopePct: draftAngleShowSlope,
+          });
           setFocusedVertex(null);
         }
         return;
@@ -8882,6 +9103,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       renderedPage,
       zoom,
       activeTool,
+      angleMeasureMode,
+      lockedAngleFirstLine,
+      draftAngleSpanMode,
+      draftAnglePrecision,
+      draftAngleShowSlope,
+      getFastRecognitionPool,
+      dwgLayers,
+      showToast,
+      t,
       ductDrawMode,
       ductPlacementMode,
       elbowSubMode,
@@ -9008,6 +9238,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       stopBoundary: isDesktopMouseAiming
         ? (hoveredDuctGuide?.upcomingStop ?? snapInfo?.stopBoundary ?? null)
         : (crosshairResolved.snap?.stopBoundary ?? null),
+      angleLineHit: isDesktopMouseAiming ? hoveredAngleLine : (crosshairResolved.angleLineHit ?? null),
     });
   }, [
     renderedPage,
@@ -9233,6 +9464,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       setPendingArcApex(null);
       return;
     }
+    if (lockedAngleFirstLine) {
+      setLockedAngleFirstLine(null);
+      return;
+    }
     if (draftPoints.length > 0) {
       const nextLen = draftPoints.length - 1;
       setDraftPoints((prev) => prev.slice(0, -1));
@@ -9246,13 +9481,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
     handleUndo();
-  }, [pendingArcApex, draftPoints.length, pendingQuickScale, handleUndo]);
+  }, [pendingArcApex, lockedAngleFirstLine, draftPoints.length, pendingQuickScale, handleUndo]);
 
   const handleQuickDockDeleteOrCancel = useCallback(() => {
-    if (draftPoints.length > 0 || pendingArcApex) {
+    if (draftPoints.length > 0 || pendingArcApex || lockedAngleFirstLine) {
       setDraftPoints([]);
       setDraftSegmentCurves([]);
       setPendingArcApex(null);
+      setLockedAngleFirstLine(null);
+      setHoveredAngleLine(null);
       setDraftMeasurementLabel('');
       return;
     }
@@ -9290,6 +9527,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShiftHeld(true);
+      if (e.key === 'Alt') setAltHeld(true);
       const target = e.target as HTMLElement | null;
       const inInput =
         target?.tagName === 'INPUT' ||
@@ -9335,6 +9573,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setHoveredDuctGuide(null);
         setLockedClearanceSource(null);
         setLiveClearanceProbe(null);
+        setLockedAngleFirstLine(null);
+        setHoveredAngleLine(null);
         setIsAiPanelOpen(false);
         setIsAiSelectOpen(false);
         setIsAiTapMode(false);
@@ -9475,31 +9715,42 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           setDraftMeasurementLabel('');
           resetDuctDraftState();
           setLockedClearanceSource(null);
+          lastClearanceProbeRef.current = null;
           setLiveClearanceProbe(null);
+          setLockedAngleFirstLine(null);
+          setHoveredAngleLine(null);
         } else if (k === 'g') {
           setActiveTool('DUCT');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
           setDraftMeasurementLabel('');
           resetDuctDraftState();
+          setLockedAngleFirstLine(null);
+          setHoveredAngleLine(null);
         } else if (k === 'a') {
           setActiveTool('ANGLE');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
           setDraftMeasurementLabel('');
           resetDuctDraftState();
+          setLockedAngleFirstLine(null);
+          setHoveredAngleLine(null);
         } else if (k === 'r') {
           setActiveTool('AREA');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
           setDraftMeasurementLabel('');
           resetDuctDraftState();
+          setLockedAngleFirstLine(null);
+          setHoveredAngleLine(null);
         } else if (k === 'n') {
           setActiveTool('NOTE');
           setPendingQuickScale(null);
           setHoveredRadialPrimitive(null);
           setDraftMeasurementLabel('');
           resetDuctDraftState();
+          setLockedAngleFirstLine(null);
+          setHoveredAngleLine(null);
         } else if (k === 'm') {
           onUpdatePreferences({ snapEnabled: !snapEnabled });
         } else if (k === 'o') {
@@ -9524,6 +9775,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     };
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key === 'Shift') setShiftHeld(false);
+      if (e.key === 'Alt') setAltHeld(false);
       if (e.code === 'Space') spacePressedRef.current = false;
     };
     window.addEventListener('keydown', onKeyDown);
@@ -9735,7 +9987,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         activeTool === 'DISTANCE' ||
         activeTool === 'SCALE' ||
         activeTool === 'DUCT' ||
-        activeTool === 'CLEARANCE';
+        activeTool === 'CLEARANCE' ||
+        activeTool === 'ANGLE';
       const fastPool = needLinePool ? getFastRecognitionPool(rawNorm) : [];
       const fastSpatial =
         fastPool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
@@ -10174,6 +10427,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
 
       if (
+        !isLayerPickerActive &&
+        !isAiTapMode &&
+        !isAiTraceMode &&
+        !ductLeaderPickTarget &&
+        !pendingQuickScale &&
+        activeTool === 'ANGLE' &&
+        (angleMeasureMode === 'TWO_LINES' ||
+          ((angleMeasureMode === 'BASELINE_H' || angleMeasureMode === 'BASELINE_V') &&
+            draftPoints.length === 0))
+      ) {
+        const angEdge = findAngleTargetLineAtPoint({
+          cursorNorm: rawNorm,
+          vectorSegments: fastPool,
+          spatialIndex: fastSpatial,
+          hiddenLayerIndices,
+          layers: dwgLayers,
+          savedMeasurements: currentPageMeasurements,
+          pageWidthPx: pageScreenW,
+          pageHeightPx: pageScreenH,
+          isCoarsePointer: isTouchOrPen,
+          excludeLine: angleMeasureMode === 'TWO_LINES' ? lockedAngleFirstLine : null,
+        });
+        setHoveredAngleLine(angEdge);
+      } else {
+        setHoveredAngleLine(null);
+      }
+
+      if (
         activeTool === 'PAN' &&
         !isDraggingAnyHandle &&
         !pendingQuickScale &&
@@ -10205,8 +10486,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         !pendingQuickScale
       ) {
         setLiveClearanceProbe(runClearanceProbeAt(rawNorm));
+        return { point: rawNorm, snap: null, arcHit: null };
       } else if (activeTool !== 'CLEARANCE') {
         setLiveClearanceProbe(null);
+      } else if (activeTool === 'CLEARANCE') {
+        return { point: rawNorm, snap: null, arcHit: null };
       }
 
       const resolvedPoint = bridgeElbowHit
@@ -10260,6 +10544,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       draftPoints,
       pendingArcApex,
       activeTool,
+      angleMeasureMode,
+      lockedAngleFirstLine,
       snapEnabled,
       resolveSmartPoint,
       zoom,
@@ -10577,10 +10863,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       }
     }
 
-    // PRIORITY 3: Calibration endpoints & committed measurement vertices / apexes / selected midpoints across ALL tools
+    // PRIORITY 3: Calibration endpoints & committed measurement vertices / apexes / selected midpoints across ALL tools (skip in CLEARANCE so corners never steal gap picks)
     if (
       canEditHandles &&
       rawNorm &&
+      activeTool !== 'CLEARANCE' &&
       !(activeTool === 'DUCT' && ductPlacementMode === 'ELBOW_ARC' && !editingDuctMeasurement)
     ) {
       if (currentCalibration) {
@@ -11783,6 +12070,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           hoveredCenterline?.widthNormIso ?? aimed.snap?.centerlineResult?.widthNormIso,
         stopBoundary:
           hoveredDuctGuide?.upcomingStop ?? aimed.snap?.stopBoundary ?? null,
+        rawNorm: aimed.norm,
       });
       return;
     }
@@ -12473,6 +12761,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         commitToolPointAt(snappedPt, {
           centerlineWidthIso: snap?.centerlineResult?.widthNormIso,
           stopBoundary: snap?.stopBoundary ?? null,
+          rawNorm,
         });
       }
     }
@@ -18470,35 +18759,46 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
                     if (item.type === 'ANGLE' && item.points.length >= 3) {
                       const [p1, vertex, p2] = item.points;
-                      const x1 = p1.x * W;
-                      const y1 = p1.y * H;
+                      const angGeo = resolveAngleSectorGeometry(
+                        p1,
+                        vertex,
+                        p2,
+                        aspect,
+                        item.angleMeta
+                      );
+                      const r1 = angGeo.effectiveRay1;
+                      const r2 = angGeo.effectiveRay2;
+                      const x1 = r1.x * W;
+                      const y1 = r1.y * H;
                       const vx = vertex.x * W;
                       const vy = vertex.y * H;
-                      const x2 = p2.x * W;
-                      const y2 = p2.y * H;
+                      const x2 = r2.x * W;
+                      const y2 = r2.y * H;
 
-                      const a1 = Math.atan2(y1 - vy, x1 - vx);
-                      const a2 = Math.atan2(y2 - vy, x2 - vx);
-                      let diff = a2 - a1;
-                      while (diff > Math.PI) diff -= 2 * Math.PI;
-                      while (diff < -Math.PI) diff += 2 * Math.PI;
                       const r = Math.min(
-                        36 * inv,
-                        Math.hypot(x1 - vx, y1 - vy) * 0.45,
-                        Math.hypot(x2 - vx, y2 - vy) * 0.45
+                        44 * inv,
+                        Math.hypot(x1 - vx, y1 - vy) * 0.48,
+                        Math.hypot(x2 - vx, y2 - vy) * 0.48
                       );
-                      const endA = a1 + diff;
-                      const sx = vx + Math.cos(a1) * r;
-                      const sy = vy + Math.sin(a1) * r;
+                      const endA = angGeo.startAngleRad + angGeo.sweepAngleRad;
+                      const sx = vx + Math.cos(angGeo.startAngleRad) * r;
+                      const sy = vy + Math.sin(angGeo.startAngleRad) * r;
                       const ex = vx + Math.cos(endA) * r;
                       const ey = vy + Math.sin(endA) * r;
-                      const sweepFlag = diff >= 0 ? 1 : 0;
-                      const deg = computeAngleDegrees(p1, vertex, p2, aspect);
-                      const midA = a1 + diff / 2;
-                      const labelDist = Math.max(46 * inv, r + 24 * inv);
+                      const ticks =
+                        r > 8 * inv
+                          ? buildProtractorTickSegments({
+                              vx,
+                              vy,
+                              radiusPx: r,
+                              startAngleRad: angGeo.startAngleRad,
+                              sweepAngleRad: angGeo.sweepAngleRad,
+                            })
+                          : [];
+                      const labelDist = Math.max(48 * inv, r + 24 * inv);
                       const lines = item.label.trim()
-                        ? [item.label.trim(), `${deg.toFixed(1)}°`]
-                        : [`${deg.toFixed(1)}°`];
+                        ? [item.label.trim(), angGeo.formattedSummary]
+                        : [angGeo.formattedSummary];
 
                       return (
                         <g key={item.id}>
@@ -18512,21 +18812,45 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               strokeLinejoin="round"
                             />
                           )}
-                          {r > 2 && (
-                            <path
-                              d={`M ${vx} ${vy} L ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey} Z`}
-                              fill={strokeColor}
-                              fillOpacity={0.22}
+                          {angGeo.spanMode === 'SUPPLEMENT' && (
+                            <line
+                              x1={p1.x * W}
+                              y1={p1.y * H}
+                              x2={vx}
+                              y2={vy}
+                              stroke={strokeColor}
+                              strokeOpacity={0.55}
+                              strokeWidth={Math.max(1.2, strokeW * 0.75)}
+                              strokeDasharray={`${4 * inv} ${4 * inv}`}
                             />
                           )}
-                          {r > 2 && (
+                          {r > 2 && !angGeo.isFullCircle && (
                             <path
-                              d={`M ${sx} ${sy} A ${r} ${r} 0 0 ${sweepFlag} ${ex} ${ey}`}
+                              d={`M ${vx} ${vy} L ${sx} ${sy} A ${r} ${r} 0 ${angGeo.svgLargeArc} ${angGeo.svgSweepFlag} ${ex} ${ey} Z`}
+                              fill={strokeColor}
+                              fillOpacity={0.2}
+                            />
+                          )}
+                          {r > 2 && !angGeo.isFullCircle && (
+                            <path
+                              d={`M ${sx} ${sy} A ${r} ${r} 0 ${angGeo.svgLargeArc} ${angGeo.svgSweepFlag} ${ex} ${ey}`}
                               fill="none"
                               stroke={strokeColor}
                               strokeWidth={1.8 * inv}
                             />
                           )}
+                          {ticks.map((tk, ti) => (
+                            <line
+                              key={ti}
+                              x1={tk.x1}
+                              y1={tk.y1}
+                              x2={tk.x2}
+                              y2={tk.y2}
+                              stroke={strokeColor}
+                              strokeOpacity={tk.major ? 0.85 : 0.45}
+                              strokeWidth={(tk.major ? 1.3 : 0.9) * inv}
+                            />
+                          ))}
                           <polyline
                             points={`${x1},${y1} ${vx},${vy} ${x2},${y2}`}
                             fill="none"
@@ -18535,7 +18859,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             strokeLinejoin="round"
                           />
                           {[
-                            [x1, y1],
+                            [p1.x * W, p1.y * H],
                             [vx, vy],
                             [x2, y2],
                           ].map(([px, py], i) => {
@@ -18571,9 +18895,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           })}
                           {(showDetail || showCompactLabel) &&
                             renderCalloutSvg(
-                              vx + Math.cos(midA) * labelDist + offDx,
-                              vy + Math.sin(midA) * labelDist + offDy,
-                              showCompactLabel ? [`${deg.toFixed(1)}°`] : lines,
+                              vx + Math.cos(angGeo.midAngleRad) * labelDist + offDx,
+                              vy + Math.sin(angGeo.midAngleRad) * labelDist + offDy,
+                              showCompactLabel ? [angGeo.formattedDeg] : lines,
                               strokeColor,
                               isHighlighted
                             )}
@@ -19100,38 +19424,265 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     );
                   }
 
-                  if (activeTool === 'ANGLE' && draftPoints.length > 0 && activeTargetNorm) {
-                    const pts = [...draftPoints, activeTargetNorm];
-                    const ptsStr = pts.map((p) => `${p.x * W},${p.y * H}`).join(' ');
-                    return (
-                      <g>
-                        <polyline
-                          points={ptsStr}
-                          fill="none"
-                          stroke="#FB7185"
-                          strokeWidth={2.2 * inv}
-                          strokeDasharray={`${5 * inv} ${4 * inv}`}
-                        />
-                        {pts.map((p, i) => (
-                          <circle key={i} cx={p.x * W} cy={p.y * H} r={4.5 * inv} fill="#FB7185" />
-                        ))}
-                        {pts.length === 3 &&
-                          renderCalloutSvg(
-                            pts[1].x * W,
-                            pts[1].y * H - 28 * inv,
-                            [
-                              `${computeAngleDegrees(
-                                pts[0],
-                                pts[1],
-                                pts[2],
-                                W / Math.max(1, H)
-                              ).toFixed(1)}°`,
-                            ],
-                            '#FB7185',
+                  if (activeTool === 'ANGLE') {
+                    const liveAspect = W / Math.max(1, H);
+                    const liveAngleHoverEdge = isDesktopMouseAiming
+                      ? hoveredAngleLine
+                      : (crosshairResolved.angleLineHit ?? null);
+                    const renderProtractorPreview = (
+                      r1: NormalizedPoint,
+                      v: NormalizedPoint,
+                      r2: NormalizedPoint,
+                      overrideShowSlope?: boolean,
+                      dashedRays = true
+                    ) => {
+                      const angGeo = resolveAngleSectorGeometry(r1, v, r2, liveAspect, {
+                        mode: angleMeasureMode,
+                        spanMode: draftAngleSpanMode,
+                        precisionDecimals: draftAnglePrecision,
+                        showSlopePct: overrideShowSlope ?? draftAngleShowSlope,
+                      });
+                      const e1 = angGeo.effectiveRay1;
+                      const e2 = angGeo.effectiveRay2;
+                      const rx1 = e1.x * W;
+                      const ry1 = e1.y * H;
+                      const vx = v.x * W;
+                      const vy = v.y * H;
+                      const rx2 = e2.x * W;
+                      const ry2 = e2.y * H;
+                      const pr = Math.min(
+                        48 * inv,
+                        Math.hypot(rx1 - vx, ry1 - vy) * 0.52,
+                        Math.hypot(rx2 - vx, ry2 - vy) * 0.52
+                      );
+                      const endA = angGeo.startAngleRad + angGeo.sweepAngleRad;
+                      const sx = vx + Math.cos(angGeo.startAngleRad) * pr;
+                      const sy = vy + Math.sin(angGeo.startAngleRad) * pr;
+                      const ex = vx + Math.cos(endA) * pr;
+                      const ey = vy + Math.sin(endA) * pr;
+                      const ticks =
+                        pr > 10 * inv
+                          ? buildProtractorTickSegments({
+                              vx,
+                              vy,
+                              radiusPx: pr,
+                              startAngleRad: angGeo.startAngleRad,
+                              sweepAngleRad: angGeo.sweepAngleRad,
+                            })
+                          : [];
+                      const accent = angGeo.nearCardinalDeg !== null ? '#34D399' : '#FB7185';
+                      const labelDist = Math.max(52 * inv, pr + 26 * inv);
+                      return (
+                        <g>
+                          {pr > 3 && !angGeo.isFullCircle && (
+                            <path
+                              d={`M ${vx} ${vy} L ${sx} ${sy} A ${pr} ${pr} 0 ${angGeo.svgLargeArc} ${angGeo.svgSweepFlag} ${ex} ${ey} Z`}
+                              fill={accent}
+                              fillOpacity={0.22}
+                            />
+                          )}
+                          {pr > 3 && !angGeo.isFullCircle && (
+                            <path
+                              d={`M ${sx} ${sy} A ${pr} ${pr} 0 ${angGeo.svgLargeArc} ${angGeo.svgSweepFlag} ${ex} ${ey}`}
+                              fill="none"
+                              stroke={accent}
+                              strokeWidth={2 * inv}
+                            />
+                          )}
+                          {ticks.map((tk, ti) => (
+                            <line
+                              key={ti}
+                              x1={tk.x1}
+                              y1={tk.y1}
+                              x2={tk.x2}
+                              y2={tk.y2}
+                              stroke={accent}
+                              strokeOpacity={tk.major ? 0.9 : 0.45}
+                              strokeWidth={(tk.major ? 1.4 : 0.9) * inv}
+                            />
+                          ))}
+                          <polyline
+                            points={`${rx1},${ry1} ${vx},${vy} ${rx2},${ry2}`}
+                            fill="none"
+                            stroke={accent}
+                            strokeWidth={2.2 * inv}
+                            strokeDasharray={dashedRays ? `${5 * inv} ${4 * inv}` : undefined}
+                            strokeLinejoin="round"
+                          />
+                          <circle cx={rx1} cy={ry1} r={4.5 * inv} fill={accent} />
+                          <circle cx={vx} cy={vy} r={5.5 * inv} fill="#F8FAFC" stroke={accent} strokeWidth={2 * inv} />
+                          <circle cx={rx2} cy={ry2} r={4.5 * inv} fill={accent} />
+                          {renderCalloutSvg(
+                            vx + Math.cos(angGeo.midAngleRad) * labelDist,
+                            vy + Math.sin(angGeo.midAngleRad) * labelDist,
+                            [angGeo.formattedSummary],
+                            accent,
                             true
                           )}
-                      </g>
-                    );
+                        </g>
+                      );
+                    };
+
+                    if (angleMeasureMode === 'TWO_LINES') {
+                      const previewInter =
+                        lockedAngleFirstLine && liveAngleHoverEdge
+                          ? intersectTwoLinesAsAngle(
+                              lockedAngleFirstLine,
+                              liveAngleHoverEdge,
+                              lockedAngleFirstLine.clickPt,
+                              liveAngleHoverEdge.snapPoint,
+                              liveAspect
+                            )
+                          : null;
+                      return (
+                        <g>
+                          {lockedAngleFirstLine && (
+                            <g>
+                              <line
+                                x1={lockedAngleFirstLine.p1.x * W}
+                                y1={lockedAngleFirstLine.p1.y * H}
+                                x2={lockedAngleFirstLine.p2.x * W}
+                                y2={lockedAngleFirstLine.p2.y * H}
+                                stroke="#FB7185"
+                                strokeWidth={3.2 * inv}
+                                strokeLinecap="round"
+                              />
+                              <circle
+                                cx={lockedAngleFirstLine.clickPt.x * W}
+                                cy={lockedAngleFirstLine.clickPt.y * H}
+                                r={5 * inv}
+                                fill="#FB7185"
+                                stroke="#0B0F14"
+                                strokeWidth={1.5 * inv}
+                              />
+                            </g>
+                          )}
+                          {liveAngleHoverEdge && (
+                            <line
+                              x1={liveAngleHoverEdge.p1.x * W}
+                              y1={liveAngleHoverEdge.p1.y * H}
+                              x2={liveAngleHoverEdge.p2.x * W}
+                              y2={liveAngleHoverEdge.p2.y * H}
+                              stroke={lockedAngleFirstLine ? '#38BDF8' : '#FB7185'}
+                              strokeWidth={3.2 * inv}
+                              strokeLinecap="round"
+                            />
+                          )}
+                          {previewInter?.status === 'OK' &&
+                            previewInter.p1 &&
+                            previewInter.vertex &&
+                            previewInter.p2 && (
+                              <g>
+                                {lockedAngleFirstLine && (
+                                  <line
+                                    x1={lockedAngleFirstLine.clickPt.x * W}
+                                    y1={lockedAngleFirstLine.clickPt.y * H}
+                                    x2={previewInter.vertex.x * W}
+                                    y2={previewInter.vertex.y * H}
+                                    stroke="#FB7185"
+                                    strokeOpacity={0.45}
+                                    strokeWidth={1.6 * inv}
+                                    strokeDasharray={`${4 * inv} ${4 * inv}`}
+                                  />
+                                )}
+                                {liveAngleHoverEdge && (
+                                  <line
+                                    x1={liveAngleHoverEdge.snapPoint.x * W}
+                                    y1={liveAngleHoverEdge.snapPoint.y * H}
+                                    x2={previewInter.vertex.x * W}
+                                    y2={previewInter.vertex.y * H}
+                                    stroke="#38BDF8"
+                                    strokeOpacity={0.45}
+                                    strokeWidth={1.6 * inv}
+                                    strokeDasharray={`${4 * inv} ${4 * inv}`}
+                                  />
+                                )}
+                                {renderProtractorPreview(
+                                  previewInter.p1,
+                                  previewInter.vertex,
+                                  previewInter.p2
+                                )}
+                              </g>
+                            )}
+                        </g>
+                      );
+                    }
+
+                    if (angleMeasureMode === 'BASELINE_H' || angleMeasureMode === 'BASELINE_V') {
+                      const axis = angleMeasureMode === 'BASELINE_H' ? 'H' : 'V';
+                      if (draftPoints.length === 0 && liveAngleHoverEdge) {
+                        const useP1 =
+                          axis === 'H'
+                            ? liveAngleHoverEdge.p1.y >= liveAngleHoverEdge.p2.y - 1e-4 &&
+                              (Math.abs(liveAngleHoverEdge.p1.y - liveAngleHoverEdge.p2.y) > 1e-4 ||
+                                liveAngleHoverEdge.p1.x <= liveAngleHoverEdge.p2.x)
+                            : liveAngleHoverEdge.p1.x <= liveAngleHoverEdge.p2.x;
+                        const pStart = useP1 ? liveAngleHoverEdge.p1 : liveAngleHoverEdge.p2;
+                        const pEnd = useP1 ? liveAngleHoverEdge.p2 : liveAngleHoverEdge.p1;
+                        const bPts = buildBaselineAnglePoints(pStart, pEnd, axis, liveAspect);
+                        return (
+                          <g>
+                            <line
+                              x1={liveAngleHoverEdge.p1.x * W}
+                              y1={liveAngleHoverEdge.p1.y * H}
+                              x2={liveAngleHoverEdge.p2.x * W}
+                              y2={liveAngleHoverEdge.p2.y * H}
+                              stroke="#38BDF8"
+                              strokeWidth={3.2 * inv}
+                              strokeLinecap="round"
+                            />
+                            {renderProtractorPreview(bPts.p1, bPts.vertex, bPts.p2, true)}
+                          </g>
+                        );
+                      }
+                      if (draftPoints.length > 0 && activeTargetNorm) {
+                        const bPts = buildBaselineAnglePoints(
+                          draftPoints[0],
+                          activeTargetNorm,
+                          axis,
+                          liveAspect
+                        );
+                        return renderProtractorPreview(bPts.p1, bPts.vertex, bPts.p2, true);
+                      }
+                      return null;
+                    }
+
+                    if (draftPoints.length > 0 && activeTargetNorm) {
+                      if (draftPoints.length === 1) {
+                        const hPts = buildBaselineAnglePoints(
+                          draftPoints[0],
+                          activeTargetNorm,
+                          'H',
+                          liveAspect
+                        );
+                        return (
+                          <g>
+                            <line
+                              x1={hPts.vertex.x * W}
+                              y1={hPts.vertex.y * H}
+                              x2={hPts.p1.x * W}
+                              y2={hPts.p1.y * H}
+                              stroke="#94A3B8"
+                              strokeOpacity={0.55}
+                              strokeWidth={1.4 * inv}
+                              strokeDasharray={`${4 * inv} ${4 * inv}`}
+                            />
+                            {renderProtractorPreview(
+                              hPts.p1,
+                              hPts.vertex,
+                              hPts.p2,
+                              draftAngleShowSlope
+                            )}
+                          </g>
+                        );
+                      }
+                      return renderProtractorPreview(
+                        draftPoints[0],
+                        draftPoints[1],
+                        activeTargetNorm
+                      );
+                    }
+                    return null;
                   }
 
                   if (activeTool === 'AREA' && draftPoints.length > 0 && activeTargetNorm) {
@@ -21527,16 +22078,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
                 {/* Live Smart Clearance & Wall-to-Duct Laser Preview */}
                 {activeTool === 'CLEARANCE' &&
-                  activeClearanceProbe &&
+                  (activeClearanceProbe ||
+                    (clearanceLaserMode === 'PICK_SOURCE' && lockedClearanceSource)) &&
                   !isPanningGesture &&
                   !isDraggingAnyHandle &&
                   !pendingQuickScale && (() => {
                     const W = renderedPage.width;
                     const H = renderedPage.height;
                     const probe = activeClearanceProbe;
-                    const primary = probe.primarySpan;
+                    const primary = probe?.primarySpan ?? null;
                     const highlightedEdges =
-                      probe.highlightedDuctOuterEdges && probe.highlightedDuctOuterEdges.length > 0
+                      probe?.highlightedDuctOuterEdges && probe.highlightedDuctOuterEdges.length > 0
                         ? probe.highlightedDuctOuterEdges
                         : lockedClearanceSource?.edges;
 
@@ -21557,8 +22109,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           />
                         ))}
 
+                        {/* Locked Start Point Anchor Marker in PICK_SOURCE */}
+                        {clearanceLaserMode === 'PICK_SOURCE' && lockedClearanceSource?.anchorHint && (
+                          <g data-testid="clearance-locked-start-marker">
+                            <circle
+                              cx={lockedClearanceSource.anchorHint.x * W}
+                              cy={lockedClearanceSource.anchorHint.y * H}
+                              r={7.5 * inv}
+                              fill="#34D399"
+                              fillOpacity={0.2}
+                              stroke="#34D399"
+                              strokeWidth={1.6 * inv}
+                            />
+                            <circle
+                              cx={lockedClearanceSource.anchorHint.x * W}
+                              cy={lockedClearanceSource.anchorHint.y * H}
+                              r={3.2 * inv}
+                              fill="#34D399"
+                              stroke="#0B0F14"
+                              strokeWidth={1.1 * inv}
+                            />
+                          </g>
+                        )}
+
                         {/* Secondary 4-Way Cross Rays */}
-                        {probe.mode === 'FOUR_WAY_CROSS' &&
+                        {probe?.mode === 'FOUR_WAY_CROSS' &&
                           probe.crossSpans
                             .filter((s) => s.id !== primary?.id)
                             .map((span) => {
@@ -21630,14 +22205,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             primary.trueGapMm,
                             liveEffLimitMm,
                             undefined,
-                            Boolean(primary.isVerticalClash || probe.crossingCheck?.isVerticalClash)
+                            Boolean(primary.isVerticalClash || probe?.crossingCheck?.isVerticalClash)
                           );
                           const liveBeamColor = getClearanceStatusStyle(liveClearanceEval.status).stroke;
                           const liveVerdictText = formatClearanceVerdictText(
                             liveClearanceEval,
                             language,
                             false,
-                            primary.verticalGapMm ?? probe.crossingCheck?.verticalGapMm
+                            primary.verticalGapMm ?? probe?.crossingCheck?.verticalGapMm
                           );
                           const srcDisp = primary.sourceLabel || t.clearanceSurfaceNames[primary.sourceKind];
                           const tgtDisp = primary.targetLabel || t.clearanceSurfaceNames[primary.targetKind];
@@ -21714,7 +22289,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         })()}
 
                         {/* Crossing 3D Elevation Clash Indicator */}
-                        {probe.crossingCheck && probe.crossingCheck.isVerticalClash && (
+                        {probe?.crossingCheck && probe.crossingCheck.isVerticalClash && (
                           <g>
                             <circle
                               cx={probe.crossingCheck.p1.x * W}
@@ -21744,14 +22319,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         )}
 
                         {/* Active Laser Emitter Dot */}
-                        <circle
-                          cx={probe.probePoint.x * W}
-                          cy={probe.probePoint.y * H}
-                          r={3.2 * inv}
-                          fill="#00E5FF"
-                          stroke="#0B0F14"
-                          strokeWidth={1.1 * inv}
-                        />
+                        {probe && (
+                          <circle
+                            cx={probe.probePoint.x * W}
+                            cy={probe.probePoint.y * H}
+                            r={3.2 * inv}
+                            fill="#00E5FF"
+                            stroke="#0B0F14"
+                            strokeWidth={1.1 * inv}
+                          />
+                        )}
                       </g>
                     );
                   })()}
@@ -22516,7 +23093,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                       ? t.hintDistanceChain
                                       : t.hintDistance
                                 : activeTool === 'ANGLE'
-                                  ? t.hintAngle(draftPoints.length)
+                                  ? t.angleStepHint(
+                                      angleMeasureMode,
+                                      angleMeasureMode === 'TWO_LINES'
+                                        ? lockedAngleFirstLine
+                                          ? 1
+                                          : 0
+                                        : draftPoints.length
+                                    )
                                   : activeTool === 'AREA'
                                     ? t.hintArea(draftPoints.length)
                                     : activeTool === 'DUCT'
@@ -22536,9 +23120,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           ? t.hintMobilePan
                           : activeTool === 'DISTANCE' && measureSubMode === 'ARC'
                             ? t.measureArcStepHint(draftPoints.length, arcBuildMethod)
-                            : activeTool === 'DUCT'
-                              ? t.hintMobileDuctRun
-                              : t.touchHoldAimHint}
+                            : activeTool === 'ANGLE'
+                              ? t.angleStepHint(
+                                  angleMeasureMode,
+                                  angleMeasureMode === 'TWO_LINES'
+                                    ? lockedAngleFirstLine
+                                      ? 1
+                                      : 0
+                                    : draftPoints.length
+                                )
+                              : activeTool === 'DUCT'
+                                ? t.hintMobileDuctRun
+                                : t.touchHoldAimHint}
                   </span>
                   <button
                     type="button"
@@ -22633,6 +23226,88 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       }`}
                     >
                       {t.measureModeAuto}
+                    </button>
+                  </>
+                )}
+
+                {activeTool === 'ANGLE' && (
+                  <>
+                    {(
+                      [
+                        { id: 'THREE_PT', testId: 'angle-mode-3pt', label: t.angleModeThreePt },
+                        { id: 'TWO_LINES', testId: 'angle-mode-2edge', label: t.angleModeTwoLines },
+                        { id: 'BASELINE_H', testId: 'angle-mode-h', label: t.angleModeBaselineH },
+                        { id: 'BASELINE_V', testId: 'angle-mode-v', label: t.angleModeBaselineV },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={opt.testId}
+                        aria-pressed={angleMeasureMode === opt.id}
+                        onClick={() => {
+                          setAngleMeasureMode(opt.id);
+                          onUpdatePreferences({ angleMeasureMode: opt.id });
+                          setDraftPoints([]);
+                          setLockedAngleFirstLine(null);
+                          setHoveredAngleLine(null);
+                        }}
+                        className={`rounded-md px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
+                          angleMeasureMode === opt.id
+                            ? 'bg-[#FB7185] text-[#0B0F14]'
+                            : 'text-[#94A3B8] hover:bg-[#1B2430] hover:text-[#F1F5F9]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+
+                    <div className="mx-0.5 h-4 w-px bg-[#243040]" aria-hidden="true" />
+
+                    <button
+                      type="button"
+                      data-testid="angle-reflex-toggle"
+                      aria-pressed={draftAngleSpanMode === 'REFLEX'}
+                      onClick={() =>
+                        setDraftAngleSpanMode((prev) =>
+                          prev === 'REFLEX' ? 'INTERIOR' : 'REFLEX'
+                        )
+                      }
+                      className={`font-mono-tabular rounded-md border px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        draftAngleSpanMode === 'REFLEX'
+                          ? 'border-[#FB7185] bg-[#FB7185]/20 text-[#FB7185]'
+                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {t.angleSpanReflex}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="angle-slope-toggle"
+                      aria-pressed={draftAngleShowSlope}
+                      onClick={() => setDraftAngleShowSlope((v) => !v)}
+                      className={`rounded-md border px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        draftAngleShowSlope
+                          ? 'border-[#34D399] bg-[#34D399]/20 text-[#34D399]'
+                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {t.angleSlopeBtn}
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="angle-precision-toggle"
+                      aria-pressed={draftAnglePrecision === 2}
+                      onClick={() => setDraftAnglePrecision((p) => (p === 2 ? 1 : 2))}
+                      className={`font-mono-tabular rounded-md border px-2 py-1 font-semibold transition-colors whitespace-nowrap ${
+                        draftAnglePrecision === 2
+                          ? 'border-[#38BDF8] bg-[#38BDF8]/20 text-[#38BDF8]'
+                          : 'border-[#243040] bg-[#0B0F14] text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {draftAnglePrecision === 2 ? '0.01°' : '0.1°'}
                     </button>
                   </>
                 )}
@@ -23920,6 +24595,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             <ClearanceHudBar
               language={language}
               mode={clearanceLaserMode}
+              axisLock={clearanceAxisLock}
+              pickAnchorMode={clearancePickAnchorMode}
+              snapToEdges={clearanceEdgeSnap && !altHeld}
               crossDir={clearanceCrossDir}
               activeRulePreset={clearanceRulePreset}
               minClearanceMm={minClearanceMm}
@@ -23937,7 +24615,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               onChangeMode={(next) => {
                 setClearanceLaserMode(next);
                 setLockedClearanceSource(null);
+                lastClearanceProbeRef.current = null;
                 onUpdatePreferences({ clearanceLaserMode: next });
+              }}
+              onChangeAxisLock={(ax) => {
+                lastClearanceProbeRef.current = null;
+                setClearanceAxisLock(ax);
+              }}
+              onChangePickAnchorMode={(am) => {
+                lastClearanceProbeRef.current = null;
+                setLockedClearanceSource(null);
+                setClearancePickAnchorMode(am);
+                onUpdatePreferences({ clearancePickAnchorMode: am });
+              }}
+              onToggleSnapToEdges={() => {
+                lastClearanceProbeRef.current = null;
+                onUpdatePreferences({ clearanceEdgeSnap: !clearanceEdgeSnap });
               }}
               onChangeCrossDir={setClearanceCrossDir}
               onSaveAllSides={() => {
@@ -23946,7 +24639,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 }
               }}
               onRunAutoAudit={runPageClearanceAutoAudit}
-              onUnlockSource={() => setLockedClearanceSource(null)}
+              onUnlockSource={() => {
+                lastClearanceProbeRef.current = null;
+                setLockedClearanceSource(null);
+              }}
             />
           )}
 
@@ -24719,7 +25415,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               aria-live="polite"
               data-testid="workspace-toast"
               onPointerDown={(e) => e.stopPropagation()}
-              className="absolute top-16 left-1/2 z-30 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-lg border border-[#34D399]/50 bg-[#131A22]/96 px-3.5 py-2 text-xs font-medium text-[#34D399] shadow-xl sm:top-14"
+              className={`pointer-events-auto absolute left-1/2 z-30 flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-lg border border-[#34D399]/50 bg-[#131A22]/96 px-3.5 py-2 text-xs font-medium text-[#34D399] shadow-xl ${
+                activeTool === 'CLEARANCE' ? 'top-44 sm:top-28' : 'top-16 sm:top-14'
+              }`}
             >
               <span className="truncate">{toastMessage}</span>
               {toastAction && (
@@ -24966,6 +25664,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   setHoveredRadialPrimitive(null);
                   setLockedClearanceSource(null);
                   setLiveClearanceProbe(null);
+                  setLockedAngleFirstLine(null);
+                  setHoveredAngleLine(null);
                   setDuctLeaderPickTarget(null);
                   setIsAiSelectOpen(false);
                   setIsAiTapMode(false);

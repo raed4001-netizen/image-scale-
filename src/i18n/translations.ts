@@ -833,6 +833,12 @@ export interface TranslationDict {
   clearanceSavedNotice: (gapText: string) => string;
   clearanceLockedNotice: (label: string) => string;
   clearanceAxisDirLabels: Record<'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W', string>;
+  clearanceAxisLockLabels: Record<'AUTO' | 'H' | 'V', string>;
+  clearanceSnapBtn: string;
+  clearanceSnapOffBtn: string;
+  clearanceAnchorPointBtn: string;
+  clearanceAnchorEdgeBtn: string;
+  clearancePointLockedNotice: string;
   clearanceSurfaceNames: Record<'DUCT_OUTER' | 'CAD_WALL' | 'CAD_OBJECT' | 'RASTER_EDGE' | 'MANUAL', string>;
   clearanceRulePresetLabel: string;
   clearanceRulePresetNames: Record<'WALL_DUCT' | 'DUCT_DUCT' | 'ACCESS_SIDE' | 'VERTICAL_Z' | 'CUSTOM', string>;
@@ -1102,6 +1108,22 @@ export interface TranslationDict {
   quantitiesGroupSession: string;
   quantitiesGroupRollupsHeading: string;
   quantitiesUngroupedLabel: string;
+  angleModeThreePt: string;
+  angleModeTwoLines: string;
+  angleModeBaselineH: string;
+  angleModeBaselineV: string;
+  angleSpanInterior: string;
+  angleSpanSupplement: string;
+  angleSpanReflex: string;
+  angleSlopeBtn: string;
+  anglePrecisionBtn: string;
+  angleStepHint: (
+    mode: 'THREE_PT' | 'TWO_LINES' | 'BASELINE_H' | 'BASELINE_V',
+    step: number
+  ) => string;
+  anglePickSecondEdgeNotice: string;
+  angleParallelNotice: string;
+  angleNeedEdgeNotice: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -2036,9 +2058,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     hintMobileClearance: 'Tap or hold-drag to snap laser clearance',
     clearanceModeAuto: 'Auto Laser',
     clearanceModeCross: '4-Way Cross',
-    clearanceModePick: 'Pick Edge',
-    clearancePickPrompt: 'Tap a duct or wall edge to lock as reference',
-    clearancePickTargetHint: 'Aim at target wall or object, then click to save gap',
+    clearanceModePick: 'Pick Start',
+    clearancePickPrompt: 'Click start point (or edge) to begin',
+    clearancePickTargetHint: 'Move to end point or wall, then click to save',
     clearanceUnlockBtn: 'Unlock',
     clearanceNoTargetHint: 'Move between duct outer face and wall',
     clearanceSavedNotice: (gapText) => `Clearance saved · ${gapText}`,
@@ -2050,6 +2072,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       E: 'E',
       W: 'W',
     },
+    clearanceAxisLockLabels: {
+      AUTO: 'Auto',
+      H: 'H ↔',
+      V: 'V ↕',
+    },
+    clearanceSnapBtn: 'Edge Snap',
+    clearanceSnapOffBtn: 'Free Aim',
+    clearanceAnchorPointBtn: 'Point',
+    clearanceAnchorEdgeBtn: 'Slide Edge',
+    clearancePointLockedNotice: 'Start point locked · Click end point',
     clearanceSurfaceNames: {
       DUCT_OUTER: 'Duct Outer',
       CAD_WALL: 'Wall',
@@ -2359,6 +2391,36 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesGroupSession: 'Group',
     quantitiesGroupRollupsHeading: 'Measurement Groups Summary',
     quantitiesUngroupedLabel: 'Ungrouped Items',
+    angleModeThreePt: '3-Point',
+    angleModeTwoLines: '2-Edge Auto',
+    angleModeBaselineH: 'From H ↔',
+    angleModeBaselineV: 'From V ↕',
+    angleSpanInterior: '0–180°',
+    angleSpanSupplement: '180°−θ',
+    angleSpanReflex: '>180°',
+    angleSlopeBtn: 'Slope %',
+    anglePrecisionBtn: '0.01°',
+    angleStepHint: (mode, step) =>
+      mode === 'TWO_LINES'
+        ? step === 0
+          ? '2-Edge Auto: Click any CAD or drawn edge (1/2)'
+          : '2-Edge Auto: Click intersecting edge to measure corner (2/2)'
+        : mode === 'BASELINE_H'
+          ? step === 0
+            ? 'Slope vs Horizontal: Click 1 CAD edge directly, or click start point'
+            : 'Click end point to measure angle & % grade vs Horizontal'
+          : mode === 'BASELINE_V'
+            ? step === 0
+              ? 'Plumb vs Vertical: Click 1 CAD edge directly, or click start point'
+              : 'Click end point to measure plumb deviation vs Vertical'
+            : step === 0
+              ? '3-Point Angle: Click first arm endpoint (1/3)'
+              : step === 1
+                ? 'Click angle vertex (2/3)'
+                : 'Click second arm endpoint (3/3)',
+    anglePickSecondEdgeNotice: 'Edge 1 locked · Click second intersecting edge',
+    angleParallelNotice: 'Lines are parallel — choose two intersecting edges',
+    angleNeedEdgeNotice: 'Hover directly over a CAD or measurement line first',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -3295,9 +3357,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     hintMobileClearance: 'انقر أو اسحب بالعدسة لقياس الخلوص بالليزر',
     clearanceModeAuto: 'ليزر تلقائي',
     clearanceModeCross: '4 اتجاهات',
-    clearanceModePick: 'تحديد وجه',
-    clearancePickPrompt: 'انقر على دكت أو جدار لتثبيته كمرجع قياس',
-    clearancePickTargetHint: 'وجّه المؤشر نحو الجدار أو العنصر المقابل ثم انقر للحفظ',
+    clearanceModePick: 'نقطة بداية',
+    clearancePickPrompt: 'انقر نقطة البداية (أو حافة) لبدء القياس',
+    clearancePickTargetHint: 'وجّه المؤشر لنقطة النهاية أو الجدار ثم انقر للحفظ',
     clearanceUnlockBtn: 'فك القفل',
     clearanceNoTargetHint: 'حرّك المؤشر بين جدار ودكت',
     clearanceSavedNotice: (gapText) => `تم حفظ الخلوص · ${gapText}`,
@@ -3309,6 +3371,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       E: 'يمين',
       W: 'يسار',
     },
+    clearanceAxisLockLabels: {
+      AUTO: 'تلقائي',
+      H: 'أفقي ↔',
+      V: 'رأسي ↕',
+    },
+    clearanceSnapBtn: 'التقاط الحواف',
+    clearanceSnapOffBtn: 'تحريك حر',
+    clearanceAnchorPointBtn: 'من نقطة',
+    clearanceAnchorEdgeBtn: 'حافة منزلقة',
+    clearancePointLockedNotice: 'تم تثبيت نقطة البداية · انقر نقطة النهاية',
     clearanceSurfaceNames: {
       DUCT_OUTER: 'وجه الدكت',
       CAD_WALL: 'جدار',
@@ -3618,5 +3690,35 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesGroupSession: 'المجموعة',
     quantitiesGroupRollupsHeading: 'ملخص مجموعات القياس',
     quantitiesUngroupedLabel: 'قياسات غير مجمّعة',
+    angleModeThreePt: '٣ نقاط',
+    angleModeTwoLines: 'تقاطع خطين',
+    angleModeBaselineH: 'عن الأفقي ↔',
+    angleModeBaselineV: 'عن الرأسي ↕',
+    angleSpanInterior: '0–180°',
+    angleSpanSupplement: '180°−θ',
+    angleSpanReflex: '>180°',
+    angleSlopeBtn: 'الميل %',
+    anglePrecisionBtn: '0.01°',
+    angleStepHint: (mode, step) =>
+      mode === 'TWO_LINES'
+        ? step === 0
+          ? 'تقاطع خطين: انقر على الضلع الأول أو خط CAD (١/٢)'
+          : 'تقاطع خطين: انقر الضلع الثاني لحساب تقاطع الزاوية تلقائياً (٢/٢)'
+        : mode === 'BASELINE_H'
+          ? step === 0
+            ? 'الميل عن الأفقي: انقر ضلعاً واحداً مباشرة أو حدد البداية والنهاية'
+            : 'انقر نقطة النهاية لحساب الزاوية ونسبة الميل % عن الأفقي'
+          : mode === 'BASELINE_V'
+            ? step === 0
+              ? 'الانحراف عن الرأسي: انقر ضلعاً واحداً مباشرة أو حدد نقطتين'
+              : 'انقر نقطة النهاية لقياس الانحراف عن الرأسي'
+            : step === 0
+              ? 'زاوية ٣ نقاط: انقر نهاية الضلع الأول (١/٣)'
+              : step === 1
+                ? 'انقر رأس الزاوية (٢/٣)'
+                : 'انقر نهاية الضلع الثاني (٣/٣)',
+    anglePickSecondEdgeNotice: 'تم تثبيت الضلع ١ · انقر الضلع ٢ المتقاطع معه',
+    angleParallelNotice: 'الخطان متوازيان — اختر خطين متقاطعين',
+    angleNeedEdgeNotice: 'حرّك المؤشر مباشرة فوق ضلع أو خط أولاً',
   },
 };

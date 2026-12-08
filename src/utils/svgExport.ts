@@ -14,13 +14,13 @@ import {
 } from './dwgEngine';
 import {
   buildSvgPathWithCurves,
-  computeAngleDegrees,
   computePolygonMetrics,
   computePolylineMetrics,
   formatDistanceLabel,
   formatNumeric,
   getPixelsPerDisplayUnit,
 } from './geometry';
+import { resolveAngleSectorGeometry } from './angleMeasureEngine';
 import { buildShxTextVectorStrokes } from './shxFontRegistry';
 import { transformCadHexForTheme } from './webglCadRenderer';
 
@@ -583,12 +583,49 @@ function buildMeasurementsSvgOverlay(
       }
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
       const [p1, v, p2] = item.points;
-      const ptsAttr = `${fmt(p1.x * W)},${fmt(p1.y * H)} ${fmt(v.x * W)},${fmt(v.y * H)} ${fmt(p2.x * W)},${fmt(p2.y * H)}`;
+      const angGeo = resolveAngleSectorGeometry(p1, v, p2, aspect, item.angleMeta);
+      const r1 = angGeo.effectiveRay1;
+      const r2 = angGeo.effectiveRay2;
+      const rx1 = r1.x * W;
+      const ry1 = r1.y * H;
+      const vx = v.x * W;
+      const vy = v.y * H;
+      const rx2 = r2.x * W;
+      const ry2 = r2.y * H;
+      const ptsAttr = `${fmt(rx1)},${fmt(ry1)} ${fmt(vx)},${fmt(vy)} ${fmt(rx2)},${fmt(ry2)}`;
+      if (angGeo.spanMode === 'SUPPLEMENT') {
+        parts.push(
+          `<line x1="${fmt(p1.x * W)}" y1="${fmt(p1.y * H)}" x2="${fmt(vx)}" y2="${fmt(vy)}" stroke="${color}" stroke-width="${fmt(Math.max(1, strokeW * 0.75))}" stroke-dasharray="${fmt(4 * sf)} ${fmt(4 * sf)}"/>`
+        );
+      }
+      const r = Math.min(36 * sf, Math.hypot(rx1 - vx, ry1 - vy) * 0.45, Math.hypot(rx2 - vx, ry2 - vy) * 0.45);
+      if (r > 3 && !angGeo.isFullCircle) {
+        const endA = angGeo.startAngleRad + angGeo.sweepAngleRad;
+        const sx = vx + Math.cos(angGeo.startAngleRad) * r;
+        const sy = vy + Math.sin(angGeo.startAngleRad) * r;
+        const ex = vx + Math.cos(endA) * r;
+        const ey = vy + Math.sin(endA) * r;
+        parts.push(
+          `<path d="M ${fmt(vx)} ${fmt(vy)} L ${fmt(sx)} ${fmt(sy)} A ${fmt(r)} ${fmt(r)} 0 ${angGeo.svgLargeArc} ${angGeo.svgSweepFlag} ${fmt(ex)} ${fmt(ey)} Z" fill="${color}" fill-opacity="0.22"/>`,
+          `<path d="M ${fmt(sx)} ${fmt(sy)} A ${fmt(r)} ${fmt(r)} 0 ${angGeo.svgLargeArc} ${angGeo.svgSweepFlag} ${fmt(ex)} ${fmt(ey)}" fill="none" stroke="${color}" stroke-width="${fmt(1.8 * sf)}"/>`
+        );
+      }
       parts.push(
         `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"/>`
       );
-      const deg = computeAngleDegrees(p1, v, p2, aspect);
-      parts.push(svgCalloutLabel(v.x * W, v.y * H - 18 * sf, [`${deg.toFixed(1)}°`], color, sf));
+      const labelDist = Math.max(46 * sf, r + 24 * sf);
+      const calloutLines = item.label.trim()
+        ? [item.label.trim(), angGeo.formattedSummary]
+        : [angGeo.formattedSummary];
+      parts.push(
+        svgCalloutLabel(
+          vx + Math.cos(angGeo.midAngleRad) * labelDist,
+          vy + Math.sin(angGeo.midAngleRad) * labelDist,
+          calloutLines,
+          color,
+          sf
+        )
+      );
     } else if (options.includeNotes && item.type === 'NOTE' && item.points.length >= 1) {
       const px = item.points[0].x * W;
       const py = item.points[0].y * H;
