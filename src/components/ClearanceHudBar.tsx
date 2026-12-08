@@ -1,17 +1,29 @@
 import React, { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Lock, SlidersHorizontal, Unlock, XCircle } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Layers,
+  Lock,
+  ScanLine,
+  SlidersHorizontal,
+  Unlock,
+  XCircle,
+} from 'lucide-react';
 import {
   AppLanguage,
   ClearanceLaserMode,
+  ClearanceRulePreset,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import {
   CLEARANCE_PRESET_LIMITS_MM,
+  CLEARANCE_RULE_PRESETS,
   ClearanceProbeResult,
   DEFAULT_MIN_CLEARANCE_MM,
   LockedClearanceSource,
   evaluateClearanceStatus,
   getClearanceStatusStyle,
+  getPresetMinClearanceMm,
   normalizeMinClearanceMm,
 } from '../utils/clearanceMeasureEngine';
 import {
@@ -23,13 +35,20 @@ interface ClearanceHudBarProps {
   language: AppLanguage;
   mode: ClearanceLaserMode;
   crossDir: 'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W';
+  activeRulePreset?: ClearanceRulePreset;
   minClearanceMm?: number;
+  slabElevationMm?: number;
   probe: ClearanceProbeResult | null;
   cursorHoverStore?: CursorHoverStore;
   lockedSource: LockedClearanceSource | null;
+  hasAuditableDucts?: boolean;
   onChangeMode: (next: ClearanceLaserMode) => void;
   onChangeCrossDir: (dir: 'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W') => void;
+  onChangeRulePreset?: (preset: ClearanceRulePreset) => void;
   onChangeMinClearanceMm?: (nextMm: number) => void;
+  onChangeSlabElevationMm?: (nextMm: number | undefined) => void;
+  onSaveAllSides?: () => void;
+  onRunAutoAudit?: () => void;
   onUnlockSource: () => void;
 }
 
@@ -42,6 +61,14 @@ interface ClearanceLiveReadoutProps {
   lockedSource: LockedClearanceSource | null;
 }
 
+const RULE_PRESET_ORDER: ClearanceRulePreset[] = [
+  'WALL_DUCT',
+  'DUCT_DUCT',
+  'ACCESS_SIDE',
+  'VERTICAL_Z',
+  'CUSTOM',
+];
+
 const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
   ({ language, mode, safeLimitMm, probe, cursorHoverStore, lockedSource }) => {
     const t = TRANSLATIONS[language];
@@ -52,6 +79,7 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
     );
     const activeProbe = cursorHoverStore ? (storeProbe ?? probe) : probe;
     const primary = activeProbe?.primarySpan ?? null;
+    const crossing = activeProbe?.crossingCheck ?? null;
 
     const formattedSplit = primary?.formattedText
       ? (() => {
@@ -66,8 +94,12 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
         })()
       : null;
 
+    const effLimitMm = primary?.minClearanceMm
+      ? normalizeMinClearanceMm(primary.minClearanceMm)
+      : safeLimitMm;
+    const isVertClash = Boolean(primary?.isVerticalClash || crossing?.isVerticalClash);
     const evalResult = primary
-      ? evaluateClearanceStatus(primary.trueGapMm, safeLimitMm)
+      ? evaluateClearanceStatus(primary.trueGapMm, effLimitMm, undefined, isVertClash)
       : null;
     const statusStyle = evalResult ? getClearanceStatusStyle(evalResult.status) : null;
 
@@ -77,7 +109,9 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
         : evalResult?.status === 'WARN'
           ? t.clearanceWarnLabel
           : evalResult?.status === 'CLASH'
-            ? t.clearanceClashLabel
+            ? isVertClash
+              ? t.clearanceZClashLabel
+              : t.clearanceClashLabel
             : null;
 
     const deltaLabel =
@@ -89,11 +123,13 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
           ? t.clearanceMarginText(`${Math.round(evalResult.marginMm)} mm`)
           : null;
 
+    const vertMm = primary?.verticalGapMm ?? crossing?.verticalGapMm;
+
     const sourceSurfaceText = primary
-      ? t.clearanceSurfaceNames[primary.sourceKind]
+      ? primary.sourceLabel || t.clearanceSurfaceNames[primary.sourceKind]
       : null;
     const targetSurfaceText = primary
-      ? t.clearanceSurfaceNames[primary.targetKind]
+      ? primary.targetLabel || t.clearanceSurfaceNames[primary.targetKind]
       : null;
 
     return (
@@ -114,6 +150,14 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
               {formattedSplit.unit && (
                 <span className="ms-1 text-[10px] font-medium uppercase text-[#94A3B8]">
                   {formattedSplit.unit}
+                </span>
+              )}
+              {primary?.orientation === 'PERP' && (
+                <span
+                  data-testid="clearance-perp-tag"
+                  className="ms-1 text-[10px] font-bold text-[#38BDF8]"
+                >
+                  ⊥
                 </span>
               )}
             </div>
@@ -141,13 +185,33 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
               </span>
             )}
 
+            {vertMm !== undefined && (
+              <span
+                data-testid="clearance-live-z-readout"
+                dir="ltr"
+                className={`font-mono-tabular text-[10.5px] font-semibold ${
+                  isVertClash ? 'text-[#FB7185]' : 'text-[#38BDF8]'
+                }`}
+              >
+                Z {vertMm >= 0 ? `+${vertMm}` : vertMm}mm
+              </span>
+            )}
+
             {sourceSurfaceText && targetSurfaceText && (
               <div className="hidden items-center gap-1.5 text-[11px] text-[#94A3B8] lg:flex">
-                <span className={primary?.sourceKind === 'DUCT_OUTER' ? 'text-[#34D399]' : undefined}>
+                <span
+                  className={`max-w-[95px] truncate ${
+                    primary?.sourceKind === 'DUCT_OUTER' ? 'text-[#34D399]' : ''
+                  }`}
+                >
                   {sourceSurfaceText}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className={primary?.targetKind === 'CAD_WALL' ? 'text-[#F59E0B]' : undefined}>
+                <span aria-hidden="true">↔</span>
+                <span
+                  className={`max-w-[95px] truncate ${
+                    primary?.targetKind === 'CAD_WALL' ? 'text-[#F59E0B]' : ''
+                  }`}
+                >
                   {targetSurfaceText}
                 </span>
               </div>
@@ -169,24 +233,43 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
   language,
   mode,
   crossDir,
+  activeRulePreset = 'WALL_DUCT',
   minClearanceMm = DEFAULT_MIN_CLEARANCE_MM,
+  slabElevationMm,
   probe,
   cursorHoverStore,
   lockedSource,
+  hasAuditableDucts = false,
   onChangeMode,
   onChangeCrossDir,
+  onChangeRulePreset,
   onChangeMinClearanceMm,
+  onChangeSlabElevationMm,
+  onSaveAllSides,
+  onRunAutoAudit,
   onUnlockSource,
 }) => {
   const t = TRANSLATIONS[language];
   const [limitMenuOpen, setLimitMenuOpen] = useState(false);
-  const safeLimitMm = normalizeMinClearanceMm(minClearanceMm);
+
+  const safeLimitMm =
+    activeRulePreset !== 'CUSTOM'
+      ? getPresetMinClearanceMm(activeRulePreset, minClearanceMm)
+      : normalizeMinClearanceMm(minClearanceMm);
+
+  const storeProbe = useCursorHoverSelector(
+    cursorHoverStore,
+    (s) => s.clearanceProbe,
+    Object.is
+  );
+  const liveProbe = cursorHoverStore ? (storeProbe ?? probe) : probe;
+  const crossArmCount = liveProbe?.crossSpans?.length ?? 0;
 
   return (
     <div
       data-testid="clearance-hud-bar"
       onPointerDown={(e) => e.stopPropagation()}
-      className="pointer-events-auto absolute top-2 inset-x-2 z-30 flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-[#243040] bg-[#131A22]/[0.98] px-2 py-1.5 text-xs shadow-2xl sm:top-3 sm:inset-x-auto sm:start-3 sm:max-w-[calc(100%-260px)] sm:flex-nowrap sm:gap-2 sm:bg-[#131A22]/96 sm:px-2.5 sm:backdrop-blur-sm"
+      className="pointer-events-auto absolute top-2 inset-x-2 z-30 flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-[#243040] bg-[#131A22]/[0.98] px-2 py-1.5 text-xs shadow-2xl sm:top-3 sm:inset-x-auto sm:start-3 sm:max-w-[calc(100%-240px)] sm:flex-nowrap sm:gap-2 sm:bg-[#131A22]/96 sm:px-2.5 sm:backdrop-blur-sm"
     >
       {/* Mode Segmented Control */}
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
@@ -214,8 +297,8 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
         ))}
       </div>
 
-      {/* Min Clearance Limit Control */}
-      {onChangeMinClearanceMm && (
+      {/* Rule Preset, Custom Min Limit & Optional Slab EL Popover */}
+      {(onChangeMinClearanceMm || onChangeRulePreset) && (
         <div className="relative shrink-0">
           <button
             type="button"
@@ -225,85 +308,168 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
             className="flex min-h-[44px] items-center gap-1.5 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 py-1 text-[11px] font-semibold text-[#CBD5E1] transition-colors hover:border-[#00E5FF]/60 hover:text-[#00E5FF] whitespace-nowrap sm:min-h-[30px] sm:px-2"
           >
             <SlidersHorizontal className="h-3 w-3 shrink-0 text-[#00E5FF]" aria-hidden="true" />
-            <span>{t.minClearanceLabel}:</span>
+            <span>{t.clearanceRuleShortNames[activeRulePreset]}</span>
+            <span className="text-[#64748B]" aria-hidden="true">·</span>
             <span dir="ltr" className="font-mono-tabular font-bold text-[#00E5FF]">
-              {safeLimitMm} mm
+              {safeLimitMm}mm
             </span>
           </button>
 
           {limitMenuOpen && (
             <div
               data-testid="clearance-limit-popover"
-              className="absolute start-0 top-full z-40 mt-1.5 w-60 rounded-xl border border-[#243040] bg-[#131A22] p-2.5 shadow-2xl"
+              className="absolute start-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-[#243040] bg-[#131A22] p-2.5 shadow-2xl"
             >
-              <div className="mb-2 flex items-center justify-between text-[11px]">
-                <span className="font-semibold text-[#F1F5F9]">
-                  {t.minClearanceLabel} (mm)
-                </span>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min="10"
-                  max="2000"
-                  step="5"
-                  data-testid="clearance-limit-input"
-                  value={safeLimitMm}
-                  onChange={(e) => {
-                    const nextVal = Number(e.target.value);
-                    if (Number.isFinite(nextVal) && nextVal > 0) {
-                      onChangeMinClearanceMm(normalizeMinClearanceMm(nextVal));
-                    }
-                  }}
-                  className="font-mono-tabular min-h-[36px] w-20 rounded border border-[#243040] bg-[#0B0F14] px-2 text-end text-xs font-bold text-[#00E5FF] outline-none focus:border-[#00E5FF]"
-                />
+              {/* Rule Presets */}
+              <div className="mb-2">
+                <div className="mb-1 text-[10.5px] font-semibold uppercase tracking-wide text-[#94A3B8]">
+                  {t.clearanceRulePresetLabel}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {RULE_PRESET_ORDER.map((presetId) => {
+                    const isAct = activeRulePreset === presetId;
+                    return (
+                      <button
+                        key={presetId}
+                        type="button"
+                        data-testid={`clearance-rule-preset-${presetId.toLowerCase()}`}
+                        onClick={() => {
+                          onChangeRulePreset?.(presetId);
+                          if (presetId !== 'CUSTOM') {
+                            onChangeMinClearanceMm?.(CLEARANCE_RULE_PRESETS[presetId].defaultMinMm);
+                          }
+                        }}
+                        className={`min-h-[36px] rounded border px-2 py-1 text-start text-[10.5px] font-semibold transition-colors ${
+                          isAct
+                            ? 'border-[#00E5FF] bg-[#00E5FF]/15 text-[#00E5FF]'
+                            : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#00E5FF]/50'
+                        }`}
+                      >
+                        {t.clearanceRulePresetNames[presetId]}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="grid grid-cols-4 gap-1" dir="ltr">
-                {CLEARANCE_PRESET_LIMITS_MM.map((preset) => {
-                  const active = Math.abs(safeLimitMm - preset) < 0.5;
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      data-testid={`clearance-limit-preset-${preset}`}
-                      onClick={() => {
-                        onChangeMinClearanceMm(preset);
-                        setLimitMenuOpen(false);
+
+              {/* Numeric Min Clearance Limit */}
+              {onChangeMinClearanceMm && (
+                <>
+                  <div className="mb-1.5 flex items-center justify-between border-t border-[#243040] pt-2 text-[11px]">
+                    <span className="font-semibold text-[#F1F5F9]">
+                      {t.minClearanceLabel} (mm)
+                    </span>
+                    <input
+                      type="number"
+                      inputMode="numeric"
+                      min="10"
+                      max="2000"
+                      step="5"
+                      data-testid="clearance-limit-input"
+                      value={safeLimitMm}
+                      onChange={(e) => {
+                        const nextVal = Number(e.target.value);
+                        if (Number.isFinite(nextVal) && nextVal > 0) {
+                          onChangeRulePreset?.('CUSTOM');
+                          onChangeMinClearanceMm(normalizeMinClearanceMm(nextVal));
+                        }
                       }}
-                      className={`font-mono-tabular min-h-[38px] rounded border text-[11px] font-bold transition-colors ${
-                        active
-                          ? 'border-[#00E5FF] bg-[#00E5FF] text-[#0B0F14]'
-                          : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#00E5FF]/60'
-                      }`}
-                    >
-                      {preset}
-                    </button>
-                  );
-                })}
-              </div>
+                      className="font-mono-tabular min-h-[34px] w-20 rounded border border-[#243040] bg-[#0B0F14] px-2 text-end text-xs font-bold text-[#00E5FF] outline-none focus:border-[#00E5FF]"
+                    />
+                  </div>
+                  <div className="mb-2 grid grid-cols-4 gap-1" dir="ltr">
+                    {CLEARANCE_PRESET_LIMITS_MM.map((preset) => {
+                      const active = Math.abs(safeLimitMm - preset) < 0.5;
+                      return (
+                        <button
+                          key={preset}
+                          type="button"
+                          data-testid={`clearance-limit-preset-${preset}`}
+                          onClick={() => {
+                            onChangeRulePreset?.('CUSTOM');
+                            onChangeMinClearanceMm(preset);
+                          }}
+                          className={`font-mono-tabular min-h-[34px] rounded border text-[11px] font-bold transition-colors ${
+                            active
+                              ? 'border-[#00E5FF] bg-[#00E5FF] text-[#0B0F14]'
+                              : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:border-[#00E5FF]/60'
+                          }`}
+                        >
+                          {preset}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
+              )}
+
+              {/* Optional Reference Slab / Soffit Elevation for 3D Vertical Clash Check */}
+              {onChangeSlabElevationMm && (
+                <div className="flex items-center justify-between border-t border-[#243040] pt-2 text-[11px]">
+                  <span className="flex items-center gap-1 font-semibold text-[#94A3B8]">
+                    <Layers className="h-3 w-3 text-[#38BDF8]" aria-hidden="true" />
+                    <span>{t.clearanceSlabElLabel} (mm)</span>
+                  </span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    step="50"
+                    dir="ltr"
+                    data-testid="clearance-slab-el-input"
+                    value={slabElevationMm ?? ''}
+                    placeholder={t.clearanceSlabElPlaceholder}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim();
+                      if (!raw) {
+                        onChangeSlabElevationMm(undefined);
+                        return;
+                      }
+                      const num = Number(raw);
+                      if (Number.isFinite(num)) {
+                        onChangeSlabElevationMm(Math.round(num));
+                      }
+                    }}
+                    className="font-mono-tabular min-h-[34px] w-24 rounded border border-[#243040] bg-[#0B0F14] px-2 text-end text-xs font-semibold text-[#38BDF8] placeholder-[#475569] outline-none focus:border-[#00E5FF]"
+                  />
+                </div>
+              )}
             </div>
           )}
         </div>
       )}
 
-      {/* Optional 4-Way Axis Selector */}
+      {/* Optional 4-Way Axis Selector + Save All Sides */}
       {mode === 'FOUR_WAY_CROSS' && (
-        <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
-          {(['AUTO_SHORTEST', 'N', 'S', 'E', 'W'] as const).map((dir) => (
+        <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+            {(['AUTO_SHORTEST', 'N', 'S', 'E', 'W'] as const).map((dir) => (
+              <button
+                key={dir}
+                type="button"
+                data-testid={`clearance-cross-dir-${dir.toLowerCase()}`}
+                aria-pressed={crossDir === dir}
+                onClick={() => onChangeCrossDir(dir)}
+                className={`min-h-[44px] min-w-[36px] rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors whitespace-nowrap sm:min-h-[28px] sm:min-w-0 ${
+                  crossDir === dir
+                    ? 'bg-[#1B2430] font-semibold text-[#34D399]'
+                    : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                }`}
+              >
+                {t.clearanceAxisDirLabels[dir]}
+              </button>
+            ))}
+          </div>
+
+          {onSaveAllSides && crossArmCount >= 2 && (
             <button
-              key={dir}
               type="button"
-              data-testid={`clearance-cross-dir-${dir.toLowerCase()}`}
-              aria-pressed={crossDir === dir}
-              onClick={() => onChangeCrossDir(dir)}
-              className={`min-h-[44px] min-w-[38px] rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums transition-colors whitespace-nowrap sm:min-h-[28px] sm:min-w-0 ${
-                crossDir === dir
-                  ? 'bg-[#1B2430] font-semibold text-[#34D399]'
-                  : 'text-[#94A3B8] hover:text-[#F1F5F9]'
-              }`}
+              data-testid="clearance-save-all-btn"
+              onClick={onSaveAllSides}
+              className="min-h-[44px] rounded-lg border border-[#34D399]/55 bg-[#34D399]/15 px-2.5 py-1 text-[11px] font-bold text-[#34D399] transition-colors hover:bg-[#34D399]/25 whitespace-nowrap sm:min-h-[30px]"
             >
-              {t.clearanceAxisDirLabels[dir]}
+              {t.clearanceSaveAllBtn} ({crossArmCount})
             </button>
-          ))}
+          )}
         </div>
       )}
 
@@ -330,6 +496,24 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
             <span className="truncate text-[#94A3B8]">{t.clearancePickPrompt}</span>
           )}
         </div>
+      )}
+
+      {/* One-Click Auto-Audit Action */}
+      {onRunAutoAudit && (
+        <button
+          type="button"
+          data-testid="clearance-auto-audit-btn"
+          onClick={onRunAutoAudit}
+          title={hasAuditableDucts ? t.clearanceAutoAuditBtn : t.clearanceAuditEmptyNotice}
+          className={`flex min-h-[44px] shrink-0 items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap sm:min-h-[30px] sm:px-2 ${
+            hasAuditableDucts
+              ? 'border-[#00E5FF]/55 bg-[#00E5FF]/14 text-[#00E5FF] hover:bg-[#00E5FF]/24'
+              : 'border-[#243040] bg-[#0B0F14] text-[#64748B] hover:text-[#CBD5E1]'
+          }`}
+        >
+          <ScanLine className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{t.clearanceAutoAuditBtn}</span>
+        </button>
       )}
 
       {/* Live Calibrated Readout + Pass/Warn/Clash Verdict */}

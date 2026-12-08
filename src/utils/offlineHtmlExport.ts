@@ -9,6 +9,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { formatNumeric } from './geometry';
 import { DuctDimUnit } from './hvacFittingAutoNameInfo';
+import { formatReducerAlignmentShortTag } from './measurementGroupEngine';
 import { buildQuantitiesBreakdown, DuctRunBreakdown } from './quantitiesBreakdown';
 import { computeQuantitiesRowsAndTotals, QuantitiesComputedRow } from './quantitiesDuctSummary';
 import {
@@ -19,7 +20,11 @@ import {
   SMACNA_GAUGE_CHART,
   SMACNA_GAUGE_LIST,
 } from './smacnaGaugeGuideline';
-import { DEFAULT_MIN_CLEARANCE_MM, normalizeMinClearanceMm } from './clearanceMeasureEngine';
+import {
+  DEFAULT_MIN_CLEARANCE_MM,
+  normalizeMinClearanceMm,
+  resolveEffectiveMinClearanceMm,
+} from './clearanceMeasureEngine';
 import { CustomOrderAccessoryItem } from './hvacProcurementOrder';
 
 export interface OfflineHtmlExportInput {
@@ -83,6 +88,7 @@ export interface OfflineHtmlCalculatorPayload {
   runs: Array<{
     id: string;
     runName: string;
+    groupName?: string;
     pageNumber: number;
     system: string;
     shape: string;
@@ -201,6 +207,12 @@ export interface OfflineHtmlCalculatorPayload {
     orientation: string;
     trueGapMm: number | null;
     minClearanceMm: number;
+    rulePreset: string;
+    verticalGapMm: number | null;
+    slabElevationMm: number | null;
+    isVerticalClash: boolean;
+    fixNote: string;
+    isAutoAudit: boolean;
     status: string;
     deficitMm: number | null;
     marginMm: number | null;
@@ -436,10 +448,13 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
       otherFittingsCount: breakdown.totals.totalOtherFittingsCount,
       clearanceCounts: { ...summary.clearanceCounts },
     },
-    runs: breakdown.runs.map((r) => ({
-      id: r.measurementId,
-      runName: r.runName,
-      pageNumber: r.pageNumber,
+    runs: breakdown.runs.map((r) => {
+      const srcItem = filtered.find((m) => m.id === r.measurementId);
+      return {
+        id: r.measurementId,
+        runName: r.runName,
+        ...(srcItem?.groupMeta?.groupName ? { groupName: srcItem.groupMeta.groupName } : {}),
+        pageNumber: r.pageNumber,
       system: r.system,
       shape: r.shape,
       widthMm: r.widthMm ?? null,
@@ -457,7 +472,8 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
       velocityMs: r.velocityMs ?? null,
       frictionPaPerM: r.frictionPaPerM ?? null,
       exportStatus: r.exportStatus ?? 'PENDING',
-    })),
+      };
+    }),
     straights: breakdown.straights.map((s) => ({
       runId: s.measurementId,
       runName: s.runName,
@@ -556,7 +572,15 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
       targetLabel: row.item.clearanceMeta?.targetLabel ?? '',
       orientation: row.item.clearanceMeta?.orientation ?? '',
       trueGapMm: row.item.clearanceMeta?.trueGapMm ?? null,
-      minClearanceMm: safeMinClr,
+      minClearanceMm: row.item.clearanceMeta
+        ? resolveEffectiveMinClearanceMm(row.item.clearanceMeta, safeMinClr)
+        : safeMinClr,
+      rulePreset: row.item.clearanceMeta?.rulePreset ?? '',
+      verticalGapMm: row.item.clearanceMeta?.verticalGapMm ?? null,
+      slabElevationMm: row.item.clearanceMeta?.slabElevationMm ?? null,
+      isVerticalClash: Boolean(row.item.clearanceMeta?.isVerticalClash),
+      fixNote: row.item.clearanceMeta?.fixNote ?? '',
+      isAutoAudit: Boolean(row.item.clearanceMeta?.isAutoAudit),
       status: row.clearanceStatus?.status ?? 'UNRATED',
       deficitMm: row.clearanceStatus?.deficitMm ?? null,
       marginMm: row.clearanceStatus?.marginMm ?? null,
@@ -605,10 +629,36 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
           ? t.typeNames.CLEARANCE
           : t.typeNames[item.type];
       const desc = ductDetails ? ductDetails.mainLineDisplayName : item.label || '—';
+      const ghOffSeg = gh?.segments.find((s) => s.isOffset && s.offsetDepthMm);
       const subParts = [
+        item.groupMeta?.groupName && !desc.includes(item.groupMeta.groupName)
+          ? item.groupMeta.groupName
+          : '',
         item.cadLayerName ? `${item.cadLayerName}` : '',
         ductDetails ? ductDetails.sizeText : '',
+        gh?.isReducer && gh.reducerAlignment
+          ? formatReducerAlignmentShortTag(gh.reducerAlignment, language)
+          : '',
+        ghOffSeg && ghOffSeg.offsetDirection && ghOffSeg.offsetDepthMm
+          ? `${
+              ghOffSeg.offsetDirection === 'DROP'
+                ? ar
+                  ? 'أوفست نزول ↓'
+                  : 'Offset Down ↓'
+                : ghOffSeg.offsetDirection === 'RISE'
+                  ? ar
+                    ? 'أوفست صعود ↑'
+                    : 'Offset Up ↑'
+                  : ar
+                    ? 'أوفست جانبي ↔'
+                    : 'Lateral Offset ↔'
+            } ${ghOffSeg.offsetDepthMm}mm`
+          : '',
         dm?.notes || (secondary !== '—' ? secondary : ''),
+        item.clearanceMeta
+          ? `${t.clearanceRuleShortNames[item.clearanceMeta.rulePreset ?? 'WALL_DUCT']} (${resolveEffectiveMinClearanceMm(item.clearanceMeta, safeMinClr)}mm)`
+          : '',
+        item.clearanceMeta?.fixNote || '',
       ].filter(Boolean);
       const subText = subParts.join(' · ');
       const giOrPerim = ductDetails?.ductAreaText
@@ -626,7 +676,9 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
             ? `<span class="status status-ok">✓ ${escapeHtml(t.clearancePassLabel)}</span>`
             : row.clearanceStatus.status === 'WARN'
               ? `<span class="status status-warn">⚠ ${escapeHtml(t.clearanceWarnLabel)}</span>`
-              : `<span class="status status-clash">✕ ${escapeHtml(t.clearanceClashLabel)} (-${Math.round(row.clearanceStatus.deficitMm ?? 0)}mm)</span>`
+              : row.clearanceStatus.isVerticalClash
+                ? `<span class="status status-clash">✕ ${escapeHtml(t.clearanceZClashLabel)}${item.clearanceMeta?.verticalGapMm !== undefined ? ` (${item.clearanceMeta.verticalGapMm}mm)` : ''}</span>`
+                : `<span class="status status-clash">✕ ${escapeHtml(t.clearanceClashLabel)} (-${Math.round(row.clearanceStatus.deficitMm ?? 0)}mm)</span>`
           : '<span class="muted">—</span>';
 
       const isRect = effShape === 'RECTANGULAR';
@@ -704,6 +756,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         `data-row-kind="${dm ? 'run' : item.clearanceMeta ? 'clearance' : 'measurement'}"`,
         strAttr('data-id', item.id),
         strAttr('data-run', desc),
+        strAttr('data-group', item.groupMeta?.groupName),
         strAttr('data-system', effSystem),
         strAttr('data-shape', effShape),
         numAttr('data-w-mm', wAttrVal),
@@ -1569,6 +1622,65 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         <h2>${escapeHtml(t.quantitiesBreakdownTitle)} (${breakdown.runs.length})</h2>
       </div>
       ${perRunCardsHtml}
+    </section>`
+        : ''
+    }
+
+    ${
+      clearanceRows.length > 0
+        ? `<section class="panel report-section" data-section="specs">
+      <div class="panel-head">
+        <h2>${ar ? 'جدول فحص الخلوص والتعارضات ثلاثية الأبعاد' : 'Clearance &amp; 3D Elevation Clash Schedule'} (${clearanceRows.length})</h2>
+        <span class="panel-sub" dir="ltr">PASS ${summary.clearanceCounts.pass} · TIGHT ${summary.clearanceCounts.warn} · CLASH ${summary.clearanceCounts.clash}</span>
+      </div>
+      <div class="table-wrap">
+        <table data-schedule="clearances">
+          <thead>
+            <tr>
+              <th class="num">#</th>
+              <th class="num">${ar ? 'ص' : 'Pg'}</th>
+              <th>${ar ? 'المرجع ↔ الهدف' : 'Source ↔ Target'}</th>
+              <th class="num">${ar ? 'الخلوص (مم)' : 'Gap (mm)'}</th>
+              <th>${escapeHtml(t.clearanceRulePresetLabel)}</th>
+              <th class="num">${ar ? 'الحد (مم)' : 'Min (mm)'}</th>
+              <th class="num">${escapeHtml(t.clearanceZGapLabel)}</th>
+              <th>${ar ? 'الحالة' : 'Status'}</th>
+              <th>${escapeHtml(t.clearanceFixNoteLabel)}</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${clearanceRows
+              .map((row, idx) => {
+                const cm = row.item.clearanceMeta!;
+                const effMin = resolveEffectiveMinClearanceMm(cm, safeMinClr);
+                const srcTxt = cm.sourceLabel || t.clearanceSurfaceNames[cm.sourceKind];
+                const tgtTxt = cm.targetLabel || t.clearanceSurfaceNames[cm.targetKind];
+                const stBadge =
+                  row.clearanceStatus?.status === 'PASS'
+                    ? `<span class="status status-ok">✓ ${escapeHtml(t.clearancePassLabel)}</span>`
+                    : row.clearanceStatus?.status === 'WARN'
+                      ? `<span class="status status-warn">⚠ ${escapeHtml(t.clearanceWarnLabel)}</span>`
+                      : row.clearanceStatus?.status === 'CLASH'
+                        ? row.clearanceStatus.isVerticalClash
+                          ? `<span class="status status-clash">✕ ${escapeHtml(t.clearanceZClashLabel)}</span>`
+                          : `<span class="status status-clash">✕ ${escapeHtml(t.clearanceClashLabel)} (-${Math.round(row.clearanceStatus.deficitMm ?? 0)}mm)</span>`
+                        : '<span class="muted">—</span>';
+                return `<tr>
+                  <td class="num">${idx + 1}</td>
+                  <td class="num">${row.item.pageIndex + 1}</td>
+                  <td>${escapeHtml(srcTxt)} ↔ ${escapeHtml(tgtTxt)}</td>
+                  <td class="num strong" dir="ltr">${cm.trueGapMm !== undefined ? cm.trueGapMm : '—'}</td>
+                  <td>${escapeHtml(t.clearanceRuleShortNames[cm.rulePreset ?? 'WALL_DUCT'])}</td>
+                  <td class="num" dir="ltr">${effMin}</td>
+                  <td class="num" dir="ltr">${cm.verticalGapMm !== undefined ? `${cm.verticalGapMm >= 0 ? `+${cm.verticalGapMm}` : cm.verticalGapMm} mm` : '—'}</td>
+                  <td>${stBadge}</td>
+                  <td>${escapeHtml(cm.fixNote || '—')}</td>
+                </tr>`;
+              })
+              .join('\n')}
+          </tbody>
+        </table>
+      </div>
     </section>`
         : ''
     }

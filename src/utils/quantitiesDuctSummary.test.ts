@@ -425,7 +425,7 @@ describe('quantitiesDuctSummary', () => {
 
     const clrRow = withClearance.rows.find((r) => r.item.id === 'm-clr-1');
     assert.ok(clrRow);
-    assert.equal(clrRow.secondary, 'Duct Outer ↔ Wall');
+    assert.equal(clrRow.secondary, 'AHU-01 ↔ A-WALL');
 
     const onlyClearances = filterQuantitiesRows(withClearance.rows, '', 'CLEARANCE');
     assert.equal(onlyClearances.length, 1);
@@ -687,6 +687,50 @@ describe('quantitiesDuctSummary', () => {
     const onlyPass = filterQuantitiesRows(res.rows, '', 'CLEARANCE', 'PASS');
     assert.equal(onlyPass.length, 1);
     assert.equal(onlyPass[0].item.id, 'clr-pass');
+  });
+
+  it('applies per-item clearance rulePreset limits and isVerticalClash in summary rows', () => {
+    const accessTight: MeasurementItem = {
+      id: 'clr-access',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.5 },
+        { x: 0.13, y: 0.5 },
+      ],
+      label: 'Access Check',
+      color: '#F59E0B',
+      createdAt: 204,
+      clearanceMeta: {
+        mode: 'AUTO_PAIR',
+        sourceKind: 'DUCT_OUTER',
+        targetKind: 'CAD_WALL',
+        orientation: 'H',
+        trueGapMm: 300,
+        rulePreset: 'ACCESS_SIDE', // 400mm minimum -> 300mm is a CLASH even when global minClearanceMm=100!
+        verticalGapMm: -90,
+        isVerticalClash: true,
+        fixNote: 'Shift duct 150mm east',
+      },
+    };
+
+    const res = computeQuantitiesRowsAndTotals(
+      [accessTight],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note',
+      'mm',
+      undefined,
+      { minClearanceMm: 100 }
+    );
+    assert.equal(res.clearanceCounts.clash, 1);
+    assert.equal(res.rows[0].clearanceStatus?.minClearanceMm, 400);
+    assert.equal(res.rows[0].clearanceStatus?.isVerticalClash, true);
+    assert.ok(res.rows[0].secondary?.includes('Z -90mm'));
   });
 });
 

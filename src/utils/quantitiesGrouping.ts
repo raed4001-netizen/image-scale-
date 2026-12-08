@@ -2,7 +2,7 @@ import { AppLanguage, HvacSystemCategory } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import type { QuantitiesComputedRow } from './quantitiesDuctSummary';
 
-export type QuantitiesGroupMode = 'NONE' | 'SYSTEM' | 'STATUS';
+export type QuantitiesGroupMode = 'NONE' | 'GROUP' | 'SYSTEM' | 'STATUS';
 
 export interface QuantitiesRowGroup {
   key: string;
@@ -116,6 +116,46 @@ export function groupQuantitiesRows(
         accentColor: '#94A3B8',
         rows: nonDuctRows,
         ...summarizeGroupMetrics(nonDuctRows),
+      });
+    }
+    return out;
+  }
+
+  if (mode === 'GROUP') {
+    const byGroup = new Map<string, { label: string; rows: QuantitiesComputedRow[] }>();
+    const ungrouped: QuantitiesComputedRow[] = [];
+
+    for (const r of rows) {
+      const gm = r.item.groupMeta;
+      if (!gm) {
+        ungrouped.push(r);
+      } else {
+        const cur = byGroup.get(gm.groupId);
+        if (cur) {
+          cur.rows.push(r);
+        } else {
+          byGroup.set(gm.groupId, { label: gm.groupName, rows: [r] });
+        }
+      }
+    }
+
+    const out: QuantitiesRowGroup[] = [];
+    for (const [groupId, bucket] of byGroup.entries()) {
+      out.push({
+        key: `grp-${groupId}`,
+        label: bucket.label,
+        accentColor: '#38BDF8',
+        rows: bucket.rows,
+        ...summarizeGroupMetrics(bucket.rows),
+      });
+    }
+    if (ungrouped.length > 0) {
+      out.push({
+        key: 'grp-ungrouped',
+        label: t.quantitiesUngroupedLabel,
+        accentColor: '#94A3B8',
+        rows: ungrouped,
+        ...summarizeGroupMetrics(ungrouped),
       });
     }
     return out;

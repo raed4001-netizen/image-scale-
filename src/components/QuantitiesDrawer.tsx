@@ -47,10 +47,12 @@ import {
 import {
   DEFAULT_MIN_CLEARANCE_MM,
   getClearanceStatusStyle,
+  resolveEffectiveMinClearanceMm,
 } from '../utils/clearanceMeasureEngine';
 import { CustomOrderAccessoryItem } from '../utils/hvacProcurementOrder';
 import { DuctDimUnit } from '../utils/hvacFittingAutoNameInfo';
 import { groupQuantitiesRows, QuantitiesGroupMode } from '../utils/quantitiesGrouping';
+import { buildMeasurementGroupRollups } from '../utils/measurementGroupEngine';
 import {
   FocusPointsTarget,
   QuantitiesSortMode,
@@ -92,6 +94,15 @@ interface QuantitiesDrawerProps {
   onHoverMeasurement?: (id: string | null) => void;
   onUpdateLabel: (id: string, label: string) => void;
   onUpdateMeasurementStyle?: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
+  onUpdateMeasurementFields?: (
+    id: string,
+    patch: Partial<
+      Pick<
+        MeasurementItem,
+        'curveMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
+      >
+    >
+  ) => void;
   onUpdateDuctMeasurement?: (id: string, payload: DuctMeasurementUpdatePayload) => void;
   onAutoFillDuctSegmentFromCad?: (item: MeasurementItem, segIdx: number) => void;
   onStartPickLeaderForSegment?: (item: MeasurementItem, segIdx: number) => void;
@@ -126,6 +137,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   onHoverMeasurement,
   onUpdateLabel,
   onUpdateMeasurementStyle,
+  onUpdateMeasurementFields,
   onUpdateDuctMeasurement,
   onAutoFillDuctSegmentFromCad,
   onStartPickLeaderForSegment,
@@ -287,6 +299,11 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   const breakdownSummary = useMemo(
     () => buildQuantitiesBreakdown(rows, language, ductDimUnit),
     [rows, language, ductDimUnit]
+  );
+
+  const groupRollups = useMemo(
+    () => buildMeasurementGroupRollups(rows),
+    [rows]
   );
 
   const visibleDuctRows = useMemo(
@@ -972,6 +989,9 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                       {(
                         [
                           { id: 'NONE' as const, label: t.quantitiesGroupFlat },
+                          ...(groupRollups.length > 0
+                            ? [{ id: 'GROUP' as const, label: t.quantitiesGroupSession }]
+                            : []),
                           { id: 'SYSTEM' as const, label: t.quantitiesGroupSystem },
                           ...(hasAnyDuctRuns
                             ? [{ id: 'STATUS' as const, label: t.quantitiesGroupStatus }]
@@ -1254,6 +1274,70 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                 )}
               </div>
             )}
+
+            {/* Measurement Groups Rollup Strip */}
+            {groupRollups.length > 0 && (
+              <div
+                data-testid="quantities-group-rollups"
+                className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#243040]/60 pt-1.5 text-[10.5px] text-[#94A3B8]"
+              >
+                <span className="font-semibold text-[#38BDF8] whitespace-nowrap">
+                  {t.quantitiesGroupRollupsHeading}:
+                </span>
+                {groupRollups.map((gr) => (
+                  <button
+                    key={gr.groupId}
+                    type="button"
+                    onClick={() => setGroupMode((m) => (m === 'GROUP' ? 'NONE' : 'GROUP'))}
+                    className="font-mono-tabular flex items-center gap-1 rounded px-1.5 py-0.5 text-start transition-colors hover:bg-[#1B2430]"
+                  >
+                    <span className="font-sans font-semibold text-[#E6EDF5]">{gr.groupName}</span>
+                    <span className="text-[#475569]">·</span>
+                    <span dir="ltr">{gr.itemCount}</span>
+                    {gr.totalLengthMeters > 0 && (
+                      <>
+                        <span className="text-[#475569]">·</span>
+                        <span dir="ltr" className="text-[#CBD5E1]">
+                          {gr.totalLengthMeters.toFixed(2)} {language === 'ar' ? 'م' : 'm'}
+                        </span>
+                      </>
+                    )}
+                    {gr.totalGiAreaSqM > 0 && (
+                      <>
+                        <span className="text-[#475569]">·</span>
+                        <span dir="ltr" className="text-[#38BDF8]">
+                          {gr.totalGiAreaSqM.toFixed(1)} {language === 'ar' ? 'م²' : 'm²'}
+                        </span>
+                      </>
+                    )}
+                    {gr.totalWeightKg > 0 && (
+                      <>
+                        <span className="text-[#475569]">·</span>
+                        <span dir="ltr" className="text-[#F59E0B]">
+                          {gr.totalWeightKg.toFixed(1)} kg
+                        </span>
+                      </>
+                    )}
+                    {gr.reducerCount > 0 && (
+                      <>
+                        <span className="text-[#475569]">·</span>
+                        <span dir="ltr" className="text-[#7DD3FC]">
+                          {gr.reducerCount} {language === 'ar' ? 'نقّاص' : 'Red'}
+                        </span>
+                      </>
+                    )}
+                    {gr.offsetCount > 0 && (
+                      <>
+                        <span className="text-[#475569]">·</span>
+                        <span dir="ltr" className="text-[#C4B5FD]">
+                          {gr.offsetCount} {language === 'ar' ? 'أوفست' : 'Off'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1392,7 +1476,9 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                         ? t.clearancePassLabel
                                         : row.clearanceStatus!.status === 'WARN'
                                           ? t.clearanceWarnLabel
-                                          : t.clearanceClashLabel;
+                                          : row.clearanceStatus!.isVerticalClash
+                                            ? t.clearanceZClashLabel
+                                            : t.clearanceClashLabel;
                                     const deltaTxt =
                                       row.clearanceStatus!.status === 'CLASH' &&
                                       row.clearanceStatus!.deficitMm !== undefined
@@ -1473,10 +1559,64 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                 >
                                   {displayTitle}
                                 </span>
-                                {item.cadLayerName && !ductDetails && (
+                                {(item.groupMeta || (item.cadLayerName && !ductDetails)) && (
                                   <span className="block truncate text-[10.5px] text-[#64748B]">
-                                    {item.cadLayerName}
+                                    {[
+                                      item.groupMeta?.groupName,
+                                      !ductDetails ? item.cadLayerName : undefined,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(' · ')}
                                   </span>
+                                )}
+                                {item.clearanceMeta && (
+                                  <div
+                                    className="mt-1 space-y-1 text-[10.5px]"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[#94A3B8]">
+                                      <span>
+                                        {t.clearanceRuleShortNames[item.clearanceMeta.rulePreset ?? 'WALL_DUCT']}
+                                      </span>
+                                      <span className="font-mono-tabular text-[#00E5FF]" dir="ltr">
+                                        {resolveEffectiveMinClearanceMm(item.clearanceMeta, minClearanceMm)}mm
+                                      </span>
+                                      {item.clearanceMeta.verticalGapMm !== undefined && (
+                                        <span
+                                          dir="ltr"
+                                          className={`font-mono-tabular font-semibold ${
+                                            item.clearanceMeta.isVerticalClash
+                                              ? 'text-[#FB7185]'
+                                              : 'text-[#38BDF8]'
+                                          }`}
+                                        >
+                                          · Z {item.clearanceMeta.verticalGapMm >= 0 ? `+${item.clearanceMeta.verticalGapMm}` : item.clearanceMeta.verticalGapMm}mm
+                                        </span>
+                                      )}
+                                    </div>
+                                    {onUpdateMeasurementFields ? (
+                                      <input
+                                        type="text"
+                                        dir="auto"
+                                        data-testid={`quantity-clearance-fixnote-mobile-${item.id}`}
+                                        value={item.clearanceMeta.fixNote ?? ''}
+                                        placeholder={t.clearanceFixNotePlaceholder}
+                                        onChange={(e) => {
+                                          onUpdateMeasurementFields(item.id, {
+                                            clearanceMeta: {
+                                              ...item.clearanceMeta!,
+                                              fixNote: e.target.value || undefined,
+                                            },
+                                          });
+                                        }}
+                                        className="min-h-[34px] w-full rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF]"
+                                      />
+                                    ) : (
+                                      item.clearanceMeta.fixNote && (
+                                        <div className="text-[#CBD5E1]">{item.clearanceMeta.fixNote}</div>
+                                      )
+                                    )}
+                                  </div>
                                 )}
                               </div>
 
@@ -1750,7 +1890,9 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                         ? t.clearancePassLabel
                                         : row.clearanceStatus!.status === 'WARN'
                                           ? t.clearanceWarnLabel
-                                          : t.clearanceClashLabel;
+                                          : row.clearanceStatus!.isVerticalClash
+                                            ? t.clearanceZClashLabel
+                                            : t.clearanceClashLabel;
                                     const deltaTxt =
                                       row.clearanceStatus!.status === 'CLASH' &&
                                       row.clearanceStatus!.deficitMm !== undefined
@@ -1801,9 +1943,63 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                                       {displayTitle}
                                     </span>
                                   </div>
-                                  {item.cadLayerName && !ductDetails && (
+                                  {(item.groupMeta || (item.cadLayerName && !ductDetails)) && (
                                     <div className="truncate text-[10px] text-[#64748B]">
-                                      {item.cadLayerName}
+                                      {[
+                                        item.groupMeta?.groupName,
+                                        !ductDetails ? item.cadLayerName : undefined,
+                                      ]
+                                        .filter(Boolean)
+                                        .join(' · ')}
+                                    </div>
+                                  )}
+                                  {item.clearanceMeta && (
+                                    <div
+                                      className="mt-1 space-y-1 text-[10px]"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <div className="flex flex-wrap items-center gap-1.5 text-[#94A3B8]">
+                                        <span>
+                                          {t.clearanceRuleShortNames[item.clearanceMeta.rulePreset ?? 'WALL_DUCT']}
+                                        </span>
+                                        <span className="font-mono-tabular text-[#00E5FF]" dir="ltr">
+                                          {resolveEffectiveMinClearanceMm(item.clearanceMeta, minClearanceMm)}mm
+                                        </span>
+                                        {item.clearanceMeta.verticalGapMm !== undefined && (
+                                          <span
+                                            dir="ltr"
+                                            className={`font-mono-tabular font-semibold ${
+                                              item.clearanceMeta.isVerticalClash
+                                                ? 'text-[#FB7185]'
+                                                : 'text-[#38BDF8]'
+                                            }`}
+                                          >
+                                            · Z {item.clearanceMeta.verticalGapMm >= 0 ? `+${item.clearanceMeta.verticalGapMm}` : item.clearanceMeta.verticalGapMm}mm
+                                          </span>
+                                        )}
+                                      </div>
+                                      {onUpdateMeasurementFields ? (
+                                        <input
+                                          type="text"
+                                          dir="auto"
+                                          data-testid={`quantity-clearance-fixnote-${item.id}`}
+                                          value={item.clearanceMeta.fixNote ?? ''}
+                                          placeholder={t.clearanceFixNotePlaceholder}
+                                          onChange={(e) => {
+                                            onUpdateMeasurementFields(item.id, {
+                                              clearanceMeta: {
+                                                ...item.clearanceMeta!,
+                                                fixNote: e.target.value || undefined,
+                                              },
+                                            });
+                                          }}
+                                          className="min-h-[26px] w-full max-w-[260px] rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[10.5px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF]"
+                                        />
+                                      ) : (
+                                        item.clearanceMeta.fixNote && (
+                                          <div className="text-[#CBD5E1]">{item.clearanceMeta.fixNote}</div>
+                                        )
+                                      )}
                                     </div>
                                   )}
                                   {item.ductMeta && ductDetails && !isWideView && (

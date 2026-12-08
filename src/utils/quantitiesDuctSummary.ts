@@ -47,6 +47,7 @@ import {
   DEFAULT_CLEARANCE_WARN_BUFFER_PCT,
   DEFAULT_MIN_CLEARANCE_MM,
   evaluateClearanceStatus,
+  resolveEffectiveMinClearanceMm,
 } from './clearanceMeasureEngine';
 import {
   sanitizeDuctSegmentsList,
@@ -772,14 +773,26 @@ export function computeQuantitiesRowsAndTotals(
       if (item.clearanceMeta) {
         const cm = item.clearanceMeta;
         const tLang = TRANSLATIONS[language];
-        secondary = `${tLang.clearanceSurfaceNames[cm.sourceKind]} ↔ ${tLang.clearanceSurfaceNames[cm.targetKind]}`;
+        const srcText = cm.sourceLabel || tLang.clearanceSurfaceNames[cm.sourceKind];
+        const tgtText = cm.targetLabel || tLang.clearanceSurfaceNames[cm.targetKind];
+        const zPart =
+          cm.verticalGapMm !== undefined
+            ? ` · Z ${cm.verticalGapMm >= 0 ? `+${cm.verticalGapMm}` : cm.verticalGapMm}mm`
+            : '';
+        secondary = `${srcText} ↔ ${tgtText}${zPart}`;
         const trueGapMm =
           cm.trueGapMm !== undefined
             ? cm.trueGapMm
             : poly.calibrated
               ? Math.round(poly.totalValue * (1000 / METERS_TO_UNIT[displayUnit]))
               : undefined;
-        clearanceStatus = evaluateClearanceStatus(trueGapMm, minClearanceMm, warnBufferPct);
+        const effMinMm = resolveEffectiveMinClearanceMm(cm, minClearanceMm);
+        clearanceStatus = evaluateClearanceStatus(
+          trueGapMm,
+          effMinMm,
+          warnBufferPct,
+          Boolean(cm.isVerticalClash)
+        );
         if (clearanceStatus.status === 'PASS') clearanceCounts.pass++;
         else if (clearanceStatus.status === 'WARN') clearanceCounts.warn++;
         else if (clearanceStatus.status === 'CLASH') clearanceCounts.clash++;
@@ -940,6 +953,23 @@ export function computeQuantitiesRowsAndTotals(
         if (resolvedGen.isReducer && resolvedGen.fromSizeText && resolvedGen.toSizeText) {
           const redLabel = `${language === 'ar' ? 'نقّاص' : 'Reducer'} ${resolvedGen.fromSizeText} → ${resolvedGen.toSizeText}`;
           secondary = secondary !== '—' ? `${secondary} · ${redLabel}` : redLabel;
+        }
+        const curveSeg0 = resolvedGen.segments[0];
+        if (curveSeg0?.isOffset && curveSeg0.offsetDirection && curveSeg0.offsetDepthMm) {
+          const dirLbl =
+            curveSeg0.offsetDirection === 'DROP'
+              ? language === 'ar'
+                ? 'أوفست نزول ↓'
+                : 'Offset Down ↓'
+              : curveSeg0.offsetDirection === 'RISE'
+                ? language === 'ar'
+                  ? 'أوفست صعود ↑'
+                  : 'Offset Up ↑'
+                : language === 'ar'
+                  ? 'أوفست جانبي ↔'
+                  : 'Lateral Offset ↔';
+          const offLabel = `${dirLbl} ${curveSeg0.offsetDepthMm}mm`;
+          secondary = secondary !== '—' ? `${secondary} · ${offLabel}` : offLabel;
         }
         ductDetails = buildGeneralQuantitiesDuctDetails(item, resolvedGen, language);
         ductRunCount++;

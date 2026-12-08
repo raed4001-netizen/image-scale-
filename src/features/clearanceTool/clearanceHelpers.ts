@@ -2,6 +2,7 @@ import type {
   AppLanguage,
   ClearanceLaserMode,
   ClearanceMeasurementMeta,
+  ClearanceRulePreset,
   ClearanceSurfaceKind,
   MeasurementItem,
 } from '../../types/scalemeter';
@@ -9,8 +10,10 @@ import { TRANSLATIONS } from '../../i18n/translations';
 import {
   ClearanceEvaluation,
   ClearanceSpanCandidate,
+  DEFAULT_MIN_CLEARANCE_MM,
   evaluateClearanceStatus,
   getClearanceStatusStyle,
+  resolveEffectiveMinClearanceMm,
 } from '../../utils/clearanceMeasureEngine';
 
 export function resolveClearanceTickColor(kind: ClearanceSurfaceKind): string {
@@ -22,10 +25,18 @@ export function resolveClearanceTickColor(kind: ClearanceSurfaceKind): string {
 export function formatClearanceVerdictText(
   evalRes: ClearanceEvaluation,
   language: AppLanguage,
-  compact = false
+  compact = false,
+  verticalGapMm?: number
 ): string | null {
   const t = TRANSLATIONS[language];
   if (evalRes.status === 'CLASH') {
+    if (evalRes.isVerticalClash) {
+      const zTxt =
+        verticalGapMm !== undefined
+          ? ` (${verticalGapMm < 0 ? `${verticalGapMm}mm` : `${verticalGapMm}mm Z`})`
+          : '';
+      return `✕ ${t.clearanceZClashLabel}${!compact ? zTxt : ''}`;
+    }
     const deficit = !compact && evalRes.deficitMm ? ` (-${evalRes.deficitMm}mm)` : '';
     return `✕ ${t.clearanceClashLabel}${deficit}`;
   }
@@ -47,6 +58,10 @@ export function buildClearanceMeasurementPayload(params: {
   preferredStrokeWidth: number;
   strokeColor: string;
   now?: number;
+  activeRulePreset?: ClearanceRulePreset;
+  minClearanceMm?: number;
+  fixNote?: string;
+  isAutoAudit?: boolean;
 }): MeasurementItem {
   const {
     projectId,
@@ -57,8 +72,18 @@ export function buildClearanceMeasurementPayload(params: {
     preferredStrokeWidth,
     strokeColor,
     now = Date.now(),
+    activeRulePreset,
+    minClearanceMm,
+    fixNote,
+    isAutoAudit,
   } = params;
   const t = TRANSLATIONS[language];
+  const rulePreset = span.rulePreset ?? activeRulePreset;
+  const effMinMm =
+    span.minClearanceMm ??
+    minClearanceMm ??
+    (rulePreset ? resolveEffectiveMinClearanceMm({ rulePreset }, DEFAULT_MIN_CLEARANCE_MM) : undefined);
+
   const meta: ClearanceMeasurementMeta = {
     mode: clearanceLaserMode,
     sourceKind: span.sourceKind,
@@ -69,8 +94,19 @@ export function buildClearanceMeasurementPayload(params: {
     ...(span.toDuctRunId ? { toDuctRunId: span.toDuctRunId } : {}),
     orientation: span.orientation,
     ...(span.trueGapMm !== undefined ? { trueGapMm: span.trueGapMm } : {}),
+    ...(rulePreset ? { rulePreset } : {}),
+    ...(effMinMm !== undefined ? { minClearanceMm: effMinMm } : {}),
+    ...(span.verticalGapMm !== undefined ? { verticalGapMm: span.verticalGapMm } : {}),
+    ...(span.slabElevationMm !== undefined ? { slabElevationMm: span.slabElevationMm } : {}),
+    ...(span.isVerticalClash ? { isVerticalClash: true } : {}),
+    ...(fixNote?.trim() ? { fixNote: fixNote.trim() } : {}),
+    ...(isAutoAudit ? { isAutoAudit: true } : {}),
   };
-  const autoLabel = `${t.quantitiesClearanceGapTag} · ${t.clearanceSurfaceNames[span.sourceKind]} ↔ ${t.clearanceSurfaceNames[span.targetKind]}`;
+
+  const prefixTag = span.isVerticalClash ? `${t.clearanceZClashLabel}` : t.quantitiesClearanceGapTag;
+  const srcName = span.sourceLabel || t.clearanceSurfaceNames[span.sourceKind];
+  const tgtName = span.targetLabel || t.clearanceSurfaceNames[span.targetKind];
+  const autoLabel = `${prefixTag} · ${srcName} ↔ ${tgtName}`;
 
   return {
     id: `m-${now}-${Math.random().toString(36).slice(2, 6)}`,
@@ -89,14 +125,16 @@ export function buildClearanceMeasurementPayload(params: {
 export function resolveClearanceBeamVisual(
   trueGapMm: number | undefined,
   minClearanceMm: number,
-  language: AppLanguage
+  language: AppLanguage,
+  isVerticalClash = false,
+  verticalGapMm?: number
 ): {
   evaluation: ClearanceEvaluation;
   beamColor: string;
   verdictText: string | null;
 } {
-  const evaluation = evaluateClearanceStatus(trueGapMm, minClearanceMm);
+  const evaluation = evaluateClearanceStatus(trueGapMm, minClearanceMm, undefined, isVerticalClash);
   const beamColor = getClearanceStatusStyle(evaluation.status).stroke;
-  const verdictText = formatClearanceVerdictText(evaluation, language, false);
+  const verdictText = formatClearanceVerdictText(evaluation, language, false, verticalGapMm);
   return { evaluation, beamColor, verdictText };
 }

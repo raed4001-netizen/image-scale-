@@ -249,6 +249,16 @@ export function buildQuantitiesBreakdown(
       const otherFittings: ElbowFittingBreakdown[] = [];
 
       if (item.type === 'CURVE') {
+        const seg0 = gh.segments[0];
+        const hasCurveOffset = Boolean(
+          seg0?.isOffset && seg0.offsetDirection && seg0.offsetDepthMm && seg0.offsetDepthMm >= 25
+        );
+        const curveRedFrac = gh.isReducer && hasCurveOffset ? 0.5 : 1;
+        const curveRedGi = gh.isReducer ? gh.giAreaSqM * curveRedFrac : 0;
+        const curveRedWt = gh.isReducer ? gh.weightKg * curveRedFrac : 0;
+        const curveOffGi = hasCurveOffset ? (gh.isReducer ? gh.giAreaSqM - curveRedGi : gh.giAreaSqM) : 0;
+        const curveOffWt = hasCurveOffset ? (gh.isReducer ? gh.weightKg - curveRedWt : gh.weightKg) : 0;
+
         if (gh.isReducer) {
           const fromShape = gh.shape;
           const toShape = gh.endShape ?? gh.shape;
@@ -258,12 +268,15 @@ export function buildQuantitiesBreakdown(
           const toSizeText =
             formatDuctSizeTupleForUnit(toShape, gh.endWidthMm, gh.endHeightMm, gh.endDiameterMm, ductDimUnit) ||
             '—';
+          const align: DuctReducerAlignment =
+            gh.reducerAlignment ?? item.groupMeta?.reducerAlignment ?? 'MIDDLE';
+          const alignSpecText = formatReducerAlignmentSpec(align, 'CENTER', language);
           const redRow: ReducerPieceBreakdown = {
             measurementId: item.id,
             runName,
             system,
             segmentIndex: 0,
-            code: 'S1',
+            code: hasCurveOffset ? 'R1' : 'S1',
             fromShape,
             fromWidthMm: gh.widthMm,
             fromHeightMm: gh.heightMm,
@@ -274,19 +287,64 @@ export function buildQuantitiesBreakdown(
             toDiameterMm: gh.endDiameterMm,
             fromSizeText,
             toSizeText,
-            lengthMeters: gh.lengthMeters,
-            lengthMm: Math.round(gh.lengthMeters * 1000),
+            lengthMeters: hasCurveOffset ? gh.lengthMeters * 0.5 : gh.lengthMeters,
+            lengthMm: Math.round((hasCurveOffset ? gh.lengthMeters * 0.5 : gh.lengthMeters) * 1000),
             gaugeLabel: gh.gaugeLabel,
-            giAreaSqM: gh.giAreaSqM,
-            weightKg: gh.weightKg,
-            alignment: 'MIDDLE',
+            giAreaSqM: curveRedGi,
+            weightKg: curveRedWt,
+            alignment: align,
             eccentricSide: 'CENTER',
-            alignmentText: formatReducerAlignmentSpec('MIDDLE', 'CENTER', language),
-            info: `${fromSizeText} → ${toSizeText} ${unitTag}`,
+            alignmentText: alignSpecText,
+            info: `${fromSizeText} → ${toSizeText} ${unitTag} · ${alignSpecText}`,
           };
           reducers.push(redRow);
           allReducers.push(redRow);
-        } else {
+        }
+
+        if (hasCurveOffset && seg0) {
+          const dir: DuctOffsetDirection = seg0.offsetDirection ?? 'LATERAL';
+          const offShape = gh.isReducer ? (gh.endShape ?? gh.shape) : gh.shape;
+          const offW = gh.isReducer ? gh.endWidthMm : gh.widthMm;
+          const offH = gh.isReducer ? gh.endHeightMm : gh.heightMm;
+          const offD = gh.isReducer ? gh.endDiameterMm : gh.diameterMm;
+          const offSizeText =
+            formatDuctSizeTupleForUnit(offShape, offW, offH, offD, ductDimUnit) || gh.sizeText;
+          const geo = computeDuctOffsetGeometry(seg0.offsetDepthMm, 45);
+          const travelMeters = geo ? geo.travelMm / 1000 : gh.lengthMeters;
+          const horizRunMeters = geo ? geo.runMm / 1000 : gh.lengthMeters;
+          const offRow: OffsetPieceBreakdown = {
+            measurementId: item.id,
+            runName,
+            system,
+            segmentIndex: 0,
+            code: 'O1',
+            shape: offShape,
+            widthMm: offW,
+            heightMm: offH,
+            diameterMm: offD,
+            sizeText: offSizeText,
+            direction: dir,
+            directionText: formatOffsetDirectionLabel(dir, language),
+            depthMm: seg0.offsetDepthMm,
+            depthText:
+              seg0.offsetDepthMm && seg0.offsetDepthMm > 0
+                ? `${formatMmForUnit(seg0.offsetDepthMm, ductDimUnit)} ${unitTag}`
+                : '—',
+            angleDeg: 45,
+            travelMeters,
+            travelMm: Math.round(travelMeters * 1000),
+            horizRunMeters,
+            horizRunMm: Math.round(horizRunMeters * 1000),
+            gaugeLabel: gh.gaugeLabel,
+            giAreaSqM: curveOffGi,
+            weightKg: curveOffWt,
+            info: formatOffsetDirectionSpec(dir, seg0.offsetDepthMm, 45, ductDimUnit, language),
+          };
+          offsets.push(offRow);
+          allOffsets.push(offRow);
+        }
+
+        if (!gh.isReducer && !hasCurveOffset) {
           const stRow: StraightPieceBreakdown = {
             measurementId: item.id,
             runName,
@@ -354,7 +412,15 @@ export function buildQuantitiesBreakdown(
       } else {
         for (const seg of gh.segments) {
           const code = `S${seg.segmentIndex + 1}`;
-          if (seg.isReducer) {
+          const segIsRed = Boolean(seg.isReducer);
+          const segIsOff = Boolean(seg.isOffset);
+          const redFrac = segIsRed && segIsOff ? 0.5 : 1;
+          const redGi = segIsRed ? seg.surfaceAreaSqM * redFrac : 0;
+          const redWt = segIsRed ? seg.weightKg * redFrac : 0;
+          const offGi = segIsOff ? (segIsRed ? seg.surfaceAreaSqM - redGi : seg.surfaceAreaSqM) : 0;
+          const offWt = segIsOff ? (segIsRed ? seg.weightKg - redWt : seg.weightKg) : 0;
+
+          if (segIsRed) {
             const fromShape = seg.startShape ?? gh.shape;
             const fromSizeText =
               formatDuctSizeTupleForUnit(
@@ -372,12 +438,19 @@ export function buildQuantitiesBreakdown(
                 seg.diameterMm,
                 ductDimUnit
               ) || seg.sizeText;
+            const segAlign: DuctReducerAlignment =
+              seg.reducerAlignment ??
+              gh.reducerAlignment ??
+              item.groupMeta?.reducerAlignment ??
+              'MIDDLE';
+            const alignText = formatReducerAlignmentSpec(segAlign, 'CENTER', language);
+            const redLenM = segIsOff ? seg.lengthMeters * 0.5 : seg.lengthMeters;
             const redRow: ReducerPieceBreakdown = {
               measurementId: item.id,
               runName,
               system,
               segmentIndex: seg.segmentIndex,
-              code,
+              code: segIsOff ? `R${seg.segmentIndex + 1}` : code,
               fromShape,
               fromWidthMm: seg.startWidthMm,
               fromHeightMm: seg.startHeightMm,
@@ -388,31 +461,44 @@ export function buildQuantitiesBreakdown(
               toDiameterMm: seg.diameterMm,
               fromSizeText,
               toSizeText,
-              lengthMeters: seg.lengthMeters,
-              lengthMm: Math.round(seg.lengthMeters * 1000),
+              lengthMeters: redLenM,
+              lengthMm: Math.round(redLenM * 1000),
               gaugeLabel: seg.gaugeLabel,
-              giAreaSqM: seg.surfaceAreaSqM,
-              weightKg: seg.weightKg,
-              alignment: 'MIDDLE',
+              giAreaSqM: redGi,
+              weightKg: redWt,
+              alignment: segAlign,
               eccentricSide: 'CENTER',
-              alignmentText: formatReducerAlignmentSpec('MIDDLE', 'CENTER', language),
-              info: seg.fittingInfo || `${fromSizeText} → ${toSizeText} ${unitTag}`,
+              alignmentText: alignText,
+              info: `${fromSizeText} → ${toSizeText} ${unitTag} · ${alignText}`,
             };
             reducers.push(redRow);
             allReducers.push(redRow);
-          } else if (seg.isOffset) {
+          }
+
+          if (segIsOff) {
             const dir: DuctOffsetDirection = seg.offsetDirection ?? 'LATERAL';
+            const geo = computeDuctOffsetGeometry(seg.offsetDepthMm, 45);
+            const offTravelM = seg.offsetSlantLengthMeters ?? (geo ? geo.travelMm / 1000 : seg.lengthMeters);
+            const offHorizM = geo ? geo.runMm / 1000 : seg.lengthMeters;
+            const offSizeText =
+              formatDuctSizeTupleForUnit(
+                seg.shape,
+                seg.widthMm,
+                seg.heightMm,
+                seg.diameterMm,
+                ductDimUnit
+              ) || seg.sizeText;
             const offRow: OffsetPieceBreakdown = {
               measurementId: item.id,
               runName,
               system,
               segmentIndex: seg.segmentIndex,
-              code,
+              code: segIsRed ? `O${seg.segmentIndex + 1}` : code,
               shape: seg.shape,
               widthMm: seg.widthMm,
               heightMm: seg.heightMm,
               diameterMm: seg.diameterMm,
-              sizeText: seg.sizeText,
+              sizeText: offSizeText,
               direction: dir,
               directionText: formatOffsetDirectionLabel(dir, language),
               depthMm: seg.offsetDepthMm,
@@ -421,18 +507,20 @@ export function buildQuantitiesBreakdown(
                   ? `${formatMmForUnit(seg.offsetDepthMm, ductDimUnit)} ${unitTag}`
                   : '—',
               angleDeg: 45,
-              travelMeters: seg.lengthMeters,
-              travelMm: Math.round(seg.lengthMeters * 1000),
-              horizRunMeters: seg.lengthMeters,
-              horizRunMm: Math.round(seg.lengthMeters * 1000),
+              travelMeters: offTravelM,
+              travelMm: Math.round(offTravelM * 1000),
+              horizRunMeters: offHorizM,
+              horizRunMm: Math.round(offHorizM * 1000),
               gaugeLabel: seg.gaugeLabel,
-              giAreaSqM: seg.surfaceAreaSqM,
-              weightKg: seg.weightKg,
-              info: seg.fittingInfo,
+              giAreaSqM: offGi,
+              weightKg: offWt,
+              info: formatOffsetDirectionSpec(dir, seg.offsetDepthMm, 45, ductDimUnit, language),
             };
             offsets.push(offRow);
             allOffsets.push(offRow);
-          } else {
+          }
+
+          if (!segIsRed && !segIsOff) {
             const stRow: StraightPieceBreakdown = {
               measurementId: item.id,
               runName,
@@ -576,7 +664,7 @@ export function buildQuantitiesBreakdown(
       });
 
       const isReducer = Boolean(sec?.isReducer || curve?.kind === 'REDUCER');
-      const isOffset = !isReducer && Boolean(sec?.isOffset || curve?.kind === 'OFFSET');
+      const isOffset = Boolean(sec?.isOffset || curve?.kind === 'OFFSET');
       const code = `S${idx + 1}`;
 
       const effShape = spec?.shape ?? sec?.shape ?? dm.shape;
@@ -587,6 +675,18 @@ export function buildQuantitiesBreakdown(
         sec?.sizeText && sec.sizeText !== '—'
           ? sec.sizeText
           : formatDuctSizeTupleForUnit(effShape, effW, effH, effD, 'mm') || ductDetails.sizeText;
+
+      const secTotalGi = sec?.surfaceAreaSqM ?? 0;
+      const secGauge = sec?.gaugeLabel ?? ductDetails.gaugeLabel;
+      const secTotalWeight =
+        effShape === 'FLEX' || system === 'FLEX'
+          ? 0
+          : computeGiWeightKg(secTotalGi, secGauge);
+      const redShare = isReducer && isOffset ? 0.5 : 1;
+      const redGiArea = isReducer ? secTotalGi * redShare : 0;
+      const redWeight = isReducer ? secTotalWeight * redShare : 0;
+      const offGiArea = isOffset ? (isReducer ? secTotalGi - redGiArea : secTotalGi) : 0;
+      const offWeight = isOffset ? (isReducer ? secTotalWeight - redWeight : secTotalWeight) : 0;
 
       if (isReducer) {
         handledReducerSegs.add(idx);
@@ -606,20 +706,17 @@ export function buildQuantitiesBreakdown(
           spec?.reducerAlignment ?? curve?.reducerAlignment ?? sec?.reducerAlignment ?? 'MIDDLE';
         const eccentricSide: DuctEccentricSide =
           spec?.eccentricSide ?? curve?.eccentricSide ?? sec?.eccentricSide ?? 'CENTER';
-        const redLenM = sec?.totalLengthMeters ?? 0;
-        const redGiArea = sec?.surfaceAreaSqM ?? 0;
-        const redGauge = sec?.gaugeLabel ?? ductDetails.gaugeLabel;
-        const redWeight =
-          effShape === 'FLEX' || system === 'FLEX'
-            ? 0
-            : computeGiWeightKg(redGiArea, redGauge);
+        const alignmentSpecText = formatReducerAlignmentSpec(alignment, eccentricSide, language);
+        const redLenM = isOffset
+          ? (sec?.horizontalLengthMeters ?? sec?.totalLengthMeters ?? 0) * 0.5
+          : (sec?.totalLengthMeters ?? 0);
 
         const reducerRow: ReducerPieceBreakdown = {
           measurementId: item.id,
           runName,
           system,
           segmentIndex: idx,
-          code,
+          code: isOffset ? `R${idx + 1}` : code,
           fromShape,
           fromWidthMm: fromW,
           fromHeightMm: fromH,
@@ -632,17 +729,21 @@ export function buildQuantitiesBreakdown(
           toSizeText,
           lengthMeters: redLenM,
           lengthMm: Math.round(redLenM * 1000),
-          gaugeLabel: redGauge,
+          gaugeLabel: secGauge,
           giAreaSqM: redGiArea,
           weightKg: redWeight,
           alignment,
           eccentricSide,
-          alignmentText: formatReducerAlignmentSpec(alignment, eccentricSide, language),
-          info: disp.displayInfo,
+          alignmentText: alignmentSpecText,
+          info: isOffset
+            ? `${fromSizeText} → ${toSizeText} · ${alignmentSpecText}`
+            : disp.displayInfo || `${fromSizeText} → ${toSizeText} · ${alignmentSpecText}`,
         };
         reducers.push(reducerRow);
         allReducers.push(reducerRow);
-      } else if (isOffset) {
+      }
+
+      if (isOffset) {
         handledOffsetSegs.add(idx);
         const direction: DuctOffsetDirection =
           spec?.offsetDirection ?? curve?.offsetDirection ?? sec?.offsetDirection ?? 'LATERAL';
@@ -651,21 +752,22 @@ export function buildQuantitiesBreakdown(
           spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? sec?.offsetElbowAngleDeg ?? 45;
         const travelMeters = sec?.offsetSlantLengthMeters ?? sec?.totalLengthMeters ?? 0;
         const horizRunMeters = sec?.horizontalLengthMeters ?? 0;
-        const offGiArea = sec?.surfaceAreaSqM ?? 0;
-        const offGauge = sec?.gaugeLabel ?? ductDetails.gaugeLabel;
-        const offWeight =
-          effShape === 'FLEX' || system === 'FLEX'
-            ? 0
-            : computeGiWeightKg(offGiArea, offGauge);
         const unitSizeText =
           formatDuctSizeTupleForUnit(effShape, effW, effH, effD, ductDimUnit) || sizeText;
+        const offsetSpecText = formatOffsetDirectionSpec(
+          direction,
+          depthMm,
+          angleDeg,
+          ductDimUnit,
+          language
+        );
 
         const offsetRow: OffsetPieceBreakdown = {
           measurementId: item.id,
           runName,
           system,
           segmentIndex: idx,
-          code,
+          code: isReducer ? `O${idx + 1}` : code,
           shape: effShape,
           widthMm: effW,
           heightMm: effH,
@@ -683,16 +785,16 @@ export function buildQuantitiesBreakdown(
           travelMm: Math.round(travelMeters * 1000),
           horizRunMeters,
           horizRunMm: Math.round(horizRunMeters * 1000),
-          gaugeLabel: offGauge,
+          gaugeLabel: secGauge,
           giAreaSqM: offGiArea,
           weightKg: offWeight,
-          info:
-            disp.displayInfo ||
-            formatOffsetDirectionSpec(direction, depthMm, angleDeg, ductDimUnit, language),
+          info: isReducer ? offsetSpecText : disp.displayInfo || offsetSpecText,
         };
         offsets.push(offsetRow);
         allOffsets.push(offsetRow);
-      } else {
+      }
+
+      if (!isReducer && !isOffset) {
         const sourceLabel =
           spec?.source === 'AI'
             ? t.ductSegSourceAi

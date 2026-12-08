@@ -24,6 +24,7 @@ import {
   DuctDimUnit,
   resolveDuctSegmentDisplayNameAndInfo,
 } from './hvacFittingAutoNameInfo';
+import { formatReducerAlignmentShortTag } from './measurementGroupEngine';
 import {
   buildQuantitiesDuctCsvSection,
   computeDuctRunLengthAndGiArea,
@@ -32,8 +33,11 @@ import { computeGiWeightKg } from './smacnaGaugeGuideline';
 import {
   DEFAULT_MIN_CLEARANCE_MM,
   evaluateClearanceStatus,
+  resolveEffectiveMinClearanceMm,
 } from './clearanceMeasureEngine';
 import { computeDuctInsulationWrapAreaSqM } from './ductLineInfoEngine';
+import { buildQuantitiesBreakdown } from './quantitiesBreakdown';
+import { computeQuantitiesRowsAndTotals } from './quantitiesDuctSummary';
 import { CustomOrderAccessoryItem } from './hvacProcurementOrder';
 
 export interface MeasurementsCsvOptions {
@@ -142,9 +146,16 @@ export function buildMeasurementsCsv(
       );
       primary = dist.text;
       if (item.clearanceMeta) {
-        const evalRes = evaluateClearanceStatus(
-          item.clearanceMeta.trueGapMm,
+        const cm = item.clearanceMeta;
+        const effMin = resolveEffectiveMinClearanceMm(
+          cm,
           options?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM
+        );
+        const evalRes = evaluateClearanceStatus(
+          cm.trueGapMm,
+          effMin,
+          undefined,
+          Boolean(cm.isVerticalClash)
         );
         const statusWord =
           evalRes.status === 'PASS'
@@ -152,24 +163,40 @@ export function buildMeasurementsCsv(
             : evalRes.status === 'WARN'
               ? t.clearanceWarnLabel
               : evalRes.status === 'CLASH'
-                ? t.clearanceClashLabel
+                ? evalRes.isVerticalClash
+                  ? t.clearanceZClashLabel
+                  : t.clearanceClashLabel
                 : '—';
         const diffPart =
-          evalRes.status === 'CLASH'
-            ? ` (-${Math.round(evalRes.deficitMm ?? 0)} mm)`
-            : evalRes.status !== 'UNRATED'
-              ? ` (+${Math.round(evalRes.marginMm ?? 0)} mm)`
+          evalRes.status === 'CLASH' && evalRes.deficitMm !== undefined
+            ? ` (-${Math.round(evalRes.deficitMm)} mm)`
+            : evalRes.status !== 'UNRATED' && evalRes.marginMm !== undefined
+              ? ` (+${Math.round(evalRes.marginMm)} mm)`
               : '';
-        secondary = `${t.clearanceSurfaceNames[item.clearanceMeta.sourceKind]} ↔ ${t.clearanceSurfaceNames[item.clearanceMeta.targetKind]} · ${statusWord}${diffPart}`;
+        const zPart =
+          cm.verticalGapMm !== undefined
+            ? ` · Z ${cm.verticalGapMm >= 0 ? `+${cm.verticalGapMm}` : cm.verticalGapMm}mm`
+            : '';
+        const notePart = cm.fixNote?.trim() ? ` · ${cm.fixNote.trim()}` : '';
+        const srcName = cm.sourceLabel || t.clearanceSurfaceNames[cm.sourceKind];
+        const tgtName = cm.targetLabel || t.clearanceSurfaceNames[cm.targetKind];
+        secondary = `${srcName} ↔ ${tgtName} · ${statusWord}${diffPart}${zPart}${notePart}`;
       } else {
         const secParts: string[] = [];
         if (item.points.length > 2) {
           secParts.push(`${item.points.length - 1} ${language === 'ar' ? 'أضلاع' : 'segs'}`);
         }
+        if (item.groupMeta?.groupName && !(item.label || '').includes(item.groupMeta.groupName)) {
+          secParts.unshift(item.groupMeta.groupName);
+        }
         if (resolvedGeneral?.hasDuctSpecs && resolvedGeneral.sizeText) {
+          const redAlignTag =
+            resolvedGeneral.isReducer && resolvedGeneral.reducerAlignment
+              ? ` · ${formatReducerAlignmentShortTag(resolvedGeneral.reducerAlignment, language)}`
+              : '';
           secParts.push(
             resolvedGeneral.isReducer && resolvedGeneral.fromSizeText && resolvedGeneral.toSizeText
-              ? `${t.quantitiesCatReducer} ${resolvedGeneral.fromSizeText} → ${resolvedGeneral.toSizeText}`
+              ? `${t.quantitiesCatReducer} ${resolvedGeneral.fromSizeText} → ${resolvedGeneral.toSizeText}${redAlignTag}`
               : resolvedGeneral.sizeText
           );
         }
@@ -221,17 +248,39 @@ export function buildMeasurementsCsv(
       );
       primary = cm.lengthText;
       const parts: string[] = [];
+      if (item.groupMeta?.groupName && !(item.label || '').includes(item.groupMeta.groupName)) {
+        parts.push(item.groupMeta.groupName);
+      }
       if (
         resolvedGeneral?.hasDuctSpecs &&
         resolvedGeneral.isReducer &&
         resolvedGeneral.fromSizeText &&
         resolvedGeneral.toSizeText
       ) {
+        const alignTag = resolvedGeneral.reducerAlignment
+          ? ` · ${formatReducerAlignmentShortTag(resolvedGeneral.reducerAlignment, language)}`
+          : '';
         parts.push(
-          `${t.quantitiesCatReducer} ${resolvedGeneral.fromSizeText} → ${resolvedGeneral.toSizeText}`
+          `${t.quantitiesCatReducer} ${resolvedGeneral.fromSizeText} → ${resolvedGeneral.toSizeText}${alignTag}`
         );
       } else if (resolvedGeneral?.hasDuctSpecs && resolvedGeneral.sizeText) {
         parts.push(resolvedGeneral.sizeText);
+      }
+      const curveOffSeg = resolvedGeneral?.segments[0];
+      if (curveOffSeg?.isOffset && curveOffSeg.offsetDirection && curveOffSeg.offsetDepthMm) {
+        const offDirText =
+          curveOffSeg.offsetDirection === 'DROP'
+            ? language === 'ar'
+              ? 'أوفست نزول ↓'
+              : 'Offset Down ↓'
+            : curveOffSeg.offsetDirection === 'RISE'
+              ? language === 'ar'
+                ? 'أوفست صعود ↑'
+                : 'Offset Up ↑'
+              : language === 'ar'
+                ? 'أوفست جانبي ↔'
+                : 'Lateral Offset ↔';
+        parts.push(`${offDirText} ${curveOffSeg.offsetDepthMm}mm`);
       }
       if (!item.curveMeta?.closed) {
         parts.push(language === 'ar' ? 'كوع' : 'Elbow');
@@ -322,17 +371,31 @@ export function buildMeasurementsCsv(
             ? 'غير منتهي'
             : 'Not Done';
     } else if (item.clearanceMeta) {
-      const evalRes = evaluateClearanceStatus(
-        item.clearanceMeta.trueGapMm,
+      const cm = item.clearanceMeta;
+      const effMin = resolveEffectiveMinClearanceMm(
+        cm,
         options?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM
       );
+      const evalRes = evaluateClearanceStatus(
+        cm.trueGapMm,
+        effMin,
+        undefined,
+        Boolean(cm.isVerticalClash)
+      );
+      gaugeWeightSummary = `${t.clearanceRuleShortNames[cm.rulePreset ?? 'WALL_DUCT']} (${effMin}mm)${
+        cm.verticalGapMm !== undefined
+          ? ` · Z ${cm.verticalGapMm >= 0 ? `+${cm.verticalGapMm}` : cm.verticalGapMm}mm`
+          : ''
+      }${cm.fixNote?.trim() ? ` · ${cm.fixNote.trim()}` : ''}`;
       ductStatusSummary =
         evalRes.status === 'PASS'
           ? t.clearancePassLabel
           : evalRes.status === 'WARN'
             ? t.clearanceWarnLabel
             : evalRes.status === 'CLASH'
-              ? t.clearanceClashLabel
+              ? evalRes.isVerticalClash
+                ? t.clearanceZClashLabel
+                : t.clearanceClashLabel
               : '—';
     } else if (resolvedGeneral?.hasDuctSpecs) {
       const hasGauge = Boolean(resolvedGeneral.gaugeLabel && resolvedGeneral.gaugeLabel !== '—');
@@ -483,6 +546,136 @@ export function buildMeasurementsCsv(
     },
     ductDimUnit
   );
+
+  let separatedPiecesCsv = '';
+  if (filtered.length > 0) {
+    const fallbackDims = pageDimensions[0] ?? { width: 1000, height: 1000 };
+    const summaryForPieces = computeQuantitiesRowsAndTotals(
+      filtered,
+      calibrations,
+      fallbackDims.width,
+      fallbackDims.height,
+      displayUnit,
+      language,
+      t.typeNames.NOTE,
+      ductDimUnit,
+      options?.gaugeGuideline,
+      {
+        minClearanceMm: options?.minClearanceMm,
+        insulationEnabled: options?.insulationEnabled,
+        insulationThicknessMm: options?.insulationThicknessMm,
+        sheetWidthM: options?.sheetWidthM,
+        sheetLengthM: options?.sheetLengthM,
+      }
+    );
+    const piecesBd = buildQuantitiesBreakdown(summaryForPieces.rows, language, ductDimUnit, {
+      insulationEnabled: options?.insulationEnabled,
+      insulationThicknessMm: options?.insulationThicknessMm,
+    });
+    const pieceBlocks: string[] = [];
+    if (piecesBd.reducers.length > 0) {
+      pieceBlocks.push('');
+      pieceBlocks.push(
+        language === 'ar' ? '=== قطع النقّاصات المنفصلة ===' : '=== REDUCERS PIECES ==='
+      );
+      pieceBlocks.push(
+        [
+          'Run',
+          'Code',
+          'From Shape',
+          'From W (mm)',
+          'From H (mm)',
+          'From D (mm)',
+          'To Shape',
+          'To W (mm)',
+          'To H (mm)',
+          'To D (mm)',
+          'Length (m)',
+          'Alignment',
+          'Gauge',
+          'GI Area (m2)',
+          'Weight (kg)',
+          'Info',
+        ].join(',')
+      );
+      for (const r of piecesBd.reducers) {
+        pieceBlocks.push(
+          [
+            r.runName,
+            r.code,
+            r.fromShape,
+            r.fromWidthMm ?? '',
+            r.fromHeightMm ?? '',
+            r.fromDiameterMm ?? '',
+            r.toShape,
+            r.toWidthMm ?? '',
+            r.toHeightMm ?? '',
+            r.toDiameterMm ?? '',
+            r.lengthMeters > 0 ? r.lengthMeters.toFixed(2) : '',
+            r.alignmentText,
+            r.gaugeLabel,
+            r.giAreaSqM > 0 ? r.giAreaSqM.toFixed(2) : '',
+            r.weightKg > 0 ? r.weightKg.toFixed(1) : '',
+            r.info,
+          ]
+            .map(csvEscape)
+            .join(',')
+        );
+      }
+    }
+    if (piecesBd.offsets.length > 0) {
+      pieceBlocks.push('');
+      pieceBlocks.push(
+        language === 'ar' ? '=== قطع الأوفست المنفصلة ===' : '=== OFFSETS PIECES ==='
+      );
+      pieceBlocks.push(
+        [
+          'Run',
+          'Code',
+          'Shape',
+          'W (mm)',
+          'H (mm)',
+          'D (mm)',
+          'Direction',
+          'Depth (mm)',
+          'Angle (deg)',
+          'Travel (m)',
+          'Horiz Run (m)',
+          'Gauge',
+          'GI Area (m2)',
+          'Weight (kg)',
+          'Info',
+        ].join(',')
+      );
+      for (const o of piecesBd.offsets) {
+        pieceBlocks.push(
+          [
+            o.runName,
+            o.code,
+            o.shape,
+            o.widthMm ?? '',
+            o.heightMm ?? '',
+            o.diameterMm ?? '',
+            o.directionText,
+            o.depthMm ?? '',
+            o.angleDeg,
+            o.travelMeters > 0 ? o.travelMeters.toFixed(2) : '',
+            o.horizRunMeters > 0 ? o.horizRunMeters.toFixed(2) : '',
+            o.gaugeLabel,
+            o.giAreaSqM > 0 ? o.giAreaSqM.toFixed(2) : '',
+            o.weightKg > 0 ? o.weightKg.toFixed(1) : '',
+            o.info,
+          ]
+            .map(csvEscape)
+            .join(',')
+        );
+      }
+    }
+    if (pieceBlocks.length > 0) {
+      separatedPiecesCsv = '\r\n' + pieceBlocks.join('\r\n');
+    }
+  }
+
   let extraCalcCsv = '';
   const calcItems = (options?.calculatorItems ?? []).filter(
     (c) => c.source === 'CALCULATOR' || (c.areaSqM ?? 0) > 0
@@ -509,7 +702,8 @@ export function buildMeasurementsCsv(
     extraCalcCsv =
       '\r\n\r\n' + [calcHeader, ...calcRows].map((r) => r.map(csvEscape).join(',')).join('\r\n');
   }
-  const csvBody = (ductSection ? `${baseBody}\r\n${ductSection}` : baseBody) + extraCalcCsv;
+  const csvBody =
+    (ductSection ? `${baseBody}\r\n${ductSection}` : baseBody) + separatedPiecesCsv + extraCalcCsv;
   // UTF-8 BOM for clean Arabic support in Microsoft Excel
   const csvContent = '\uFEFF' + csvBody;
   const safeTitle =

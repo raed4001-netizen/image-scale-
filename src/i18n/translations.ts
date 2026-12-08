@@ -834,6 +834,20 @@ export interface TranslationDict {
   clearanceLockedNotice: (label: string) => string;
   clearanceAxisDirLabels: Record<'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W', string>;
   clearanceSurfaceNames: Record<'DUCT_OUTER' | 'CAD_WALL' | 'CAD_OBJECT' | 'RASTER_EDGE' | 'MANUAL', string>;
+  clearanceRulePresetLabel: string;
+  clearanceRulePresetNames: Record<'WALL_DUCT' | 'DUCT_DUCT' | 'ACCESS_SIDE' | 'VERTICAL_Z' | 'CUSTOM', string>;
+  clearanceRuleShortNames: Record<'WALL_DUCT' | 'DUCT_DUCT' | 'ACCESS_SIDE' | 'VERTICAL_Z' | 'CUSTOM', string>;
+  clearanceSaveAllBtn: string;
+  clearanceAutoAuditBtn: string;
+  clearanceSlabElLabel: string;
+  clearanceSlabElPlaceholder: string;
+  clearanceFixNoteLabel: string;
+  clearanceFixNotePlaceholder: string;
+  clearanceZClashLabel: string;
+  clearanceZGapLabel: string;
+  clearanceSavedAllNotice: (count: number) => string;
+  clearanceAuditDoneNotice: (savedCount: number, clashCount: number) => string;
+  clearanceAuditEmptyNotice: string;
   quantitiesFilterClearance: string;
   quantitiesClearanceGapTag: string;
   pwaInstallBtn: string;
@@ -1065,6 +1079,29 @@ export interface TranslationDict {
   ductElbowSubModeManual: string;
   ductElbowManualPrompt: string;
   ductElbowManualStepHint: (step: number) => string;
+  groupBarNewGroupBtn: string;
+  groupBarResumeLabel: string;
+  groupBarPlaceholder: string;
+  groupBarStartBtn: string;
+  groupBarEndBtn: string;
+  groupBarReadInfoBtn: string;
+  groupBarClearSpecBtn: string;
+  groupBarNoSpecHint: string;
+  groupBarNextLineTag: string;
+  groupBarStartedNotice: (name: string) => string;
+  groupBarResumedNotice: (name: string) => string;
+  groupBarEndedNotice: string;
+  groupBarSpecClearedNotice: string;
+  groupBarSpecCapturedNotice: (summary: string) => string;
+  groupBarQueuedReducerNotice: (fromTo: string, alignmentLabel: string) => string;
+  groupBarAppliedReducerNotice: (fromTo: string, alignmentLabel: string) => string;
+  reducerAlignLabel: string;
+  reducerAlignFlatTop: string;
+  reducerAlignMiddle: string;
+  reducerAlignFlatBottom: string;
+  quantitiesGroupSession: string;
+  quantitiesGroupRollupsHeading: string;
+  quantitiesUngroupedLabel: string;
 }
 
 export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
@@ -2020,6 +2057,35 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       RASTER_EDGE: 'Plan Edge',
       MANUAL: 'Point',
     },
+    clearanceRulePresetLabel: 'Rule',
+    clearanceRulePresetNames: {
+      WALL_DUCT: 'Wall ↔ Duct (100mm)',
+      DUCT_DUCT: 'Duct ↔ Duct (150mm)',
+      ACCESS_SIDE: 'Service Access (400mm)',
+      VERTICAL_Z: 'Vertical / Slab (150mm)',
+      CUSTOM: 'Custom Limit',
+    },
+    clearanceRuleShortNames: {
+      WALL_DUCT: 'Wall 100',
+      DUCT_DUCT: 'Duct 150',
+      ACCESS_SIDE: 'Access 400',
+      VERTICAL_Z: 'Vert 150',
+      CUSTOM: 'Custom',
+    },
+    clearanceSaveAllBtn: 'Save All',
+    clearanceAutoAuditBtn: 'Auto-Audit',
+    clearanceSlabElLabel: 'Slab EL',
+    clearanceSlabElPlaceholder: 'Soffit mm',
+    clearanceFixNoteLabel: 'Fix Note',
+    clearanceFixNotePlaceholder: 'Add site fix note...',
+    clearanceZClashLabel: 'Z-CLASH',
+    clearanceZGapLabel: 'Z Gap',
+    clearanceSavedAllNotice: (count) => `Saved ${count} clearance sides`,
+    clearanceAuditDoneNotice: (savedCount, clashCount) =>
+      clashCount > 0
+        ? `Audit complete · ${savedCount} clearances (${clashCount} clashes)`
+        : `Audit complete · ${savedCount} clearances verified`,
+    clearanceAuditEmptyNotice: 'Draw or trace ducts first to run Clearance Auto-Audit',
     quantitiesFilterClearance: 'Clearances',
     quantitiesClearanceGapTag: 'GAP',
     pwaInstallBtn: 'Install App',
@@ -2268,6 +2334,31 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
         : step === 1
           ? '2/3 Curve Mid'
           : '3/3 Elbow End',
+    groupBarNewGroupBtn: 'New Group',
+    groupBarResumeLabel: 'Resume',
+    groupBarPlaceholder: 'Group name (e.g. Duct ISU)...',
+    groupBarStartBtn: 'Start',
+    groupBarEndBtn: 'End',
+    groupBarReadInfoBtn: 'Read Info',
+    groupBarClearSpecBtn: 'Clear Spec',
+    groupBarNoSpecHint: 'Read Info or draw to carry specs',
+    groupBarNextLineTag: 'Next line',
+    groupBarStartedNotice: (name) => `Started group "${name}"`,
+    groupBarResumedNotice: (name) => `Resumed group "${name}"`,
+    groupBarEndedNotice: 'Exited measurement group',
+    groupBarSpecClearedNotice: 'Cleared carried spec — group stays active',
+    groupBarSpecCapturedNotice: (summary) => `Carrying spec: ${summary}`,
+    groupBarQueuedReducerNotice: (fromTo, alignmentLabel) =>
+      `Next line queued as Reducer (${fromTo}) · ${alignmentLabel}`,
+    groupBarAppliedReducerNotice: (fromTo, alignmentLabel) =>
+      `Tagged Reducer (${fromTo}) · ${alignmentLabel}`,
+    reducerAlignLabel: 'Reducer Level',
+    reducerAlignFlatTop: 'Top Straight',
+    reducerAlignMiddle: 'Middle',
+    reducerAlignFlatBottom: 'Bottom Straight',
+    quantitiesGroupSession: 'Group',
+    quantitiesGroupRollupsHeading: 'Measurement Groups Summary',
+    quantitiesUngroupedLabel: 'Ungrouped Items',
   },
   ar: {
     appName: 'ScaleMeter',
@@ -3225,6 +3316,35 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       RASTER_EDGE: 'حافة المخطط',
       MANUAL: 'نقطة',
     },
+    clearanceRulePresetLabel: 'القاعدة',
+    clearanceRulePresetNames: {
+      WALL_DUCT: 'جدار ↔ دكت (100 مم)',
+      DUCT_DUCT: 'دكت ↔ دكت (150 مم)',
+      ACCESS_SIDE: 'ممر صيانة (400 مم)',
+      VERTICAL_Z: 'خلوص رأسي / سقف (150 مم)',
+      CUSTOM: 'مخصص',
+    },
+    clearanceRuleShortNames: {
+      WALL_DUCT: 'جدار 100',
+      DUCT_DUCT: 'دكت 150',
+      ACCESS_SIDE: 'صيانة 400',
+      VERTICAL_Z: 'رأسي 150',
+      CUSTOM: 'مخصص',
+    },
+    clearanceSaveAllBtn: 'حفظ الكل',
+    clearanceAutoAuditBtn: 'فحص تلقائي',
+    clearanceSlabElLabel: 'منسوب السقف',
+    clearanceSlabElPlaceholder: 'مم',
+    clearanceFixNoteLabel: 'ملاحظة التعديل',
+    clearanceFixNotePlaceholder: 'أضف ملاحظة تعديل موقعي...',
+    clearanceZClashLabel: 'تعارض رأسي',
+    clearanceZGapLabel: 'خلوص رأسي',
+    clearanceSavedAllNotice: (count) => `تم حفظ ${count} اتجاهات خلوص`,
+    clearanceAuditDoneNotice: (savedCount, clashCount) =>
+      clashCount > 0
+        ? `اكتمل الفحص · ${savedCount} خلوص (${clashCount} تعارض)`
+        : `اكتمل الفحص · تم فحص ${savedCount} خلوص`,
+    clearanceAuditEmptyNotice: 'ارسم الدكت أولاً لتشغيل الفحص التلقائي للخلوص',
     quantitiesFilterClearance: 'الخلوصات',
     quantitiesClearanceGapTag: 'خلوص',
     pwaInstallBtn: 'تثبيت التطبيق',
@@ -3473,5 +3593,30 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
         : step === 1
           ? '٢/٣ منتصف القوس'
           : '٣/٣ نهاية الكوع',
+    groupBarNewGroupBtn: 'مجموعة جديدة',
+    groupBarResumeLabel: 'متابعة',
+    groupBarPlaceholder: 'اسم المجموعة (مثال: Duct ISU)...',
+    groupBarStartBtn: 'بدء',
+    groupBarEndBtn: 'إنهاء',
+    groupBarReadInfoBtn: 'قراءة Info',
+    groupBarClearSpecBtn: 'مسح المقاس',
+    groupBarNoSpecHint: 'اقرأ Info أو ارسم لتثبيت المقاس',
+    groupBarNextLineTag: 'الخط القادم',
+    groupBarStartedNotice: (name) => `تم بدء مجموعة "${name}"`,
+    groupBarResumedNotice: (name) => `تمت متابعة مجموعة "${name}"`,
+    groupBarEndedNotice: 'تم إغلاق جلسة المجموعة',
+    groupBarSpecClearedNotice: 'تم مسح المقاس المحمول مع بقاء المجموعة فعالة',
+    groupBarSpecCapturedNotice: (summary) => `المقاس المحمول: ${summary}`,
+    groupBarQueuedReducerNotice: (fromTo, alignmentLabel) =>
+      `الخط القادم سيُحسب نقّاص (${fromTo}) · ${alignmentLabel}`,
+    groupBarAppliedReducerNotice: (fromTo, alignmentLabel) =>
+      `تم اعتماد النقّاص (${fromTo}) · ${alignmentLabel}`,
+    reducerAlignLabel: 'مستوى النقّاص',
+    reducerAlignFlatTop: 'مستوي علوي',
+    reducerAlignMiddle: 'وسطي',
+    reducerAlignFlatBottom: 'مستوي سفلي',
+    quantitiesGroupSession: 'المجموعة',
+    quantitiesGroupRollupsHeading: 'ملخص مجموعات القياس',
+    quantitiesUngroupedLabel: 'قياسات غير مجمّعة',
   },
 };

@@ -92,4 +92,34 @@ test('groupQuantitiesRows organizes by STATUS (Not Done vs Done) with accurate G
   assert.equal(bySystem[0].key, 'sys-supply');
   assert.equal(bySystem[1].key, 'sys-return');
   assert.equal(bySystem[2].key, 'type-general');
+
+  const groupedItems: MeasurementItem[] = [
+    {
+      ...items[0],
+      groupMeta: {
+        groupId: 'g-isu',
+        groupName: 'Duct ISU',
+        seqIndex: 1,
+        partCode: 'S1',
+        isAutoNamed: true,
+      },
+    },
+    items[2],
+  ];
+  const gSummary = computeQuantitiesRowsAndTotals(
+    groupedItems,
+    { 0: CAL },
+    1000,
+    1000,
+    'm',
+    'en',
+    'Note',
+    'mm'
+  );
+  const byGroup = groupQuantitiesRows(gSummary.rows, 'GROUP', 'en');
+  assert.equal(byGroup.length, 2);
+  assert.equal(byGroup[0].key, 'grp-g-isu');
+  assert.equal(byGroup[0].label, 'Duct ISU');
+  assert.equal(byGroup[0].rows.length, 1);
+  assert.equal(byGroup[1].key, 'grp-ungrouped');
 });

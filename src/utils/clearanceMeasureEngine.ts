@@ -2,10 +2,14 @@ import {
   AppLanguage,
   CadCurvePrimitive,
   CadLayerInfo,
+  CadTextAnnotation,
   ClearanceAxisOrientation,
   ClearanceLaserMode,
+  ClearanceMeasurementMeta,
+  ClearanceRulePreset,
   ClearanceStatus,
   ClearanceSurfaceKind,
+  DuctElevationRef,
   MeasurementItem,
   MeasurementUnit,
   NormalizedPoint,
@@ -19,7 +23,9 @@ import {
   getScaleFactorPerHeight,
   isPointInPolygonNorm,
   isotropicDistance,
+  solveCircularArcFromThreePoints,
 } from './geometry';
+import { ParsedHvacCalloutInfo, parseHvacCalloutTexts } from './hvacLeaderTagEngine';
 import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
 
 export interface ClearanceObstacleEdge {
@@ -30,6 +36,13 @@ export interface ClearanceObstacleEdge {
   layerIndex?: number;
   ductItemId?: string;
   ductSegmentIndex?: number;
+  isCurveBoundary?: boolean;
+}
+
+export interface DuctZEnvelope {
+  bopMm: number;
+  topMm: number;
+  midMm: number;
 }
 
 export interface DuctOuterCasingBounds {
@@ -42,9 +55,13 @@ export interface DuctOuterCasingBounds {
 export interface DuctOuterCasingProfile {
   item: MeasurementItem;
   label: string;
+  /** True for Smart Ducts or General runs carrying HVAC duct dimensions (false for plain AREA/unsized lines). */
+  isDuctCasing: boolean;
   edges: ClearanceObstacleEdge[];
   polygon: NormalizedPoint[];
   bounds: DuctOuterCasingBounds;
+  segmentsZ: Array<{ p1: NormalizedPoint; p2: NormalizedPoint; z: DuctZEnvelope | null }>;
+  defaultZ: DuctZEnvelope | null;
 }
 
 export interface LockedClearanceSource {
@@ -53,6 +70,7 @@ export interface LockedClearanceSource {
   ductItemId?: string;
   edges: ClearanceObstacleEdge[];
   anchorHint?: NormalizedPoint;
+  isContinuousChain?: boolean;
 }
 
 export interface ClearanceSpanCandidate {
@@ -66,10 +84,28 @@ export interface ClearanceSpanCandidate {
   fromDuctRunId?: string;
   toDuctRunId?: string;
   orientation: ClearanceAxisOrientation;
-  directionTag?: 'N' | 'S' | 'E' | 'W' | 'PERP' | 'PICK';
+  directionTag?: 'N' | 'S' | 'E' | 'W' | 'PERP' | 'PICK' | 'VERT';
   gapIso: number;
   trueGapMm?: number;
   formattedText: string;
+  rulePreset?: ClearanceRulePreset;
+  minClearanceMm?: number;
+  verticalGapMm?: number;
+  slabElevationMm?: number;
+  isVerticalClash?: boolean;
+  isCurveHit?: boolean;
+}
+
+export interface ClearanceCrossingCheck {
+  fromLabel: string;
+  toLabel: string;
+  fromDuctRunId: string;
+  toDuctRunId: string;
+  p1: NormalizedPoint;
+  p2: NormalizedPoint;
+  verticalGapMm?: number;
+  isVerticalClash: boolean;
+  reason?: 'DUCT_CROSSING_OVERLAP' | 'DUCT_VERTICAL_TIGHT' | 'DUCT_VERTICAL_OK';
 }
 
 export interface ClearanceProbeResult {
@@ -79,6 +115,7 @@ export interface ClearanceProbeResult {
   primarySpan: ClearanceSpanCandidate | null;
   crossSpans: ClearanceSpanCandidate[];
   highlightedDuctOuterEdges?: ClearanceObstacleEdge[];
+  crossingCheck?: ClearanceCrossingCheck | null;
 }
 
 export interface ResolveClearanceProbeInput {
@@ -87,6 +124,7 @@ export interface ResolveClearanceProbeInput {
   lockedSource?: LockedClearanceSource | null;
   vectorSegments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
+  cadTextAnnotations?: CadTextAnnotation[];
   spatialIndex?: SpatialIndexLike;
   hiddenLayerIndices?: ReadonlySet<number>;
   layers?: CadLayerInfo[];
@@ -100,6 +138,61 @@ export interface ResolveClearanceProbeInput {
   sourceCanvas?: HTMLCanvasElement | null;
   maxRayIso?: number;
   crossSelectDirection?: 'AUTO_SHORTEST' | 'N' | 'S' | 'E' | 'W';
+  activeRulePreset?: ClearanceRulePreset;
+  minClearanceMm?: number;
+  slabElevationMm?: number;
+}
+
+export const DEFAULT_MIN_CLEARANCE_MM = 100;
+export const DEFAULT_VERTICAL_CLEARANCE_MM = 150;
+export const DEFAULT_CLEARANCE_WARN_BUFFER_PCT = 20;
+export const CLEARANCE_PRESET_LIMITS_MM = [50, 100, 150, 200] as const;
+
+export const CLEARANCE_RULE_PRESETS: Record<
+  Exclude<ClearanceRulePreset, 'CUSTOM'>,
+  { defaultMinMm: number; labelEn: string }
+> = {
+  WALL_DUCT: { defaultMinMm: 100, labelEn: 'Wall ↔ Duct' },
+  DUCT_DUCT: { defaultMinMm: 150, labelEn: 'Duct ↔ Duct' },
+  ACCESS_SIDE: { defaultMinMm: 400, labelEn: 'Service Access' },
+  VERTICAL_Z: { defaultMinMm: 150, labelEn: 'Vertical / Slab' },
+};
+
+const NOISY_CAD_LAYER_RE =
+  /(?:^|[^a-z0-9])(text|mtext|txt|anno|annot|annotation|dim|dims|dimension|hatch|patt|pattern|fill|grid|axis|axes|centerline|leader|tag|symb|symbol|note|notes|title|border|viewport|defpoints|t-blk|furn|furniture|revcloud)(?:$|[^a-z0-9])/i;
+
+export function isNoisyCadLayerName(layerName?: string): boolean {
+  if (!layerName) return false;
+  const clean = layerName.trim();
+  if (!clean) return false;
+  return NOISY_CAD_LAYER_RE.test(clean);
+}
+
+export function getPresetMinClearanceMm(
+  preset?: ClearanceRulePreset,
+  fallbackMinMm = DEFAULT_MIN_CLEARANCE_MM
+): number {
+  if (preset && preset !== 'CUSTOM' && CLEARANCE_RULE_PRESETS[preset]) {
+    return CLEARANCE_RULE_PRESETS[preset].defaultMinMm;
+  }
+  return normalizeMinClearanceMm(fallbackMinMm);
+}
+
+export function resolveEffectiveMinClearanceMm(
+  meta: Pick<ClearanceMeasurementMeta, 'minClearanceMm' | 'rulePreset'> | undefined,
+  globalMinMm = DEFAULT_MIN_CLEARANCE_MM
+): number {
+  if (
+    meta?.minClearanceMm !== undefined &&
+    Number.isFinite(meta.minClearanceMm) &&
+    meta.minClearanceMm > 0
+  ) {
+    return normalizeMinClearanceMm(meta.minClearanceMm);
+  }
+  if (meta?.rulePreset && meta.rulePreset !== 'CUSTOM') {
+    return getPresetMinClearanceMm(meta.rulePreset, globalMinMm);
+  }
+  return normalizeMinClearanceMm(globalMinMm);
 }
 
 function clamp01(v: number): number {
@@ -138,12 +231,108 @@ function projectPointOnSegmentIso(
   };
 }
 
+function normalizeAngle0To2Pi(a: number): number {
+  const twoPi = Math.PI * 2;
+  let r = a % twoPi;
+  if (r < 0) r += twoPi;
+  return r;
+}
+
+function isAngleInArcSweep(theta: number, startAngle: number, endAngle: number): boolean {
+  const s = normalizeAngle0To2Pi(startAngle);
+  let e = normalizeAngle0To2Pi(endAngle);
+  const t = normalizeAngle0To2Pi(theta);
+  if (Math.abs(e - s) < 1e-4) return true;
+  if (e < s) e += Math.PI * 2;
+  const tAdj = t < s ? t + Math.PI * 2 : t;
+  return tAdj >= s - 1e-4 && tAdj <= e + 1e-4;
+}
+
+function projectPointToCurvePrimitiveIso(
+  pt: NormalizedPoint,
+  prim: CadCurvePrimitive,
+  aspect: number
+): {
+  point: NormalizedPoint;
+  distIso: number;
+  nx: number;
+  ny: number;
+  onInterior: boolean;
+} | null {
+  if (prim.kind !== 'CIRCLE' && prim.kind !== 'ARC') return null;
+  const cx = prim.cx * aspect;
+  const cy = prim.cy;
+  const rxIso = Math.max(1e-6, prim.rx * aspect);
+  const ryIso = Math.max(1e-6, prim.ry);
+  const px = pt.x * aspect;
+  const py = pt.y;
+
+  // Exact analytical solution for circular arcs/circles (within 6% aspect tolerance)
+  const isCircular = Math.abs(rxIso - ryIso) / Math.max(rxIso, ryIso) < 0.06;
+  const r = isCircular ? (rxIso + ryIso) * 0.5 : Math.sqrt(rxIso * ryIso);
+  let theta = Math.atan2(py - cy, px - cx);
+  let onInterior = true;
+
+  if (prim.kind === 'ARC') {
+    const startA = prim.startAngle ?? 0;
+    const endA = prim.endAngle ?? startA + Math.PI * 2;
+    if (!isAngleInArcSweep(theta, startA, endA)) {
+      onInterior = false;
+      const pStartX = cx + rxIso * Math.cos(startA);
+      const pStartY = cy + ryIso * Math.sin(startA);
+      const pEndX = cx + rxIso * Math.cos(endA);
+      const pEndY = cy + ryIso * Math.sin(endA);
+      const dStart = Math.hypot(px - pStartX, py - pStartY);
+      const dEnd = Math.hypot(px - pEndX, py - pEndY);
+      theta = dStart <= dEnd ? startA : endA;
+    }
+  }
+
+  const surfX = cx + (isCircular ? r : rxIso) * Math.cos(theta);
+  const surfY = cy + (isCircular ? r : ryIso) * Math.sin(theta);
+  const distIso = Math.hypot(px - surfX, py - surfY);
+  const ux = Math.cos(theta);
+  const uy = Math.sin(theta);
+  return {
+    point: { x: clamp01(surfX / aspect), y: clamp01(surfY) },
+    distIso,
+    nx: ux,
+    ny: uy,
+    onInterior,
+  };
+}
+
+function segmentsIntersect2D(
+  a1: NormalizedPoint,
+  a2: NormalizedPoint,
+  b1: NormalizedPoint,
+  b2: NormalizedPoint
+): NormalizedPoint | null {
+  const dxa = a2.x - a1.x;
+  const dya = a2.y - a1.y;
+  const dxb = b2.x - b1.x;
+  const dyb = b2.y - b1.y;
+  const denom = dxa * dyb - dya * dxb;
+  if (Math.abs(denom) < 1e-10) return null;
+  const qx = b1.x - a1.x;
+  const qy = b1.y - a1.y;
+  const t = (qx * dyb - qy * dxb) / denom;
+  const u = (qx * dya - qy * dxa) / denom;
+  if (t >= -0.001 && t <= 1.001 && u >= -0.001 && u <= 1.001) {
+    return {
+      x: clamp01(a1.x + dxa * t),
+      y: clamp01(a1.y + dya * t),
+    };
+  }
+  return null;
+}
+
 export function classifyCadLayerSurfaceKind(layerName?: string): ClearanceSurfaceKind {
   if (!layerName) return 'CAD_WALL';
   const clean = layerName.trim().toLowerCase();
   if (!clean) return 'CAD_WALL';
   if (
-    /(?:^|[^a-z0-9])(wall|arch|struc|struct|col|column|beam|slab|part|partition|curtain|mullion|core|grid|a-wall|s-col|s-wall)(?:$|[^a-z0-9])/i.test(
+    /(?:^|[^a-z0-9])(wall|arch|struc|struct|col|column|beam|slab|part|partition|curtain|mullion|core|a-wall|s-col|s-wall)(?:$|[^a-z0-9])/i.test(
       clean
     )
   ) {
@@ -159,9 +348,119 @@ export function classifyCadLayerSurfaceKind(layerName?: string): ClearanceSurfac
   return 'CAD_WALL';
 }
 
+function computeZEnvelopeFromSpec(
+  elevationMm: number | undefined,
+  verticalHeightMm: number | undefined,
+  ref: DuctElevationRef = 'CL'
+): DuctZEnvelope | null {
+  if (elevationMm === undefined || !Number.isFinite(elevationMm)) return null;
+  const h = Math.max(0, verticalHeightMm ?? 0);
+  if (ref === 'BOP') {
+    return { bopMm: elevationMm, topMm: elevationMm + h, midMm: elevationMm + h * 0.5 };
+  }
+  if (ref === 'TOP') {
+    return { bopMm: elevationMm - h, topMm: elevationMm, midMm: elevationMm - h * 0.5 };
+  }
+  return { bopMm: elevationMm - h * 0.5, topMm: elevationMm + h * 0.5, midMm: elevationMm };
+}
+
+function resolveGeneralItemDuctParams(item: MeasurementItem): {
+  isDuctCasing: boolean;
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  elevationMm?: number;
+  elevationRef?: DuctElevationRef;
+  segWidths: Array<number | undefined>;
+  segZs: Array<DuctZEnvelope | null>;
+} {
+  const carried = item.groupMeta?.carriedSpec;
+  const specs = item.segmentSpecs ?? [];
+  const labelParsed: Partial<ParsedHvacCalloutInfo> = item.label
+    ? parseHvacCalloutTexts([item.label])
+    : {};
+
+  let baseShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' =
+    carried?.shape ??
+    (labelParsed.diameterMm && !labelParsed.widthMm ? 'ROUND' : 'RECTANGULAR');
+  let baseW = carried?.widthMm ?? labelParsed.widthMm ?? item.curveMeta?.ductWidthMm;
+  let baseH = carried?.heightMm ?? labelParsed.heightMm ?? baseW;
+  let baseD = carried?.diameterMm ?? labelParsed.diameterMm;
+  let baseEl = carried?.elevationMm ?? labelParsed.elevationMm;
+  let baseElRef: DuctElevationRef = carried?.elevationRef ?? labelParsed.elevationRef ?? 'BOP';
+
+  const segCount = Math.max(1, item.points.length - 1);
+  const segWidths: Array<number | undefined> = [];
+  const segZs: Array<DuctZEnvelope | null> = [];
+  let hasAnySize = Boolean((baseW && baseW > 0) || (baseD && baseD > 0));
+
+  for (let i = 0; i < segCount; i++) {
+    const sp = specs.find((s) => s.segmentIndex === i);
+    const shape = sp?.shape ?? baseShape;
+    const w = sp?.widthMm ?? baseW;
+    const h = sp?.heightMm ?? baseH ?? w;
+    const d = sp?.diameterMm ?? baseD;
+    const el = sp?.elevationMm ?? baseEl;
+    const elRef = sp?.elevationRef ?? baseElRef;
+    const effW = shape === 'ROUND' || shape === 'FLEX' ? d ?? w : w ?? d;
+    if (effW && effW > 0) hasAnySize = true;
+    segWidths.push(effW);
+    const vH = shape === 'ROUND' || shape === 'FLEX' ? d ?? h ?? w : h ?? w ?? d;
+    segZs.push(computeZEnvelopeFromSpec(el, vH, elRef));
+    // Carry forward for downstream segments inside general polyline
+    baseShape = shape;
+    if (w) baseW = w;
+    if (h) baseH = h;
+    if (d) baseD = d;
+    if (el !== undefined) baseEl = el;
+    if (sp?.elevationRef) baseElRef = sp.elevationRef;
+  }
+
+  return {
+    isDuctCasing: hasAnySize,
+    shape: baseShape,
+    widthMm: segWidths.find((w) => w && w > 0) ?? carried?.widthMm ?? labelParsed.widthMm ?? item.curveMeta?.ductWidthMm,
+    heightMm: carried?.heightMm ?? labelParsed.heightMm,
+    diameterMm: carried?.diameterMm ?? labelParsed.diameterMm,
+    elevationMm: carried?.elevationMm ?? labelParsed.elevationMm,
+    elevationRef: carried?.elevationRef ?? labelParsed.elevationRef,
+    segWidths,
+    segZs,
+  };
+}
+
+function buildCurvePolylineIfThreePt(item: MeasurementItem, aspect: number): NormalizedPoint[] | null {
+  if (item.type !== 'CURVE' || item.points.length !== 3) return null;
+  const arc = solveCircularArcFromThreePoints(
+    item.points[0],
+    item.points[1],
+    item.points[2],
+    aspect
+  );
+  if (!arc || arc.isCollinear || arc.radiusIso <= 1e-6) return null;
+  if (!item.curveMeta?.closed) {
+    return arc.samplePoints(16);
+  }
+  const steps = 28;
+  const pts: NormalizedPoint[] = [];
+  const startA = Math.atan2(
+    item.points[0].y - arc.centerNorm.y,
+    (item.points[0].x - arc.centerNorm.x) * aspect
+  );
+  for (let i = 0; i <= steps; i++) {
+    const a = startA + (Math.PI * 2 * i) / steps;
+    pts.push({
+      x: clamp01(arc.centerNorm.x + (arc.radiusIso * Math.cos(a)) / aspect),
+      y: clamp01(arc.centerNorm.y + arc.radiusIso * Math.sin(a)),
+    });
+  }
+  return pts;
+}
+
 /**
- * Extracts calibrated outer-casing edges and interior polygons for all saved ducts on a page
- * so clearance rays measure from true duct outer walls (including reducers & curved elbows).
+ * Extracts calibrated outer-casing edges, interior polygons, and 3D Z-envelopes for all saved ducts
+ * and General HVAC measurements on a page (plus solid obstacle edges for plain General geometries).
  */
 export function buildDuctOuterCasingProfiles(
   savedDucts: MeasurementItem[],
@@ -171,82 +470,223 @@ export function buildDuctOuterCasingProfiles(
 ): DuctOuterCasingProfile[] {
   const W = Math.max(1, pageWidthPx || 1000);
   const H = Math.max(1, pageHeightPx || 1000);
-  const aspect = W / H;
+  const aspect = Math.max(0.05, W / H);
   const profiles: DuctOuterCasingProfile[] = [];
 
   for (const item of savedDucts) {
-    if (!item.ductMeta || item.points.length < 2) continue;
-    const dm = item.ductMeta;
-    const label = dm.mainLineName?.trim() || item.label?.trim() || 'Duct';
-    const resolved = resolveRunSectionsWithElevations(item.points, dm, calibration, aspect);
-    const segWidths = resolved.sections.map((s) =>
-      s.shape === 'ROUND' || s.shape === 'FLEX'
-        ? s.diameterMm ?? s.widthMm
-        : s.widthMm ?? s.diameterMm
-    );
+    if (item.clearanceMeta || item.type === 'NOTE' || item.type === 'ANGLE' || item.points.length < 2) {
+      continue;
+    }
 
-    const dw = buildDoubleWallDuctSvgData(
-      item.points,
-      dm.segmentCurves,
-      dm.widthMm,
-      dm.diameterMm,
-      dm.shape,
-      calibration,
-      W,
-      H,
-      segWidths
-    );
+    const dm = item.ductMeta;
+    const isArea = item.type === 'AREA' && item.points.length >= 3;
+    const generalResolved = !dm && !isArea ? resolveGeneralItemDuctParams(item) : null;
+    const isDuctCasing = Boolean(dm) || Boolean(generalResolved?.isDuctCasing);
+
+    const label =
+      dm?.mainLineName?.trim() ||
+      item.groupMeta?.groupName?.trim() ||
+      item.label?.trim() ||
+      (isArea ? 'Zone' : 'Duct');
 
     const edges: ClearanceObstacleEdge[] = [];
     const polygon: NormalizedPoint[] = [];
+    const segmentsZ: Array<{ p1: NormalizedPoint; p2: NormalizedPoint; z: DuctZEnvelope | null }> = [];
+    let defaultZ: DuctZEnvelope | null = null;
 
-    if (dw && dw.leftWallPoints.length >= 2 && dw.rightWallPoints.length >= 2) {
-      const leftNorm = dw.leftWallPoints.map((pt) => ({ x: pt.x / W, y: pt.y / H }));
-      const rightNorm = dw.rightWallPoints.map((pt) => ({ x: pt.x / W, y: pt.y / H }));
-      for (let i = 0; i < leftNorm.length - 1; i++) {
+    if (dm) {
+      const resolved = resolveRunSectionsWithElevations(item.points, dm, calibration, aspect);
+      const segWidths = resolved.sections.map((s) =>
+        s.shape === 'ROUND' || s.shape === 'FLEX'
+          ? s.diameterMm ?? s.widthMm
+          : s.widthMm ?? s.diameterMm
+      );
+
+      for (let i = 0; i < Math.min(resolved.sections.length, item.points.length - 1); i++) {
+        const sec = resolved.sections[i];
+        const zEnv =
+          sec.bopMm !== undefined && sec.topMm !== undefined
+            ? {
+                bopMm: sec.bopMm,
+                topMm: sec.topMm,
+                midMm: sec.clMm ?? (sec.bopMm + sec.topMm) * 0.5,
+              }
+            : null;
+        if (!defaultZ && zEnv) defaultZ = zEnv;
+        segmentsZ.push({ p1: item.points[i], p2: item.points[i + 1], z: zEnv });
+      }
+      if (!defaultZ) {
+        const vH =
+          dm.shape === 'ROUND' || dm.shape === 'FLEX'
+            ? dm.diameterMm ?? dm.heightMm ?? dm.widthMm
+            : dm.heightMm ?? dm.widthMm;
+        defaultZ = computeZEnvelopeFromSpec(dm.elevationMm, vH, dm.elevationRef ?? 'CL');
+      }
+
+      const dw = buildDoubleWallDuctSvgData(
+        item.points,
+        dm.segmentCurves,
+        dm.widthMm,
+        dm.diameterMm,
+        dm.shape,
+        calibration,
+        W,
+        H,
+        segWidths
+      );
+
+      if (dw && dw.leftWallPoints.length >= 2 && dw.rightWallPoints.length >= 2) {
+        const leftNorm = dw.leftWallPoints.map((pt) => ({ x: pt.x / W, y: pt.y / H }));
+        const rightNorm = dw.rightWallPoints.map((pt) => ({ x: pt.x / W, y: pt.y / H }));
+        for (let i = 0; i < leftNorm.length - 1; i++) {
+          edges.push({
+            p1: leftNorm[i],
+            p2: leftNorm[i + 1],
+            kind: 'DUCT_OUTER',
+            label,
+            ductItemId: item.id,
+          });
+        }
+        for (let i = 0; i < rightNorm.length - 1; i++) {
+          edges.push({
+            p1: rightNorm[i],
+            p2: rightNorm[i + 1],
+            kind: 'DUCT_OUTER',
+            label,
+            ductItemId: item.id,
+          });
+        }
         edges.push({
-          p1: leftNorm[i],
-          p2: leftNorm[i + 1],
+          p1: leftNorm[0],
+          p2: rightNorm[0],
           kind: 'DUCT_OUTER',
           label,
           ductItemId: item.id,
         });
-      }
-      for (let i = 0; i < rightNorm.length - 1; i++) {
         edges.push({
-          p1: rightNorm[i],
-          p2: rightNorm[i + 1],
+          p1: leftNorm[leftNorm.length - 1],
+          p2: rightNorm[rightNorm.length - 1],
           kind: 'DUCT_OUTER',
           label,
           ductItemId: item.id,
         });
+        for (const lp of leftNorm) polygon.push(lp);
+        for (let i = rightNorm.length - 1; i >= 0; i--) polygon.push(rightNorm[i]);
+      } else {
+        for (let i = 0; i < item.points.length - 1; i++) {
+          edges.push({
+            p1: item.points[i],
+            p2: item.points[i + 1],
+            kind: 'DUCT_OUTER',
+            label,
+            ductItemId: item.id,
+            ductSegmentIndex: i,
+          });
+        }
       }
-      // End caps so longitudinal rays also hit true duct end faces
-      edges.push({
-        p1: leftNorm[0],
-        p2: rightNorm[0],
-        kind: 'DUCT_OUTER',
-        label,
-        ductItemId: item.id,
-      });
-      edges.push({
-        p1: leftNorm[leftNorm.length - 1],
-        p2: rightNorm[rightNorm.length - 1],
-        kind: 'DUCT_OUTER',
-        label,
-        ductItemId: item.id,
-      });
-      for (const lp of leftNorm) polygon.push(lp);
-      for (let i = rightNorm.length - 1; i >= 0; i--) polygon.push(rightNorm[i]);
-    } else {
+    } else if (generalResolved?.isDuctCasing) {
+      const curvePts = buildCurvePolylineIfThreePt(item, aspect);
+      const ptsForCasing = curvePts ?? item.points;
+      const segWidthsForCasing = curvePts
+        ? Array.from({ length: curvePts.length - 1 }, () => generalResolved.segWidths[0])
+        : generalResolved.segWidths;
+
       for (let i = 0; i < item.points.length - 1; i++) {
+        const zEnv = generalResolved.segZs[i] ?? null;
+        if (!defaultZ && zEnv) defaultZ = zEnv;
+        segmentsZ.push({ p1: item.points[i], p2: item.points[i + 1], z: zEnv });
+      }
+
+      const dw = buildDoubleWallDuctSvgData(
+        ptsForCasing,
+        item.segmentCurves,
+        generalResolved.widthMm,
+        generalResolved.diameterMm,
+        generalResolved.shape,
+        calibration,
+        W,
+        H,
+        segWidthsForCasing
+      );
+
+      if (dw && dw.leftWallPoints.length >= 2 && dw.rightWallPoints.length >= 2) {
+        const leftNorm = dw.leftWallPoints.map((pt) => ({ x: pt.x / W, y: pt.y / H }));
+        const rightNorm = dw.rightWallPoints.map((pt) => ({ x: pt.x / W, y: pt.y / H }));
+        for (let i = 0; i < leftNorm.length - 1; i++) {
+          edges.push({
+            p1: leftNorm[i],
+            p2: leftNorm[i + 1],
+            kind: 'DUCT_OUTER',
+            label,
+            ductItemId: item.id,
+            isCurveBoundary: Boolean(curvePts),
+          });
+        }
+        for (let i = 0; i < rightNorm.length - 1; i++) {
+          edges.push({
+            p1: rightNorm[i],
+            p2: rightNorm[i + 1],
+            kind: 'DUCT_OUTER',
+            label,
+            ductItemId: item.id,
+            isCurveBoundary: Boolean(curvePts),
+          });
+        }
         edges.push({
-          p1: item.points[i],
-          p2: item.points[i + 1],
+          p1: leftNorm[0],
+          p2: rightNorm[0],
           kind: 'DUCT_OUTER',
+          label,
+          ductItemId: item.id,
+        });
+        edges.push({
+          p1: leftNorm[leftNorm.length - 1],
+          p2: rightNorm[rightNorm.length - 1],
+          kind: 'DUCT_OUTER',
+          label,
+          ductItemId: item.id,
+        });
+        for (const lp of leftNorm) polygon.push(lp);
+        for (let i = rightNorm.length - 1; i >= 0; i--) polygon.push(rightNorm[i]);
+      } else {
+        for (let i = 0; i < ptsForCasing.length - 1; i++) {
+          edges.push({
+            p1: ptsForCasing[i],
+            p2: ptsForCasing[i + 1],
+            kind: 'DUCT_OUTER',
+            label,
+            ductItemId: item.id,
+            ductSegmentIndex: i,
+            isCurveBoundary: Boolean(curvePts),
+          });
+        }
+      }
+    } else if (isArea) {
+      for (let i = 0; i < item.points.length; i++) {
+        const a = item.points[i];
+        const b = item.points[(i + 1) % item.points.length];
+        edges.push({
+          p1: a,
+          p2: b,
+          kind: 'CAD_OBJECT',
           label,
           ductItemId: item.id,
           ductSegmentIndex: i,
+        });
+      }
+    } else {
+      // Unsized General DISTANCE / CURVE measurement treated as solid CAD_OBJECT boundary
+      const curvePts = buildCurvePolylineIfThreePt(item, aspect);
+      const pts = curvePts ?? item.points;
+      for (let i = 0; i < pts.length - 1; i++) {
+        edges.push({
+          p1: pts[i],
+          p2: pts[i + 1],
+          kind: 'CAD_OBJECT',
+          label,
+          ductItemId: item.id,
+          ductSegmentIndex: i,
+          isCurveBoundary: Boolean(curvePts),
         });
       }
     }
@@ -269,14 +709,89 @@ export function buildDuctOuterCasingProfiles(
       profiles.push({
         item,
         label,
+        isDuctCasing,
         edges,
         polygon,
         bounds: { minX, minY, maxX, maxY },
+        segmentsZ,
+        defaultZ,
       });
     }
   }
 
   return profiles;
+}
+
+function lookupProfileZAtPoint(
+  dp: DuctOuterCasingProfile | undefined,
+  pt: NormalizedPoint,
+  aspect: number
+): DuctZEnvelope | null {
+  if (!dp) return null;
+  let bestZ: DuctZEnvelope | null = dp.defaultZ;
+  let bestDist = Infinity;
+  for (const s of dp.segmentsZ) {
+    if (!s.z) continue;
+    const p = projectPointOnSegmentIso(pt, s.p1, s.p2, aspect);
+    if (p.distIso < bestDist) {
+      bestDist = p.distIso;
+      bestZ = s.z;
+    }
+  }
+  return bestZ;
+}
+
+export interface VerticalClearanceCheckResult {
+  verticalGapMm?: number;
+  slabElevationMm?: number;
+  isVerticalClash: boolean;
+  reason?: 'DUCT_CROSSING_OVERLAP' | 'DUCT_VERTICAL_TIGHT' | 'DUCT_VERTICAL_OK' | 'SLAB_CLASH' | 'SLAB_OK';
+}
+
+export function evaluateVerticalClearance(params: {
+  sourceZ?: DuctZEnvelope | null;
+  targetZ?: DuctZEnvelope | null;
+  slabElevationMm?: number;
+  verticalMinMm?: number;
+}): VerticalClearanceCheckResult {
+  const minVert = normalizeMinClearanceMm(params.verticalMinMm ?? DEFAULT_VERTICAL_CLEARANCE_MM);
+  const { sourceZ, targetZ, slabElevationMm } = params;
+
+  if (sourceZ && targetZ) {
+    const overlapMm = Math.min(sourceZ.topMm, targetZ.topMm) - Math.max(sourceZ.bopMm, targetZ.bopMm);
+    if (overlapMm > 0) {
+      return {
+        verticalGapMm: -Math.round(overlapMm),
+        isVerticalClash: true,
+        reason: 'DUCT_CROSSING_OVERLAP',
+      };
+    }
+    const clearVertMm = Math.round(
+      Math.max(sourceZ.bopMm - targetZ.topMm, targetZ.bopMm - sourceZ.topMm)
+    );
+    return {
+      verticalGapMm: clearVertMm,
+      isVerticalClash: clearVertMm < minVert,
+      reason: clearVertMm < minVert ? 'DUCT_VERTICAL_TIGHT' : 'DUCT_VERTICAL_OK',
+    };
+  }
+
+  const singleZ = sourceZ ?? targetZ;
+  if (
+    singleZ &&
+    slabElevationMm !== undefined &&
+    Number.isFinite(slabElevationMm)
+  ) {
+    const headroomMm = Math.round(slabElevationMm - singleZ.topMm);
+    return {
+      verticalGapMm: headroomMm,
+      slabElevationMm: Math.round(slabElevationMm),
+      isVerticalClash: headroomMm < minVert,
+      reason: headroomMm < minVert ? 'SLAB_CLASH' : 'SLAB_OK',
+    };
+  }
+
+  return { isVerticalClash: false };
 }
 
 function doesProfileIntersectBounds(
@@ -291,10 +806,6 @@ function doesProfileIntersectBounds(
   return !(b.maxX < minX || b.minX > maxX || b.maxY < minY || b.minY > maxY);
 }
 
-/**
- * Returns true if a raw CAD edge belongs to `insideDuct`'s own wall lines or centerline
- * so outward clearance rays don't misfire against the CAD lines that generated the duct itself.
- */
 function isEdgeOwnedByDuctCasing(
   edge: ClearanceObstacleEdge,
   insideDuct: DuctOuterCasingProfile,
@@ -305,13 +816,15 @@ function isEdgeOwnedByDuctCasing(
   }
   const padIso = 0.0045;
   const padX = padIso / aspect;
-  if (!doesProfileIntersectBounds(
-    insideDuct,
-    Math.min(edge.p1.x, edge.p2.x) - padX,
-    Math.min(edge.p1.y, edge.p2.y) - padIso,
-    Math.max(edge.p1.x, edge.p2.x) + padX,
-    Math.max(edge.p1.y, edge.p2.y) + padIso
-  )) {
+  if (
+    !doesProfileIntersectBounds(
+      insideDuct,
+      Math.min(edge.p1.x, edge.p2.x) - padX,
+      Math.min(edge.p1.y, edge.p2.y) - padIso,
+      Math.max(edge.p1.x, edge.p2.x) + padX,
+      Math.max(edge.p1.y, edge.p2.y) + padIso
+    )
+  ) {
     return false;
   }
 
@@ -332,7 +845,6 @@ function isEdgeOwnedByDuctCasing(
   const midIn = poly.length >= 3 && isPointInPolygonNorm(mid, poly);
   if (p1In && p2In) return true;
 
-  // Check CAD double-wall line aligned along any duct casing edge or centerline segment
   const ownEdges = insideDuct.edges;
   for (let i = 0; i < ownEdges.length; i++) {
     const de = ownEdges[i];
@@ -369,6 +881,102 @@ function isEdgeOwnedByDuctCasing(
   return false;
 }
 
+function buildTextExclusionBoxes(
+  annotations: CadTextAnnotation[] | undefined
+): Array<{ minX: number; minY: number; maxX: number; maxY: number }> {
+  if (!annotations || annotations.length === 0) return [];
+  const boxes: Array<{ minX: number; minY: number; maxX: number; maxY: number }> = [];
+  for (const ann of annotations) {
+    if (!ann.text || !Number.isFinite(ann.x) || !Number.isFinite(ann.y)) continue;
+    const charW = Math.min(0.06, Math.max(0.012, ann.text.trim().length * 0.0024));
+    const padY = 0.009;
+    boxes.push({
+      minX: ann.x - charW * 0.65,
+      maxX: ann.x + charW * 0.65,
+      minY: ann.y - padY,
+      maxY: ann.y + padY,
+    });
+  }
+  return boxes;
+}
+
+function isShortStrokeInsideTextBox(
+  p1: NormalizedPoint,
+  p2: NormalizedPoint,
+  aspect: number,
+  boxes: Array<{ minX: number; minY: number; maxX: number; maxY: number }>
+): boolean {
+  if (boxes.length === 0) return false;
+  const lenIso = Math.hypot((p2.x - p1.x) * aspect, p2.y - p1.y);
+  if (lenIso > 0.022) return false;
+  const mx = (p1.x + p2.x) * 0.5;
+  const my = (p1.y + p2.y) * 0.5;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    if (mx >= b.minX && mx <= b.maxX && my >= b.minY && my <= b.maxY) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function filterDenseHatchNoise(
+  edges: ClearanceObstacleEdge[],
+  aspect: number
+): ClearanceObstacleEdge[] {
+  if (edges.length < 4 || edges.length > 900) return edges;
+  const meta: Array<{
+    mx: number;
+    my: number;
+    lenIso: number;
+    ux: number;
+    uy: number;
+    eligible: boolean;
+  }> = edges.map((ed) => {
+    const dx = (ed.p2.x - ed.p1.x) * aspect;
+    const dy = ed.p2.y - ed.p1.y;
+    const lenIso = Math.hypot(dx, dy);
+    const eligible = !ed.ductItemId && !ed.isCurveBoundary && lenIso > 1e-6 && lenIso < 0.026;
+    return {
+      mx: (ed.p1.x + ed.p2.x) * 0.5 * aspect,
+      my: (ed.p1.y + ed.p2.y) * 0.5,
+      lenIso,
+      ux: eligible ? dx / lenIso : 0,
+      uy: eligible ? dy / lenIso : 0,
+      eligible,
+    };
+  });
+
+  const keep: ClearanceObstacleEdge[] = [];
+  const clusterRadiusSq = 0.018 * 0.018;
+  for (let i = 0; i < edges.length; i++) {
+    const a = meta[i];
+    if (!a.eligible) {
+      keep.push(edges[i]);
+      continue;
+    }
+    let parallelNeighbors = 0;
+    for (let j = 0; j < edges.length; j++) {
+      if (i === j) continue;
+      const b = meta[j];
+      if (!b.eligible) continue;
+      const dSq = (a.mx - b.mx) * (a.mx - b.mx) + (a.my - b.my) * (a.my - b.my);
+      if (dSq > clusterRadiusSq) continue;
+      const dotAbs = Math.abs(a.ux * b.ux + a.uy * b.uy);
+      if (dotAbs < 0.965) continue;
+      const ratio = a.lenIso / Math.max(1e-6, b.lenIso);
+      if (ratio >= 0.55 && ratio <= 1.8) {
+        parallelNeighbors++;
+        if (parallelNeighbors >= 3) break;
+      }
+    }
+    if (parallelNeighbors < 3) {
+      keep.push(edges[i]);
+    }
+  }
+  return keep;
+}
+
 function sampleCurvePrimitivesNear(
   primitives: CadCurvePrimitive[] | undefined,
   origin: NormalizedPoint,
@@ -376,9 +984,10 @@ function sampleCurvePrimitivesNear(
   aspect: number,
   hiddenLayerIndices: ReadonlySet<number> | undefined,
   layersByIndex: Map<number, CadLayerInfo>
-): ClearanceObstacleEdge[] {
-  if (!primitives || primitives.length === 0) return [];
+): { edges: ClearanceObstacleEdge[]; nearbyCurves: CadCurvePrimitive[] } {
+  if (!primitives || primitives.length === 0) return { edges: [], nearbyCurves: [] };
   const out: ClearanceObstacleEdge[] = [];
+  const nearbyCurves: CadCurvePrimitive[] = [];
   const ox = origin.x * aspect;
   const oy = origin.y;
 
@@ -390,6 +999,11 @@ function sampleCurvePrimitivesNear(
     ) {
       continue;
     }
+    const layerName =
+      prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
+    if (isNoisyCadLayerName(layerName)) {
+      continue;
+    }
     const cx = prim.cx * aspect;
     const cy = prim.cy;
     const rxIso = prim.rx * aspect;
@@ -398,12 +1012,11 @@ function sampleCurvePrimitivesNear(
     if (Math.hypot(cx - ox, cy - oy) > maxRayIso + maxR + 0.02) {
       continue;
     }
-    const layerName =
-      prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
+    nearbyCurves.push(prim);
     const kind = classifyCadLayerSurfaceKind(layerName);
 
     if (prim.kind === 'CIRCLE') {
-      const steps = 20;
+      const steps = 32;
       const startA = prim.startAngle ?? 0;
       const endA = prim.endAngle ?? Math.PI * 2;
       let prev: NormalizedPoint | null = null;
@@ -414,12 +1027,19 @@ function sampleCurvePrimitivesNear(
           y: prim.cy + prim.ry * Math.sin(a),
         };
         if (prev) {
-          out.push({ p1: prev, p2: pt, kind, label: layerName, layerIndex: prim.layerIndex });
+          out.push({
+            p1: prev,
+            p2: pt,
+            kind,
+            label: layerName,
+            layerIndex: prim.layerIndex,
+            isCurveBoundary: true,
+          });
         }
         prev = pt;
       }
     } else if (prim.kind === 'ARC') {
-      const steps = 14;
+      const steps = 20;
       const startA = prim.startAngle ?? 0;
       let endA = prim.endAngle ?? startA + Math.PI / 2;
       if (endA <= startA) endA += Math.PI * 2;
@@ -431,13 +1051,20 @@ function sampleCurvePrimitivesNear(
           y: prim.cy + prim.ry * Math.sin(a),
         };
         if (prev) {
-          out.push({ p1: prev, p2: pt, kind, label: layerName, layerIndex: prim.layerIndex });
+          out.push({
+            p1: prev,
+            p2: pt,
+            kind,
+            label: layerName,
+            layerIndex: prim.layerIndex,
+            isCurveBoundary: true,
+          });
         }
         prev = pt;
       }
     }
   }
-  return out;
+  return { edges: out, nearbyCurves };
 }
 
 function queryLocalObstacleEdges(params: {
@@ -446,17 +1073,19 @@ function queryLocalObstacleEdges(params: {
   aspect: number;
   vectorSegments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
+  textExclusionBoxes?: Array<{ minX: number; minY: number; maxX: number; maxY: number }>;
   spatialIndex?: SpatialIndexLike;
   hiddenLayerIndices?: ReadonlySet<number>;
   layersByIndex: Map<number, CadLayerInfo>;
   ductProfiles: DuctOuterCasingProfile[];
-}): ClearanceObstacleEdge[] {
+}): { edges: ClearanceObstacleEdge[]; nearbyCurves: CadCurvePrimitive[] } {
   const {
     origin,
     maxRayIso,
     aspect,
     vectorSegments,
     curvePrimitives,
+    textExclusionBoxes = [],
     spatialIndex,
     hiddenLayerIndices,
     layersByIndex,
@@ -474,7 +1103,7 @@ function queryLocalObstacleEdges(params: {
   const minY = origin.y - ry;
   const maxY = origin.y + ry;
 
-  const edges: ClearanceObstacleEdge[] = [];
+  const cadEdges: ClearanceObstacleEdge[] = [];
   for (let i = 0; i < rawSegs.length; i++) {
     const seg = rawSegs[i];
     if (
@@ -497,7 +1126,13 @@ function queryLocalObstacleEdges(params: {
     }
     const layerName =
       seg.layerIndex !== undefined ? layersByIndex.get(seg.layerIndex)?.name : undefined;
-    edges.push({
+    if (isNoisyCadLayerName(layerName)) {
+      continue;
+    }
+    if (isShortStrokeInsideTextBox(seg.p1, seg.p2, aspect, textExclusionBoxes)) {
+      continue;
+    }
+    cadEdges.push({
       p1: seg.p1,
       p2: seg.p2,
       kind: classifyCadLayerSurfaceKind(layerName),
@@ -506,8 +1141,12 @@ function queryLocalObstacleEdges(params: {
     });
   }
 
+  const cleanCadEdges = filterDenseHatchNoise(cadEdges, aspect);
+  const edges: ClearanceObstacleEdge[] = [...cleanCadEdges];
+  let nearbyCurves: CadCurvePrimitive[] = [];
+
   if (curvePrimitives && curvePrimitives.length > 0) {
-    const curveEdges = sampleCurvePrimitivesNear(
+    const curveRes = sampleCurvePrimitivesNear(
       curvePrimitives,
       origin,
       maxRayIso,
@@ -515,7 +1154,8 @@ function queryLocalObstacleEdges(params: {
       hiddenLayerIndices,
       layersByIndex
     );
-    for (const ce of curveEdges) edges.push(ce);
+    nearbyCurves = curveRes.nearbyCurves;
+    for (const ce of curveRes.edges) edges.push(ce);
   }
 
   for (const dp of ductProfiles) {
@@ -533,7 +1173,7 @@ function queryLocalObstacleEdges(params: {
     }
   }
 
-  return edges;
+  return { edges, nearbyCurves };
 }
 
 interface RayHit {
@@ -614,7 +1254,6 @@ function castRasterContrastRay(
   const maxSteps = Math.max(12, Math.min(600, Math.round(maxRayIso * H)));
   const startStep = Math.max(3, Math.ceil(minTIso * H));
 
-  // Sample entire ray bounding strip in a single getImageData call instead of 1x1 readbacks per step
   const oxPx = Math.max(0, Math.min(W - 1, Math.round(origin.x * W)));
   const oyPx = Math.max(0, Math.min(H - 1, Math.round(origin.y * H)));
   const endTIso = maxSteps / H;
@@ -707,6 +1346,20 @@ function castCombinedRay(params: {
   return null;
 }
 
+function inferOrientationFromPoints(
+  p1: NormalizedPoint,
+  p2: NormalizedPoint,
+  aspect: number
+): ClearanceAxisOrientation {
+  const dx = (p2.x - p1.x) * aspect;
+  const dy = p2.y - p1.y;
+  if (Math.hypot(dx, dy) < 1e-8) return 'PERP';
+  const angAbs = Math.abs(Math.atan2(dy, dx));
+  if (angAbs < 0.045 || Math.abs(angAbs - Math.PI) < 0.045) return 'H';
+  if (Math.abs(angAbs - Math.PI / 2) < 0.045) return 'V';
+  return 'PERP';
+}
+
 function makeSpanCandidate(params: {
   id: string;
   p1: NormalizedPoint;
@@ -724,6 +1377,11 @@ function makeSpanCandidate(params: {
   pageHeightPx: number;
   displayUnit: MeasurementUnit;
   language: AppLanguage;
+  ductProfiles?: DuctOuterCasingProfile[];
+  slabElevationMm?: number;
+  activeRulePreset?: ClearanceRulePreset;
+  explicitMinClearanceMm?: number;
+  isCurveHit?: boolean;
 }): ClearanceSpanCandidate {
   const aspect = Math.max(0.05, params.pageWidthPx / Math.max(1, params.pageHeightPx));
   const gapIso = isotropicDistance(params.p1, params.p2, aspect);
@@ -738,6 +1396,54 @@ function makeSpanCandidate(params: {
     params.displayUnit,
     params.language
   );
+
+  // Check optional 3D vertical separation when ducts have elevation data
+  let verticalGapMm: number | undefined;
+  let slabElevationMm: number | undefined;
+  let isVerticalClash = false;
+
+  if (params.ductProfiles && params.ductProfiles.length > 0) {
+    const srcDp = params.fromDuctRunId
+      ? params.ductProfiles.find((d) => d.item.id === params.fromDuctRunId && d.isDuctCasing)
+      : undefined;
+    const dstDp = params.toDuctRunId
+      ? params.ductProfiles.find((d) => d.item.id === params.toDuctRunId && d.isDuctCasing)
+      : undefined;
+    const srcZ = lookupProfileZAtPoint(srcDp, params.p1, aspect);
+    const dstZ = lookupProfileZAtPoint(dstDp, params.p2, aspect);
+    if (srcZ && dstZ) {
+      const vc = evaluateVerticalClearance({
+        sourceZ: srcZ,
+        targetZ: dstZ,
+        verticalMinMm: DEFAULT_VERTICAL_CLEARANCE_MM,
+      });
+      verticalGapMm = vc.verticalGapMm;
+      isVerticalClash = vc.isVerticalClash;
+    } else if (
+      (srcZ || dstZ) &&
+      params.slabElevationMm !== undefined &&
+      Number.isFinite(params.slabElevationMm)
+    ) {
+      const vc = evaluateVerticalClearance({
+        sourceZ: srcZ ?? dstZ,
+        slabElevationMm: params.slabElevationMm,
+        verticalMinMm: DEFAULT_VERTICAL_CLEARANCE_MM,
+      });
+      verticalGapMm = vc.verticalGapMm;
+      slabElevationMm = vc.slabElevationMm;
+      isVerticalClash = vc.isVerticalClash;
+    }
+  }
+
+  let rulePreset = params.activeRulePreset;
+  if (!rulePreset) {
+    if (params.sourceKind === 'DUCT_OUTER' && params.targetKind === 'DUCT_OUTER') {
+      rulePreset = 'DUCT_DUCT';
+    } else if (params.sourceKind === 'DUCT_OUTER' || params.targetKind === 'DUCT_OUTER') {
+      rulePreset = 'WALL_DUCT';
+    }
+  }
+
   return {
     id: params.id,
     p1: params.p1,
@@ -753,17 +1459,76 @@ function makeSpanCandidate(params: {
     gapIso,
     trueGapMm,
     formattedText: formatted.text,
+    ...(rulePreset ? { rulePreset } : {}),
+    ...(params.explicitMinClearanceMm !== undefined
+      ? { minClearanceMm: params.explicitMinClearanceMm }
+      : {}),
+    ...(verticalGapMm !== undefined ? { verticalGapMm } : {}),
+    ...(slabElevationMm !== undefined ? { slabElevationMm } : {}),
+    ...(isVerticalClash ? { isVerticalClash: true } : {}),
+    ...(params.isCurveHit ? { isCurveHit: true } : {}),
   };
 }
 
 /**
- * Picks a Duct outer face or CAD line under the cursor so PICK_SOURCE mode can lock onto it
- * and sweep-measure true clearances to surrounding walls or equipment.
+ * Traces contiguous connected CAD segments across shared endpoints/corners so PICK_SOURCE lock
+ * stays locked smoothly along multi-segment corridors, angled walls, and closed columns.
+ */
+export function traceConnectedWallChain(
+  seed: ClearanceObstacleEdge,
+  pool: ClearanceObstacleEdge[],
+  aspect: number,
+  maxSegments = 80
+): ClearanceObstacleEdge[] {
+  const chain: ClearanceObstacleEdge[] = [seed];
+  const used = new Set<ClearanceObstacleEdge>([seed]);
+  const jointTolIso = 0.008;
+
+  const isEndpointNear = (a: NormalizedPoint, b: NormalizedPoint): boolean =>
+    isotropicDistance(a, b, aspect) <= jointTolIso;
+
+  let expanded = true;
+  while (expanded && chain.length < maxSegments) {
+    expanded = false;
+    const batchStartLen = chain.length;
+    for (let c = 0; c < batchStartLen && chain.length < maxSegments; c++) {
+      const cur = chain[c];
+      for (let i = 0; i < pool.length && chain.length < maxSegments; i++) {
+        const cand = pool[i];
+        if (used.has(cand) || cand.ductItemId) continue;
+        if (
+          seed.layerIndex !== undefined &&
+          cand.layerIndex !== undefined &&
+          seed.layerIndex !== cand.layerIndex
+        ) {
+          continue;
+        }
+        const touches =
+          isEndpointNear(cur.p1, cand.p1) ||
+          isEndpointNear(cur.p1, cand.p2) ||
+          isEndpointNear(cur.p2, cand.p1) ||
+          isEndpointNear(cur.p2, cand.p2);
+        if (touches) {
+          used.add(cand);
+          chain.push(cand);
+          expanded = true;
+        }
+      }
+    }
+  }
+
+  return chain;
+}
+
+/**
+ * Picks a Duct outer face, sized General Measurement, continuous CAD wall chain, or curve under the cursor
+ * so PICK_SOURCE mode can lock onto it and sweep-measure true perpendicular clearances.
  */
 export function findClearanceSourceAtPoint(params: {
   cursorNorm: NormalizedPoint;
   vectorSegments: PdfVectorSegment[];
   curvePrimitives?: CadCurvePrimitive[];
+  cadTextAnnotations?: CadTextAnnotation[];
   spatialIndex?: SpatialIndexLike;
   hiddenLayerIndices?: ReadonlySet<number>;
   layers?: CadLayerInfo[];
@@ -778,6 +1543,7 @@ export function findClearanceSourceAtPoint(params: {
     cursorNorm,
     vectorSegments,
     curvePrimitives,
+    cadTextAnnotations,
     spatialIndex,
     hiddenLayerIndices,
     layers,
@@ -795,7 +1561,7 @@ export function findClearanceSourceAtPoint(params: {
     precomputedDuctProfiles ??
     buildDuctOuterCasingProfiles(savedDucts, calibration, pageWidthPx, pageHeightPx);
 
-  // Priority 1: Check saved ducts (either cursor inside duct casing OR near outer face)
+  // Priority 1: Check saved ducts & sized General runs (inside casing OR near outer face)
   const tolX = tolIso / aspect;
   let bestDuct: { profile: DuctOuterCasingProfile; distIso: number } | null = null;
   for (const dp of ductProfiles) {
@@ -810,13 +1576,14 @@ export function findClearanceSourceAtPoint(params: {
     ) {
       continue;
     }
-    if (dp.polygon.length >= 3 && isPointInPolygonNorm(cursorNorm, dp.polygon)) {
+    if (dp.isDuctCasing && dp.polygon.length >= 3 && isPointInPolygonNorm(cursorNorm, dp.polygon)) {
       return {
         kind: 'DUCT_OUTER',
         label: dp.label,
         ductItemId: dp.item.id,
         edges: dp.edges,
         anchorHint: cursorNorm,
+        isContinuousChain: true,
       };
     }
     for (const edge of dp.edges) {
@@ -828,25 +1595,28 @@ export function findClearanceSourceAtPoint(params: {
   }
   if (bestDuct) {
     return {
-      kind: 'DUCT_OUTER',
+      kind: bestDuct.profile.isDuctCasing ? 'DUCT_OUTER' : 'CAD_OBJECT',
       label: bestDuct.profile.label,
       ductItemId: bestDuct.profile.item.id,
       edges: bestDuct.profile.edges,
       anchorHint: cursorNorm,
+      isContinuousChain: true,
     };
   }
 
-  // Priority 2: Nearest visible CAD vector line or curve edge
+  // Priority 2: Nearest clean CAD vector chain or curve primitive
   const layersByIndex = new Map<number, CadLayerInfo>();
   if (layers) {
     for (const l of layers) layersByIndex.set(l.index, l);
   }
-  const localEdges = queryLocalObstacleEdges({
+  const textBoxes = buildTextExclusionBoxes(cadTextAnnotations);
+  const { edges: localEdges } = queryLocalObstacleEdges({
     origin: cursorNorm,
-    maxRayIso: tolIso * 2.2,
+    maxRayIso: Math.max(0.28, tolIso * 6),
     aspect,
     vectorSegments,
     curvePrimitives,
+    textExclusionBoxes: textBoxes,
     spatialIndex,
     hiddenLayerIndices,
     layersByIndex,
@@ -862,11 +1632,13 @@ export function findClearanceSourceAtPoint(params: {
     }
   }
   if (bestEdge) {
+    const chainedEdges = traceConnectedWallChain(bestEdge.edge, localEdges, aspect, 80);
     return {
       kind: bestEdge.edge.kind,
       label: bestEdge.edge.label,
-      edges: [bestEdge.edge],
+      edges: chainedEdges,
       anchorHint: bestEdge.proj,
+      isContinuousChain: chainedEdges.length > 1,
     };
   }
 
@@ -874,8 +1646,46 @@ export function findClearanceSourceAtPoint(params: {
 }
 
 /**
- * Resolves live laser-snap clearances at the pointer in <1-2ms using the spatial grid,
- * calibrated duct outer casings, adaptive wall normals, and raster fallback.
+ * Computes shortest segment-to-segment pair between two edge sets (used for continuous Pick Lock
+ * wall-to-wall / wall-to-duct minimum perpendicular span).
+ */
+function findShortestLinkBetweenEdgeSets(
+  sourceEdges: ClearanceObstacleEdge[],
+  targetEdges: ClearanceObstacleEdge[],
+  aspect: number
+): { pSource: NormalizedPoint; pTarget: NormalizedPoint; distIso: number } | null {
+  let best: { pSource: NormalizedPoint; pTarget: NormalizedPoint; distIso: number } | null = null;
+  for (let i = 0; i < sourceEdges.length; i++) {
+    const se = sourceEdges[i];
+    for (let j = 0; j < targetEdges.length; j++) {
+      const te = targetEdges[j];
+      const cands = [
+        { a: se.p1, b: projectPointOnSegmentIso(se.p1, te.p1, te.p2, aspect) },
+        { a: se.p2, b: projectPointOnSegmentIso(se.p2, te.p1, te.p2, aspect) },
+      ];
+      for (const c of cands) {
+        if (!best || c.b.distIso < best.distIso) {
+          best = { pSource: c.a, pTarget: c.b.point, distIso: c.b.distIso };
+        }
+      }
+      const rands = [
+        { a: te.p1, b: projectPointOnSegmentIso(te.p1, se.p1, se.p2, aspect) },
+        { a: te.p2, b: projectPointOnSegmentIso(te.p2, se.p1, se.p2, aspect) },
+      ];
+      for (const c of rands) {
+        if (!best || c.b.distIso < best.distIso) {
+          best = { pSource: c.b.point, pTarget: c.a, distIso: c.b.distIso };
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * Resolves live laser-snap clearances at the pointer in <1-2ms using noise filtering,
+ * calibrated duct & general outer casings, true perpendicular casting to any angled wall/curve,
+ * continuous Pick Lock tracking, 3D crossing/slab elevation checks, and raster fallback.
  */
 export function resolveClearanceProbe(input: ResolveClearanceProbeInput): ClearanceProbeResult {
   const {
@@ -884,6 +1694,7 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     lockedSource,
     vectorSegments,
     curvePrimitives,
+    cadTextAnnotations,
     spatialIndex,
     hiddenLayerIndices,
     layers,
@@ -897,6 +1708,9 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     sourceCanvas,
     maxRayIso = 0.4,
     crossSelectDirection = 'AUTO_SHORTEST',
+    activeRulePreset,
+    minClearanceMm,
+    slabElevationMm,
   } = input;
 
   const W = Math.max(1, pageWidthPx || 1000);
@@ -912,37 +1726,73 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
   const ductProfiles =
     precomputedDuctProfiles ??
     buildDuctOuterCasingProfiles(savedDucts, calibration, W, H);
+  const textBoxes = buildTextExclusionBoxes(cadTextAnnotations);
 
-  const useRasterFallback = vectorSegments.length === 0 && (curvePrimitives?.length ?? 0) === 0;
+  const useRasterFallback =
+    vectorSegments.length === 0 &&
+    (curvePrimitives?.length ?? 0) === 0 &&
+    ductProfiles.length === 0;
 
-  // Mode: PICK_SOURCE when source surface is locked
+  // Mode: PICK_SOURCE when reference wall chain or duct is locked
   if (mode === 'PICK_SOURCE' && lockedSource && lockedSource.edges.length > 0) {
-    const localEdges = queryLocalObstacleEdges({
+    const { edges: rawLocalEdges, nearbyCurves } = queryLocalObstacleEdges({
       origin: cursorNorm,
-      maxRayIso: 0.06,
+      maxRayIso: 0.08,
       aspect,
       vectorSegments,
       curvePrimitives,
+      textExclusionBoxes: textBoxes,
       spatialIndex,
       hiddenLayerIndices,
       layersByIndex,
       ductProfiles,
-    }).filter((e) => !lockedSource.ductItemId || e.ductItemId !== lockedSource.ductItemId);
+    });
+    const localEdges = rawLocalEdges.filter(
+      (e) => !lockedSource.ductItemId || e.ductItemId !== lockedSource.ductItemId
+    );
 
-    // Find hovered target edge under cursor (or fall back to cursor position itself)
+    const snapTolIso = Math.max(0.012, 22 / H);
     let hoveredTargetEdge: {
       edge: ClearanceObstacleEdge;
       point: NormalizedPoint;
       distIso: number;
+      isCurve: boolean;
     } | null = null;
-    const snapTolIso = Math.max(0.012, 22 / H);
+
+    // Analytical curve hit check first for exact radial perpendicularity on circles/arcs
+    for (const prim of nearbyCurves) {
+      const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
+      if (cp && cp.distIso <= snapTolIso && (!hoveredTargetEdge || cp.distIso < hoveredTargetEdge.distIso)) {
+        const layerName =
+          prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
+        hoveredTargetEdge = {
+          edge: {
+            p1: cp.point,
+            p2: cp.point,
+            kind: classifyCadLayerSurfaceKind(layerName),
+            label: layerName,
+            layerIndex: prim.layerIndex,
+            isCurveBoundary: true,
+          },
+          point: cp.point,
+          distIso: cp.distIso,
+          isCurve: true,
+        };
+      }
+    }
+
     for (const edge of localEdges) {
       const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
       if (
         p.distIso <= snapTolIso &&
         (!hoveredTargetEdge || p.distIso < hoveredTargetEdge.distIso)
       ) {
-        hoveredTargetEdge = { edge, point: p.point, distIso: p.distIso };
+        hoveredTargetEdge = {
+          edge,
+          point: p.point,
+          distIso: p.distIso,
+          isCurve: Boolean(edge.isCurveBoundary),
+        };
       }
     }
 
@@ -956,41 +1806,22 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     }
 
     if (bestSourceProj && bestSourceProj.distIso > minTIso) {
+      let finalSourcePt = bestSourceProj.point;
       let finalTargetPt = targetPt;
-      if (hoveredTargetEdge) {
-        // Re-project from the source anchor onto the target edge so nearly-parallel walls get true perpendicular shortest line
-        const reProj = projectPointOnSegmentIso(
-          bestSourceProj.point,
-          hoveredTargetEdge.edge.p1,
-          hoveredTargetEdge.edge.p2,
-          aspect
-        );
-        if (isotropicDistance(reProj.point, targetPt, aspect) <= 0.12) {
-          finalTargetPt = reProj.point;
-          let refinedSource: { point: NormalizedPoint; distIso: number } | null = null;
-          for (const srcEdge of lockedSource.edges) {
-            const sp = projectPointOnSegmentIso(finalTargetPt, srcEdge.p1, srcEdge.p2, aspect);
-            if (!refinedSource || sp.distIso < refinedSource.distIso) {
-              refinedSource = { point: sp.point, distIso: sp.distIso };
-            }
-          }
-          if (refinedSource) bestSourceProj = refinedSource;
+
+      if (hoveredTargetEdge && !hoveredTargetEdge.isCurve) {
+        // Refine true perpendicular shortest segment between locked wall chain and hovered wall/duct segment
+        const link = findShortestLinkBetweenEdgeSets(lockedSource.edges, [hoveredTargetEdge.edge], aspect);
+        if (link && link.distIso > minTIso && isotropicDistance(link.pTarget, targetPt, aspect) <= 0.12) {
+          finalSourcePt = link.pSource;
+          finalTargetPt = link.pTarget;
         }
       }
 
-      const dx = (finalTargetPt.x - bestSourceProj.point.x) * aspect;
-      const dy = finalTargetPt.y - bestSourceProj.point.y;
-      const angAbs = Math.abs(Math.atan2(dy, dx));
-      const orientation: ClearanceAxisOrientation =
-        angAbs < 0.06 || Math.abs(angAbs - Math.PI) < 0.06
-          ? 'H'
-          : Math.abs(angAbs - Math.PI / 2) < 0.06
-            ? 'V'
-            : 'PERP';
-
+      const orientation = inferOrientationFromPoints(finalSourcePt, finalTargetPt, aspect);
       const span = makeSpanCandidate({
         id: 'pick-span',
-        p1: bestSourceProj.point,
+        p1: finalSourcePt,
         p2: finalTargetPt,
         sourceKind: lockedSource.kind,
         targetKind: hoveredTargetEdge ? hoveredTargetEdge.edge.kind : 'MANUAL',
@@ -1005,46 +1836,78 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
         pageHeightPx: H,
         displayUnit,
         language,
+        ductProfiles,
+        slabElevationMm,
+        activeRulePreset,
+        explicitMinClearanceMm: minClearanceMm,
+        isCurveHit: hoveredTargetEdge?.isCurve,
       });
       return {
         mode,
         probePoint: finalTargetPt,
         primarySpan: span,
         crossSpans: [span],
-        highlightedDuctOuterEdges:
-          lockedSource.kind === 'DUCT_OUTER' ? lockedSource.edges : undefined,
+        highlightedDuctOuterEdges: lockedSource.edges,
       };
     }
   }
 
-  // Detect if cursor is inside a calibrated saved duct casing (AABB pre-check)
-  let insideDuct: DuctOuterCasingProfile | null = null;
+  // Detect ALL duct casings containing the cursor (supports 2D crossing + 3D vertical Z clash checks!)
+  const insideDucts: DuctOuterCasingProfile[] = [];
   for (const dp of ductProfiles) {
+    if (!dp.isDuctCasing) continue;
     if (!doesProfileIntersectBounds(dp, cursorNorm.x, cursorNorm.y, cursorNorm.x, cursorNorm.y)) {
       continue;
     }
     if (dp.polygon.length >= 3 && isPointInPolygonNorm(cursorNorm, dp.polygon)) {
-      insideDuct = dp;
-      break;
+      insideDucts.push(dp);
     }
   }
+  const insideDuct = insideDucts[0] ?? null;
 
-  const localEdges = queryLocalObstacleEdges({
+  let crossingCheck: ClearanceCrossingCheck | null = null;
+  if (insideDucts.length >= 2) {
+    const dA = insideDucts[0];
+    const dB = insideDucts[1];
+    const zA = lookupProfileZAtPoint(dA, cursorNorm, aspect);
+    const zB = lookupProfileZAtPoint(dB, cursorNorm, aspect);
+    const vc = evaluateVerticalClearance({
+      sourceZ: zA,
+      targetZ: zB,
+      verticalMinMm: DEFAULT_VERTICAL_CLEARANCE_MM,
+    });
+    const hasElevData = Boolean(zA && zB);
+    const isVertClash = hasElevData ? vc.isVerticalClash : true;
+    crossingCheck = {
+      fromLabel: dA.label,
+      toLabel: dB.label,
+      fromDuctRunId: dA.item.id,
+      toDuctRunId: dB.item.id,
+      p1: cursorNorm,
+      p2: { x: clamp01(cursorNorm.x + 0.002 / aspect), y: clamp01(cursorNorm.y + 0.002) },
+      verticalGapMm: vc.verticalGapMm,
+      isVerticalClash: isVertClash,
+      reason: vc.reason === 'SLAB_CLASH' || vc.reason === 'SLAB_OK' ? undefined : vc.reason,
+    };
+  }
+
+  const { edges: localEdges, nearbyCurves } = queryLocalObstacleEdges({
     origin: cursorNorm,
     maxRayIso,
     aspect,
     vectorSegments,
     curvePrimitives,
+    textExclusionBoxes: textBoxes,
     spatialIndex,
     hiddenLayerIndices,
     layersByIndex,
     ductProfiles,
   });
 
-  // Inside a saved duct: cast rays outward from the duct's outer casing walls, filtering own CAD lines!
+  // Inside a saved duct: cast cardinal + true perpendicular outward rays from duct outer faces
   if (insideDuct) {
     const extObstacleEdges = localEdges.filter(
-      (ed) => !isEdgeOwnedByDuctCasing(ed, insideDuct!, aspect)
+      (ed) => !isEdgeOwnedByDuctCasing(ed, insideDuct, aspect)
     );
     const cardinalDirs: Array<{
       tag: 'N' | 'S' | 'E' | 'W';
@@ -1058,7 +1921,6 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       { tag: 'W', dx: -1, dy: 0, orientation: 'H' },
     ];
 
-    // Find nearest outer wall projection & normal for perpendicular outward casting
     let nearestWallProj: {
       point: NormalizedPoint;
       nx: number;
@@ -1078,18 +1940,16 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       orientation: ClearanceAxisOrientation,
       tag: ClearanceSpanCandidate['directionTag']
     ): ClearanceSpanCandidate | null => {
-      // Find where ray from cursor exits the duct's own casing polygon/edges
       const selfExit = castVectorRay(
         cursorNorm,
         dx,
         dy,
-        insideDuct!.edges,
+        insideDuct.edges,
         aspect,
         0.18,
         1e-5
       );
       if (!selfExit) return null;
-      // Nudge slightly outside casing to start external ray cleanly
       const extOrigin: NormalizedPoint = {
         x: clamp01(selfExit.point.x + (dx * 0.0002) / aspect),
         y: clamp01(selfExit.point.y + dy * 0.0002),
@@ -1102,28 +1962,33 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
         aspect,
         maxRayIso,
         minTIso,
-        skipDuctId: insideDuct!.item.id,
+        skipDuctId: insideDuct.item.id,
         sourceCanvas,
         useRasterFallback,
       });
       if (!extHit) return null;
       return makeSpanCandidate({
-        id: `duct-out-${tag}`,
+        id: `duct-out-${tag}-${Math.round(dx * 100)}_${Math.round(dy * 100)}`,
         p1: selfExit.point,
         p2: extHit.point,
         sourceKind: 'DUCT_OUTER',
         targetKind: extHit.edge.kind,
-        sourceLabel: insideDuct!.label,
+        sourceLabel: insideDuct.label,
         targetLabel: extHit.edge.label,
-        fromDuctRunId: insideDuct!.item.id,
+        fromDuctRunId: insideDuct.item.id,
         toDuctRunId: extHit.edge.ductItemId,
-        orientation,
+        orientation: inferOrientationFromPoints(selfExit.point, extHit.point, aspect) || orientation,
         directionTag: tag,
         calibration,
         pageWidthPx: W,
         pageHeightPx: H,
         displayUnit,
         language,
+        ductProfiles,
+        slabElevationMm,
+        activeRulePreset,
+        explicitMinClearanceMm: minClearanceMm,
+        isCurveHit: Boolean(extHit.edge.isCurveBoundary),
       });
     };
 
@@ -1133,13 +1998,48 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       if (span) crossSpans.push(span);
     }
 
-    // Also cast perpendicular to the duct wall normal (critical for angled/diagonal ducts!)
     const perpCandidates: ClearanceSpanCandidate[] = [];
     if (nearestWallProj) {
       const s1 = castOutFromDuctAxis(nearestWallProj.nx, nearestWallProj.ny, 'PERP', 'PERP');
       const s2 = castOutFromDuctAxis(-nearestWallProj.nx, -nearestWallProj.ny, 'PERP', 'PERP');
       if (s1) perpCandidates.push(s1);
       if (s2) perpCandidates.push(s2);
+    }
+
+    // Also measure closest true perpendicular gap from the duct face to any angled wall / circular column nearby
+    const angledDirsChecked: Array<{ dx: number; dy: number }> = [];
+    for (const prim of nearbyCurves) {
+      const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
+      if (!cp || cp.distIso > maxRayIso) continue;
+      const dxC = (cp.point.x - cursorNorm.x) * aspect;
+      const dyC = cp.point.y - cursorNorm.y;
+      const lenC = Math.hypot(dxC, dyC);
+      if (lenC > 1e-6) {
+        const sCurve = castOutFromDuctAxis(dxC / lenC, dyC / lenC, 'PERP', 'PERP');
+        if (sCurve) perpCandidates.push(sCurve);
+      }
+    }
+    for (let i = 0; i < extObstacleEdges.length; i++) {
+      const edge = extObstacleEdges[i];
+      const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
+      if (p.distIso > maxRayIso * 0.85) continue;
+      const dxE = (p.point.x - cursorNorm.x) * aspect;
+      const dyE = p.point.y - cursorNorm.y;
+      const lenE = Math.hypot(dxE, dyE);
+      if (lenE < 1e-6) continue;
+      const ux = dxE / lenE;
+      const uy = dyE / lenE;
+      const isNearHV = Math.abs(ux) < 0.035 || Math.abs(uy) < 0.035;
+      if (isNearHV) continue;
+      if (
+        angledDirsChecked.some((d) => Math.abs(d.dx * ux + d.dy * uy) > 0.985)
+      ) {
+        continue;
+      }
+      angledDirsChecked.push({ dx: ux, dy: uy });
+      const sAng = castOutFromDuctAxis(ux, uy, 'PERP', 'PERP');
+      if (sAng) perpCandidates.push(sAng);
+      if (angledDirsChecked.length >= 6) break;
     }
 
     let primarySpan: ClearanceSpanCandidate | null = null;
@@ -1154,9 +2054,8 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       const all = [...perpCandidates, ...crossSpans];
       if (all.length > 0) {
         all.sort((a, b) => {
-          // Slight tie-breaker favoring H/V when within 1.5%
           const diff = a.gapIso - b.gapIso;
-          if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.015) {
+          if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.005) {
             const aHv = a.orientation === 'H' || a.orientation === 'V' ? 0 : 1;
             const bHv = b.orientation === 'H' || b.orientation === 'V' ? 0 : 1;
             if (aHv !== bHv) return aHv - bHv;
@@ -1167,6 +2066,39 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       }
     }
 
+    // If crossing a second duct in 2D and it has a 3D vertical clash or tighter vertical gap, surface Z data on primarySpan
+    if (crossingCheck && (!primarySpan || crossingCheck.isVerticalClash)) {
+      const vertCrossSpan = makeSpanCandidate({
+        id: 'crossing-z-span',
+        p1: crossingCheck.p1,
+        p2: crossingCheck.p2,
+        sourceKind: 'DUCT_OUTER',
+        targetKind: 'DUCT_OUTER',
+        sourceLabel: crossingCheck.fromLabel,
+        targetLabel: crossingCheck.toLabel,
+        fromDuctRunId: crossingCheck.fromDuctRunId,
+        toDuctRunId: crossingCheck.toDuctRunId,
+        orientation: 'PERP',
+        directionTag: 'VERT',
+        calibration,
+        pageWidthPx: W,
+        pageHeightPx: H,
+        displayUnit,
+        language,
+        ductProfiles,
+        slabElevationMm,
+        activeRulePreset: 'VERTICAL_Z',
+        explicitMinClearanceMm: DEFAULT_VERTICAL_CLEARANCE_MM,
+      });
+      vertCrossSpan.trueGapMm = 0;
+      vertCrossSpan.verticalGapMm = crossingCheck.verticalGapMm;
+      vertCrossSpan.isVerticalClash = crossingCheck.isVerticalClash;
+      crossSpans.push(vertCrossSpan);
+      if (!primarySpan) {
+        primarySpan = vertCrossSpan;
+      }
+    }
+
     return {
       mode,
       probePoint: cursorNorm,
@@ -1174,6 +2106,7 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       primarySpan,
       crossSpans,
       highlightedDuctOuterEdges: insideDuct.edges,
+      crossingCheck,
     };
   }
 
@@ -1252,6 +2185,11 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
         pageHeightPx: H,
         displayUnit,
         language,
+        ductProfiles,
+        slabElevationMm,
+        activeRulePreset,
+        explicitMinClearanceMm: minClearanceMm,
+        isCurveHit: Boolean(item.hit.edge.isCurveBoundary),
       })
     );
   }
@@ -1269,14 +2207,15 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       probePoint: cursorNorm,
       primarySpan: primary,
       crossSpans,
+      crossingCheck,
     };
   }
 
-  // AUTO_PAIR mode: build opposing pairs (Horizontal W<->E, Vertical N<->S, plus Perpendicular to nearest angled edge)
+  // AUTO_PAIR mode: build opposing cardinal pairs + ALL distinct true perpendicular pairs/single projections to angled walls & curves
   const pairCandidates: ClearanceSpanCandidate[] = [];
+  const singlePerpFallbacks: ClearanceSpanCandidate[] = [];
 
   if (hitW && hitE) {
-    // Prefer DUCT_OUTER as sourceKind if one of the hits is a duct outer wall
     const wIsDuct = hitW.edge.kind === 'DUCT_OUTER';
     const eIsDuct = hitE.edge.kind === 'DUCT_OUTER';
     const first = !wIsDuct && eIsDuct ? hitE : hitW;
@@ -1299,6 +2238,11 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
         pageHeightPx: H,
         displayUnit,
         language,
+        ductProfiles,
+        slabElevationMm,
+        activeRulePreset,
+        explicitMinClearanceMm: minClearanceMm,
+        isCurveHit: Boolean(first.edge.isCurveBoundary || second.edge.isCurveBoundary),
       })
     );
   }
@@ -1326,73 +2270,218 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
         pageHeightPx: H,
         displayUnit,
         language,
+        ductProfiles,
+        slabElevationMm,
+        activeRulePreset,
+        explicitMinClearanceMm: minClearanceMm,
+        isCurveHit: Boolean(first.edge.isCurveBoundary || second.edge.isCurveBoundary),
       })
     );
   }
 
-  // Adaptive nearest edge perpendicular pair (handles angled walls / 45-deg ducts)
-  let nearestEdgeProj: { edge: ClearanceObstacleEdge; nx: number; ny: number; distIso: number } | null =
-    null;
-  const adaptiveRadiusIso = maxRayIso * 0.55;
-  for (const edge of localEdges) {
-    const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
-    if (p.distIso <= adaptiveRadiusIso && (!nearestEdgeProj || p.distIso < nearestEdgeProj.distIso)) {
-      nearestEdgeProj = { edge, nx: p.nx, ny: p.ny, distIso: p.distIso };
+  // Analytical curve perpendicular targets (CIRCLE / ARC)
+  const testedNormals: Array<{ nx: number; ny: number }> = [];
+  for (const prim of nearbyCurves) {
+    const cp = projectPointToCurvePrimitiveIso(cursorNorm, prim, aspect);
+    if (!cp || cp.distIso <= minTIso || cp.distIso > maxRayIso * 0.85) continue;
+    const dx = (cp.point.x - cursorNorm.x) * aspect;
+    const dy = cp.point.y - cursorNorm.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) continue;
+    const ux = dx / len;
+    const uy = dy / len;
+    const layerName =
+      prim.layerIndex !== undefined ? layersByIndex.get(prim.layerIndex)?.name : undefined;
+    const curveKind = classifyCadLayerSurfaceKind(layerName);
+
+    const oppHit = castCombinedRay({
+      origin: cursorNorm,
+      dxIso: -ux,
+      dyIso: -uy,
+      edges: localEdges,
+      aspect,
+      maxRayIso,
+      minTIso,
+      sourceCanvas,
+      useRasterFallback,
+    });
+    if (oppHit) {
+      const curveHitEdge: ClearanceObstacleEdge = {
+        p1: cp.point,
+        p2: cp.point,
+        kind: curveKind,
+        label: layerName,
+        layerIndex: prim.layerIndex,
+        isCurveBoundary: true,
+      };
+      const oppDuct = oppHit.edge.kind === 'DUCT_OUTER';
+      const p1 = oppDuct ? oppHit.point : cp.point;
+      const p2 = oppDuct ? cp.point : oppHit.point;
+      const e1 = oppDuct ? oppHit.edge : curveHitEdge;
+      const e2 = oppDuct ? curveHitEdge : oppHit.edge;
+      pairCandidates.push(
+        makeSpanCandidate({
+          id: `pair-curve-${pairCandidates.length}`,
+          p1,
+          p2,
+          sourceKind: e1.kind,
+          targetKind: e2.kind,
+          sourceLabel: e1.label,
+          targetLabel: e2.label,
+          fromDuctRunId: e1.ductItemId,
+          toDuctRunId: e2.ductItemId,
+          orientation: inferOrientationFromPoints(p1, p2, aspect),
+          directionTag: 'PERP',
+          calibration,
+          pageWidthPx: W,
+          pageHeightPx: H,
+          displayUnit,
+          language,
+          ductProfiles,
+          slabElevationMm,
+          activeRulePreset,
+          explicitMinClearanceMm: minClearanceMm,
+          isCurveHit: true,
+        })
+      );
+    } else {
+      singlePerpFallbacks.push(
+        makeSpanCandidate({
+          id: `single-curve-${singlePerpFallbacks.length}`,
+          p1: cursorNorm,
+          p2: cp.point,
+          sourceKind: 'MANUAL',
+          targetKind: curveKind,
+          targetLabel: layerName,
+          orientation: inferOrientationFromPoints(cursorNorm, cp.point, aspect),
+          directionTag: 'PERP',
+          calibration,
+          pageWidthPx: W,
+          pageHeightPx: H,
+          displayUnit,
+          language,
+          ductProfiles,
+          slabElevationMm,
+          activeRulePreset,
+          explicitMinClearanceMm: minClearanceMm,
+          isCurveHit: true,
+        })
+      );
     }
   }
-  if (nearestEdgeProj) {
-    const isNearHV =
-      Math.abs(nearestEdgeProj.nx) < 0.035 || Math.abs(nearestEdgeProj.ny) < 0.035;
-    if (!isNearHV) {
-      const hitPos = castCombinedRay({
-        origin: cursorNorm,
-        dxIso: nearestEdgeProj.nx,
-        dyIso: nearestEdgeProj.ny,
-        edges: localEdges,
-        aspect,
-        maxRayIso,
-        minTIso,
-        sourceCanvas,
-        useRasterFallback,
-      });
-      const hitNeg = castCombinedRay({
-        origin: cursorNorm,
-        dxIso: -nearestEdgeProj.nx,
-        dyIso: -nearestEdgeProj.ny,
-        edges: localEdges,
-        aspect,
-        maxRayIso,
-        minTIso,
-        sourceCanvas,
-        useRasterFallback,
-      });
-      if (hitPos && hitNeg) {
-        const posDuct = hitPos.edge.kind === 'DUCT_OUTER';
-        const negDuct = hitNeg.edge.kind === 'DUCT_OUTER';
-        const first = !negDuct && posDuct ? hitPos : hitNeg;
-        const second = !negDuct && posDuct ? hitNeg : hitPos;
-        pairCandidates.push(
-          makeSpanCandidate({
-            id: 'pair-perp',
-            p1: first.point,
-            p2: second.point,
-            sourceKind: first.edge.kind,
-            targetKind: second.edge.kind,
-            sourceLabel: first.edge.label,
-            targetLabel: second.edge.label,
-            fromDuctRunId: first.edge.ductItemId,
-            toDuctRunId: second.edge.ductItemId,
-            orientation: 'PERP',
-            directionTag: 'PERP',
-            calibration,
-            pageWidthPx: W,
-            pageHeightPx: H,
-            displayUnit,
-            language,
-          })
-        );
-      }
+
+  // True perpendicular projections across top closest distinct angled edges/walls
+  const angledTargets: Array<{
+    edge: ClearanceObstacleEdge;
+    point: NormalizedPoint;
+    nx: number;
+    ny: number;
+    distIso: number;
+  }> = [];
+  const adaptiveRadiusIso = maxRayIso * 0.85;
+  for (const edge of localEdges) {
+    const p = projectPointOnSegmentIso(cursorNorm, edge.p1, edge.p2, aspect);
+    if (p.distIso <= adaptiveRadiusIso && p.distIso > minTIso) {
+      const dx = (p.point.x - cursorNorm.x) * aspect;
+      const dy = p.point.y - cursorNorm.y;
+      const dLen = Math.hypot(dx, dy);
+      if (dLen < 1e-6) continue;
+      const ux = dx / dLen;
+      const uy = dy / dLen;
+      const isNearHV = Math.abs(ux) < 0.035 || Math.abs(uy) < 0.035;
+      if (isNearHV) continue;
+      angledTargets.push({ edge, point: p.point, nx: ux, ny: uy, distIso: p.distIso });
     }
+  }
+  angledTargets.sort((a, b) => a.distIso - b.distIso);
+
+  for (const tgt of angledTargets) {
+    if (testedNormals.some((n) => Math.abs(n.nx * tgt.nx + n.ny * tgt.ny) > 0.965)) {
+      continue;
+    }
+    testedNormals.push({ nx: tgt.nx, ny: tgt.ny });
+
+    const hitPos = castCombinedRay({
+      origin: cursorNorm,
+      dxIso: tgt.nx,
+      dyIso: tgt.ny,
+      edges: localEdges,
+      aspect,
+      maxRayIso,
+      minTIso,
+      sourceCanvas,
+      useRasterFallback,
+    });
+    const hitNeg = castCombinedRay({
+      origin: cursorNorm,
+      dxIso: -tgt.nx,
+      dyIso: -tgt.ny,
+      edges: localEdges,
+      aspect,
+      maxRayIso,
+      minTIso,
+      sourceCanvas,
+      useRasterFallback,
+    });
+
+    if (hitPos && hitNeg) {
+      const posDuct = hitPos.edge.kind === 'DUCT_OUTER';
+      const negDuct = hitNeg.edge.kind === 'DUCT_OUTER';
+      const first = !negDuct && posDuct ? hitPos : hitNeg;
+      const second = !negDuct && posDuct ? hitNeg : hitPos;
+      pairCandidates.push(
+        makeSpanCandidate({
+          id: `pair-perp-${testedNormals.length}`,
+          p1: first.point,
+          p2: second.point,
+          sourceKind: first.edge.kind,
+          targetKind: second.edge.kind,
+          sourceLabel: first.edge.label,
+          targetLabel: second.edge.label,
+          fromDuctRunId: first.edge.ductItemId,
+          toDuctRunId: second.edge.ductItemId,
+          orientation: 'PERP',
+          directionTag: 'PERP',
+          calibration,
+          pageWidthPx: W,
+          pageHeightPx: H,
+          displayUnit,
+          language,
+          ductProfiles,
+          slabElevationMm,
+          activeRulePreset,
+          explicitMinClearanceMm: minClearanceMm,
+          isCurveHit: Boolean(first.edge.isCurveBoundary || second.edge.isCurveBoundary),
+        })
+      );
+    } else if (hitPos || tgt.distIso <= adaptiveRadiusIso) {
+      const ptTarget = hitPos ? hitPos.point : tgt.point;
+      const edgeTarget = hitPos ? hitPos.edge : tgt.edge;
+      singlePerpFallbacks.push(
+        makeSpanCandidate({
+          id: `single-perp-${testedNormals.length}`,
+          p1: cursorNorm,
+          p2: ptTarget,
+          sourceKind: 'MANUAL',
+          targetKind: edgeTarget.kind,
+          targetLabel: edgeTarget.label,
+          toDuctRunId: edgeTarget.ductItemId,
+          orientation: 'PERP',
+          directionTag: 'PERP',
+          calibration,
+          pageWidthPx: W,
+          pageHeightPx: H,
+          displayUnit,
+          language,
+          ductProfiles,
+          slabElevationMm,
+          activeRulePreset,
+          explicitMinClearanceMm: minClearanceMm,
+          isCurveHit: Boolean(edgeTarget.isCurveBoundary),
+        })
+      );
+    }
+    if (testedNormals.length >= 6) break;
   }
 
   let primarySpan: ClearanceSpanCandidate | null = null;
@@ -1401,7 +2490,7 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       const aHasDuct = a.sourceKind === 'DUCT_OUTER' || a.targetKind === 'DUCT_OUTER' ? 0 : 1;
       const bHasDuct = b.sourceKind === 'DUCT_OUTER' || b.targetKind === 'DUCT_OUTER' ? 0 : 1;
       const diff = a.gapIso - b.gapIso;
-      if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.015) {
+      if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.005) {
         if (aHasDuct !== bHasDuct) return aHasDuct - bHasDuct;
         const aHv = a.orientation === 'H' || a.orientation === 'V' ? 0 : 1;
         const bHv = b.orientation === 'H' || b.orientation === 'V' ? 0 : 1;
@@ -1410,18 +2499,20 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       return diff;
     });
     primarySpan = pairCandidates[0];
-  } else if (crossSpans.length > 0) {
-    // Single-wall fallback when one side is open beyond maxRayIso: surface shortest available ray
-    const sortedSingle = [...crossSpans].sort((a, b) => {
-      const aHasDuct = a.targetKind === 'DUCT_OUTER' ? 0 : 1;
-      const bHasDuct = b.targetKind === 'DUCT_OUTER' ? 0 : 1;
-      const diff = a.gapIso - b.gapIso;
-      if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.015 && aHasDuct !== bHasDuct) {
-        return aHasDuct - bHasDuct;
-      }
-      return diff;
-    });
-    primarySpan = sortedSingle[0];
+  } else {
+    const allSingles = [...singlePerpFallbacks, ...crossSpans];
+    if (allSingles.length > 0) {
+      allSingles.sort((a, b) => {
+        const aHasDuct = a.targetKind === 'DUCT_OUTER' ? 0 : 1;
+        const bHasDuct = b.targetKind === 'DUCT_OUTER' ? 0 : 1;
+        const diff = a.gapIso - b.gapIso;
+        if (Math.abs(diff) <= Math.min(a.gapIso, b.gapIso) * 0.005 && aHasDuct !== bHasDuct) {
+          return aHasDuct - bHasDuct;
+        }
+        return diff;
+      });
+      primarySpan = allSingles[0];
+    }
   }
 
   const highlightedDuct = primarySpan?.fromDuctRunId
@@ -1436,7 +2527,290 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
     primarySpan,
     crossSpans,
     highlightedDuctOuterEdges: highlightedDuct,
+    crossingCheck,
   };
+}
+
+/**
+ * Deduplicates near-identical spans (forward or reversed endpoints) so Save All Sides
+ * and Auto-Audit avoid cluttering the floorplan with duplicate lines.
+ */
+export function deduplicateClearanceSpans(
+  spans: ClearanceSpanCandidate[],
+  aspect: number,
+  endpointTolIso = 0.014
+): ClearanceSpanCandidate[] {
+  const unique: ClearanceSpanCandidate[] = [];
+  for (const sp of spans) {
+    const dup = unique.some((existing) => {
+      const sameFwd =
+        isotropicDistance(existing.p1, sp.p1, aspect) <= endpointTolIso &&
+        isotropicDistance(existing.p2, sp.p2, aspect) <= endpointTolIso;
+      const sameRev =
+        isotropicDistance(existing.p1, sp.p2, aspect) <= endpointTolIso &&
+        isotropicDistance(existing.p2, sp.p1, aspect) <= endpointTolIso;
+      return sameFwd || sameRev;
+    });
+    if (!dup) unique.push(sp);
+  }
+  return unique;
+}
+
+export interface RunClearanceAutoAuditParams {
+  vectorSegments: PdfVectorSegment[];
+  curvePrimitives?: CadCurvePrimitive[];
+  cadTextAnnotations?: CadTextAnnotation[];
+  spatialIndex?: SpatialIndexLike;
+  hiddenLayerIndices?: ReadonlySet<number>;
+  layers?: CadLayerInfo[];
+  savedMeasurements: MeasurementItem[];
+  calibration?: PageCalibration;
+  pageWidthPx: number;
+  pageHeightPx: number;
+  displayUnit: MeasurementUnit;
+  language: AppLanguage;
+  slabElevationMm?: number;
+  activeRulePreset?: ClearanceRulePreset;
+  minClearanceMm?: number;
+  maxRayIso?: number;
+}
+
+export interface RunClearanceAutoAuditResult {
+  spans: ClearanceSpanCandidate[];
+  clashCount: number;
+  verticalClashCount: number;
+}
+
+/**
+ * One-click page audit across all Smart Ducts & sized General HVAC runs:
+ * - Sweeps both true perpendicular outer-wall sides along each run segment
+ * - Detects 2D crossing ducts and evaluates 3D Z-elevation separation / overlaps
+ * - Evaluates ceiling Slab/Soffit elevation clearance when slabElevationMm is set
+ * - Deduplicates against already-saved clearance lines on the page
+ */
+export function runClearanceAutoAudit(
+  params: RunClearanceAutoAuditParams
+): RunClearanceAutoAuditResult {
+  const {
+    vectorSegments,
+    curvePrimitives,
+    cadTextAnnotations,
+    spatialIndex,
+    hiddenLayerIndices,
+    layers,
+    savedMeasurements,
+    calibration,
+    pageWidthPx,
+    pageHeightPx,
+    displayUnit,
+    language,
+    slabElevationMm,
+    activeRulePreset,
+    minClearanceMm,
+    maxRayIso = 0.25,
+  } = params;
+
+  const W = Math.max(1, pageWidthPx || 1000);
+  const H = Math.max(1, pageHeightPx || 1000);
+  const aspect = Math.max(0.05, W / H);
+  const minTIso = Math.max(0.0005, 1.5 / H);
+
+  const layersByIndex = new Map<number, CadLayerInfo>();
+  if (layers) {
+    for (const l of layers) layersByIndex.set(l.index, l);
+  }
+
+  const allProfiles = buildDuctOuterCasingProfiles(savedMeasurements, calibration, W, H);
+  const ductCasings = allProfiles.filter((p) => p.isDuctCasing);
+  if (ductCasings.length === 0) {
+    return { spans: [], clashCount: 0, verticalClashCount: 0 };
+  }
+
+  const textBoxes = buildTextExclusionBoxes(cadTextAnnotations);
+  const candidates: ClearanceSpanCandidate[] = [];
+
+  for (const dp of ductCasings) {
+    const pts = dp.item.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i];
+      const b = pts[i + 1];
+      const segDx = (b.x - a.x) * aspect;
+      const segDy = b.y - a.y;
+      const segLenIso = Math.hypot(segDx, segDy);
+      if (segLenIso < 0.012) continue;
+
+      const mid: NormalizedPoint = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
+      const nx = -segDy / segLenIso;
+      const ny = segDx / segLenIso;
+
+      const { edges: localEdges } = queryLocalObstacleEdges({
+        origin: mid,
+        maxRayIso,
+        aspect,
+        vectorSegments,
+        curvePrimitives,
+        textExclusionBoxes: textBoxes,
+        spatialIndex,
+        hiddenLayerIndices,
+        layersByIndex,
+        ductProfiles: allProfiles,
+      });
+      const extEdges = localEdges.filter((ed) => !isEdgeOwnedByDuctCasing(ed, dp, aspect));
+
+      for (const sign of [1, -1] as const) {
+        const dx = nx * sign;
+        const dy = ny * sign;
+        const selfExit = castVectorRay(mid, dx, dy, dp.edges, aspect, 0.14, 1e-5);
+        if (!selfExit) continue;
+        const extOrigin: NormalizedPoint = {
+          x: clamp01(selfExit.point.x + (dx * 0.0002) / aspect),
+          y: clamp01(selfExit.point.y + dy * 0.0002),
+        };
+        const extHit = castVectorRay(
+          extOrigin,
+          dx,
+          dy,
+          extEdges,
+          aspect,
+          maxRayIso,
+          minTIso,
+          dp.item.id
+        );
+        if (!extHit) continue;
+        const effRule: ClearanceRulePreset =
+          activeRulePreset === 'ACCESS_SIDE' || activeRulePreset === 'CUSTOM'
+            ? activeRulePreset
+            : extHit.edge.kind === 'DUCT_OUTER'
+              ? 'DUCT_DUCT'
+              : 'WALL_DUCT';
+        const effMin =
+          effRule === 'CUSTOM' && minClearanceMm
+            ? minClearanceMm
+            : getPresetMinClearanceMm(effRule, minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM);
+
+        candidates.push(
+          makeSpanCandidate({
+            id: `audit-${dp.item.id}-${i}-${sign > 0 ? 'L' : 'R'}`,
+            p1: selfExit.point,
+            p2: extHit.point,
+            sourceKind: 'DUCT_OUTER',
+            targetKind: extHit.edge.kind,
+            sourceLabel: dp.label,
+            targetLabel: extHit.edge.label,
+            fromDuctRunId: dp.item.id,
+            toDuctRunId: extHit.edge.ductItemId,
+            orientation: inferOrientationFromPoints(selfExit.point, extHit.point, aspect),
+            directionTag: 'PERP',
+            calibration,
+            pageWidthPx: W,
+            pageHeightPx: H,
+            displayUnit,
+            language,
+            ductProfiles: allProfiles,
+            slabElevationMm,
+            activeRulePreset: effRule,
+            explicitMinClearanceMm: effMin,
+            isCurveHit: Boolean(extHit.edge.isCurveBoundary),
+          })
+        );
+      }
+    }
+  }
+
+  // Pairwise 2D crossing + 3D vertical Z elevation checks
+  for (let i = 0; i < ductCasings.length; i++) {
+    for (let j = i + 1; j < ductCasings.length; j++) {
+      const dA = ductCasings[i];
+      const dB = ductCasings[j];
+      if (!doesProfileIntersectBounds(dA, dB.bounds.minX, dB.bounds.minY, dB.bounds.maxX, dB.bounds.maxY)) {
+        continue;
+      }
+      let crossPt: NormalizedPoint | null = null;
+      for (let sa = 0; sa < dA.item.points.length - 1 && !crossPt; sa++) {
+        for (let sb = 0; sb < dB.item.points.length - 1 && !crossPt; sb++) {
+          crossPt = segmentsIntersect2D(
+            dA.item.points[sa],
+            dA.item.points[sa + 1],
+            dB.item.points[sb],
+            dB.item.points[sb + 1]
+          );
+        }
+      }
+      if (!crossPt) continue;
+
+      const zA = lookupProfileZAtPoint(dA, crossPt, aspect);
+      const zB = lookupProfileZAtPoint(dB, crossPt, aspect);
+      const vc = evaluateVerticalClearance({
+        sourceZ: zA,
+        targetZ: zB,
+        verticalMinMm: DEFAULT_VERTICAL_CLEARANCE_MM,
+      });
+
+      const isVertClash = zA && zB ? vc.isVerticalClash : true;
+      if (isVertClash || vc.verticalGapMm !== undefined) {
+        const span = makeSpanCandidate({
+          id: `audit-cross-${dA.item.id}-${dB.item.id}`,
+          p1: crossPt,
+          p2: { x: clamp01(crossPt.x + 0.002 / aspect), y: clamp01(crossPt.y + 0.002) },
+          sourceKind: 'DUCT_OUTER',
+          targetKind: 'DUCT_OUTER',
+          sourceLabel: dA.label,
+          targetLabel: dB.label,
+          fromDuctRunId: dA.item.id,
+          toDuctRunId: dB.item.id,
+          orientation: 'PERP',
+          directionTag: 'VERT',
+          calibration,
+          pageWidthPx: W,
+          pageHeightPx: H,
+          displayUnit,
+          language,
+          ductProfiles: allProfiles,
+          activeRulePreset: 'VERTICAL_Z',
+          explicitMinClearanceMm: DEFAULT_VERTICAL_CLEARANCE_MM,
+        });
+        span.trueGapMm = 0;
+        span.verticalGapMm = vc.verticalGapMm;
+        span.isVerticalClash = isVertClash;
+        candidates.push(span);
+      }
+    }
+  }
+
+  // Deduplicate among new candidates and against existing saved clearances on the page
+  const dedupedNew = deduplicateClearanceSpans(candidates, aspect, 0.015);
+  const existingClearances = savedMeasurements.filter(
+    (m) => Boolean(m.clearanceMeta) && m.points.length >= 2
+  );
+  const filtered = dedupedNew.filter((sp) => {
+    const alreadyExists = existingClearances.some((ex) => {
+      const a = ex.points[0];
+      const b = ex.points[1];
+      const sameFwd =
+        isotropicDistance(a, sp.p1, aspect) <= 0.015 &&
+        isotropicDistance(b, sp.p2, aspect) <= 0.015;
+      const sameRev =
+        isotropicDistance(a, sp.p2, aspect) <= 0.015 &&
+        isotropicDistance(b, sp.p1, aspect) <= 0.015;
+      return sameFwd || sameRev;
+    });
+    return !alreadyExists;
+  });
+
+  let clashCount = 0;
+  let verticalClashCount = 0;
+  for (const sp of filtered) {
+    const ev = evaluateClearanceStatus(
+      sp.trueGapMm,
+      sp.minClearanceMm ?? minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM,
+      DEFAULT_CLEARANCE_WARN_BUFFER_PCT,
+      sp.isVerticalClash
+    );
+    if (ev.status === 'CLASH') clashCount++;
+    if (sp.isVerticalClash) verticalClashCount++;
+  }
+
+  return { spans: filtered, clashCount, verticalClashCount };
 }
 
 export function formatClearanceSurfaceTag(
@@ -1463,10 +2837,6 @@ export function formatClearanceSurfaceTag(
   return ar ? 'نقطة' : 'Cursor';
 }
 
-export const DEFAULT_MIN_CLEARANCE_MM = 100;
-export const DEFAULT_CLEARANCE_WARN_BUFFER_PCT = 20;
-export const CLEARANCE_PRESET_LIMITS_MM = [50, 100, 150, 200] as const;
-
 export interface ClearanceEvaluation {
   status: ClearanceStatus;
   minClearanceMm: number;
@@ -1474,6 +2844,7 @@ export interface ClearanceEvaluation {
   trueGapMm?: number;
   deficitMm?: number;
   marginMm?: number;
+  isVerticalClash?: boolean;
 }
 
 export function normalizeMinClearanceMm(val: number | undefined): number {
@@ -1486,7 +2857,8 @@ export function normalizeMinClearanceMm(val: number | undefined): number {
 export function evaluateClearanceStatus(
   trueGapMm: number | undefined,
   minClearanceMm = DEFAULT_MIN_CLEARANCE_MM,
-  warnBufferPct = DEFAULT_CLEARANCE_WARN_BUFFER_PCT
+  warnBufferPct = DEFAULT_CLEARANCE_WARN_BUFFER_PCT,
+  isVerticalClash = false
 ): ClearanceEvaluation {
   const safeMin = normalizeMinClearanceMm(minClearanceMm);
   const safeBufPct =
@@ -1496,6 +2868,14 @@ export function evaluateClearanceStatus(
   const warnLimitMm = Math.round(safeMin * (1 + safeBufPct / 100));
 
   if (typeof trueGapMm !== 'number' || !Number.isFinite(trueGapMm) || trueGapMm < 0) {
+    if (isVerticalClash) {
+      return {
+        status: 'CLASH',
+        minClearanceMm: safeMin,
+        warnLimitMm,
+        isVerticalClash: true,
+      };
+    }
     return {
       status: 'UNRATED',
       minClearanceMm: safeMin,
@@ -1504,13 +2884,14 @@ export function evaluateClearanceStatus(
   }
 
   const roundedGap = Math.round(trueGapMm);
-  if (roundedGap < safeMin) {
+  if (roundedGap < safeMin || isVerticalClash) {
     return {
       status: 'CLASH',
       minClearanceMm: safeMin,
       warnLimitMm,
       trueGapMm: roundedGap,
-      deficitMm: safeMin - roundedGap,
+      ...(roundedGap < safeMin ? { deficitMm: safeMin - roundedGap } : {}),
+      ...(isVerticalClash ? { isVerticalClash: true } : {}),
     };
   }
   if (roundedGap < warnLimitMm) {
@@ -1568,4 +2949,3 @@ export function getClearanceStatusStyle(status: ClearanceStatus): {
       };
   }
 }
-

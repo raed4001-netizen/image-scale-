@@ -29,6 +29,8 @@ export interface ParsedHvacCalloutInfo {
   elevationMm?: number;
   elevationRef?: DuctElevationRef;
   matchedElevationPrefix?: string;
+  endElevationMm?: number;
+  endElevationRef?: DuctElevationRef;
   cfm?: number;
   lps?: number;
   system?: HvacSystemCategory;
@@ -289,6 +291,8 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
   let elevationMm: number | undefined;
   let elevationRef: DuctElevationRef | undefined;
   let matchedElevationPrefix: string | undefined;
+  let endElevationMm: number | undefined;
+  let endElevationRef: DuctElevationRef | undefined;
   let cfm: number | undefined;
   let lps: number | undefined;
   let system: HvacSystemCategory | undefined;
@@ -338,11 +342,19 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     }
 
     const elMatch = parseElevationDetailedFromCadText(line);
-    if (elMatch && elevationMm === undefined) {
-      elevationMm = elMatch.elevationMm;
-      elevationRef = elMatch.elevationRef;
-      matchedElevationPrefix = elMatch.matchedPrefix;
-      matchedElevationTag = elMatch.rawMatch || line;
+    if (elMatch) {
+      if (elevationMm === undefined) {
+        elevationMm = elMatch.elevationMm;
+        elevationRef = elMatch.elevationRef;
+        matchedElevationPrefix = elMatch.matchedPrefix;
+        matchedElevationTag = elMatch.rawMatch || line;
+      } else if (
+        endElevationMm === undefined &&
+        (elMatch.elevationMm !== elevationMm || elMatch.elevationRef !== elevationRef)
+      ) {
+        endElevationMm = elMatch.elevationMm;
+        endElevationRef = elMatch.elevationRef;
+      }
     }
 
     const airflowMatch = parseAirflowFromCadText(line);
@@ -401,6 +413,8 @@ export function parseHvacCalloutTexts(texts: string[]): ParsedHvacCalloutInfo {
     ...(elevationMm !== undefined ? { elevationMm } : {}),
     ...(elevationRef ? { elevationRef } : {}),
     ...(matchedElevationPrefix ? { matchedElevationPrefix } : {}),
+    ...(endElevationMm !== undefined ? { endElevationMm } : {}),
+    ...(endElevationRef ? { endElevationRef } : {}),
     ...(cfm !== undefined ? { cfm } : {}),
     ...(lps !== undefined ? { lps } : {}),
     ...(system ? { system } : {}),
@@ -1265,13 +1279,20 @@ export function readDuctTagInBox(input: {
       ) {
         return false;
       }
-      if (ann.y < minY || ann.y > maxY) return false;
+      if (ann.y < minY - 0.004 || ann.y > maxY + 0.004) return false;
       if (ann.x >= minX && ann.x <= maxX) return true;
-      // If text anchor sits slightly left of the drawn square while its body runs inside it, check overlap
+      // Check left-, center-, and right-aligned text spans when anchor sits near box edge
       const estSpanX = Math.min(0.14, Math.max(0.012, (trimmed.length * 0.0042) / aspect));
-      const textRight = ann.x + estSpanX;
-      const overlapX = Math.min(rawMaxX, textRight) - Math.max(rawMinX, ann.x);
-      return overlapX > 0 && overlapX / estSpanX >= 0.55;
+      const spans: Array<[number, number]> = [
+        [ann.x, ann.x + estSpanX],
+        [ann.x - estSpanX * 0.5, ann.x + estSpanX * 0.5],
+        [ann.x - estSpanX, ann.x],
+      ];
+      return spans.some(([sLeft, sRight]) => {
+        const overlapX = Math.min(rawMaxX, sRight) - Math.max(rawMinX, sLeft);
+        const boxW = Math.max(1e-4, rawMaxX - rawMinX);
+        return overlapX > 0 && (overlapX / estSpanX >= 0.45 || overlapX / boxW >= 0.45);
+      });
     })
     .sort((a, b) => (Math.abs(a.y - b.y) > 0.006 ? a.y - b.y : a.x - b.x));
 

@@ -101,7 +101,12 @@ export interface FloatingEditBarsOverlayProps {
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onUpdateMeasurementFields?: (
     id: string,
-    patch: Partial<Pick<MeasurementItem, 'curveMeta' | 'segmentSpecs'>>
+    patch: Partial<
+      Pick<
+        MeasurementItem,
+        'curveMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
+      >
+    >
   ) => void;
   onOpenEditDuctSpecs: (item: MeasurementItem) => void;
   onDeleteById: (id: string) => void;

@@ -408,7 +408,14 @@ export function resolveRunSectionsWithElevations(
 
     const curveIsOffset = curve?.kind === 'OFFSET';
     const offsetEvForSeg = offsetEventBySeg.get(i);
-    const isOffsetSeg = curveIsOffset || Boolean(offsetEvForSeg);
+    const isOffsetSeg =
+      curveIsOffset ||
+      Boolean(offsetEvForSeg) ||
+      Boolean(
+        segOverride?.offsetDirection &&
+          segOverride?.offsetDepthMm !== undefined &&
+          segOverride.offsetDepthMm >= 25
+      );
     const redSource = curve?.kind === 'REDUCER' ? curve : reducerEventBySeg.get(i);
     const isReducerSeg = Boolean(redSource);
 
@@ -471,9 +478,12 @@ export function resolveRunSectionsWithElevations(
       }
     }
 
+    const explicitDownEl =
+      startVertexEv?.downstreamElevationMm !== undefined &&
+      Number.isFinite(startVertexEv.downstreamElevationMm);
+
     let effEl =
       !isOffsetSeg &&
-      !isReducerSeg &&
       segOverride?.elevationMm !== undefined &&
       Number.isFinite(segOverride.elevationMm)
         ? Math.round(segOverride.elevationMm)
@@ -602,7 +612,8 @@ export function resolveRunSectionsWithElevations(
         pStartM > 0 && pEndM > 0
           ? (pStartM + pEndM) * 0.5
           : Math.max(pStartM, pEndM);
-      segAreaSqM = effShape === 'FLEX' ? 0 : segHorizM * avgPerimM + segRiserM * pStartM;
+      const effReducerHorizM = hasVerticalOffset ? segTotalM : segHorizM;
+      segAreaSqM = effShape === 'FLEX' ? 0 : effReducerHorizM * avgPerimM + segRiserM * pStartM;
       currShape = effShape;
       currW = effW;
       currH = effH;
@@ -611,7 +622,48 @@ export function resolveRunSectionsWithElevations(
       // Compute aligned downstream elevation if upstream triad exists & no explicit downstream override
       const prevVertH = getDuctSectionVerticalHeightMm(prevShape, prevH, prevW, prevD);
       const nextVertH = getDuctSectionVerticalHeightMm(effShape, effH, effW, effD);
-      if (effEl !== undefined && prevVertH > 0 && nextVertH > 0) {
+      const explicitTargetEl =
+        segOverride?.elevationMm !== undefined && Number.isFinite(segOverride.elevationMm)
+          ? Math.round(segOverride.elevationMm)
+          : explicitDownEl
+            ? Math.round(startVertexEv!.downstreamElevationMm!)
+            : undefined;
+
+      if (
+        explicitTargetEl !== undefined &&
+        prevSectionEl !== undefined &&
+        prevVertH > 0 &&
+        nextVertH > 0
+      ) {
+        const upTriad = computeElevationTriad(prevSectionEl, effElRef, prevVertH);
+        const alignedTriad = propagateElevationAcrossReducer(
+          upTriad,
+          nextVertH,
+          reducerAlignment ?? 'MIDDLE'
+        );
+        const explicitTriad = computeElevationTriad(explicitTargetEl, effElRef, nextVertH);
+        const residualClShift = explicitTriad.clMm - alignedTriad.clMm;
+        if (
+          !isOffsetSeg &&
+          segRiserM === 0 &&
+          segOverride?.elevationMm !== undefined &&
+          Math.abs(residualClShift) >= 35
+        ) {
+          // Seg elevation override shifted beyond reducer flush alignment -> attach vertical offset transition too
+          const offDepth = Math.round(Math.abs(residualClShift));
+          segOffsetDir = residualClShift >= 0 ? 'RISE' : 'DROP';
+          segOffsetDepthMm = offDepth;
+          segOffsetAngleDeg = segOverride?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? 45;
+          segOffsetSlantM = Math.hypot(segHorizM, offDepth / 1000);
+          segRiserM = 0;
+          segTotalM = segOffsetSlantM;
+          segAreaSqM = effShape === 'FLEX' ? 0 : segTotalM * avgPerimM;
+          riserDeltaMm = offDepth;
+          riserDirection = segOffsetDir;
+          hasElevationChanges = true;
+        }
+        effEl = explicitTargetEl;
+      } else if (effEl !== undefined && prevVertH > 0 && nextVertH > 0) {
         const upTriad = computeElevationTriad(effEl, effElRef, prevVertH);
         const downTriad = propagateElevationAcrossReducer(
           upTriad,
@@ -722,7 +774,7 @@ export function resolveRunSectionsWithElevations(
             ...(prevD !== undefined ? { startDiameterMm: prevD } : {}),
           }
         : {}),
-      ...(isOffsetSeg
+      ...(isOffsetSeg || (segOffsetDir !== undefined && segOffsetDepthMm !== undefined && segOffsetDepthMm >= 25)
         ? {
             isOffset: true,
             offsetDepthMm: segOffsetDepthMm,

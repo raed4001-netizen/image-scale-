@@ -69,6 +69,7 @@ import {
   CadTraceHypothesis,
   ClearanceLaserMode,
   ClearanceMeasurementMeta,
+  ClearanceRulePreset,
   CurveMeasurementMeta,
   DetectedDuctFitting,
   DuctCenterlineSnapResult,
@@ -96,6 +97,7 @@ import {
   HdViewportTile,
   HvacSystemCategory,
   InspectedVectorTarget,
+  MeasurementGroupSession,
   MeasurementItem,
   MeasurementUnit,
   NormalizedPoint,
@@ -327,9 +329,17 @@ import {
 } from '../utils/ductMainLineSegments';
 import { cfmToLps, lpsToCfm, resolveRunSectionsWithElevations } from '../utils/hvacSectionSizingEngine';
 import {
+  formatDuctSizeTupleForUnit,
   resolveDuctSegmentDisplayNameAndInfo,
   resolveDuctVertexFittingDisplayNameAndInfo,
 } from '../utils/hvacFittingAutoNameInfo';
+import {
+  applyGroupContextToNewMeasurement,
+  applyReadSpecToGroupSession,
+  extractSpecSnapshotFromItem,
+  formatCarriedSpecSummary,
+  formatReducerAlignmentShortTag,
+} from '../utils/measurementGroupEngine';
 import {
   formatMeasurementInfoFromCallout,
   hasNumericDuctSpec,
@@ -357,6 +367,7 @@ import { CalibrationModal } from './CalibrationModal';
 import { DuctDrawerTab, DuctOrderDrawer } from './DuctOrderDrawer';
 import { ExportModal } from './ExportModal';
 import { MagnifierLoupe } from './MagnifierLoupe';
+import { ExistingGroupSummary, MeasurementGroupBar } from './MeasurementGroupBar';
 import { QuickScaleBar } from './QuickScaleBar';
 import { DuctMeasurementUpdatePayload, FocusPointsTarget, QuantitiesDrawer } from './QuantitiesDrawer';
 import { WorkspaceSettingsPanel } from './WorkspaceSettingsPanel';
@@ -390,16 +401,24 @@ import { useAndroidBackHandler } from '../hooks/useAndroidBackButton';
 import { useDuctToolController } from '../hooks/useDuctToolController';
 import { getHiddenLayerSetKey } from '../utils/ductLayerFilter';
 import {
+  buildClearanceMeasurementPayload,
+  formatClearanceVerdictText,
+} from '../features/clearanceTool/clearanceHelpers';
+import {
   buildDuctOuterCasingProfiles,
   ClearanceProbeResult,
   ClearanceSpanCandidate,
+  deduplicateClearanceSpans,
   DuctOuterCasingProfile,
   evaluateClearanceStatus,
   findClearanceSourceAtPoint,
   getClearanceStatusStyle,
+  getPresetMinClearanceMm,
   LockedClearanceSource,
   normalizeMinClearanceMm,
   resolveClearanceProbe,
+  resolveEffectiveMinClearanceMm,
+  runClearanceAutoAudit,
 } from '../utils/clearanceMeasureEngine';
 import type { CustomOrderAccessoryItem } from '../utils/hvacProcurementOrder';
 import {
@@ -604,6 +623,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const ductSheetWidthM = preferences.ductSheetWidthM;
   const ductSheetLengthM = preferences.ductSheetLengthM;
   const minClearanceMm = normalizeMinClearanceMm(preferences.minClearanceMm);
+  const clearanceRulePreset: ClearanceRulePreset =
+    preferences.clearanceRulePreset ?? 'WALL_DUCT';
+  const clearanceSlabElevationMm = preferences.clearanceSlabElevationMm;
+  const effectiveClearanceMinMm =
+    clearanceRulePreset !== 'CUSTOM'
+      ? getPresetMinClearanceMm(clearanceRulePreset, minClearanceMm)
+      : minClearanceMm;
   const ductInsulationEnabled = preferences.ductInsulationEnabled ?? false;
   const ductInsulationThicknessMm =
     typeof preferences.ductInsulationThicknessMm === 'number' &&
@@ -842,6 +868,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const [hoveredRadialPrimitive, setHoveredRadialPrimitive] = useState<RadialCadPrimitiveHit | null>(null);
   const [measurementSegmentMode, setMeasurementSegmentMode] = useState<'STRAIGHT' | 'ARC'>('STRAIGHT');
   const [draftMeasurementLabel, setDraftMeasurementLabel] = useState<string>('');
+  const [activeMeasurementGroup, setActiveMeasurementGroup] =
+    useState<MeasurementGroupSession | null>(null);
+  const existingMeasurementGroups = useMemo<ExistingGroupSummary[]>(() => {
+    const map = new Map<string, ExistingGroupSummary>();
+    for (const m of measurements) {
+      if (!m.groupMeta) continue;
+      const cur = map.get(m.groupMeta.groupId);
+      if (cur) {
+        cur.itemCount += 1;
+      } else {
+        map.set(m.groupMeta.groupId, {
+          groupId: m.groupMeta.groupId,
+          groupName: m.groupMeta.groupName,
+          itemCount: 1,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [measurements]);
   const [reducerEndMeta, setReducerEndMeta] = useState<ReducerEndMetaState>({
     widthMm: '',
     heightMm: '',
@@ -1511,6 +1556,70 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     },
     []
   );
+
+  const handleStartNewMeasurementGroup = useCallback(
+    (rawName: string) => {
+      const cleaned = rawName.trim();
+      if (!cleaned) return;
+      const nextSession: MeasurementGroupSession = {
+        groupId: `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        groupName: cleaned,
+        seqCounter: 0,
+      };
+      setActiveMeasurementGroup(nextSession);
+      setDraftMeasurementLabel('');
+      showToast(t.groupBarStartedNotice(cleaned));
+    },
+    [showToast, t]
+  );
+
+  const handleResumeMeasurementGroup = useCallback(
+    (groupId: string) => {
+      const groupItems = measurements.filter((m) => m.groupMeta?.groupId === groupId);
+      if (groupItems.length === 0) return;
+      const groupName = groupItems[groupItems.length - 1].groupMeta!.groupName;
+      const maxSeq = groupItems.reduce(
+        (acc, it) => Math.max(acc, it.groupMeta?.seqIndex ?? 0),
+        groupItems.length
+      );
+      let latestSpec = undefined;
+      for (let idx = groupItems.length - 1; idx >= 0; idx--) {
+        const snap = extractSpecSnapshotFromItem(groupItems[idx]);
+        if (snap) {
+          latestSpec = snap;
+          break;
+        }
+      }
+      setActiveMeasurementGroup({
+        groupId,
+        groupName,
+        seqCounter: maxSeq,
+        carriedSpec: latestSpec,
+      });
+      setDraftMeasurementLabel('');
+      showToast(t.groupBarResumedNotice(groupName));
+    },
+    [measurements, showToast, t]
+  );
+
+  const handleEndMeasurementGroup = useCallback(() => {
+    setActiveMeasurementGroup(null);
+    showToast(t.groupBarEndedNotice);
+  }, [showToast, t]);
+
+  const handleClearGroupCarriedSpec = useCallback(() => {
+    setActiveMeasurementGroup((prev) =>
+      prev
+        ? {
+            groupId: prev.groupId,
+            groupName: prev.groupName,
+            seqCounter: prev.seqCounter,
+          }
+        : null
+    );
+    setDraftMeasurementLabel('');
+    showToast(t.groupBarSpecClearedNotice);
+  }, [showToast, t]);
 
   useEffect(() => {
     const onCapExport = (e: Event) => {
@@ -2947,8 +3056,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const commitDistance = useCallback(
     (p1: NormalizedPoint, p2: NormalizedPoint, label = '') => {
       pushUndoSnapshot();
-      const resolvedLabel = label || draftMeasurementLabel.trim();
-      const newItem: MeasurementItem = {
+      const resolvedLabel = label || (activeMeasurementGroup ? '' : draftMeasurementLabel.trim());
+      const baseItem: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
@@ -2959,8 +3068,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
-      setMeasurements((prev) => [...prev, newItem]);
-      setSelectedId(newItem.id);
+      const grouped = applyGroupContextToNewMeasurement(
+        baseItem,
+        activeMeasurementGroup,
+        language,
+        ductDimUnit
+      );
+      setMeasurements((prev) => [...prev, grouped.item]);
+      if (activeMeasurementGroup && grouped.nextSession !== activeMeasurementGroup) {
+        setActiveMeasurementGroup(grouped.nextSession);
+      }
+      setSelectedId(grouped.item.id);
       if (!label && draftMeasurementLabel) setDraftMeasurementLabel('');
       if (chainMode && activeTool === 'DISTANCE') {
         setDraftPoints([p2]);
@@ -2971,6 +3089,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [
       pushUndoSnapshot,
       draftMeasurementLabel,
+      activeMeasurementGroup,
+      language,
+      ductDimUnit,
       project.id,
       currentPageIndex,
       preferredStrokeColor,
@@ -2990,7 +3111,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     ): string | null => {
       if (pts.length < 2) return null;
       pushUndoSnapshot();
-      const resolvedLabel = !ductMeta && !label ? draftMeasurementLabel.trim() : label;
+      const resolvedLabel =
+        !ductMeta && !label
+          ? activeMeasurementGroup
+            ? ''
+            : draftMeasurementLabel.trim()
+          : label;
       const base: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
@@ -3003,17 +3129,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         createdAt: Date.now(),
         ...(ductMeta ? { ductMeta } : {}),
       };
-      const newItem: MeasurementItem =
+      const withCurves: MeasurementItem =
         segmentCurves && segmentCurves.length > 0 ? { ...base, segmentCurves } : base;
-      setMeasurements((prev) => [...prev, newItem]);
-      setSelectedId(newItem.id);
+      const grouped = !ductMeta
+        ? applyGroupContextToNewMeasurement(
+            withCurves,
+            activeMeasurementGroup,
+            language,
+            ductDimUnit
+          )
+        : { item: withCurves, nextSession: activeMeasurementGroup };
+      setMeasurements((prev) => [...prev, grouped.item]);
+      if (!ductMeta && activeMeasurementGroup && grouped.nextSession !== activeMeasurementGroup) {
+        setActiveMeasurementGroup(grouped.nextSession);
+      }
+      setSelectedId(grouped.item.id);
       setDraftPoints([]);
       if (!ductMeta && !label && draftMeasurementLabel) setDraftMeasurementLabel('');
-      return newItem.id;
+      return grouped.item.id;
     },
     [
       pushUndoSnapshot,
       draftMeasurementLabel,
+      activeMeasurementGroup,
+      language,
+      ductDimUnit,
       project.id,
       currentPageIndex,
       preferredStrokeColor,
@@ -3025,8 +3165,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     (payload: RadialCurveCommitPayload): string | null => {
       if (payload.points.length < 2) return null;
       pushUndoSnapshot();
-      const resolvedLabel = payload.label || draftMeasurementLabel.trim();
-      const newItem: MeasurementItem = {
+      const resolvedLabel = payload.label || (activeMeasurementGroup ? '' : draftMeasurementLabel.trim());
+      const baseItem: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
@@ -3038,19 +3178,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
-      setMeasurements((prev) => [...prev, newItem]);
-      setSelectedId(newItem.id);
+      const grouped = applyGroupContextToNewMeasurement(
+        baseItem,
+        activeMeasurementGroup,
+        language,
+        ductDimUnit
+      );
+      setMeasurements((prev) => [...prev, grouped.item]);
+      if (activeMeasurementGroup && grouped.nextSession !== activeMeasurementGroup) {
+        setActiveMeasurementGroup(grouped.nextSession);
+      }
+      setSelectedId(grouped.item.id);
       setDraftPoints([]);
       setDraftSegmentCurves([]);
       setPendingArcApex(null);
       setHoveredRadialPrimitive(null);
       setFocusedVertex(null);
       if (!payload.label && draftMeasurementLabel) setDraftMeasurementLabel('');
-      return newItem.id;
+      return grouped.item.id;
     },
     [
       pushUndoSnapshot,
       draftMeasurementLabel,
+      activeMeasurementGroup,
+      language,
+      ductDimUnit,
       project.id,
       currentPageIndex,
       preferredStrokeColor,
@@ -3106,15 +3258,29 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     [currentPageMeasurements]
   );
 
+  const clearanceObstacleItemsOnPage = useMemo(
+    () =>
+      currentPageMeasurements.filter(
+        (m) =>
+          !m.clearanceMeta &&
+          m.type !== 'NOTE' &&
+          m.type !== 'ANGLE' &&
+          m.points.length >= 2
+      ),
+    [currentPageMeasurements]
+  );
+
   const ductOuterCasingProfiles = useMemo<DuctOuterCasingProfile[]>(() => {
-    if (!renderedPage || activeTool !== 'CLEARANCE' || savedDuctsOnPage.length === 0) return [];
+    if (!renderedPage || activeTool !== 'CLEARANCE' || clearanceObstacleItemsOnPage.length === 0) {
+      return [];
+    }
     return buildDuctOuterCasingProfiles(
-      savedDuctsOnPage,
+      clearanceObstacleItemsOnPage,
       currentCalibration,
       renderedPage.width,
       renderedPage.height
     );
-  }, [renderedPage, activeTool, savedDuctsOnPage, currentCalibration]);
+  }, [renderedPage, activeTool, clearanceObstacleItemsOnPage, currentCalibration]);
 
   useEffect(() => {
     setLockedClearanceSource(null);
@@ -3125,30 +3291,17 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     (span: ClearanceSpanCandidate) => {
       if (!renderedPage) return;
       pushUndoSnapshot();
-      const meta: ClearanceMeasurementMeta = {
-        mode: clearanceLaserMode,
-        sourceKind: span.sourceKind,
-        targetKind: span.targetKind,
-        ...(span.sourceLabel ? { sourceLabel: span.sourceLabel } : {}),
-        ...(span.targetLabel ? { targetLabel: span.targetLabel } : {}),
-        ...(span.fromDuctRunId ? { fromDuctRunId: span.fromDuctRunId } : {}),
-        ...(span.toDuctRunId ? { toDuctRunId: span.toDuctRunId } : {}),
-        orientation: span.orientation,
-        ...(span.trueGapMm !== undefined ? { trueGapMm: span.trueGapMm } : {}),
-      };
-      const autoLabel = `${t.quantitiesClearanceGapTag} · ${t.clearanceSurfaceNames[span.sourceKind]} ↔ ${t.clearanceSurfaceNames[span.targetKind]}`;
-      const newItem: MeasurementItem = {
-        id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      const newItem = buildClearanceMeasurementPayload({
         projectId: project.id,
         pageIndex: currentPageIndex,
-        type: 'DISTANCE',
-        points: [{ ...span.p1 }, { ...span.p2 }],
-        label: autoLabel,
-        color: TOOL_COLORS.CLEARANCE,
-        strokeWidth: Math.max(1.8, preferredStrokeWidth),
-        createdAt: Date.now(),
-        clearanceMeta: meta,
-      };
+        span,
+        clearanceLaserMode,
+        language,
+        preferredStrokeWidth,
+        strokeColor: TOOL_COLORS.CLEARANCE,
+        activeRulePreset: clearanceRulePreset,
+        minClearanceMm: effectiveClearanceMinMm,
+      });
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
       showToast(t.clearanceSavedNotice(span.formattedText));
@@ -3161,9 +3314,129 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       project.id,
       currentPageIndex,
       preferredStrokeWidth,
+      clearanceRulePreset,
+      effectiveClearanceMinMm,
       showToast,
     ]
   );
+
+  const commitAllClearanceSpans = useCallback(
+    (spans: ClearanceSpanCandidate[]) => {
+      if (!renderedPage || spans.length === 0) return;
+      const aspect = Math.max(0.05, renderedPage.width / Math.max(1, renderedPage.height));
+      const uniqueSpans = deduplicateClearanceSpans(spans, aspect, 0.012);
+      if (uniqueSpans.length === 0) return;
+      pushUndoSnapshot();
+      const nowBase = Date.now();
+      const created = uniqueSpans.map((sp, idx) =>
+        buildClearanceMeasurementPayload({
+          projectId: project.id,
+          pageIndex: currentPageIndex,
+          span: sp,
+          clearanceLaserMode,
+          language,
+          preferredStrokeWidth,
+          strokeColor: TOOL_COLORS.CLEARANCE,
+          now: nowBase + idx,
+          activeRulePreset: clearanceRulePreset,
+          minClearanceMm: effectiveClearanceMinMm,
+        })
+      );
+      setMeasurements((prev) => [...prev, ...created]);
+      setSelectedId(created[0].id);
+      showToast(t.clearanceSavedAllNotice(created.length));
+    },
+    [
+      renderedPage,
+      pushUndoSnapshot,
+      project.id,
+      currentPageIndex,
+      clearanceLaserMode,
+      language,
+      preferredStrokeWidth,
+      clearanceRulePreset,
+      effectiveClearanceMinMm,
+      showToast,
+      t,
+    ]
+  );
+
+  const runPageClearanceAutoAudit = useCallback(() => {
+    if (!renderedPage) return;
+    const cadAnnotations =
+      renderedPage.cadTextAnnotations && renderedPage.cadTextAnnotations.length > 0
+        ? renderedPage.cadTextAnnotations
+        : extractNormalizedAnnotationsFromDwgTexts(
+            activeDwgScene?.texts,
+            activeDwgScene?.paddedBounds
+          );
+    const audit = runClearanceAutoAudit({
+      vectorSegments: renderedPage.vectorSegments,
+      curvePrimitives: renderedPage.curvePrimitives,
+      cadTextAnnotations: cadAnnotations,
+      spatialIndex: renderedPage.spatialIndex,
+      hiddenLayerIndices,
+      layers: dwgLayers,
+      savedMeasurements: currentPageMeasurements,
+      calibration: currentCalibration,
+      pageWidthPx: renderedPage.width,
+      pageHeightPx: renderedPage.height,
+      displayUnit,
+      language,
+      slabElevationMm: clearanceSlabElevationMm,
+      activeRulePreset: clearanceRulePreset,
+      minClearanceMm: effectiveClearanceMinMm,
+    });
+    if (audit.spans.length === 0) {
+      showToast(t.clearanceAuditEmptyNotice);
+      return;
+    }
+    pushUndoSnapshot();
+    const nowBase = Date.now();
+    const created = audit.spans.map((sp, idx) =>
+      buildClearanceMeasurementPayload({
+        projectId: project.id,
+        pageIndex: currentPageIndex,
+        span: sp,
+        clearanceLaserMode: 'AUTO_PAIR',
+        language,
+        preferredStrokeWidth,
+        strokeColor: TOOL_COLORS.CLEARANCE,
+        now: nowBase + idx,
+        activeRulePreset: sp.rulePreset ?? clearanceRulePreset,
+        minClearanceMm: sp.minClearanceMm ?? effectiveClearanceMinMm,
+        isAutoAudit: true,
+      })
+    );
+    setMeasurements((prev) => [...prev, ...created]);
+    const firstClash = created.find(
+      (c) =>
+        c.clearanceMeta?.isVerticalClash ||
+        (c.clearanceMeta?.trueGapMm !== undefined &&
+          c.clearanceMeta.trueGapMm < (c.clearanceMeta.minClearanceMm ?? effectiveClearanceMinMm))
+    );
+    setSelectedId((firstClash ?? created[0]).id);
+    showToast(t.clearanceAuditDoneNotice(created.length, audit.clashCount));
+  }, [
+    renderedPage,
+    activeDwgScene?.texts,
+    activeDwgScene?.paddedBounds,
+    hiddenLayerIndices,
+    dwgLayers,
+    currentPageMeasurements,
+    currentCalibration,
+    displayUnit,
+    language,
+    clearanceSlabElevationMm,
+    clearanceRulePreset,
+    effectiveClearanceMinMm,
+    pushUndoSnapshot,
+    project.id,
+    currentPageIndex,
+    preferredStrokeWidth,
+    showToast,
+    t,
+  ]);
 
   const handleChangeProjectTakeoffItems = useCallback(
     (next: CustomOrderAccessoryItem[]) => {
@@ -3192,16 +3465,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       const pool = getFastRecognitionPool(rawNorm);
       const spatial =
         pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
+      const cadAnnotations =
+        renderedPage.cadTextAnnotations && renderedPage.cadTextAnnotations.length > 0
+          ? renderedPage.cadTextAnnotations
+          : extractNormalizedAnnotationsFromDwgTexts(
+              activeDwgScene?.texts,
+              activeDwgScene?.paddedBounds
+            );
       return resolveClearanceProbe({
         cursorNorm: rawNorm,
         mode: clearanceLaserMode,
         lockedSource: lockedClearanceSource,
         vectorSegments: pool,
         curvePrimitives: renderedPage.curvePrimitives,
+        cadTextAnnotations: cadAnnotations,
         spatialIndex: spatial,
         hiddenLayerIndices,
         layers: dwgLayers,
-        savedDucts: savedDuctsOnPage,
+        savedDucts: clearanceObstacleItemsOnPage,
         precomputedDuctProfiles: ductOuterCasingProfiles,
         calibration: currentCalibration,
         pageWidthPx: renderedPage.width,
@@ -3210,39 +3491,55 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         language,
         sourceCanvas: renderedPage.canvas,
         crossSelectDirection: clearanceCrossDir,
+        activeRulePreset: clearanceRulePreset,
+        minClearanceMm: effectiveClearanceMinMm,
+        slabElevationMm: clearanceSlabElevationMm,
       });
     },
     [
       renderedPage,
       getFastRecognitionPool,
+      activeDwgScene?.texts,
+      activeDwgScene?.paddedBounds,
       clearanceLaserMode,
       lockedClearanceSource,
       hiddenLayerIndices,
       dwgLayers,
-      savedDuctsOnPage,
+      clearanceObstacleItemsOnPage,
       ductOuterCasingProfiles,
       currentCalibration,
       displayUnit,
       language,
       clearanceCrossDir,
+      clearanceRulePreset,
+      effectiveClearanceMinMm,
+      clearanceSlabElevationMm,
     ]
   );
 
   const handleClearanceActionAt = useCallback(
-    (rawNorm: NormalizedPoint) => {
+    (rawNorm: NormalizedPoint, saveAllSides = false) => {
       if (!renderedPage) return;
       if (clearanceLaserMode === 'PICK_SOURCE' && !lockedClearanceSource) {
         const pool = getFastRecognitionPool(rawNorm);
         const spatial =
           pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined;
+        const cadAnnotations =
+          renderedPage.cadTextAnnotations && renderedPage.cadTextAnnotations.length > 0
+            ? renderedPage.cadTextAnnotations
+            : extractNormalizedAnnotationsFromDwgTexts(
+                activeDwgScene?.texts,
+                activeDwgScene?.paddedBounds
+              );
         const picked = findClearanceSourceAtPoint({
           cursorNorm: rawNorm,
           vectorSegments: pool,
           curvePrimitives: renderedPage.curvePrimitives,
+          cadTextAnnotations: cadAnnotations,
           spatialIndex: spatial,
           hiddenLayerIndices,
           layers: dwgLayers,
-          savedDucts: savedDuctsOnPage,
+          savedDucts: clearanceObstacleItemsOnPage,
           precomputedDuctProfiles: ductOuterCasingProfiles,
           calibration: currentCalibration,
           pageWidthPx: renderedPage.width,
@@ -3262,7 +3559,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       const probe = runClearanceProbeAt(rawNorm);
       setLiveClearanceProbe(probe);
-      if (probe?.primarySpan) {
+      if (saveAllSides && probe && probe.crossSpans.length >= 2) {
+        commitAllClearanceSpans(probe.crossSpans);
+      } else if (probe?.primarySpan) {
         commitClearanceSpan(probe.primarySpan);
       } else {
         showToast(t.clearanceNoTargetHint);
@@ -3274,15 +3573,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       clearanceLaserMode,
       lockedClearanceSource,
       getFastRecognitionPool,
+      activeDwgScene?.texts,
+      activeDwgScene?.paddedBounds,
       hiddenLayerIndices,
       dwgLayers,
-      savedDuctsOnPage,
+      clearanceObstacleItemsOnPage,
       ductOuterCasingProfiles,
       currentCalibration,
       isCoarsePointer,
       showToast,
       t,
       runClearanceProbeAt,
+      commitAllClearanceSpans,
       commitClearanceSpan,
     ]
   );
@@ -6323,30 +6625,53 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const commitAngle = useCallback(
     (p1: NormalizedPoint, vertex: NormalizedPoint, p2: NormalizedPoint) => {
       pushUndoSnapshot();
-      const newItem: MeasurementItem = {
+      const baseItem: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
         type: 'ANGLE',
         points: [p1, vertex, p2],
-        label: draftMeasurementLabel.trim(),
+        label: activeMeasurementGroup ? '' : draftMeasurementLabel.trim(),
         color: TOOL_COLORS.ANGLE,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
-      setMeasurements((prev) => [...prev, newItem]);
-      setSelectedId(newItem.id);
+      const grouped = applyGroupContextToNewMeasurement(
+        baseItem,
+        activeMeasurementGroup,
+        language,
+        ductDimUnit
+      );
+      setMeasurements((prev) => [...prev, grouped.item]);
+      if (activeMeasurementGroup && grouped.nextSession !== activeMeasurementGroup) {
+        setActiveMeasurementGroup(grouped.nextSession);
+      }
+      setSelectedId(grouped.item.id);
       setDraftPoints([]);
       if (draftMeasurementLabel) setDraftMeasurementLabel('');
     },
-    [pushUndoSnapshot, draftMeasurementLabel, project.id, currentPageIndex, preferredStrokeWidth]
+    [
+      pushUndoSnapshot,
+      draftMeasurementLabel,
+      activeMeasurementGroup,
+      language,
+      ductDimUnit,
+      project.id,
+      currentPageIndex,
+      preferredStrokeWidth,
+    ]
   );
 
   const commitArea = useCallback(
     (pts: NormalizedPoint[], label = '', ductMeta?: DuctRunMetadata) => {
       if (pts.length < 3) return;
       pushUndoSnapshot();
-      const resolvedLabel = !ductMeta && !label ? draftMeasurementLabel.trim() : label;
+      const resolvedLabel =
+        !ductMeta && !label
+          ? activeMeasurementGroup
+            ? ''
+            : draftMeasurementLabel.trim()
+          : label;
       const base: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
@@ -6358,14 +6683,34 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
-      const newItem: MeasurementItem = ductMeta ? { ...base, ductMeta } : base;
-      setMeasurements((prev) => [...prev, newItem]);
-      setSelectedId(newItem.id);
+      const withDuct: MeasurementItem = ductMeta ? { ...base, ductMeta } : base;
+      const grouped = !ductMeta
+        ? applyGroupContextToNewMeasurement(
+            withDuct,
+            activeMeasurementGroup,
+            language,
+            ductDimUnit
+          )
+        : { item: withDuct, nextSession: activeMeasurementGroup };
+      setMeasurements((prev) => [...prev, grouped.item]);
+      if (!ductMeta && activeMeasurementGroup && grouped.nextSession !== activeMeasurementGroup) {
+        setActiveMeasurementGroup(grouped.nextSession);
+      }
+      setSelectedId(grouped.item.id);
       setDraftPoints([]);
       setDraftSegmentCurves([]);
       if (!ductMeta && !label && draftMeasurementLabel) setDraftMeasurementLabel('');
     },
-    [pushUndoSnapshot, draftMeasurementLabel, project.id, currentPageIndex, preferredStrokeWidth]
+    [
+      pushUndoSnapshot,
+      draftMeasurementLabel,
+      activeMeasurementGroup,
+      language,
+      ductDimUnit,
+      project.id,
+      currentPageIndex,
+      preferredStrokeWidth,
+    ]
   );
 
   const handleRunBulkDuctScan = useCallback(
@@ -7496,23 +7841,41 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const commitNote = useCallback(
     (pt: NormalizedPoint) => {
       pushUndoSnapshot();
-      const newItem: MeasurementItem = {
+      const baseItem: MeasurementItem = {
         id: `m-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         projectId: project.id,
         pageIndex: currentPageIndex,
         type: 'NOTE',
         points: [pt],
-        label: draftMeasurementLabel.trim(),
+        label: activeMeasurementGroup ? '' : draftMeasurementLabel.trim(),
         color: TOOL_COLORS.NOTE,
         strokeWidth: preferredStrokeWidth,
         createdAt: Date.now(),
       };
-      setMeasurements((prev) => [...prev, newItem]);
-      setSelectedId(newItem.id);
+      const grouped = applyGroupContextToNewMeasurement(
+        baseItem,
+        activeMeasurementGroup,
+        language,
+        ductDimUnit
+      );
+      setMeasurements((prev) => [...prev, grouped.item]);
+      if (activeMeasurementGroup && grouped.nextSession !== activeMeasurementGroup) {
+        setActiveMeasurementGroup(grouped.nextSession);
+      }
+      setSelectedId(grouped.item.id);
       if (draftMeasurementLabel) setDraftMeasurementLabel('');
       setActiveTool('PAN');
     },
-    [pushUndoSnapshot, draftMeasurementLabel, project.id, currentPageIndex, preferredStrokeWidth]
+    [
+      pushUndoSnapshot,
+      draftMeasurementLabel,
+      activeMeasurementGroup,
+      language,
+      ductDimUnit,
+      project.id,
+      currentPageIndex,
+      preferredStrokeWidth,
+    ]
   );
 
   const handleDeleteById = useCallback(
@@ -7726,7 +8089,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const handleUpdateGeneralMeasurementFields = useCallback(
     (
       id: string,
-      patch: Partial<Pick<MeasurementItem, 'curveMeta' | 'segmentSpecs'>>
+      patch: Partial<
+        Pick<
+          MeasurementItem,
+          'curveMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
+        >
+      >
     ) => {
       pushUndoSnapshot();
       setMeasurements((prev) =>
@@ -11564,10 +11932,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         }
       }
 
-      // Smart Clearance & Wall-to-Duct Gap Tool: lock source edge (in Pick Edge mode) or save measured gap line
+      // Smart Clearance & Wall-to-Duct Gap Tool: lock source edge/chain (in Pick Edge mode) or save measured gap line (Shift+Click saves all sides)
       if (activeTool === 'CLEARANCE' && !pendingQuickScale && renderedPage) {
         lastTapRef.current = null;
-        handleClearanceActionAt(rawNorm);
+        handleClearanceActionAt(rawNorm, e.shiftKey);
         return;
       }
 
@@ -14222,6 +14590,121 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     if (!pickedText) {
       showToast(t.measurePickTextNoTextToast);
+      if (!keepMode) {
+        setDuctLeaderPickTarget(null);
+      }
+      return;
+    }
+
+    if (
+      activeMeasurementGroup &&
+      (target.mode === 'MEASUREMENT_DRAFT_LABEL' ||
+        (target.mode === 'MEASUREMENT_LABEL' &&
+          targetItem &&
+          !targetItem.ductMeta &&
+          !targetItem.clearanceMeta))
+    ) {
+      let previousItemInGroup: MeasurementItem | undefined;
+      if (targetItem) {
+        const targetIdx = measurements.findIndex((m) => m.id === targetItem.id);
+        const searchEnd = targetIdx >= 0 ? targetIdx : measurements.length;
+        for (let i = searchEnd - 1; i >= 0; i--) {
+          const cand = measurements[i];
+          if (cand.groupMeta?.groupId === activeMeasurementGroup.groupId) {
+            previousItemInGroup = cand;
+            break;
+          }
+        }
+      }
+      const outcome = applyReadSpecToGroupSession({
+        session: activeMeasurementGroup,
+        parsed,
+        pickedText,
+        targetItem,
+        previousItemInGroup,
+        language,
+        dimUnit: ductDimUnit,
+      });
+      setActiveMeasurementGroup(outcome.nextSession);
+
+      if (target.mode === 'MEASUREMENT_LABEL' && targetItem && outcome.itemPatch) {
+        pushUndoSnapshot();
+        setMeasurements((prev) =>
+          prev.map((m) => (m.id === targetItem.id ? { ...m, ...outcome.itemPatch } : m))
+        );
+        setSelectedId(targetItem.id);
+        if (outcome.transitionDetected?.isReducer) {
+          const fromSz = formatDuctSizeTupleForUnit(
+            outcome.transitionDetected.fromSpec.shape,
+            outcome.transitionDetected.fromSpec.widthMm,
+            outcome.transitionDetected.fromSpec.heightMm,
+            outcome.transitionDetected.fromSpec.diameterMm,
+            ductDimUnit
+          );
+          const toSz = formatDuctSizeTupleForUnit(
+            outcome.transitionDetected.toSpec.shape,
+            outcome.transitionDetected.toSpec.widthMm,
+            outcome.transitionDetected.toSpec.heightMm,
+            outcome.transitionDetected.toSpec.diameterMm,
+            ductDimUnit
+          );
+          const alignLbl = formatReducerAlignmentShortTag(
+            outcome.transitionDetected.reducerAlignment,
+            language
+          );
+          const offSuffix =
+            outcome.transitionDetected.isOffset && outcome.transitionDetected.offsetDepthMm
+              ? ` + Offset ${outcome.transitionDetected.offsetDirection === 'DROP' ? '↓' : '↑'} ${outcome.transitionDetected.offsetDepthMm}mm`
+              : '';
+          showToast(t.groupBarAppliedReducerNotice(`${fromSz} → ${toSz}`, `${alignLbl}${offSuffix}`));
+        } else {
+          showToast(
+            t.groupBarSpecCapturedNotice(
+              formatCarriedSpecSummary(outcome.nextSession.carriedSpec, language, ductDimUnit) ||
+                pickedText
+            )
+          );
+        }
+      } else if (target.mode === 'MEASUREMENT_DRAFT_LABEL') {
+        if (outcome.transitionDetected?.isReducer) {
+          const fromSz = formatDuctSizeTupleForUnit(
+            outcome.transitionDetected.fromSpec.shape,
+            outcome.transitionDetected.fromSpec.widthMm,
+            outcome.transitionDetected.fromSpec.heightMm,
+            outcome.transitionDetected.fromSpec.diameterMm,
+            ductDimUnit
+          );
+          const toSz = formatDuctSizeTupleForUnit(
+            outcome.transitionDetected.toSpec.shape,
+            outcome.transitionDetected.toSpec.widthMm,
+            outcome.transitionDetected.toSpec.heightMm,
+            outcome.transitionDetected.toSpec.diameterMm,
+            ductDimUnit
+          );
+          const alignLbl = formatReducerAlignmentShortTag(
+            outcome.transitionDetected.reducerAlignment,
+            language
+          );
+          const offSuffix =
+            outcome.transitionDetected.isOffset && outcome.transitionDetected.offsetDepthMm
+              ? ` + Offset ${outcome.transitionDetected.offsetDirection === 'DROP' ? '↓' : '↑'} ${outcome.transitionDetected.offsetDepthMm}mm`
+              : '';
+          showToast(t.groupBarQueuedReducerNotice(`${fromSz} → ${toSz}`, `${alignLbl}${offSuffix}`));
+        } else {
+          const summary = formatCarriedSpecSummary(
+            outcome.nextSession.carriedSpec,
+            language,
+            ductDimUnit
+          );
+          if (summary) {
+            showToast(t.groupBarSpecCapturedNotice(summary));
+          } else {
+            setDraftMeasurementLabel(pickedText);
+            showToast(t.measurePickTextAppliedToast(pickedText));
+          }
+        }
+      }
+
       if (!keepMode) {
         setDuctLeaderPickTarget(null);
       }
@@ -17025,9 +17508,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         : savedClearancePm?.calibrated
                           ? convertLength(savedClearancePm.totalValue, displayUnit, 'mm')
                           : undefined;
+                    const savedClearanceEffMinMm = item.clearanceMeta
+                      ? resolveEffectiveMinClearanceMm(item.clearanceMeta, minClearanceMm)
+                      : minClearanceMm;
                     const savedClearanceEval =
-                      item.clearanceMeta && savedClearanceGapMm !== undefined
-                        ? evaluateClearanceStatus(savedClearanceGapMm, minClearanceMm)
+                      item.clearanceMeta &&
+                      (savedClearanceGapMm !== undefined || item.clearanceMeta.isVerticalClash)
+                        ? evaluateClearanceStatus(
+                            savedClearanceGapMm,
+                            savedClearanceEffMinMm,
+                            undefined,
+                            Boolean(item.clearanceMeta.isVerticalClash)
+                          )
                         : null;
                     const savedClearanceStyle = savedClearanceEval
                       ? getClearanceStatusStyle(savedClearanceEval.status)
@@ -17827,13 +18319,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       const ly = (y1 + y2) / 2 + ny * offsetPx + offDy;
                       const clearanceStatusLine = savedClearanceEval
                         ? savedClearanceEval.status === 'CLASH'
-                          ? `✕ ${t.clearanceClashLabel}${savedClearanceEval.deficitMm ? ` (-${savedClearanceEval.deficitMm}mm)` : ''}`
+                          ? savedClearanceEval.isVerticalClash
+                            ? `✕ ${t.clearanceZClashLabel}${
+                                item.clearanceMeta?.verticalGapMm !== undefined
+                                  ? ` (${item.clearanceMeta.verticalGapMm}mm)`
+                                  : ''
+                              }`
+                            : `✕ ${t.clearanceClashLabel}${savedClearanceEval.deficitMm ? ` (-${savedClearanceEval.deficitMm}mm)` : ''}`
                           : savedClearanceEval.status === 'WARN'
                             ? `⚠ ${t.clearanceWarnLabel}`
                             : savedClearanceEval.status === 'PASS'
                               ? `✓ ${t.clearancePassLabel}`
                               : null
                         : null;
+                      const clearanceNoteLine = item.clearanceMeta?.fixNote?.trim() || '';
                       const generalTwoPtLine =
                         !item.label.trim() && generalFittings?.hasAnyFitting
                           ? generalFittings.summaryText
@@ -17851,9 +18350,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             clearanceStatusLine
                               ? `${polyMetrics.text} · ${clearanceStatusLine}`
                               : polyMetrics.text,
+                            ...(clearanceNoteLine ? [clearanceNoteLine] : []),
                           ]
                         : clearanceStatusLine
-                          ? [`${polyMetrics.text} · ${clearanceStatusLine}`]
+                          ? [
+                              `${polyMetrics.text} · ${clearanceStatusLine}`,
+                              ...(clearanceNoteLine ? [clearanceNoteLine] : []),
+                            ]
                           : generalTwoPtLine
                             ? [polyMetrics.text, generalTwoPtLine]
                             : [polyMetrics.text];
@@ -17897,6 +18400,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             }
                           />
                           {renderEndTicksSvg(x1, y1, x2, y2, strokeColor)}
+                          {item.clearanceMeta?.orientation === 'PERP' && segLen > 6 * inv && (() => {
+                            const ux = dx / segLen;
+                            const uy = dy / segLen;
+                            const px = -uy;
+                            const py = ux;
+                            const sz = 6.5 * inv;
+                            return (
+                              <polyline
+                                points={`${x2 - ux * sz},${y2 - uy * sz} ${x2 - ux * sz + px * sz},${y2 - uy * sz + py * sz} ${x2 + px * sz},${y2 + py * sz}`}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeWidth={1.3 * inv}
+                              />
+                            );
+                          })()}
                           {isP0Focused && (
                             <circle
                               cx={x1}
@@ -21105,20 +21623,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               : primary.targetKind === 'CAD_WALL'
                                 ? '#F59E0B'
                                 : '#00E5FF';
+                          const liveEffLimitMm = primary.minClearanceMm
+                            ? normalizeMinClearanceMm(primary.minClearanceMm)
+                            : effectiveClearanceMinMm;
                           const liveClearanceEval = evaluateClearanceStatus(
                             primary.trueGapMm,
-                            minClearanceMm
+                            liveEffLimitMm,
+                            undefined,
+                            Boolean(primary.isVerticalClash || probe.crossingCheck?.isVerticalClash)
                           );
                           const liveBeamColor = getClearanceStatusStyle(liveClearanceEval.status).stroke;
-                          const liveVerdictText =
-                            liveClearanceEval.status === 'CLASH'
-                              ? `✕ ${t.clearanceClashLabel}${liveClearanceEval.deficitMm ? ` (-${liveClearanceEval.deficitMm}mm)` : ''}`
-                              : liveClearanceEval.status === 'WARN'
-                                ? `⚠ ${t.clearanceWarnLabel}`
-                                : liveClearanceEval.status === 'PASS'
-                                  ? `✓ ${t.clearancePassLabel}`
-                                  : null;
-                          const surfaceSubtitle = `${t.clearanceSurfaceNames[primary.sourceKind]} · ${t.clearanceSurfaceNames[primary.targetKind]}`;
+                          const liveVerdictText = formatClearanceVerdictText(
+                            liveClearanceEval,
+                            language,
+                            false,
+                            primary.verticalGapMm ?? probe.crossingCheck?.verticalGapMm
+                          );
+                          const srcDisp = primary.sourceLabel || t.clearanceSurfaceNames[primary.sourceKind];
+                          const tgtDisp = primary.targetLabel || t.clearanceSurfaceNames[primary.targetKind];
+                          const surfaceSubtitle = `${srcDisp} · ${tgtDisp}${primary.orientation === 'PERP' ? ' · ⊥' : ''}`;
 
                           return (
                             <g>
@@ -21142,6 +21665,21 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                 strokeLinecap="round"
                               />
                               {renderEndTicksSvg(x1, y1, x2, y2, liveBeamColor)}
+                              {primary.orientation === 'PERP' && len > 6 * inv && (() => {
+                                const ux = dx / len;
+                                const uy = dy / len;
+                                const px = -uy;
+                                const py = ux;
+                                const sz = 7 * inv;
+                                return (
+                                  <polyline
+                                    points={`${x2 - ux * sz},${y2 - uy * sz} ${x2 - ux * sz + px * sz},${y2 - uy * sz + py * sz} ${x2 + px * sz},${y2 + py * sz}`}
+                                    fill="none"
+                                    stroke={liveBeamColor}
+                                    strokeWidth={1.4 * inv}
+                                  />
+                                );
+                              })()}
                               <circle
                                 cx={x1}
                                 cy={y1}
@@ -21174,6 +21712,36 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             </g>
                           );
                         })()}
+
+                        {/* Crossing 3D Elevation Clash Indicator */}
+                        {probe.crossingCheck && probe.crossingCheck.isVerticalClash && (
+                          <g>
+                            <circle
+                              cx={probe.crossingCheck.p1.x * W}
+                              cy={probe.crossingCheck.p1.y * H}
+                              r={11 * inv}
+                              fill="#FB7185"
+                              fillOpacity={0.22}
+                              stroke="#FB7185"
+                              strokeWidth={1.8 * inv}
+                            />
+                            {renderCalloutSvg(
+                              probe.crossingCheck.p1.x * W,
+                              probe.crossingCheck.p1.y * H - 22 * inv,
+                              [
+                                `✕ ${t.clearanceZClashLabel}${
+                                  probe.crossingCheck.verticalGapMm !== undefined
+                                    ? ` (${probe.crossingCheck.verticalGapMm}mm)`
+                                    : ''
+                                }`,
+                                `${probe.crossingCheck.fromLabel} ↔ ${probe.crossingCheck.toLabel}`,
+                              ],
+                              '#FB7185',
+                              true,
+                              0.95
+                            )}
+                          </g>
+                        )}
 
                         {/* Active Laser Emitter Dot */}
                         <circle
@@ -22158,6 +22726,37 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     )}
                   </div>
                 )}
+              </div>
+            )}
+
+          {renderedPage &&
+            (activeTool === 'DISTANCE' ||
+              activeTool === 'AREA' ||
+              activeTool === 'ANGLE' ||
+              activeTool === 'NOTE') &&
+            !pendingQuickScale &&
+            !isAiSelectOpen && (
+              <div onPointerDown={(e) => e.stopPropagation()} className="mt-1">
+                <MeasurementGroupBar
+                  language={language}
+                  dimUnit={ductDimUnit}
+                  activeGroup={activeMeasurementGroup}
+                  existingGroups={existingMeasurementGroups}
+                  isDraftReadActive={ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL'}
+                  onStartNewGroup={handleStartNewMeasurementGroup}
+                  onResumeGroup={handleResumeMeasurementGroup}
+                  onEndGroup={handleEndMeasurementGroup}
+                  onClearCarriedSpec={handleClearGroupCarriedSpec}
+                  onToggleDraftReadInfo={() => {
+                    tagReadMarqueeRef.current = null;
+                    setTagReadMarqueeRect(null);
+                    setDuctLeaderPickTarget((prev) =>
+                      prev?.mode === 'MEASUREMENT_DRAFT_LABEL'
+                        ? null
+                        : { mode: 'MEASUREMENT_DRAFT_LABEL' }
+                    );
+                  }}
+                />
               </div>
             )}
 
@@ -23322,16 +23921,31 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
               language={language}
               mode={clearanceLaserMode}
               crossDir={clearanceCrossDir}
+              activeRulePreset={clearanceRulePreset}
+              minClearanceMm={minClearanceMm}
+              slabElevationMm={clearanceSlabElevationMm}
               probe={activeClearanceProbe}
               lockedSource={lockedClearanceSource}
-              minClearanceMm={minClearanceMm}
+              hasAuditableDucts={ductOuterCasingProfiles.some((d) => d.isDuctCasing) || savedDuctsOnPage.length > 0}
+              onChangeRulePreset={(preset) =>
+                onUpdatePreferences({ clearanceRulePreset: preset })
+              }
               onChangeMinClearanceMm={(mm) => onUpdatePreferences({ minClearanceMm: mm })}
+              onChangeSlabElevationMm={(mm) =>
+                onUpdatePreferences({ clearanceSlabElevationMm: mm })
+              }
               onChangeMode={(next) => {
                 setClearanceLaserMode(next);
                 setLockedClearanceSource(null);
                 onUpdatePreferences({ clearanceLaserMode: next });
               }}
               onChangeCrossDir={setClearanceCrossDir}
+              onSaveAllSides={() => {
+                if (activeClearanceProbe?.crossSpans && activeClearanceProbe.crossSpans.length >= 2) {
+                  commitAllClearanceSpans(activeClearanceProbe.crossSpans);
+                }
+              }}
+              onRunAutoAudit={runPageClearanceAutoAudit}
               onUnlockSource={() => setLockedClearanceSource(null)}
             />
           )}
@@ -24259,6 +24873,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             onChangeDuctDimUnit={(unit) => onUpdatePreferences({ ductDimensionUnit: unit })}
             gaugeGuideline={ductGaugeGuideline}
             minClearanceMm={minClearanceMm}
+            onUpdateMeasurementFields={handleUpdateGeneralMeasurementFields}
             insulationEnabled={ductInsulationEnabled}
             insulationThicknessMm={ductInsulationThicknessMm}
             sheetWidthM={ductSheetWidthM}

@@ -17,11 +17,19 @@ import {
 } from 'lucide-react';
 import {
   AppLanguage,
+  ClearanceRulePreset,
+  DuctReducerAlignment,
   MeasurementItem,
   MeasurementUnit,
   PageCalibration,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
+import {
+  CLEARANCE_RULE_PRESETS,
+  DEFAULT_MIN_CLEARANCE_MM,
+  normalizeMinClearanceMm,
+  resolveEffectiveMinClearanceMm,
+} from '../utils/clearanceMeasureEngine';
 import {
   computeAngleDegrees,
   computeCurveMeasurementMetrics,
@@ -32,6 +40,7 @@ import {
   toggleMultiVertexSelection,
 } from '../utils/geometry';
 import { classifyGeneralMeasurementFittings } from '../utils/generalMeasureFittingEngine';
+import { formatSmartGroupMeasurementLabel } from '../utils/measurementGroupEngine';
 
 interface FloatingMeasurementEditBarProps {
   item: MeasurementItem;
@@ -53,7 +62,12 @@ interface FloatingMeasurementEditBarProps {
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onUpdateMeasurementFields?: (
     id: string,
-    patch: Partial<Pick<MeasurementItem, 'curveMeta' | 'segmentSpecs'>>
+    patch: Partial<
+      Pick<
+        MeasurementItem,
+        'curveMeta' | 'segmentSpecs' | 'segmentCurves' | 'groupMeta' | 'clearanceMeta' | 'label'
+      >
+    >
   ) => void;
   onOpenEditDuctSpecs?: (item: MeasurementItem) => void;
   onTransformCurve?: (id: string, action: 'FLIP' | 'SET_90' | 'SET_180' | 'SET_360') => void;
@@ -755,6 +769,199 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
             )}
           </div>
         )}
+
+      {/* Row 4 (Grouped Measurements & Reducers): Group Identity + Reducer Level Toggle (Top Straight / Middle / Bottom Straight) */}
+      {(item.groupMeta || generalFittings?.segments.some((s) => s.fittingKind === 'REDUCER')) &&
+        !item.ductMeta &&
+        !item.clearanceMeta &&
+        onUpdateMeasurementFields && (
+          <div
+            data-testid="floating-edit-group-reducer-bar"
+            className="mt-1.5 flex flex-wrap items-center gap-2 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
+          >
+            {item.groupMeta && (
+              <span className="font-semibold text-[#38BDF8]" dir="auto">
+                {item.groupMeta.groupName} · {item.groupMeta.partCode}
+              </span>
+            )}
+            {(item.groupMeta?.reducerAlignment ||
+              item.groupMeta?.transitionFromSpec ||
+              item.segmentCurves?.some((c) => c.kind === 'REDUCER') ||
+              generalFittings?.segments.some((s) => s.fittingKind === 'REDUCER')) && (
+              <div className="ms-auto flex items-center gap-1">
+                <span className="text-[#94A3B8] whitespace-nowrap">{t.reducerAlignLabel}:</span>
+                {(
+                  [
+                    { id: 'FLAT_TOP', label: t.reducerAlignFlatTop },
+                    { id: 'MIDDLE', label: t.reducerAlignMiddle },
+                    { id: 'FLAT_BOTTOM', label: t.reducerAlignFlatBottom },
+                  ] as const
+                ).map((opt) => {
+                  const curAlign: DuctReducerAlignment =
+                    item.groupMeta?.reducerAlignment ??
+                    item.segmentCurves?.find((c) => c.kind === 'REDUCER')?.reducerAlignment ??
+                    item.segmentSpecs?.find((s) => s.reducerAlignment)?.reducerAlignment ??
+                    'MIDDLE';
+                  const active = curAlign === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      data-testid={`floating-edit-reducer-align-${opt.id.toLowerCase()}`}
+                      onClick={() => {
+                        const nextSpecs = item.segmentSpecs?.map((s) =>
+                          s.autoDetectedKind === 'REDUCER' || s.reducerAlignment
+                            ? { ...s, reducerAlignment: opt.id }
+                            : s
+                        );
+                        const nextCurves = item.segmentCurves?.map((c) =>
+                          c.kind === 'REDUCER' ? { ...c, reducerAlignment: opt.id } : c
+                        );
+                        const nextGroupMeta = item.groupMeta
+                          ? { ...item.groupMeta, reducerAlignment: opt.id }
+                          : undefined;
+                        let nextLabel = item.label;
+                        if (nextGroupMeta?.isAutoNamed && nextGroupMeta.carriedSpec) {
+                          nextLabel = formatSmartGroupMeasurementLabel({
+                            groupName: nextGroupMeta.groupName,
+                            partCode: nextGroupMeta.partCode ?? `R${nextGroupMeta.seqIndex}`,
+                            itemType: item.type,
+                            isOpenElbow: item.type === 'CURVE' && !item.curveMeta?.closed,
+                            spec: nextGroupMeta.carriedSpec,
+                            transition: nextGroupMeta.transitionFromSpec
+                              ? {
+                                  fromSpec: nextGroupMeta.transitionFromSpec,
+                                  toSpec: nextGroupMeta.carriedSpec,
+                                  isReducer: true,
+                                  reducerAlignment: opt.id,
+                                  isOffset: Boolean(nextGroupMeta.offsetDirection),
+                                  offsetDirection: nextGroupMeta.offsetDirection,
+                                  offsetDepthMm: nextGroupMeta.offsetDepthMm,
+                                  alignmentReason:
+                                    opt.id === 'FLAT_TOP'
+                                      ? 'TOP_FLUSH'
+                                      : opt.id === 'FLAT_BOTTOM'
+                                        ? 'BOTTOM_FLUSH'
+                                        : 'CENTER_ALIGNED',
+                                }
+                              : undefined,
+                            language,
+                            dimUnit: displayUnit === 'cm' ? 'cm' : 'mm',
+                          });
+                        }
+                        onUpdateMeasurementFields(item.id, {
+                          ...(nextSpecs ? { segmentSpecs: nextSpecs } : {}),
+                          ...(nextCurves ? { segmentCurves: nextCurves } : {}),
+                          ...(nextGroupMeta ? { groupMeta: nextGroupMeta } : {}),
+                          ...(nextLabel !== item.label ? { label: nextLabel } : {}),
+                        });
+                      }}
+                      className={`rounded px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap transition-colors ${
+                        active
+                          ? 'bg-[#F59E0B] text-[#0B0F14]'
+                          : 'bg-[#0B0F14] text-[#94A3B8] hover:bg-[#1C2632] hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+      {/* Row 3 (Clearance Measurements): Per-Gap Rule Preset, Min Gap Override, 3D Z-Check & Fix Note */}
+      {item.clearanceMeta && onUpdateMeasurementFields && (
+        <div
+          data-testid="floating-edit-clearance-bar"
+          className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
+        >
+          <select
+            data-testid="floating-edit-clearance-rule"
+            aria-label={t.clearanceRulePresetLabel}
+            value={item.clearanceMeta.rulePreset ?? 'WALL_DUCT'}
+            onChange={(e) => {
+              const nextPreset = e.target.value as ClearanceRulePreset;
+              const nextMin =
+                nextPreset !== 'CUSTOM'
+                  ? CLEARANCE_RULE_PRESETS[nextPreset].defaultMinMm
+                  : item.clearanceMeta?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM;
+              onUpdateMeasurementFields(item.id, {
+                clearanceMeta: {
+                  ...item.clearanceMeta!,
+                  rulePreset: nextPreset,
+                  minClearanceMm: nextMin,
+                },
+              });
+            }}
+            className="min-h-[34px] rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#00E5FF] outline-none sm:min-h-[26px]"
+          >
+            {(
+              ['WALL_DUCT', 'DUCT_DUCT', 'ACCESS_SIDE', 'VERTICAL_Z', 'CUSTOM'] as const
+            ).map((rp) => (
+              <option key={rp} value={rp}>
+                {t.clearanceRuleShortNames[rp]}
+              </option>
+            ))}
+          </select>
+
+          <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
+            <span className="whitespace-nowrap">{t.minClearanceLabel}</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={5}
+              max={5000}
+              step={5}
+              dir="ltr"
+              data-testid="floating-edit-clearance-min-input"
+              value={resolveEffectiveMinClearanceMm(item.clearanceMeta, DEFAULT_MIN_CLEARANCE_MM)}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                if (!Number.isFinite(val) || val <= 0) return;
+                onUpdateMeasurementFields(item.id, {
+                  clearanceMeta: {
+                    ...item.clearanceMeta!,
+                    rulePreset: 'CUSTOM',
+                    minClearanceMm: normalizeMinClearanceMm(val),
+                  },
+                });
+              }}
+              className="font-mono-tabular min-h-[28px] w-14 bg-transparent text-end text-[11px] font-bold text-[#00E5FF] outline-none sm:min-h-0"
+            />
+            <span className="text-[10px]">mm</span>
+          </label>
+
+          {item.clearanceMeta.verticalGapMm !== undefined && (
+            <span
+              dir="ltr"
+              className={`font-mono-tabular font-semibold ${
+                item.clearanceMeta.isVerticalClash ? 'text-[#FB7185]' : 'text-[#38BDF8]'
+              }`}
+            >
+              Z {item.clearanceMeta.verticalGapMm >= 0 ? `+${item.clearanceMeta.verticalGapMm}` : item.clearanceMeta.verticalGapMm}mm
+            </span>
+          )}
+
+          <input
+            type="text"
+            dir="auto"
+            data-testid="floating-edit-clearance-fixnote"
+            value={item.clearanceMeta.fixNote ?? ''}
+            placeholder={t.clearanceFixNotePlaceholder}
+            onChange={(e) => {
+              onUpdateMeasurementFields(item.id, {
+                clearanceMeta: {
+                  ...item.clearanceMeta!,
+                  fixNote: e.target.value || undefined,
+                },
+              });
+            }}
+            className="min-h-[34px] min-w-[140px] flex-1 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[26px]"
+          />
+        </div>
+      )}
     </aside>
   );
 };

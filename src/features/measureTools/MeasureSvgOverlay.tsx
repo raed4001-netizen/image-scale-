@@ -28,7 +28,11 @@ import {
   VisibleBulkLabelSelection,
 } from '../../utils/geometry';
 import { formatVisualPolarAngleDeg, HoveredVectorShapeHit } from '../../utils/snapEngine';
-import { evaluateClearanceStatus, getClearanceStatusStyle } from '../../utils/clearanceMeasureEngine';
+import {
+  evaluateClearanceStatus,
+  getClearanceStatusStyle,
+  resolveEffectiveMinClearanceMm,
+} from '../../utils/clearanceMeasureEngine';
 import { resolveRunSectionsWithElevations } from '../../utils/hvacSectionSizingEngine';
 import {
   resolveDoubleWallSegmentStartWidths,
@@ -450,9 +454,17 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
             : savedClearancePm?.calibrated
               ? convertLength(savedClearancePm.totalValue, displayUnit, 'mm')
               : undefined;
+        const savedClearanceEffMinMm = item.clearanceMeta
+          ? resolveEffectiveMinClearanceMm(item.clearanceMeta, minClearanceMm)
+          : minClearanceMm;
         const savedClearanceEval =
-          item.clearanceMeta && savedClearanceGapMm !== undefined
-            ? evaluateClearanceStatus(savedClearanceGapMm, minClearanceMm)
+          item.clearanceMeta && (savedClearanceGapMm !== undefined || item.clearanceMeta.isVerticalClash)
+            ? evaluateClearanceStatus(
+                savedClearanceGapMm,
+                savedClearanceEffMinMm,
+                undefined,
+                Boolean(item.clearanceMeta.isVerticalClash)
+              )
             : null;
         const savedClearanceStyle = savedClearanceEval
           ? getClearanceStatusStyle(savedClearanceEval.status)
@@ -1179,24 +1191,33 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
           const ly = (y1 + y2) / 2 + ny * offsetPx + offDy;
           const clearanceStatusLine = savedClearanceEval
             ? savedClearanceEval.status === 'CLASH'
-              ? `✕ ${t.clearanceClashLabel}${savedClearanceEval.deficitMm ? ` (-${savedClearanceEval.deficitMm}mm)` : ''}`
+              ? savedClearanceEval.isVerticalClash
+                ? `✕ ${t.clearanceZClashLabel}${
+                    item.clearanceMeta?.verticalGapMm !== undefined
+                      ? ` (${item.clearanceMeta.verticalGapMm}mm)`
+                      : ''
+                  }`
+                : `✕ ${t.clearanceClashLabel}${savedClearanceEval.deficitMm ? ` (-${savedClearanceEval.deficitMm}mm)` : ''}`
               : savedClearanceEval.status === 'WARN'
                 ? `⚠ ${t.clearanceWarnLabel}`
                 : savedClearanceEval.status === 'PASS'
                   ? `✓ ${t.clearancePassLabel}`
                   : null
             : null;
+          const clearanceNoteLine = item.clearanceMeta?.fixNote?.trim() || '';
           const lines = item.label.trim()
             ? [
                 item.label.trim(),
                 clearanceStatusLine
                   ? `${polyMetrics.text} · ${clearanceStatusLine}`
                   : polyMetrics.text,
+                ...(clearanceNoteLine ? [clearanceNoteLine] : []),
               ]
             : [
                 clearanceStatusLine
                   ? `${polyMetrics.text} · ${clearanceStatusLine}`
                   : polyMetrics.text,
+                ...(clearanceNoteLine ? [clearanceNoteLine] : []),
               ];
           const isP0Focused =
             focusedVertex?.scope === 'MEASUREMENT' &&
@@ -1232,6 +1253,21 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
                 strokeDasharray={item.clearanceMeta ? `${5.5 * inv} ${3 * inv}` : undefined}
               />
               {renderEndTicksSvg(inv, x1, y1, x2, y2, strokeColor)}
+              {item.clearanceMeta?.orientation === 'PERP' && segLen > 6 * inv && (() => {
+                const ux = dx / segLen;
+                const uy = dy / segLen;
+                const px = -uy;
+                const py = ux;
+                const sz = 6.5 * inv;
+                return (
+                  <polyline
+                    points={`${x2 - ux * sz},${y2 - uy * sz} ${x2 - ux * sz + px * sz},${y2 - uy * sz + py * sz} ${x2 + px * sz},${y2 + py * sz}`}
+                    fill="none"
+                    stroke={strokeColor}
+                    strokeWidth={1.3 * inv}
+                  />
+                );
+              })()}
               {isP0Focused && (
                 <circle
                   cx={x1}

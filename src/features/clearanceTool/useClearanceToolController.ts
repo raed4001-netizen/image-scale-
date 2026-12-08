@@ -2,7 +2,9 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type {
   AppLanguage,
   CadLayerInfo,
+  CadTextAnnotation,
   ClearanceLaserMode,
+  ClearanceRulePreset,
   MeasurementItem,
   MeasurementUnit,
   NormalizedPoint,
@@ -17,10 +19,14 @@ import {
   buildDuctOuterCasingProfiles,
   ClearanceProbeResult,
   ClearanceSpanCandidate,
+  deduplicateClearanceSpans,
+  DEFAULT_MIN_CLEARANCE_MM,
   DuctOuterCasingProfile,
   findClearanceSourceAtPoint,
+  getPresetMinClearanceMm,
   LockedClearanceSource,
   resolveClearanceProbe,
+  runClearanceAutoAudit,
 } from '../../utils/clearanceMeasureEngine';
 import { buildClearanceMeasurementPayload } from './clearanceHelpers';
 
@@ -35,11 +41,15 @@ export interface UseClearanceToolControllerParams {
   currentCalibration: PageCalibration | undefined;
   dwgLayers: CadLayerInfo[];
   hiddenLayerIndices: ReadonlySet<number>;
+  cadTextAnnotations?: CadTextAnnotation[];
   displayUnit: MeasurementUnit;
   language: AppLanguage;
   preferredStrokeWidth: number;
   clearanceColor: string;
   initialClearanceLaserMode: ClearanceLaserMode;
+  activeRulePreset?: ClearanceRulePreset;
+  minClearanceMm?: number;
+  slabElevationMm?: number;
   zoom: number;
   isCoarsePointer: boolean;
   isPanningGesture: boolean;
@@ -73,11 +83,15 @@ export function useClearanceToolController({
   currentCalibration,
   dwgLayers,
   hiddenLayerIndices,
+  cadTextAnnotations,
   displayUnit,
   language,
   preferredStrokeWidth,
   clearanceColor,
   initialClearanceLaserMode,
+  activeRulePreset,
+  minClearanceMm = DEFAULT_MIN_CLEARANCE_MM,
+  slabElevationMm,
   zoom,
   isCoarsePointer,
   isPanningGesture,
@@ -107,24 +121,39 @@ export function useClearanceToolController({
   const [lockedClearanceSource, setLockedClearanceSource] =
     useState<LockedClearanceSource | null>(null);
 
-  const savedDuctsOnPage = useMemo(
-    () => currentPageMeasurements.filter((m) => Boolean(m.ductMeta) && m.points.length >= 2),
+  const solidObjectsOnPage = useMemo(
+    () =>
+      currentPageMeasurements.filter(
+        (m) =>
+          !m.clearanceMeta &&
+          m.type !== 'NOTE' &&
+          m.type !== 'ANGLE' &&
+          m.points.length >= 2
+      ),
     [currentPageMeasurements]
   );
 
   const ductOuterCasingProfiles = useMemo<DuctOuterCasingProfile[]>(() => {
-    if (!renderedPage || activeTool !== 'CLEARANCE' || savedDuctsOnPage.length === 0) return [];
+    if (!renderedPage || activeTool !== 'CLEARANCE' || solidObjectsOnPage.length === 0) return [];
     return buildDuctOuterCasingProfiles(
-      savedDuctsOnPage,
+      solidObjectsOnPage,
       currentCalibration,
       renderedPage.width,
       renderedPage.height
     );
-  }, [renderedPage, activeTool, savedDuctsOnPage, currentCalibration]);
+  }, [renderedPage, activeTool, solidObjectsOnPage, currentCalibration]);
 
   useEffect(() => {
     setLockedClearanceSource(null);
   }, [currentPageIndex]);
+
+  const effectiveRuleMinMm = useMemo(
+    () =>
+      activeRulePreset && activeRulePreset !== 'CUSTOM'
+        ? getPresetMinClearanceMm(activeRulePreset, minClearanceMm)
+        : minClearanceMm,
+    [activeRulePreset, minClearanceMm]
+  );
 
   const commitClearanceSpan = useCallback(
     (span: ClearanceSpanCandidate) => {
@@ -138,6 +167,8 @@ export function useClearanceToolController({
         language,
         preferredStrokeWidth,
         strokeColor: clearanceColor,
+        activeRulePreset,
+        minClearanceMm: effectiveRuleMinMm,
       });
       setMeasurements((prev) => [...prev, newItem]);
       setSelectedId(newItem.id);
@@ -152,12 +183,130 @@ export function useClearanceToolController({
       language,
       preferredStrokeWidth,
       clearanceColor,
+      activeRulePreset,
+      effectiveRuleMinMm,
       setMeasurements,
       setSelectedId,
       showToast,
       t,
     ]
   );
+
+  const commitAllCrossSpans = useCallback(
+    (spans: ClearanceSpanCandidate[]) => {
+      if (!renderedPage || spans.length === 0) return;
+      const aspect = Math.max(0.05, renderedPage.width / Math.max(1, renderedPage.height));
+      const uniqueSpans = deduplicateClearanceSpans(spans, aspect, 0.012);
+      if (uniqueSpans.length === 0) return;
+      pushUndoSnapshot();
+      const nowBase = Date.now();
+      const created = uniqueSpans.map((sp, idx) =>
+        buildClearanceMeasurementPayload({
+          projectId,
+          pageIndex: currentPageIndex,
+          span: sp,
+          clearanceLaserMode,
+          language,
+          preferredStrokeWidth,
+          strokeColor: clearanceColor,
+          now: nowBase + idx,
+          activeRulePreset,
+          minClearanceMm: effectiveRuleMinMm,
+        })
+      );
+      setMeasurements((prev) => [...prev, ...created]);
+      setSelectedId(created[0].id);
+      showToast(t.clearanceSavedAllNotice(created.length));
+    },
+    [
+      renderedPage,
+      pushUndoSnapshot,
+      projectId,
+      currentPageIndex,
+      clearanceLaserMode,
+      language,
+      preferredStrokeWidth,
+      clearanceColor,
+      activeRulePreset,
+      effectiveRuleMinMm,
+      setMeasurements,
+      setSelectedId,
+      showToast,
+      t,
+    ]
+  );
+
+  const runAutoAuditOnPage = useCallback(() => {
+    if (!renderedPage) return;
+    const audit = runClearanceAutoAudit({
+      vectorSegments: renderedPage.vectorSegments,
+      curvePrimitives: renderedPage.curvePrimitives,
+      cadTextAnnotations: cadTextAnnotations ?? renderedPage.cadTextAnnotations,
+      spatialIndex: renderedPage.spatialIndex,
+      hiddenLayerIndices,
+      layers: dwgLayers,
+      savedMeasurements: currentPageMeasurements,
+      calibration: currentCalibration,
+      pageWidthPx: renderedPage.width,
+      pageHeightPx: renderedPage.height,
+      displayUnit,
+      language,
+      slabElevationMm,
+      activeRulePreset,
+      minClearanceMm: effectiveRuleMinMm,
+    });
+    if (audit.spans.length === 0) {
+      showToast(t.clearanceAuditEmptyNotice);
+      return;
+    }
+    pushUndoSnapshot();
+    const nowBase = Date.now();
+    const created = audit.spans.map((sp, idx) =>
+      buildClearanceMeasurementPayload({
+        projectId,
+        pageIndex: currentPageIndex,
+        span: sp,
+        clearanceLaserMode: 'AUTO_PAIR',
+        language,
+        preferredStrokeWidth,
+        strokeColor: clearanceColor,
+        now: nowBase + idx,
+        activeRulePreset: sp.rulePreset ?? activeRulePreset,
+        minClearanceMm: sp.minClearanceMm ?? effectiveRuleMinMm,
+        isAutoAudit: true,
+      })
+    );
+    setMeasurements((prev) => [...prev, ...created]);
+    const firstClash = created.find(
+      (c) =>
+        c.clearanceMeta?.isVerticalClash ||
+        (c.clearanceMeta?.trueGapMm !== undefined &&
+          c.clearanceMeta.trueGapMm < (c.clearanceMeta.minClearanceMm ?? effectiveRuleMinMm))
+    );
+    setSelectedId((firstClash ?? created[0]).id);
+    showToast(t.clearanceAuditDoneNotice(created.length, audit.clashCount));
+  }, [
+    renderedPage,
+    cadTextAnnotations,
+    hiddenLayerIndices,
+    dwgLayers,
+    currentPageMeasurements,
+    currentCalibration,
+    displayUnit,
+    language,
+    slabElevationMm,
+    activeRulePreset,
+    effectiveRuleMinMm,
+    pushUndoSnapshot,
+    projectId,
+    currentPageIndex,
+    preferredStrokeWidth,
+    clearanceColor,
+    setMeasurements,
+    setSelectedId,
+    showToast,
+    t,
+  ]);
 
   const runClearanceProbeAt = useCallback(
     (rawNorm: NormalizedPoint): ClearanceProbeResult | null => {
@@ -171,10 +320,11 @@ export function useClearanceToolController({
         lockedSource: lockedClearanceSource,
         vectorSegments: pool,
         curvePrimitives: renderedPage.curvePrimitives,
+        cadTextAnnotations: cadTextAnnotations ?? renderedPage.cadTextAnnotations,
         spatialIndex: spatial,
         hiddenLayerIndices,
         layers: dwgLayers,
-        savedDucts: savedDuctsOnPage,
+        savedDucts: solidObjectsOnPage,
         precomputedDuctProfiles: ductOuterCasingProfiles,
         calibration: currentCalibration,
         pageWidthPx: renderedPage.width,
@@ -183,6 +333,9 @@ export function useClearanceToolController({
         language,
         sourceCanvas: renderedPage.canvas,
         crossSelectDirection: clearanceCrossDir,
+        activeRulePreset,
+        minClearanceMm: effectiveRuleMinMm,
+        slabElevationMm,
       });
     },
     [
@@ -190,19 +343,23 @@ export function useClearanceToolController({
       getFastRecognitionPool,
       clearanceLaserMode,
       lockedClearanceSource,
+      cadTextAnnotations,
       hiddenLayerIndices,
       dwgLayers,
-      savedDuctsOnPage,
+      solidObjectsOnPage,
       ductOuterCasingProfiles,
       currentCalibration,
       displayUnit,
       language,
       clearanceCrossDir,
+      activeRulePreset,
+      effectiveRuleMinMm,
+      slabElevationMm,
     ]
   );
 
   const handleClearanceActionAt = useCallback(
-    (rawNorm: NormalizedPoint) => {
+    (rawNorm: NormalizedPoint, saveAllSides = false) => {
       if (!renderedPage) return;
       if (clearanceLaserMode === 'PICK_SOURCE' && !lockedClearanceSource) {
         const pool = getFastRecognitionPool(rawNorm);
@@ -212,10 +369,11 @@ export function useClearanceToolController({
           cursorNorm: rawNorm,
           vectorSegments: pool,
           curvePrimitives: renderedPage.curvePrimitives,
+          cadTextAnnotations: cadTextAnnotations ?? renderedPage.cadTextAnnotations,
           spatialIndex: spatial,
           hiddenLayerIndices,
           layers: dwgLayers,
-          savedDucts: savedDuctsOnPage,
+          savedDucts: solidObjectsOnPage,
           precomputedDuctProfiles: ductOuterCasingProfiles,
           calibration: currentCalibration,
           pageWidthPx: renderedPage.width,
@@ -234,7 +392,9 @@ export function useClearanceToolController({
       }
 
       const probe = runClearanceProbeAt(rawNorm);
-      if (probe?.primarySpan) {
+      if (saveAllSides && probe && probe.crossSpans.length >= 2) {
+        commitAllCrossSpans(probe.crossSpans);
+      } else if (probe?.primarySpan) {
         commitClearanceSpan(probe.primarySpan);
       } else {
         showToast(t.clearanceNoTargetHint);
@@ -246,20 +406,21 @@ export function useClearanceToolController({
       clearanceLaserMode,
       lockedClearanceSource,
       getFastRecognitionPool,
+      cadTextAnnotations,
       hiddenLayerIndices,
       dwgLayers,
-      savedDuctsOnPage,
+      solidObjectsOnPage,
       ductOuterCasingProfiles,
       currentCalibration,
       isCoarsePointer,
       showToast,
       t,
       runClearanceProbeAt,
+      commitAllCrossSpans,
       commitClearanceSpan,
     ]
   );
 
-  // Single derived probe without duplicate liveClearanceProbe state or duplicate hoverNorm effect
   const activeClearanceProbe = useMemo<ClearanceProbeResult | null>(() => {
     if (
       activeTool !== 'CLEARANCE' ||
@@ -316,12 +477,14 @@ export function useClearanceToolController({
     setClearanceCrossDir,
     lockedClearanceSource,
     setLockedClearanceSource,
-    savedDuctsOnPage,
+    savedDuctsOnPage: solidObjectsOnPage,
     ductOuterCasingProfiles,
     activeClearanceProbe,
     runClearanceProbeAt,
     handleClearanceActionAt,
     commitClearanceSpan,
+    commitAllCrossSpans,
+    runAutoAuditOnPage,
     handleChangeClearanceLaserMode,
     handleUnlockClearanceSource,
   };

@@ -365,5 +365,60 @@ describe('offlineHtmlExport', () => {
     assert.ok(enRes.htmlContent.includes('750 → 500'));
     assert.ok(enRes.htmlContent.includes('450 → 350'));
   });
+
+  it('exports Clearance & 3D Elevation Clash Schedule with rule presets, Z-clashes, and fix notes in Offline HTML', () => {
+    const clearanceItem: MeasurementItem = {
+      id: 'clr-z-1',
+      projectId: 'proj-html',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.2, y: 0.2 },
+        { x: 0.205, y: 0.2 },
+      ],
+      label: 'GAP · SA-1 ↔ RA-2',
+      color: '#FB7185',
+      createdAt: 20,
+      clearanceMeta: {
+        mode: 'AUTO_PAIR',
+        sourceKind: 'DUCT_OUTER',
+        targetKind: 'DUCT_OUTER',
+        sourceLabel: 'SA-1',
+        targetLabel: 'RA-2',
+        orientation: 'PERP',
+        trueGapMm: 0,
+        rulePreset: 'VERTICAL_Z',
+        minClearanceMm: 150,
+        verticalGapMm: -180,
+        isVerticalClash: true,
+        fixNote: 'Route RA-2 below 2800 BOP',
+        isAutoAudit: true,
+      },
+    };
+
+    const res = buildQuantitiesOfflineHtml({
+      project: PROJECT,
+      measurements: [DUCT_ITEM, clearanceItem],
+      calibrations: { 0: CALIBRATION },
+      pageDimensions: { 0: { width: 1000, height: 1000 } },
+      displayUnit: 'mm',
+      language: 'en',
+      ductDimUnit: 'mm',
+    });
+
+    assert.ok(res.htmlContent.includes('data-schedule="clearances"'));
+    assert.ok(res.htmlContent.includes('Clearance &amp; 3D Elevation Clash Schedule'));
+    assert.ok(res.htmlContent.includes('Z-CLASH'));
+    assert.ok(res.htmlContent.includes('Route RA-2 below 2800 BOP'));
+
+    const payload = extractOfflineHtmlCalculatorData(res.htmlContent);
+    assert.ok(payload);
+    assert.equal(payload.clearances.length, 1);
+    assert.equal(payload.clearances[0].rulePreset, 'VERTICAL_Z');
+    assert.equal(payload.clearances[0].isVerticalClash, true);
+    assert.equal(payload.clearances[0].verticalGapMm, -180);
+    assert.equal(payload.clearances[0].fixNote, 'Route RA-2 below 2800 BOP');
+    assert.equal(payload.clearances[0].isAutoAudit, true);
+  });
 });
 

@@ -2,6 +2,8 @@ import {
   AppLanguage,
   DuctElevationRef,
   DuctGaugeGuidelineConfig,
+  DuctOffsetDirection,
+  DuctReducerAlignment,
   DuctSegmentCurve,
   DuctSegmentSpec,
   HvacSystemCategory,
@@ -9,6 +11,10 @@ import {
   MeasurementUnit,
   PageCalibration,
 } from '../types/scalemeter';
+import {
+  formatReducerAlignmentShortTag,
+  inferReducerAndLevelTransition,
+} from './measurementGroupEngine';
 import {
   computeCurveMeasurementMetrics,
   computePolylineMetrics,
@@ -54,10 +60,11 @@ export interface GeneralMeasureSegmentClassification {
   elbowAngleDeg?: number;
   elbowHeelRadiusMm?: number;
   elbowHeelLengthMm?: number;
-  offsetDirection?: 'RISE' | 'DROP';
+  offsetDirection?: DuctOffsetDirection;
   offsetDepthMm?: number;
   fromSizeText?: string;
   toSizeText?: string;
+  reducerAlignment?: DuctReducerAlignment;
 }
 
 export interface GeneralMeasureItemFittingsSummary {
@@ -142,7 +149,7 @@ function getSpecSizeTuple(
 }
 
 export function classifyGeneralMeasurementFittings(
-  item: Pick<MeasurementItem, 'type' | 'points' | 'label' | 'curveMeta' | 'segmentCurves' | 'segmentSpecs'>,
+  item: Pick<MeasurementItem, 'type' | 'points' | 'label' | 'curveMeta' | 'segmentCurves' | 'segmentSpecs' | 'groupMeta'>,
   pageWidthPx: number,
   pageHeightPx: number,
   calibration: PageCalibration | undefined,
@@ -176,6 +183,7 @@ export function classifyGeneralMeasurementFittings(
   let prevH: number | undefined;
   let prevD: number | undefined;
   let prevEl: number | undefined;
+  let prevElRef: DuctElevationRef | undefined;
 
   for (let i = 0; i < segCount; i++) {
     const spec = specsByIdx.get(i);
@@ -185,15 +193,69 @@ export function classifyGeneralMeasurementFittings(
       spec?.elevationMm !== undefined && Number.isFinite(spec.elevationMm)
         ? Math.round(spec.elevationMm)
         : prevEl;
+    const curElRef = spec?.elevationRef ?? prevElRef;
 
     const prevSizeText = formatDuctSizeTupleForUnit(prevShape, prevW, prevH, prevD, dimUnit);
     const curSizeText = sizeInfo.sizeText;
-    const hasSizeChange = Boolean(
+    const curveReducer = Boolean(
+      curve?.kind === 'REDUCER' && (curve.endWidthMm || curve.endDiameterMm)
+    );
+    const hasInterSegSizeChange = Boolean(
       i > 0 &&
         prevSizeText &&
         curSizeText &&
         prevSizeText !== curSizeText
     );
+    const hasSizeChange = hasInterSegSizeChange || curveReducer;
+
+    const reducerEndShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' = curveReducer
+      ? curve?.endDiameterMm && !curve?.endWidthMm
+        ? sizeInfo.shape === 'FLEX'
+          ? 'FLEX'
+          : 'ROUND'
+        : curve?.endWidthMm
+          ? 'RECTANGULAR'
+          : sizeInfo.shape
+      : sizeInfo.shape;
+    const reducerEndW = curveReducer ? curve?.endWidthMm : sizeInfo.widthMm;
+    const reducerEndH = curveReducer ? curve?.endHeightMm : sizeInfo.heightMm;
+    const reducerEndD = curveReducer ? curve?.endDiameterMm : sizeInfo.diameterMm;
+
+    const reducerFromSizeText = curveReducer ? curSizeText : prevSizeText;
+    const reducerToSizeText = curveReducer
+      ? formatDuctSizeTupleForUnit(reducerEndShape, reducerEndW, reducerEndH, reducerEndD, dimUnit)
+      : curSizeText;
+
+    let resolvedReducerAlignment: DuctReducerAlignment | undefined =
+      curve?.reducerAlignment ?? spec?.reducerAlignment ?? item.groupMeta?.reducerAlignment;
+    if (hasSizeChange && !resolvedReducerAlignment) {
+      if (hasInterSegSizeChange && prevW !== undefined) {
+        resolvedReducerAlignment = inferReducerAndLevelTransition(
+          {
+            shape: prevShape,
+            widthMm: prevW,
+            heightMm: prevH,
+            diameterMm: prevD,
+            system: 'OTHER',
+            elevationMm: prevEl,
+            elevationRef: prevElRef,
+            rawLabel: '',
+          },
+          {
+            shape: sizeInfo.shape,
+            widthMm: sizeInfo.widthMm,
+            heightMm: sizeInfo.heightMm,
+            diameterMm: sizeInfo.diameterMm,
+            system: 'OTHER',
+            elevationMm: curEl,
+            elevationRef: curElRef,
+            rawLabel: '',
+          }
+        ).reducerAlignment;
+      } else {
+        resolvedReducerAlignment = 'MIDDLE';
+      }
+    }
 
     const hasLevelChange =
       i > 0 &&
@@ -203,16 +265,26 @@ export function classifyGeneralMeasurementFittings(
     const signedElDelta =
       prevEl !== undefined && curEl !== undefined ? curEl - prevEl : 0;
     const absElDelta = Math.abs(signedElDelta);
-    const offsetDirection: 'RISE' | 'DROP' | undefined =
-      spec?.offsetDirection === 'RISE' || spec?.offsetDirection === 'DROP'
+    const offsetDirection: DuctOffsetDirection | undefined =
+      spec?.offsetDirection
         ? spec.offsetDirection
         : hasLevelChange
           ? signedElDelta >= 0
             ? 'RISE'
             : 'DROP'
-          : undefined;
+          : i === 0 &&
+              item.groupMeta?.offsetDirection &&
+              item.groupMeta?.offsetDepthMm !== undefined &&
+              item.groupMeta.offsetDepthMm >= 25
+            ? item.groupMeta.offsetDirection
+            : undefined;
     const offsetDepthMm =
-      spec?.offsetDepthMm ?? (hasLevelChange ? absElDelta : undefined);
+      spec?.offsetDepthMm ??
+      (hasLevelChange
+        ? absElDelta
+        : i === 0 && item.groupMeta?.offsetDepthMm !== undefined && item.groupMeta.offsetDepthMm >= 25
+          ? item.groupMeta.offsetDepthMm
+          : undefined);
 
     const isArcElbow = curve?.kind === 'ELBOW_ARC' && Boolean(curve.apex);
 
@@ -258,15 +330,18 @@ export function classifyGeneralMeasurementFittings(
       fittingKind = 'REDUCER';
       reducerCount++;
       labels.push(ar ? 'نقّاص' : 'Reducer');
-      infos.push(`${prevSizeText} → ${curSizeText} ${unitTag}`);
+      const alignTag = resolvedReducerAlignment
+        ? ` · ${formatReducerAlignmentShortTag(resolvedReducerAlignment, language)}`
+        : '';
+      infos.push(`${reducerFromSizeText} → ${reducerToSizeText} ${unitTag}${alignTag}`);
     }
 
-    if (offsetDirection && (hasLevelChange || (spec?.offsetDepthMm && spec.offsetDepthMm >= 25))) {
+    if (offsetDirection && (hasLevelChange || (offsetDepthMm && offsetDepthMm >= 25))) {
       if (fittingKind === 'STRAIGHT') {
-        fittingKind = offsetDirection === 'RISE' ? 'OFFSET_UP' : 'OFFSET_DOWN';
+        fittingKind = offsetDirection === 'DROP' ? 'OFFSET_DOWN' : 'OFFSET_UP';
       }
-      if (offsetDirection === 'RISE') offsetUpCount++;
-      else offsetDownCount++;
+      if (offsetDirection === 'DROP') offsetDownCount++;
+      else offsetUpCount++;
       labels.push(formatOffsetDisplayName(offsetDirection, language));
       if (offsetDepthMm && offsetDepthMm > 0) {
         const dirWord =
@@ -274,9 +349,13 @@ export function classifyGeneralMeasurementFittings(
             ? ar
               ? 'صعود ↑'
               : 'Up ↑'
-            : ar
-              ? 'نزول ↓'
-              : 'Down ↓';
+            : offsetDirection === 'DROP'
+              ? ar
+                ? 'نزول ↓'
+                : 'Down ↓'
+              : ar
+                ? 'جانبي ↔'
+                : 'Lateral ↔';
         infos.push(`${dirWord} ${formatMmForUnit(offsetDepthMm, dimUnit)}${unitTag}`);
       }
     }
@@ -303,11 +382,11 @@ export function classifyGeneralMeasurementFittings(
 
     segments.push({
       segmentIndex: i,
-      widthMm: sizeInfo.widthMm,
-      heightMm: sizeInfo.heightMm,
-      diameterMm: sizeInfo.diameterMm,
+      widthMm: curveReducer ? reducerEndW : sizeInfo.widthMm,
+      heightMm: curveReducer ? reducerEndH : sizeInfo.heightMm,
+      diameterMm: curveReducer ? reducerEndD : sizeInfo.diameterMm,
       elevationMm: curEl,
-      sizeText: curSizeText ? `${curSizeText} ${unitTag}` : '',
+      sizeText: reducerToSizeText ? `${reducerToSizeText} ${unitTag}` : '',
       elevationText,
       fittingKind,
       fittingLabel: labels.join(' + '),
@@ -318,15 +397,20 @@ export function classifyGeneralMeasurementFittings(
       offsetDirection,
       offsetDepthMm,
       ...(hasSizeChange
-        ? { fromSizeText: prevSizeText, toSizeText: curSizeText }
+        ? {
+            fromSizeText: reducerFromSizeText,
+            toSizeText: reducerToSizeText,
+            reducerAlignment: resolvedReducerAlignment,
+          }
         : {}),
     });
 
-    prevShape = sizeInfo.shape;
-    prevW = sizeInfo.widthMm;
-    prevH = sizeInfo.heightMm;
-    prevD = sizeInfo.diameterMm;
+    prevShape = curveReducer ? reducerEndShape : sizeInfo.shape;
+    prevW = curveReducer ? reducerEndW : sizeInfo.widthMm;
+    prevH = curveReducer ? reducerEndH : sizeInfo.heightMm;
+    prevD = curveReducer ? reducerEndD : sizeInfo.diameterMm;
     prevEl = curEl;
+    prevElRef = curElRef;
   }
 
   const hasAnyFitting =
@@ -368,8 +452,9 @@ export interface GeneralResolvedSegmentHvac {
   sizeText: string;
   isReducer: boolean;
   isOffset: boolean;
-  offsetDirection?: 'RISE' | 'DROP';
+  offsetDirection?: DuctOffsetDirection;
   offsetDepthMm?: number;
+  offsetSlantLengthMeters?: number;
   isElbowArc: boolean;
   elbowAngleDeg?: number;
   elbowRadiusClMm?: number;
@@ -384,16 +469,19 @@ export interface GeneralResolvedSegmentHvac {
   insulationSqM: number;
   fittingLabel: string;
   fittingInfo: string;
+  reducerAlignment?: DuctReducerAlignment;
 }
 
 export interface ResolvedGeneralMeasurementHvac {
   hasDuctSpecs: boolean;
   system: HvacSystemCategory;
+  groupName?: string;
   shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   widthMm?: number;
   heightMm?: number;
   diameterMm?: number;
   isReducer: boolean;
+  reducerAlignment?: DuctReducerAlignment;
   endShape?: 'RECTANGULAR' | 'ROUND' | 'FLEX';
   endWidthMm?: number;
   endHeightMm?: number;
@@ -466,7 +554,7 @@ function calcMaxSideMm(
 export function resolveGeneralMeasurementHvacSummary(
   item: Pick<
     MeasurementItem,
-    'id' | 'projectId' | 'pageIndex' | 'color' | 'createdAt' | 'type' | 'points' | 'label' | 'cadLayerName' | 'curveMeta' | 'segmentCurves' | 'segmentSpecs' | 'ductMeta' | 'clearanceMeta'
+    'id' | 'projectId' | 'pageIndex' | 'color' | 'createdAt' | 'type' | 'points' | 'label' | 'cadLayerName' | 'curveMeta' | 'segmentCurves' | 'segmentSpecs' | 'ductMeta' | 'clearanceMeta' | 'groupMeta'
   >,
   pageWidthPx: number,
   pageHeightPx: number,
@@ -484,7 +572,10 @@ export function resolveGeneralMeasurementHvacSummary(
     ? classifyHvacLayerSystem(item.cadLayerName)
     : 'OTHER';
   const system: HvacSystemCategory =
-    parsedLabel.system ?? (layerSystem !== 'OTHER' ? layerSystem : 'OTHER');
+    parsedLabel.system ??
+    item.groupMeta?.carriedSpec?.system ??
+    (layerSystem !== 'OTHER' ? layerSystem : 'OTHER');
+  const groupName = item.groupMeta?.groupName;
 
   const gaugeGuideline = options?.gaugeGuideline;
   const insEnabled = Boolean(options?.insulationEnabled);
@@ -677,6 +768,51 @@ export function resolveGeneralMeasurementHvacSummary(
         ? `${fromSizeText} → ${toSizeText}`
         : fromSizeText || '—';
 
+    let curveOffsetDir =
+      spec1?.offsetDirection ?? spec0?.offsetDirection ?? item.groupMeta?.offsetDirection;
+    let curveOffsetDepth =
+      spec1?.offsetDepthMm ?? spec0?.offsetDepthMm ?? item.groupMeta?.offsetDepthMm;
+    let inferredCurveAlign: DuctReducerAlignment | undefined;
+    if (
+      isReducer &&
+      (!curveOffsetDir || curveOffsetDepth === undefined) &&
+      (spec0?.elevationMm !== undefined || parsedLabel.elevationMm !== undefined) &&
+      (spec1?.elevationMm !== undefined || parsedLabel.endElevationMm !== undefined)
+    ) {
+      const inf = inferReducerAndLevelTransition(
+        {
+          shape: startShape,
+          widthMm: startWidth,
+          heightMm: startHeight,
+          diameterMm: startDiameter,
+          system,
+          elevationMm: spec0?.elevationMm ?? parsedLabel.elevationMm,
+          elevationRef: spec0?.elevationRef ?? parsedLabel.elevationRef,
+          rawLabel: '',
+        },
+        {
+          shape: candEndShape ?? startShape,
+          widthMm: candEndW,
+          heightMm: candEndH,
+          diameterMm: candEndD,
+          system,
+          elevationMm: spec1?.elevationMm ?? parsedLabel.endElevationMm,
+          elevationRef: spec1?.elevationRef ?? parsedLabel.endElevationRef ?? parsedLabel.elevationRef,
+          rawLabel: '',
+        }
+      );
+      inferredCurveAlign = inf.reducerAlignment;
+      if (inf.isOffset && inf.offsetDirection && inf.offsetDepthMm) {
+        curveOffsetDir = inf.offsetDirection;
+        curveOffsetDepth = inf.offsetDepthMm;
+      }
+    }
+    const hasCurveOffset = Boolean(
+      curveOffsetDir &&
+        curveOffsetDepth !== undefined &&
+        curveOffsetDepth >= 25
+    );
+
     const fittings = classifyGeneralMeasurementFittings(
       item,
       pageWidthPx,
@@ -690,11 +826,44 @@ export function resolveGeneralMeasurementHvacSummary(
       ...fittings,
       elbowCount: isCurveElbow ? 1 : 0,
       reducerCount: isReducer ? 1 : 0,
-      hasAnyFitting: isCurveElbow || isReducer,
+      offsetUpCount: hasCurveOffset && curveOffsetDir !== 'DROP' ? 1 : 0,
+      offsetDownCount: hasCurveOffset && curveOffsetDir === 'DROP' ? 1 : 0,
+      hasAnyFitting: isCurveElbow || isReducer || hasCurveOffset,
     };
 
     const elevationMm = spec0?.elevationMm ?? parsedLabel.elevationMm;
     const cfm = spec0?.cfm ?? parsedLabel.cfm;
+
+    const curveReducerAlign: DuctReducerAlignment | undefined = isReducer
+      ? item.groupMeta?.reducerAlignment ??
+        spec1?.reducerAlignment ??
+        spec0?.reducerAlignment ??
+        inferredCurveAlign ??
+        (spec0 && spec1
+          ? inferReducerAndLevelTransition(
+              {
+                shape: startShape,
+                widthMm: startWidth,
+                heightMm: startHeight,
+                diameterMm: startDiameter,
+                system,
+                elevationMm: spec0.elevationMm,
+                elevationRef: spec0.elevationRef,
+                rawLabel: '',
+              },
+              {
+                shape: candEndShape ?? startShape,
+                widthMm: candEndW,
+                heightMm: candEndH,
+                diameterMm: candEndD,
+                system,
+                elevationMm: spec1.elevationMm,
+                elevationRef: spec1.elevationRef,
+                rawLabel: '',
+              }
+            ).reducerAlignment
+          : 'MIDDLE')
+      : undefined;
 
     const seg: GeneralResolvedSegmentHvac = {
       segmentIndex: 0,
@@ -708,11 +877,18 @@ export function resolveGeneralMeasurementHvacSummary(
             startWidthMm: startWidth,
             startHeightMm: startHeight,
             startDiameterMm: startDiameter,
+            reducerAlignment: curveReducerAlign,
           }
         : {}),
       sizeText,
       isReducer,
-      isOffset: false,
+      isOffset: hasCurveOffset,
+      ...(hasCurveOffset
+        ? {
+            offsetDirection: curveOffsetDir,
+            offsetDepthMm: curveOffsetDepth,
+          }
+        : {}),
       isElbowArc: isCurveElbow,
       elbowAngleDeg,
       elbowRadiusClMm,
@@ -732,11 +908,13 @@ export function resolveGeneralMeasurementHvacSummary(
     return {
       hasDuctSpecs,
       system,
+      ...(groupName ? { groupName } : {}),
       shape: startShape,
       widthMm: startWidth,
       heightMm: startHeight,
       diameterMm: startDiameter,
       isReducer,
+      ...(curveReducerAlign ? { reducerAlignment: curveReducerAlign } : {}),
       ...(isReducer
         ? {
             endShape: candEndShape ?? startShape,
@@ -755,7 +933,7 @@ export function resolveGeneralMeasurementHvacSummary(
       ...(cfm !== undefined ? { cfm } : {}),
       ...(parsedLabel.lps !== undefined ? { lps: parsedLabel.lps } : {}),
       lengthMeters,
-      riserLengthMeters: 0,
+      riserLengthMeters: hasCurveOffset && curveOffsetDepth ? curveOffsetDepth / 1000 : 0,
       gaugeLabel,
       giAreaSqM,
       insulationSqM,
@@ -787,6 +965,34 @@ export function resolveGeneralMeasurementHvacSummary(
       existing && (existing.widthMm || existing.heightMm || existing.diameterMm)
     );
     if (i === 0 && !hasOwnSize && !hasAnyStructuredSize && (parsedLabel.widthMm || parsedLabel.diameterMm)) {
+      const singleLabelTransition =
+        segCount === 1 &&
+        parsedLabel.isReducer &&
+        parsedLabel.elevationMm !== undefined &&
+        parsedLabel.endElevationMm !== undefined
+          ? inferReducerAndLevelTransition(
+              {
+                shape: parsedLabel.shape ?? 'RECTANGULAR',
+                widthMm: parsedLabel.widthMm,
+                heightMm: parsedLabel.heightMm,
+                diameterMm: parsedLabel.diameterMm,
+                system,
+                elevationMm: parsedLabel.elevationMm,
+                elevationRef: parsedLabel.elevationRef,
+                rawLabel: '',
+              },
+              {
+                shape: parsedLabel.endShape ?? parsedLabel.shape ?? 'RECTANGULAR',
+                widthMm: parsedLabel.endWidthMm,
+                heightMm: parsedLabel.endHeightMm,
+                diameterMm: parsedLabel.endDiameterMm,
+                system,
+                elevationMm: parsedLabel.endElevationMm,
+                elevationRef: parsedLabel.endElevationRef ?? parsedLabel.elevationRef,
+                rawLabel: '',
+              }
+            )
+          : undefined;
       mergedSpecs.push({
         ...(existing ?? {}),
         segmentIndex: i,
@@ -797,8 +1003,23 @@ export function resolveGeneralMeasurementHvacSummary(
         ...(existing?.elevationMm === undefined && parsedLabel.elevationMm !== undefined
           ? { elevationMm: parsedLabel.elevationMm }
           : {}),
+        ...(existing?.elevationRef === undefined && parsedLabel.elevationRef !== undefined
+          ? { elevationRef: parsedLabel.elevationRef }
+          : {}),
         ...(existing?.cfm === undefined && parsedLabel.cfm !== undefined
           ? { cfm: parsedLabel.cfm }
+          : {}),
+        ...(singleLabelTransition && !existing?.reducerAlignment
+          ? { reducerAlignment: singleLabelTransition.reducerAlignment }
+          : {}),
+        ...(singleLabelTransition?.isOffset &&
+        !existing?.offsetDirection &&
+        singleLabelTransition.offsetDirection &&
+        singleLabelTransition.offsetDepthMm
+          ? {
+              offsetDirection: singleLabelTransition.offsetDirection,
+              offsetDepthMm: singleLabelTransition.offsetDepthMm,
+            }
           : {}),
       });
     } else if (
@@ -824,7 +1045,7 @@ export function resolveGeneralMeasurementHvacSummary(
 
   const effectiveItem: Pick<
     MeasurementItem,
-    'type' | 'points' | 'label' | 'curveMeta' | 'segmentCurves' | 'segmentSpecs'
+    'type' | 'points' | 'label' | 'curveMeta' | 'segmentCurves' | 'segmentSpecs' | 'groupMeta'
   > = {
     type: item.type,
     points: item.points,
@@ -832,6 +1053,7 @@ export function resolveGeneralMeasurementHvacSummary(
     curveMeta: item.curveMeta,
     segmentCurves: item.segmentCurves,
     segmentSpecs: mergedSpecs.length > 0 ? mergedSpecs : item.segmentSpecs,
+    groupMeta: item.groupMeta,
   };
 
   const fittings = classifyGeneralMeasurementFittings(
@@ -903,53 +1125,89 @@ export function resolveGeneralMeasurementHvacSummary(
       spec?.shape ??
       (segD && !segW ? (system === 'FLEX' ? 'FLEX' : 'ROUND') : parsedLabel.shape ?? 'RECTANGULAR');
 
-    if (i === 0) {
-      firstShape = segShape;
-      firstW = segW;
-      firstH = segH;
-      firstD = segD;
-    }
-    lastShape = segShape;
-    lastW = segW;
-    lastH = segH;
-    lastD = segD;
-
+    const curveReducerSeg = Boolean(
+      curve?.kind === 'REDUCER' && (curve.endWidthMm || curve.endDiameterMm)
+    );
     const singleSegReducer = Boolean(
       segCount === 1 &&
         parsedLabel.isReducer &&
         !hasAnyStructuredSize &&
         (parsedLabel.endWidthMm || parsedLabel.endDiameterMm)
     );
-    const isReducerSeg = cls?.fittingKind === 'REDUCER' || singleSegReducer;
-    const isOffsetSeg =
-      cls?.fittingKind === 'OFFSET_UP' || cls?.fittingKind === 'OFFSET_DOWN';
+    const segStartShape = spec?.shape ?? (segD && !segW ? (system === 'FLEX' ? 'FLEX' : 'ROUND') : parsedLabel.shape ?? 'RECTANGULAR');
+    const segStartW = spec?.widthMm ?? cls?.widthMm;
+    const segStartH = spec?.heightMm ?? cls?.heightMm;
+    const segStartD = spec?.diameterMm ?? cls?.diameterMm;
+
+    if (i === 0) {
+      firstShape = curveReducerSeg ? segStartShape : segShape;
+      firstW = curveReducerSeg ? segStartW : segW;
+      firstH = curveReducerSeg ? segStartH : segH;
+      firstD = curveReducerSeg ? segStartD : segD;
+    }
+
+    const isReducerSeg = cls?.fittingKind === 'REDUCER' || singleSegReducer || curveReducerSeg;
+    const isOffsetSeg = Boolean(
+      cls?.fittingKind === 'OFFSET_UP' ||
+        cls?.fittingKind === 'OFFSET_DOWN' ||
+        (cls?.offsetDirection && cls?.offsetDepthMm && cls.offsetDepthMm >= 25)
+    );
     if (isOffsetSeg && cls?.offsetDepthMm) {
       riserLengthMeters += cls.offsetDepthMm / 1000;
     }
 
     const prevSeg = i > 0 ? resolvedSegs[i - 1] : undefined;
-    const endShapeForSeg = singleSegReducer ? parsedLabel.endShape ?? segShape : segShape;
-    const endWForSeg = singleSegReducer ? parsedLabel.endWidthMm : segW;
-    const endHForSeg = singleSegReducer ? parsedLabel.endHeightMm : segH;
-    const endDForSeg = singleSegReducer ? parsedLabel.endDiameterMm : segD;
+    const endShapeForSeg = curveReducerSeg
+      ? curve?.endDiameterMm && !curve?.endWidthMm
+        ? segStartShape === 'FLEX'
+          ? 'FLEX'
+          : 'ROUND'
+        : curve?.endWidthMm
+          ? 'RECTANGULAR'
+          : segStartShape
+      : singleSegReducer
+        ? parsedLabel.endShape ?? segShape
+        : segShape;
+    const endWForSeg = curveReducerSeg ? curve?.endWidthMm : singleSegReducer ? parsedLabel.endWidthMm : segW;
+    const endHForSeg = curveReducerSeg ? curve?.endHeightMm : singleSegReducer ? parsedLabel.endHeightMm : segH;
+    const endDForSeg = curveReducerSeg ? curve?.endDiameterMm : singleSegReducer ? parsedLabel.endDiameterMm : segD;
+
+    lastShape = endShapeForSeg;
+    lastW = endWForSeg;
+    lastH = endHForSeg;
+    lastD = endDForSeg;
 
     const pEnd = calcDuctPerimeterMeters(endShapeForSeg, endWForSeg, endHForSeg, endDForSeg);
     const pStart = isReducerSeg
-      ? singleSegReducer
-        ? calcDuctPerimeterMeters(segShape, segW, segH, segD)
-        : prevSeg
-          ? calcDuctPerimeterMeters(prevSeg.shape, prevSeg.widthMm, prevSeg.heightMm, prevSeg.diameterMm)
-          : pEnd
+      ? curveReducerSeg
+        ? calcDuctPerimeterMeters(segStartShape, segStartW, segStartH, segStartD)
+        : singleSegReducer
+          ? calcDuctPerimeterMeters(segShape, segW, segH, segD)
+          : prevSeg
+            ? calcDuctPerimeterMeters(prevSeg.shape, prevSeg.widthMm, prevSeg.heightMm, prevSeg.diameterMm)
+            : pEnd
       : pEnd;
     const effPerim =
       isReducerSeg && pStart > 0 && pEnd > 0
         ? (pStart + pEnd) * 0.5
         : pEnd;
 
+    const effCalcMaxStartSide = curveReducerSeg
+      ? calcMaxSideMm(segStartShape, segStartW, segStartH, segStartD)
+      : calcMaxSideMm(segShape, segW, segH, segD);
+
     const isFlex = segShape === 'FLEX' || system === 'FLEX';
-    const segArea = !isFlex && segLenM > 0 && effPerim > 0 ? segLenM * effPerim : 0;
+    const segSlantM =
+      isOffsetSeg &&
+      (cls?.offsetDirection === 'RISE' || cls?.offsetDirection === 'DROP') &&
+      cls?.offsetDepthMm &&
+      cls.offsetDepthMm >= 25 &&
+      segLenM > 0
+        ? Math.hypot(segLenM, cls.offsetDepthMm / 1000)
+        : segLenM;
+    const segArea = !isFlex && segSlantM > 0 && effPerim > 0 ? segSlantM * effPerim : 0;
     const segMaxSide = Math.max(
-      calcMaxSideMm(segShape, segW, segH, segD),
+      effCalcMaxStartSide,
       calcMaxSideMm(endShapeForSeg, endWForSeg, endHForSeg, endDForSeg)
     );
     if (segMaxSide > maxSideOverall) maxSideOverall = segMaxSide;
@@ -963,13 +1221,13 @@ export function resolveGeneralMeasurementHvacSummary(
         ? computeGiWeightKg(segArea, segGauge)
         : 0;
     const segIns =
-      insEnabled && !isFlex && segLenM > 0 && effPerim > 0
+      insEnabled && !isFlex && segSlantM > 0 && effPerim > 0
         ? computeDuctInsulationWrapAreaSqM(
             endShapeForSeg,
             endWForSeg,
             endHForSeg,
             endDForSeg,
-            segLenM,
+            segSlantM,
             insThickMm
           )
         : 0;
@@ -978,10 +1236,17 @@ export function resolveGeneralMeasurementHvacSummary(
     totalWeightKg += segWeight;
     totalInsulationSqM += segIns;
 
-    const effDisplayShape = singleSegReducer ? endShapeForSeg : segShape;
+    const effDisplayShape = curveReducerSeg || singleSegReducer ? endShapeForSeg : segShape;
     const segSizeText =
       formatDuctSizeTupleForUnit(effDisplayShape, endWForSeg, endHForSeg, endDForSeg, dimUnit) ||
       '—';
+    const segReducerAlign = isReducerSeg
+      ? cls?.reducerAlignment ??
+        curve?.reducerAlignment ??
+        spec?.reducerAlignment ??
+        item.groupMeta?.reducerAlignment ??
+        'MIDDLE'
+      : undefined;
 
     resolvedSegs.push({
       segmentIndex: i,
@@ -991,10 +1256,11 @@ export function resolveGeneralMeasurementHvacSummary(
       diameterMm: endDForSeg,
       ...(isReducerSeg
         ? {
-            startShape: singleSegReducer ? segShape : prevSeg?.shape,
-            startWidthMm: singleSegReducer ? segW : prevSeg?.widthMm,
-            startHeightMm: singleSegReducer ? segH : prevSeg?.heightMm,
-            startDiameterMm: singleSegReducer ? segD : prevSeg?.diameterMm,
+            startShape: curveReducerSeg ? segStartShape : singleSegReducer ? segShape : prevSeg?.shape,
+            startWidthMm: curveReducerSeg ? segStartW : singleSegReducer ? segW : prevSeg?.widthMm,
+            startHeightMm: curveReducerSeg ? segStartH : singleSegReducer ? segH : prevSeg?.heightMm,
+            startDiameterMm: curveReducerSeg ? segStartD : singleSegReducer ? segD : prevSeg?.diameterMm,
+            reducerAlignment: segReducerAlign,
           }
         : {}),
       sizeText: segSizeText,
@@ -1002,6 +1268,7 @@ export function resolveGeneralMeasurementHvacSummary(
       isOffset: isOffsetSeg,
       offsetDirection: cls?.offsetDirection,
       offsetDepthMm: cls?.offsetDepthMm,
+      ...(isOffsetSeg ? { offsetSlantLengthMeters: segSlantM } : {}),
       isElbowArc: curve?.kind === 'ELBOW_ARC' && Boolean(curve.apex),
       elbowAngleDeg: cls?.elbowAngleDeg,
       elbowHeelRadiusMm: cls?.elbowHeelRadiusMm,
@@ -1035,6 +1302,11 @@ export function resolveGeneralMeasurementHvacSummary(
       (firstW || firstD) &&
       (endShape !== firstShape || endW !== firstW || endH !== firstH || endD !== firstD)
   );
+  const overallReducerAlignment = isReducer
+    ? item.groupMeta?.reducerAlignment ??
+      resolvedSegs.find((s) => s.isReducer)?.reducerAlignment ??
+      'MIDDLE'
+    : undefined;
 
   const hasDuctSpecs = Boolean(firstW || firstD || endW || endD);
   const overallFlex = firstShape === 'FLEX' || system === 'FLEX';
@@ -1063,11 +1335,13 @@ export function resolveGeneralMeasurementHvacSummary(
   return {
     hasDuctSpecs,
     system,
+    ...(groupName ? { groupName } : {}),
     shape: firstShape,
     widthMm: firstW,
     heightMm: firstH,
     diameterMm: firstD,
     isReducer,
+    ...(overallReducerAlignment ? { reducerAlignment: overallReducerAlignment } : {}),
     ...(isReducer
       ? {
           endShape,

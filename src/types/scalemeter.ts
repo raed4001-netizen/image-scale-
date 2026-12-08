@@ -244,6 +244,13 @@ export type ClearanceAxisOrientation = 'H' | 'V' | 'PERP';
 
 export type ClearanceStatus = 'PASS' | 'WARN' | 'CLASH' | 'UNRATED';
 
+export type ClearanceRulePreset =
+  | 'WALL_DUCT'
+  | 'DUCT_DUCT'
+  | 'ACCESS_SIDE'
+  | 'VERTICAL_Z'
+  | 'CUSTOM';
+
 export interface ClearanceMeasurementMeta {
   mode: ClearanceLaserMode;
   sourceKind: ClearanceSurfaceKind;
@@ -254,6 +261,65 @@ export interface ClearanceMeasurementMeta {
   trueGapMm?: number;
   fromDuctRunId?: string;
   toDuctRunId?: string;
+  rulePreset?: ClearanceRulePreset;
+  minClearanceMm?: number;
+  verticalGapMm?: number;
+  slabElevationMm?: number;
+  isVerticalClash?: boolean;
+  fixNote?: string;
+  isAutoAudit?: boolean;
+}
+
+export interface CarriedHvacSpecSnapshot {
+  shape: 'RECTANGULAR' | 'ROUND' | 'FLEX';
+  widthMm?: number;
+  heightMm?: number;
+  diameterMm?: number;
+  system: HvacSystemCategory;
+  elevationMm?: number;
+  elevationRef?: DuctElevationRef;
+  cfm?: number;
+  lps?: number;
+  tagId?: string;
+  rawLabel: string;
+}
+
+export interface PendingGroupTransition {
+  fromSpec: CarriedHvacSpecSnapshot;
+  toSpec: CarriedHvacSpecSnapshot;
+  isReducer: boolean;
+  reducerAlignment: DuctReducerAlignment;
+  isOffset: boolean;
+  offsetDirection?: 'RISE' | 'DROP';
+  offsetDepthMm?: number;
+  alignmentReason:
+    | 'TOP_FLUSH'
+    | 'BOTTOM_FLUSH'
+    | 'CENTER_ALIGNED'
+    | 'NEAREST_OFFSET'
+    | 'DEFAULT_MIDDLE';
+}
+
+export interface MeasurementGroupSession {
+  groupId: string;
+  groupName: string;
+  seqCounter: number;
+  carriedSpec?: CarriedHvacSpecSnapshot;
+  pendingTransition?: PendingGroupTransition;
+}
+
+export interface MeasurementGroupMeta {
+  groupId: string;
+  groupName: string;
+  seqIndex: number;
+  partCode?: string;
+  tagId?: string;
+  isAutoNamed?: boolean;
+  carriedSpec?: CarriedHvacSpecSnapshot;
+  transitionFromSpec?: CarriedHvacSpecSnapshot;
+  reducerAlignment?: DuctReducerAlignment;
+  offsetDirection?: 'RISE' | 'DROP';
+  offsetDepthMm?: number;
 }
 
 export interface MeasurementItem {
@@ -273,6 +339,7 @@ export interface MeasurementItem {
   ductMeta?: DuctRunMetadata;
   segmentCurves?: DuctSegmentCurve[];
   segmentSpecs?: DuctSegmentSpec[];
+  groupMeta?: MeasurementGroupMeta;
 }
 
 export type SmacnaGaugeCode = '26 Ga' | '24 Ga' | '22 Ga' | '20 Ga' | '18 Ga' | '16 Ga';
@@ -314,6 +381,8 @@ export interface UserPreferences {
   ductSnapMode?: DuctSnapMode;
   ductDimensionUnit?: 'mm' | 'cm';
   clearanceLaserMode?: ClearanceLaserMode;
+  clearanceRulePreset?: ClearanceRulePreset;
+  clearanceSlabElevationMm?: number;
   minClearanceMm?: number;
   clearanceWarnBufferPct?: number;
   ductInsulationEnabled?: boolean;
