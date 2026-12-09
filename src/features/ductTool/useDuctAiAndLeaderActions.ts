@@ -24,7 +24,7 @@ import type { SmartDuctDraftMetaState } from '../../components/SmartDuctRunHud';
 import type { DuctMeasurementUpdatePayload } from '../../components/QuantitiesDrawer';
 import type { DwgScene } from '../../utils/dwgEngine';
 import { renderDwgSceneToCanvas } from '../../utils/dwgEngine';
-import type { LoadedDocument } from '../../utils/pdfEngine';
+import { LoadedDocument, renderDocumentLoupePatch } from '../../utils/pdfEngine';
 import { getScaleFactorPerHeight } from '../../utils/geometry';
 import { snapAiPolylineToGeometry } from '../../utils/aiGeometrySnapper';
 import {
@@ -55,6 +55,11 @@ import {
   readDuctTagInBox,
   readDuctTagOrLeaderAtClick,
 } from '../../utils/hvacLeaderTagEngine';
+import { extractNormalizedAnnotationsInRectFromDwgTexts } from '../../utils/hvacFittingsAndSizesEngine';
+import {
+  computeBoxOcrCropPlan,
+  maskOutsideBoxCropCanvas,
+} from '../../utils/calloutBoxCropEngine';
 import { updateDuctMeasurementSegment } from '../../utils/quantitiesDuctSummary';
 
 export interface DuctLeaderPickTargetState {
@@ -1082,16 +1087,10 @@ export function useDuctAiAndLeaderActions({
   }): Promise<ParsedHvacCalloutInfo | null> => {
     if (!renderedPage) return null;
     const { roi, highlightBoxNorm, crosshairCenterNorm, isBoxSelection, contextHint } = opts;
-    const cropW = 560;
-    const cropH = Math.max(
-      240,
-      Math.min(
-        760,
-        Math.round(
-          (cropW * (roi.h * renderedPage.height)) / Math.max(1, roi.w * renderedPage.width)
-        )
-      )
-    );
+    const { cropW, cropH } =
+      isBoxSelection && highlightBoxNorm
+        ? computeBoxOcrCropPlan(highlightBoxNorm, renderedPage.width, renderedPage.height, true)
+        : computeBoxOcrCropPlan(roi, renderedPage.width, renderedPage.height, false);
     let cropCanvas: HTMLCanvasElement;
     if (doc?.sourceType === 'DWG' && activeDwgScene) {
       cropCanvas = renderDwgSceneToCanvas(
@@ -1106,6 +1105,42 @@ export function useDuctAiAndLeaderActions({
           hiddenLayerIndices,
         }
       );
+    } else if (doc?.sourceType === 'PDF') {
+      const pdfPointsW = renderedPage.pdfPointsWidth ?? renderedPage.width;
+      const desiredScale = cropW / Math.max(1, roi.w * pdfPointsW);
+      const targetPdfScale = Math.min(
+        18,
+        Math.max(renderedPage.baseScale ?? 1.65, desiredScale)
+      );
+      const patch = await renderDocumentLoupePatch(doc, currentPageIndex, {
+        normX: roi.x,
+        normY: roi.y,
+        normW: roi.w,
+        normH: roi.h,
+        canvasWidth: cropW,
+        canvasHeight: cropH,
+        targetPdfScale,
+      }).catch(() => null);
+      if (patch?.canvas) {
+        cropCanvas = patch.canvas;
+      } else {
+        cropCanvas = document.createElement('canvas');
+        cropCanvas.width = cropW;
+        cropCanvas.height = cropH;
+        const pctx = cropCanvas.getContext('2d');
+        if (!pctx) throw new Error('Canvas encoding unavailable');
+        pctx.drawImage(
+          renderedPage.canvas,
+          roi.x * renderedPage.width,
+          roi.y * renderedPage.height,
+          roi.w * renderedPage.width,
+          roi.h * renderedPage.height,
+          0,
+          0,
+          cropW,
+          cropH
+        );
+      }
     } else {
       cropCanvas = document.createElement('canvas');
       cropCanvas.width = cropW;
@@ -1127,15 +1162,17 @@ export function useDuctAiAndLeaderActions({
     const cctx = cropCanvas.getContext('2d');
     if (cctx) {
       cctx.save();
-      cctx.strokeStyle = '#00E5FF';
       if (isBoxSelection && highlightBoxNorm) {
-        const bx = ((highlightBoxNorm.x - roi.x) / Math.max(1e-6, roi.w)) * cropW;
-        const by = ((highlightBoxNorm.y - roi.y) / Math.max(1e-6, roi.h)) * cropH;
-        const bw = (highlightBoxNorm.w / Math.max(1e-6, roi.w)) * cropW;
-        const bh = (highlightBoxNorm.h / Math.max(1e-6, roi.h)) * cropH;
-        cctx.lineWidth = 3;
-        cctx.strokeRect(bx, by, bw, bh);
+        maskOutsideBoxCropCanvas(
+          cctx,
+          cropW,
+          cropH,
+          roi,
+          highlightBoxNorm,
+          Boolean(cadDarkMode && doc?.sourceType === 'DWG')
+        );
       } else {
+        cctx.strokeStyle = '#00E5FF';
         const cx = ((crosshairCenterNorm.x - roi.x) / Math.max(1e-6, roi.w)) * cropW;
         const cy = ((crosshairCenterNorm.y - roi.y) / Math.max(1e-6, roi.h)) * cropH;
         cctx.lineWidth = 2;
@@ -1578,11 +1615,22 @@ export function useDuctAiAndLeaderActions({
         : getFastRecognitionPool(boxCenter);
     const aspect = renderedPage.width / Math.max(1, renderedPage.height);
 
+    const boxAnnotations =
+      activeDwgScene?.texts &&
+      activeDwgScene.texts.length > cadTextAnnotationsList.length &&
+      activeDwgScene.paddedBounds
+        ? extractNormalizedAnnotationsInRectFromDwgTexts(
+            activeDwgScene.texts,
+            activeDwgScene.paddedBounds,
+            boxRect
+          )
+        : cadTextAnnotationsList;
+
     const res = readDuctTagInBox({
       boxRect,
       ductPoints: ductPointsForLink,
       segments: pool,
-      textAnnotations: cadTextAnnotationsList,
+      textAnnotations: boxAnnotations,
       layers: dwgLayers,
       hiddenLayerIndices,
       spatialIndex: pool === renderedPage.vectorSegments ? renderedPage.spatialIndex : undefined,
@@ -1596,29 +1644,21 @@ export function useDuctAiAndLeaderActions({
     if (!hasNumericDuctSpec(parsed) && res.needsAiFallback) {
       setIsAiReadingLeader(true);
       try {
-        const padX = Math.max(0.014, boxRect.w * 0.18);
-        const padY = Math.max(0.014, boxRect.h * 0.18);
-        const rx1 = Math.max(0, boxRect.x - padX);
-        const ry1 = Math.max(0, boxRect.y - padY);
-        const rx2 = Math.min(1, boxRect.x + boxRect.w + padX);
-        const ry2 = Math.min(1, boxRect.y + boxRect.h + padY);
-        const roi: NormalizedRect = {
-          x: rx1,
-          y: ry1,
-          w: Math.max(0.02, rx2 - rx1),
-          h: Math.max(0.02, ry2 - ry1),
-        };
+        const cropPlan = computeBoxOcrCropPlan(
+          boxRect,
+          renderedPage.width,
+          renderedPage.height,
+          true
+        );
         const aiParsed = await runAiCalloutOcr({
-          roi,
+          roi: cropPlan.roi,
           highlightBoxNorm: boxRect,
           crosshairCenterNorm: boxCenter,
           isBoxSelection: true,
-          contextHint: res.leaderLink?.rawTagText,
         });
         if (aiParsed?.found) {
           sourceUsed = 'AI';
           parsed = {
-            ...parsed,
             ...aiParsed,
             found: true,
           };

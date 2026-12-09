@@ -1,8 +1,16 @@
 import { AppLanguage, HvacSystemCategory } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import type { QuantitiesComputedRow } from './quantitiesDuctSummary';
+import { compareGaugeLabels } from './quantitiesSearchAndMatrix';
 
-export type QuantitiesGroupMode = 'NONE' | 'GROUP' | 'SYSTEM' | 'STATUS';
+export type QuantitiesGroupMode =
+  | 'NONE'
+  | 'GROUP'
+  | 'SYSTEM'
+  | 'SHAPE'
+  | 'GAUGE'
+  | 'STATUS'
+  | 'PAGE';
 
 export interface QuantitiesRowGroup {
   key: string;
@@ -52,7 +60,7 @@ function summarizeGroupMetrics(rows: QuantitiesComputedRow[]) {
 }
 
 /**
- * Organizes Quantities rows into structured buckets by Status (Not Done / Done) or System/Type.
+ * Organizes Quantities rows into structured buckets by Status, Group, System, Shape, Gauge, or Page.
  * Returns a single unheaded group when mode === 'NONE'.
  */
 export function groupQuantitiesRows(
@@ -161,17 +169,142 @@ export function groupQuantitiesRows(
     return out;
   }
 
+  if (mode === 'SHAPE') {
+    const rectRows: QuantitiesComputedRow[] = [];
+    const roundRows: QuantitiesComputedRow[] = [];
+    const flexRows: QuantitiesComputedRow[] = [];
+    const clearanceRows: QuantitiesComputedRow[] = [];
+    const generalRows: QuantitiesComputedRow[] = [];
+
+    for (const r of rows) {
+      const effShape = r.item.ductMeta?.shape ?? r.generalHvac?.shape;
+      if (effShape === 'RECTANGULAR') rectRows.push(r);
+      else if (effShape === 'ROUND') roundRows.push(r);
+      else if (effShape === 'FLEX') flexRows.push(r);
+      else if (r.item.clearanceMeta) clearanceRows.push(r);
+      else generalRows.push(r);
+    }
+
+    const out: QuantitiesRowGroup[] = [];
+    if (rectRows.length > 0) {
+      out.push({
+        key: 'shape-rectangular',
+        label: ar ? 'دكت مستطيل' : 'Rectangular Ducts',
+        accentColor: '#38BDF8',
+        rows: rectRows,
+        ...summarizeGroupMetrics(rectRows),
+      });
+    }
+    if (roundRows.length > 0) {
+      out.push({
+        key: 'shape-round',
+        label: ar ? 'دكت دائري' : 'Round Ducts',
+        accentColor: '#34D399',
+        rows: roundRows,
+        ...summarizeGroupMetrics(roundRows),
+      });
+    }
+    if (flexRows.length > 0) {
+      out.push({
+        key: 'shape-flex',
+        label: ar ? 'دكت مرن (فليكس)' : 'Flex Ducts',
+        accentColor: '#A78BFA',
+        rows: flexRows,
+        ...summarizeGroupMetrics(flexRows),
+      });
+    }
+    if (clearanceRows.length > 0) {
+      out.push({
+        key: 'type-clearance',
+        label: t.quantitiesFilterClearance,
+        accentColor: '#22D3EE',
+        rows: clearanceRows,
+        ...summarizeGroupMetrics(clearanceRows),
+      });
+    }
+    if (generalRows.length > 0) {
+      out.push({
+        key: 'type-general',
+        label: ar ? 'قياسات عامة' : 'General Measurements',
+        accentColor: '#94A3B8',
+        rows: generalRows,
+        ...summarizeGroupMetrics(generalRows),
+      });
+    }
+    return out;
+  }
+
+  if (mode === 'GAUGE') {
+    const byGauge = new Map<string, QuantitiesComputedRow[]>();
+    const nonDuctRows: QuantitiesComputedRow[] = [];
+
+    for (const r of rows) {
+      if (r.ductDetails?.gaugeLabel) {
+        const g = r.ductDetails.gaugeLabel;
+        const list = byGauge.get(g);
+        if (list) list.push(r);
+        else byGauge.set(g, [r]);
+      } else {
+        nonDuctRows.push(r);
+      }
+    }
+
+    const out: QuantitiesRowGroup[] = [];
+    const sortedGauges = Array.from(byGauge.keys()).sort(compareGaugeLabels);
+    for (const g of sortedGauges) {
+      const list = byGauge.get(g)!;
+      out.push({
+        key: `gauge-${g.toLowerCase().replace(/\s+/g, '-')}`,
+        label: g === 'FLEX' ? (ar ? 'فليكس' : 'FLEX') : `${ar ? 'جيج' : 'Gauge'} ${g}`,
+        accentColor: g === '18 Ga' || g === '16 Ga' ? '#F59E0B' : '#38BDF8',
+        rows: list,
+        ...summarizeGroupMetrics(list),
+      });
+    }
+    if (nonDuctRows.length > 0) {
+      out.push({
+        key: 'gauge-other',
+        label: t.quantitiesFilterOther,
+        accentColor: '#94A3B8',
+        rows: nonDuctRows,
+        ...summarizeGroupMetrics(nonDuctRows),
+      });
+    }
+    return out;
+  }
+
+  if (mode === 'PAGE') {
+    const byPage = new Map<number, QuantitiesComputedRow[]>();
+    for (const r of rows) {
+      const list = byPage.get(r.item.pageIndex);
+      if (list) list.push(r);
+      else byPage.set(r.item.pageIndex, [r]);
+    }
+    return Array.from(byPage.keys())
+      .sort((a, b) => a - b)
+      .map((pageIdx) => {
+        const list = byPage.get(pageIdx)!;
+        return {
+          key: `page-${pageIdx + 1}`,
+          label: `${ar ? 'صفحة' : 'Page'} ${pageIdx + 1}`,
+          accentColor: '#00E5FF',
+          rows: list,
+          ...summarizeGroupMetrics(list),
+        };
+      });
+  }
+
   // mode === 'SYSTEM': group HVAC Ducts by system, Clearances together, and General Measurements together
   const bySystem = new Map<HvacSystemCategory, QuantitiesComputedRow[]>();
   const clearanceRows: QuantitiesComputedRow[] = [];
   const generalRows: QuantitiesComputedRow[] = [];
 
   for (const r of rows) {
-    if (r.item.ductMeta) {
-      const sys = r.item.ductMeta.system;
-      const list = bySystem.get(sys);
+    const effSystem = r.item.ductMeta?.system ?? r.generalHvac?.system;
+    if (effSystem) {
+      const list = bySystem.get(effSystem);
       if (list) list.push(r);
-      else bySystem.set(sys, [r]);
+      else bySystem.set(effSystem, [r]);
     } else if (r.item.clearanceMeta) {
       clearanceRows.push(r);
     } else {
@@ -211,3 +344,4 @@ export function groupQuantitiesRows(
   }
   return out;
 }
+

@@ -700,6 +700,15 @@ export interface CadTextAnnotation {
   x: number;
   y: number;
   layerIndex?: number;
+  bounds?: {
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+  };
+  align?: 'left' | 'center' | 'right';
+  heightNorm?: number;
+  rotationRad?: number;
 }
 
 export interface RenderedPage {

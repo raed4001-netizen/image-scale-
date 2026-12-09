@@ -420,5 +420,143 @@ describe('offlineHtmlExport', () => {
     assert.equal(payload.clearances[0].fixNote, 'Route RA-2 below 2800 BOP');
     assert.equal(payload.clearances[0].isAutoAudit, true);
   });
+
+  it('embeds Size & Gauge Matrix tab, organize controls, and working zero-URL Free Offline AI JS engine', async () => {
+    const vm = await import('node:vm');
+    const enRes = buildQuantitiesOfflineHtml({
+      project: PROJECT,
+      measurements: [DUCT_ITEM],
+      calibrations: { 0: CALIBRATION },
+      pageDimensions: { 0: { width: 1000, height: 1000 } },
+      displayUnit: 'm',
+      language: 'en',
+      ductDimUnit: 'mm',
+      insulationEnabled: true,
+    });
+
+    assert.ok(!/https?:\/\//i.test(enRes.htmlContent));
+    assert.ok(enRes.htmlContent.includes('data-tab-btn="matrix"'));
+    assert.ok(enRes.htmlContent.includes('data-schedule="matrix"'));
+    assert.ok(enRes.htmlContent.includes('id="f-system"'));
+    assert.ok(enRes.htmlContent.includes('id="f-group"'));
+    assert.ok(enRes.htmlContent.includes('id="f-sort"'));
+    assert.ok(enRes.htmlContent.includes('id="offline-ai-panel"'));
+    assert.ok(enRes.htmlContent.includes('data-zone-for="m-1"'));
+
+    // Extract embedded JSON and embedded organizer/AI <script> and execute in node:vm
+    const payload = extractOfflineHtmlCalculatorData(enRes.htmlContent);
+    assert.ok(payload);
+    const scriptMatches = Array.from(
+      enRes.htmlContent.matchAll(/<script(?:[^>]*)>([\s\S]*?)<\/script>/gi)
+    );
+    const jsCode = scriptMatches[scriptMatches.length - 1]?.[1] ?? '';
+    assert.ok(jsCode.includes('evaluateOfflineAiResponse'));
+
+    const makeMockEl = (initialVal = '') => ({
+      value: initialVal,
+      textContent: '',
+      innerHTML: '',
+      className: '',
+      options: [{ value: 'ALL', textContent: 'All' }],
+      appendChild: () => {},
+      classList: { toggle: () => false, add: () => {}, remove: () => {}, contains: () => false },
+      getAttribute: () => '',
+      setAttribute: () => {},
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    });
+    const elements: Record<string, ReturnType<typeof makeMockEl>> = {
+      'scalemeter-duct-data': { ...makeMockEl(), textContent: JSON.stringify(payload) },
+      'f-system': makeMockEl('ALL'),
+      'f-shape': makeMockEl('ALL'),
+      'f-gauge': makeMockEl('ALL'),
+      'f-group': makeMockEl('NONE'),
+      'f-sort': makeMockEl('DEFAULT'),
+      'q-search': makeMockEl(''),
+      'mx-waste': makeMockEl('10'),
+      'mx-sheet-area': makeMockEl('2.98'),
+      'ai-output': makeMockEl(''),
+    };
+    const ctx = vm.createContext({
+      document: {
+        readyState: 'complete',
+        getElementById: (id: string) => elements[id] || null,
+        querySelectorAll: () => [],
+        querySelector: () => null,
+        createElement: () => makeMockEl(),
+      },
+      localStorage: {
+        store: {} as Record<string, string>,
+        getItem(k: string) { return this.store[k] ?? null; },
+        setItem(k: string, v: string) { this.store[k] = v; },
+      },
+      setTimeout,
+      Math,
+      JSON,
+      parseFloat,
+      parseInt,
+      isFinite,
+      Number,
+      String,
+      Array,
+      Object,
+    });
+    vm.runInContext(jsCode, ctx);
+
+    // 1. Matrix with 20% waste increases gross GI area and sheet count cleanly
+    const mxBase = vm.runInContext("computeSizeGaugeMatrix(0, 2.9768, 'ALL', 'ALL', 'ALL', '')", ctx);
+    const mxWaste = vm.runInContext("computeSizeGaugeMatrix(20, 2.9768, 'ALL', 'ALL', 'ALL', '')", ctx);
+    assert.ok(mxBase.rows.length >= 1);
+    assert.ok(mxWaste.totals.grossSqM > mxBase.totals.grossSqM * 1.19);
+    assert.ok(mxWaste.totals.sheets >= mxBase.totals.sheets);
+
+    // 2. English AI commands: group by gauge, waste 15%, audit, cost estimator, auto zones
+    const grpGauge = vm.runInContext("evaluateOfflineAiResponse('group by gauge')", ctx);
+    assert.equal(elements['f-group'].value, 'GAUGE');
+    assert.ok(grpGauge.bodyHtml.includes('Gauge'));
+
+    const sheetPlan = vm.runInContext("evaluateOfflineAiResponse('sheet cut plan waste 15%')", ctx);
+    assert.ok(sheetPlan.title.includes('15%'));
+    assert.ok(sheetPlan.bodyHtml.includes('Total Sheets Required'));
+
+    const auditEn = vm.runInContext("evaluateOfflineAiResponse('audit clashes and issues')", ctx);
+    assert.ok(auditEn.bodyHtml.includes('clearance') || auditEn.bodyHtml.includes('Zero clearance clashes'));
+
+    const costEn = vm.runInContext("evaluateOfflineAiResponse('price 12')", ctx);
+    assert.ok(costEn.bodyHtml.includes('Estimated Material Total'));
+
+    // 3. Arabic Offline HTML embedded AI commands
+    const arRes = buildQuantitiesOfflineHtml({
+      project: PROJECT,
+      measurements: [DUCT_ITEM],
+      calibrations: { 0: CALIBRATION },
+      pageDimensions: { 0: { width: 1000, height: 1000 } },
+      displayUnit: 'm',
+      language: 'ar',
+      ductDimUnit: 'mm',
+    });
+    assert.ok(!/https?:\/\//i.test(arRes.htmlContent));
+    const arScripts = Array.from(arRes.htmlContent.matchAll(/<script(?:[^>]*)>([\s\S]*?)<\/script>/gi));
+    const arJs = arScripts[arScripts.length - 1]?.[1] ?? '';
+    const arPayload = extractOfflineHtmlCalculatorData(arRes.htmlContent);
+    elements['scalemeter-duct-data'].textContent = JSON.stringify(arPayload);
+    elements['f-group'].value = 'NONE';
+    elements['f-system'].value = 'ALL';
+    vm.runInContext(arJs, ctx);
+
+    const arSup = vm.runInContext("evaluateOfflineAiResponse('تغذية فقط')", ctx);
+    assert.equal(elements['f-system'].value, 'SUPPLY');
+    assert.ok(arSup.title.includes('تنظيم'));
+
+    const arGauge = vm.runInContext("evaluateOfflineAiResponse('اجمع حسب الجيج')", ctx);
+    assert.equal(elements['f-group'].value, 'GAUGE');
+    assert.ok(arGauge.bodyHtml.includes('جيج'));
+
+    const arWaste = vm.runInContext("evaluateOfflineAiResponse('خطة الألواح هالك 18%')", ctx);
+    assert.ok(arWaste.title.includes('18%'));
+
+    const arAudit = vm.runInContext("evaluateOfflineAiResponse('فحص تعارضات')", ctx);
+    assert.ok(arAudit.title.includes('الفحص الهندسي'));
+  });
 });
 

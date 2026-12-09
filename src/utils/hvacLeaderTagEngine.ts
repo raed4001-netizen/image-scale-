@@ -13,6 +13,7 @@ import { isotropicDistance } from './geometry';
 import { classifyHvacLayerSystem } from './hvacDuctTakeoff';
 import { parseDuctSizeTag } from './hvacFittingsAndSizesEngine';
 import { parseAirflowFromCadText } from './hvacSectionSizingEngine';
+import { selectTextAnnotationsInBox } from './calloutBoxCropEngine';
 
 export interface ParsedHvacCalloutInfo {
   found: boolean;
@@ -1268,33 +1269,19 @@ export function readDuctTagInBox(input: {
       ? pointToPolylineClosest(boxCenter, ductPoints, aspect).closest
       : boxCenter;
 
-  const inside = textAnnotations
-    .filter((ann) => {
-      const trimmed = ann.text?.trim();
-      if (!trimmed) return false;
-      if (
-        hiddenLayerIndices &&
-        ann.layerIndex !== undefined &&
-        hiddenLayerIndices.has(ann.layerIndex)
-      ) {
-        return false;
-      }
-      if (ann.y < minY - 0.004 || ann.y > maxY + 0.004) return false;
-      if (ann.x >= minX && ann.x <= maxX) return true;
-      // Check left-, center-, and right-aligned text spans when anchor sits near box edge
-      const estSpanX = Math.min(0.14, Math.max(0.012, (trimmed.length * 0.0042) / aspect));
-      const spans: Array<[number, number]> = [
-        [ann.x, ann.x + estSpanX],
-        [ann.x - estSpanX * 0.5, ann.x + estSpanX * 0.5],
-        [ann.x - estSpanX, ann.x],
-      ];
-      return spans.some(([sLeft, sRight]) => {
-        const overlapX = Math.min(rawMaxX, sRight) - Math.max(rawMinX, sLeft);
-        const boxW = Math.max(1e-4, rawMaxX - rawMinX);
-        return overlapX > 0 && (overlapX / estSpanX >= 0.45 || overlapX / boxW >= 0.45);
-      });
-    })
-    .sort((a, b) => (Math.abs(a.y - b.y) > 0.006 ? a.y - b.y : a.x - b.x));
+  const normalizedBox: NormalizedRect = {
+    x: rawMinX,
+    y: rawMinY,
+    w: Math.max(1e-5, rawMaxX - rawMinX),
+    h: Math.max(1e-5, rawMaxY - rawMinY),
+  };
+
+  const inside = selectTextAnnotationsInBox(
+    textAnnotations,
+    normalizedBox,
+    aspect,
+    hiddenLayerIndices
+  ).sort((a, b) => (Math.abs(a.y - b.y) > 0.006 ? a.y - b.y : a.x - b.x));
 
   const texts = inside.map((a) => a.text.trim());
   const rawParsed: ParsedHvacCalloutInfo =

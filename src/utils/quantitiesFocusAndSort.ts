@@ -1,12 +1,15 @@
 import type { AppLanguage, MeasurementItem, NormalizedPoint } from '../types/scalemeter';
 import type { QuantitiesComputedRow } from './quantitiesDuctSummary';
+import { getRowMaxDimensionMm } from './quantitiesSearchAndMatrix';
 
 export type QuantitiesSortMode =
   | 'DEFAULT'
   | 'LENGTH_DESC'
   | 'AREA_DESC'
   | 'WEIGHT_DESC'
-  | 'NAME_ASC';
+  | 'SIZE_DESC'
+  | 'NAME_ASC'
+  | 'PAGE_ASC';
 
 export interface FocusPointsTarget {
   segIdx?: number;
@@ -183,6 +186,14 @@ export function sortQuantitiesRows(
         return b.lengthInUnit - a.lengthInUnit;
       });
       break;
+    case 'SIZE_DESC':
+      copy.sort((a, b) => {
+        const aDim = getRowMaxDimensionMm(a);
+        const bDim = getRowMaxDimensionMm(b);
+        if (bDim !== aDim) return bDim - aDim;
+        return (b.ductDetails?.totalWeightKg ?? 0) - (a.ductDetails?.totalWeightKg ?? 0);
+      });
+      break;
     case 'NAME_ASC':
       copy.sort((a, b) =>
         getRowDisplayName(a).localeCompare(getRowDisplayName(b), locale, {
@@ -191,7 +202,16 @@ export function sortQuantitiesRows(
         })
       );
       break;
+    case 'PAGE_ASC':
+      copy.sort((a, b) => {
+        if (a.item.pageIndex !== b.item.pageIndex) {
+          return a.item.pageIndex - b.item.pageIndex;
+        }
+        return a.item.createdAt - b.item.createdAt;
+      });
+      break;
   }
 
   return copy;
 }
+

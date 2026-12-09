@@ -25,6 +25,7 @@ import {
 import {
   AppLanguage,
   DuctGaugeGuidelineConfig,
+  HvacSystemCategory,
   MeasurementItem,
   MeasurementUnit,
   PageCalibration,
@@ -41,6 +42,7 @@ import {
   filterQuantitiesRows,
   QuantitiesClearanceStatusFilter,
   QuantitiesComputedRow,
+  QuantitiesSystemFilter,
   QuantitiesTypeFilter,
   summarizeQuantitiesTotalsFromRows,
   updateDuctMeasurementMainLine,
@@ -59,6 +61,7 @@ import {
   QuantitiesSortMode,
   sortQuantitiesRows,
 } from '../utils/quantitiesFocusAndSort';
+import { buildQuantitiesSizeGaugeMatrix } from '../utils/quantitiesSearchAndMatrix';
 import {
   isEligibleMeasurementForDuctConversion,
   MeasurementToDuctLineMode,
@@ -167,11 +170,14 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
   const [scope, setScope] = useState<'PAGE' | 'ALL'>('PAGE');
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<QuantitiesTypeFilter>('ALL');
+  const [systemFilter, setSystemFilter] = useState<QuantitiesSystemFilter>('ALL');
   const [clearanceStatusFilter, setClearanceStatusFilter] =
     useState<QuantitiesClearanceStatusFilter>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'EXPORTED'>('ALL');
   const [groupMode, setGroupMode] = useState<QuantitiesGroupMode>('NONE');
   const [sortMode, setSortMode] = useState<QuantitiesSortMode>('DEFAULT');
+  const [viewMode, setViewMode] = useState<'ROWS' | 'MATRIX'>('ROWS');
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [showDetailedBreakdown, setShowDetailedBreakdown] = useState<boolean>(true);
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const [deselectedExportIds, setDeselectedExportIds] = useState<Set<string>>(new Set());
@@ -254,9 +260,29 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
     [allScopeRows]
   );
 
+  const availableSystems = useMemo(() => {
+    const counts = new Map<HvacSystemCategory, number>();
+    for (const r of allScopeRows) {
+      const sys = r.item.ductMeta?.system ?? r.generalHvac?.system;
+      if (sys) counts.set(sys, (counts.get(sys) ?? 0) + 1);
+    }
+    const order: HvacSystemCategory[] = ['SUPPLY', 'RETURN', 'EXHAUST', 'FRESH', 'MAIN_DUCT', 'FLEX', 'OTHER'];
+    return order
+      .filter((s) => (counts.get(s) ?? 0) > 0)
+      .map((s) => ({ system: s, count: counts.get(s)! }));
+  }, [allScopeRows]);
+
   const typeAndSearchRows = useMemo(
-    () => filterQuantitiesRows(allScopeRows, searchQuery, typeFilter, clearanceStatusFilter),
-    [allScopeRows, searchQuery, typeFilter, clearanceStatusFilter]
+    () =>
+      filterQuantitiesRows(
+        allScopeRows,
+        searchQuery,
+        typeFilter,
+        clearanceStatusFilter,
+        systemFilter,
+        displayUnit
+      ),
+    [allScopeRows, searchQuery, typeFilter, clearanceStatusFilter, systemFilter, displayUnit]
   );
 
   const filteredRows = useMemo(() => {
@@ -352,6 +378,18 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
     [visibleRows, groupMode, language]
   );
 
+  const sizeGaugeMatrix = useMemo(
+    () => buildQuantitiesSizeGaugeMatrix(rows, language, ductDimUnit),
+    [rows, language, ductDimUnit]
+  );
+
+  const hasActiveSearchOrFilters =
+    Boolean(searchQuery.trim()) ||
+    typeFilter !== 'ALL' ||
+    systemFilter !== 'ALL' ||
+    clearanceStatusFilter !== 'ALL' ||
+    statusFilter !== 'ALL';
+
   const nonDefaultSettingsCount =
     (groupMode !== 'NONE' ? 1 : 0) +
     (sortMode !== 'DEFAULT' ? 1 : 0) +
@@ -360,6 +398,20 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
     (scope === 'ALL' && project.pageCount > 1 ? 1 : 0);
 
   if (!isOpen) return null;
+
+  const toggleGroupCollapsed = (groupKey: string) => {
+    setCollapsedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }));
+  };
+
+  const handleResetAllFilters = () => {
+    setSearchQuery('');
+    setTypeFilter('ALL');
+    setSystemFilter('ALL');
+    setClearanceStatusFilter('ALL');
+    setStatusFilter('ALL');
+    setGroupMode('NONE');
+    setSortMode('DEFAULT');
+  };
 
   const toggleDuctExpanded = (id: string) => {
     setExpandedDuctIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -952,7 +1004,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                   </div>
                 )}
 
-              {visibleDuctRows.length > 0 && (
+              {visibleDuctRows.length > 0 && viewMode === 'ROWS' && (
                 <button
                   type="button"
                   data-testid="quantities-expand-all-btn"
@@ -963,6 +1015,188 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                 </button>
               )}
             </div>
+
+            {/* Quick Organize Strip: View Switch, Group By, Sort By & System Quick Filters */}
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              {hasAnyDuctRuns && (
+                <div
+                  role="tablist"
+                  aria-label={t.quantitiesViewRunsBtn}
+                  className="flex items-center rounded-lg border border-[#243040] bg-[#131A22] p-0.5"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === 'ROWS'}
+                    data-testid="quantities-view-rows"
+                    onClick={() => setViewMode('ROWS')}
+                    className={`min-h-[30px] rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                      viewMode === 'ROWS'
+                        ? 'bg-[#1B2430] text-[#00E5FF]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {t.quantitiesViewRunsBtn}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={viewMode === 'MATRIX'}
+                    data-testid="quantities-view-matrix"
+                    onClick={() => setViewMode('MATRIX')}
+                    className={`min-h-[30px] rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[24px] ${
+                      viewMode === 'MATRIX'
+                        ? 'bg-[#1B2430] text-[#00E5FF]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {t.quantitiesViewMatrixBtn}
+                  </button>
+                </div>
+              )}
+
+              {viewMode === 'ROWS' && (
+                <>
+                  <label className="flex min-h-[30px] items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[#94A3B8] sm:min-h-[26px]">
+                    <span className="text-[10px] whitespace-nowrap">
+                      {language === 'ar' ? 'تجميع:' : 'Group:'}
+                    </span>
+                    <select
+                      aria-label={language === 'ar' ? 'تجميع الصفوف' : 'Group Rows'}
+                      data-testid="quantities-quick-group-select"
+                      value={groupMode}
+                      onChange={(e) => setGroupMode(e.target.value as QuantitiesGroupMode)}
+                      className="bg-transparent text-[11px] font-semibold text-[#F1F5F9] outline-none"
+                    >
+                      <option value="NONE" className="bg-[#131A22]">
+                        {t.quantitiesGroupFlat}
+                      </option>
+                      <option value="SYSTEM" className="bg-[#131A22]">
+                        {t.quantitiesGroupSystem}
+                      </option>
+                      {hasAnyDuctRuns && (
+                        <>
+                          <option value="SHAPE" className="bg-[#131A22]">
+                            {t.quantitiesGroupShape}
+                          </option>
+                          <option value="GAUGE" className="bg-[#131A22]">
+                            {t.quantitiesGroupGauge}
+                          </option>
+                          <option value="STATUS" className="bg-[#131A22]">
+                            {t.quantitiesGroupStatus}
+                          </option>
+                        </>
+                      )}
+                      {groupRollups.length > 0 && (
+                        <option value="GROUP" className="bg-[#131A22]">
+                          {t.quantitiesGroupSession}
+                        </option>
+                      )}
+                      {scope === 'ALL' && project.pageCount > 1 && (
+                        <option value="PAGE" className="bg-[#131A22]">
+                          {t.quantitiesGroupPage}
+                        </option>
+                      )}
+                    </select>
+                  </label>
+
+                  <label className="flex min-h-[30px] items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] px-2 py-0.5 text-[#94A3B8] sm:min-h-[26px]">
+                    <ArrowUpDown className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <select
+                      aria-label={t.quantitiesSettingsSortLabel}
+                      data-testid="quantities-quick-sort-select"
+                      value={sortMode}
+                      onChange={(e) => setSortMode(e.target.value as QuantitiesSortMode)}
+                      className="bg-transparent text-[11px] font-semibold text-[#F1F5F9] outline-none"
+                    >
+                      <option value="DEFAULT" className="bg-[#131A22]">
+                        {t.quantitiesSortDefault}
+                      </option>
+                      <option value="WEIGHT_DESC" className="bg-[#131A22]">
+                        {t.quantitiesSortWeight}
+                      </option>
+                      <option value="AREA_DESC" className="bg-[#131A22]">
+                        {t.quantitiesSortGiArea}
+                      </option>
+                      <option value="LENGTH_DESC" className="bg-[#131A22]">
+                        {t.quantitiesSortLength}
+                      </option>
+                      <option value="SIZE_DESC" className="bg-[#131A22]">
+                        {t.quantitiesSortSize}
+                      </option>
+                      <option value="NAME_ASC" className="bg-[#131A22]">
+                        {t.quantitiesSortName}
+                      </option>
+                      {scope === 'ALL' && project.pageCount > 1 && (
+                        <option value="PAGE_ASC" className="bg-[#131A22]">
+                          {t.quantitiesSortPage}
+                        </option>
+                      )}
+                    </select>
+                  </label>
+                </>
+              )}
+
+              {hasActiveSearchOrFilters && (
+                <div className="ms-auto flex items-center gap-1.5 text-[10.5px]">
+                  <span className="font-mono-tabular text-[#00E5FF]">
+                    {t.quantitiesSearchMatchCount(rows.length, allScopeRows.length)}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="quantities-reset-filters-btn"
+                    onClick={handleResetAllFilters}
+                    className="font-semibold text-[#F59E0B] hover:underline whitespace-nowrap"
+                  >
+                    {t.quantitiesResetFiltersBtn}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Quick System Filter Tabs when multiple HVAC systems are present */}
+            {availableSystems.length > 1 && (
+              <div
+                data-testid="quantities-system-filter-bar"
+                className="flex flex-wrap items-center gap-1 rounded-lg border border-[#243040] bg-[#131A22] p-0.5 text-[10.5px]"
+              >
+                <button
+                  type="button"
+                  data-testid="quantities-system-filter-all"
+                  aria-pressed={systemFilter === 'ALL'}
+                  onClick={() => setSystemFilter('ALL')}
+                  className={`min-h-[28px] rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[22px] ${
+                    systemFilter === 'ALL'
+                      ? 'bg-[#1B2430] text-[#00E5FF]'
+                      : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                  }`}
+                >
+                  {t.quantitiesFilterAll}
+                </button>
+                {availableSystems.map((entry) => (
+                  <button
+                    key={entry.system}
+                    type="button"
+                    data-testid={`quantities-system-filter-${entry.system.toLowerCase()}`}
+                    aria-pressed={systemFilter === entry.system}
+                    onClick={() => {
+                      setSystemFilter(entry.system);
+                      if (typeFilter === 'CLEARANCE' || typeFilter === 'OTHER') {
+                        setTypeFilter('DUCT');
+                      }
+                    }}
+                    className={`flex min-h-[28px] items-center gap-1 rounded-md px-2 py-0.5 font-semibold transition-colors whitespace-nowrap sm:min-h-[22px] ${
+                      systemFilter === entry.system
+                        ? 'bg-[#1B2430] text-[#00E5FF]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    <span>{t.ductSystems[entry.system]}</span>
+                    <span className="font-mono-tabular opacity-75">{entry.count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Organized Collapsible Table Settings Drawer */}
             {isSettingsOpen && (
@@ -1028,19 +1262,26 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                       {language === 'ar' ? 'تجميع الصفوف' : 'Group Rows'}
                     </span>
                     <div
-                      className="flex items-center rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[11px]"
+                      className="flex flex-wrap items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5 text-[11px]"
                       role="group"
                       aria-label={t.quantitiesGroupSystem}
                     >
                       {(
                         [
                           { id: 'NONE' as const, label: t.quantitiesGroupFlat },
+                          { id: 'SYSTEM' as const, label: t.quantitiesGroupSystem },
+                          ...(hasAnyDuctRuns
+                            ? [
+                                { id: 'SHAPE' as const, label: t.quantitiesGroupShape },
+                                { id: 'GAUGE' as const, label: t.quantitiesGroupGauge },
+                                { id: 'STATUS' as const, label: t.quantitiesGroupStatus },
+                              ]
+                            : []),
                           ...(groupRollups.length > 0
                             ? [{ id: 'GROUP' as const, label: t.quantitiesGroupSession }]
                             : []),
-                          { id: 'SYSTEM' as const, label: t.quantitiesGroupSystem },
-                          ...(hasAnyDuctRuns
-                            ? [{ id: 'STATUS' as const, label: t.quantitiesGroupStatus }]
+                          ...(scope === 'ALL' && project.pageCount > 1
+                            ? [{ id: 'PAGE' as const, label: t.quantitiesGroupPage }]
                             : []),
                         ] as const
                       ).map((g) => (
@@ -1076,9 +1317,13 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                             ? [
                                 { id: 'AREA_DESC' as const, label: t.quantitiesSortGiArea },
                                 { id: 'WEIGHT_DESC' as const, label: t.quantitiesSortWeight },
+                                { id: 'SIZE_DESC' as const, label: t.quantitiesSortSize },
                               ]
                             : []),
                           { id: 'NAME_ASC' as const, label: t.quantitiesSortName },
+                          ...(scope === 'ALL' && project.pageCount > 1
+                            ? [{ id: 'PAGE_ASC' as const, label: t.quantitiesSortPage }]
+                            : []),
                         ] as const
                       ).map((s) => (
                         <button
@@ -1560,26 +1805,161 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
               {t.quantitiesEmpty}
             </div>
           ) : rows.length === 0 ? (
-            <div className="p-6 text-center text-xs leading-relaxed text-[#94A3B8]">
-              {t.quantitiesNoMatches}
+            <div className="space-y-3 p-6 text-center text-xs leading-relaxed text-[#94A3B8]">
+              <p>{t.quantitiesNoMatches}</p>
+              {hasActiveSearchOrFilters && (
+                <button
+                  type="button"
+                  onClick={handleResetAllFilters}
+                  className="rounded-lg border border-[#243040] bg-[#0B0F14] px-3 py-1.5 text-xs font-semibold text-[#00E5FF] transition-colors hover:border-[#00E5FF]"
+                >
+                  {t.quantitiesResetFiltersBtn}
+                </button>
+              )}
+            </div>
+          ) : viewMode === 'MATRIX' && hasAnyDuctRuns ? (
+            <div data-testid="quantities-size-gauge-matrix" className="space-y-4 p-3 text-xs">
+              {/* Gauge Summary Rollup Table */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-[#CBD5E1]">
+                  <span>{language === 'ar' ? 'ملخص الصاج حسب الجيج' : 'GI Sheet Summary by Gauge'}</span>
+                  <span className="font-mono-tabular text-[#94A3B8]" dir="ltr">
+                    {sizeGaugeMatrix.totals.totalGiAreaSqM.toFixed(1)} m² · ~{sizeGaugeMatrix.totals.totalWeightKg.toFixed(1)} kg · {sizeGaugeMatrix.totals.estimatedSheets} sh
+                  </span>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-[#243040] bg-[#0B0F14]/70">
+                  <table className="w-full border-collapse text-[11px]">
+                    <thead className="border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
+                      <tr>
+                        <th className="px-2.5 py-1.5 text-start font-medium">{language === 'ar' ? 'الجيج' : 'Gauge'}</th>
+                        <th className="px-2 py-1.5 text-end font-medium">{language === 'ar' ? 'القطع' : 'Pcs'}</th>
+                        <th className="px-2 py-1.5 text-end font-medium">{language === 'ar' ? 'الطول' : 'L (m)'}</th>
+                        <th className="px-2 py-1.5 text-end font-medium">GI (m²)</th>
+                        <th className="px-2 py-1.5 text-end font-medium">{language === 'ar' ? 'الوزن (kg)' : 'Wt (kg)'}</th>
+                        <th className="px-2.5 py-1.5 text-end font-medium">{language === 'ar' ? 'الألواح' : 'Sheets'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#243040]/60">
+                      {sizeGaugeMatrix.gaugeTotals.map((gt) => (
+                        <tr
+                          key={gt.gaugeLabel}
+                          onClick={() => {
+                            setSearchQuery(gt.gaugeLabel);
+                            setViewMode('ROWS');
+                          }}
+                          className="cursor-pointer transition-colors hover:bg-[#1B2430]/75"
+                        >
+                          <td className="px-2.5 py-1.5 font-mono-tabular font-semibold text-[#F59E0B]" dir="ltr">
+                            {gt.gaugeLabel}
+                          </td>
+                          <td className="px-2 py-1.5 text-end font-mono-tabular text-[#CBD5E1]" dir="ltr">
+                            {gt.pieceCount}
+                          </td>
+                          <td className="px-2 py-1.5 text-end font-mono-tabular text-[#F1F5F9]" dir="ltr">
+                            {gt.totalLengthMeters.toFixed(2)}
+                          </td>
+                          <td className="px-2 py-1.5 text-end font-mono-tabular font-semibold text-[#38BDF8]" dir="ltr">
+                            {gt.totalGiAreaSqM.toFixed(1)}
+                          </td>
+                          <td className="px-2 py-1.5 text-end font-mono-tabular font-semibold text-[#34D399]" dir="ltr">
+                            {gt.totalWeightKg.toFixed(1)}
+                          </td>
+                          <td className="px-2.5 py-1.5 text-end font-mono-tabular text-[#CBD5E1]" dir="ltr">
+                            {gt.estimatedSheets}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Consolidated Size Table */}
+              <div>
+                <div className="mb-1.5 flex items-center justify-between text-[11px] font-semibold text-[#CBD5E1]">
+                  <span>
+                    {language === 'ar'
+                      ? 'تجميع المقاسات المتشابهة (اضغط على المقاس لتصفيته)'
+                      : 'Consolidated Sizes (click a size to filter runs)'}
+                  </span>
+                  <span className="font-mono-tabular text-[#94A3B8]">
+                    {sizeGaugeMatrix.sizeRows.length}
+                  </span>
+                </div>
+                <div className="overflow-x-auto rounded-lg border border-[#243040] bg-[#0B0F14]/70">
+                  <table className="w-full border-collapse text-[10.5px] sm:text-[11px]">
+                    <thead className="border-b border-[#243040] bg-[#0B0F14] text-[#94A3B8]">
+                      <tr>
+                        <th className="px-1.5 py-1.5 text-start font-medium whitespace-nowrap sm:px-2">{t.quantitiesSystemLabel}</th>
+                        <th className="px-1.5 py-1.5 text-start font-medium whitespace-nowrap sm:px-2">{language === 'ar' ? 'المقاس' : 'Size'}</th>
+                        <th className="px-1.5 py-1.5 text-end font-medium whitespace-nowrap sm:px-2">{language === 'ar' ? 'الجيج' : 'Gauge'}</th>
+                        <th className="px-1.5 py-1.5 text-end font-medium whitespace-nowrap sm:px-2">{language === 'ar' ? 'العدد' : 'Qty'}</th>
+                        <th className="px-1.5 py-1.5 text-end font-medium whitespace-nowrap sm:px-2">L (m)</th>
+                        <th className="px-1.5 py-1.5 text-end font-medium whitespace-nowrap sm:px-2">GI (m²)</th>
+                        <th className="px-1.5 py-1.5 text-end font-medium whitespace-nowrap sm:px-2">{language === 'ar' ? 'وزن' : 'Wt'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#243040]/60">
+                      {sizeGaugeMatrix.sizeRows.map((sr) => (
+                        <tr
+                          key={sr.key}
+                          data-testid={`quantities-matrix-row-${sr.sizeText}`}
+                          onClick={() => {
+                            setSearchQuery(sr.sizeText.replace(/^Ø/, '').split(' → ')[0]);
+                            setViewMode('ROWS');
+                          }}
+                          className="cursor-pointer transition-colors hover:bg-[#1B2430]/75"
+                        >
+                          <td className="max-w-[74px] truncate px-1.5 py-1.5 font-medium text-[#CBD5E1] whitespace-nowrap sm:max-w-none sm:px-2">
+                            {sr.systemLabel}
+                          </td>
+                          <td className="px-1.5 py-1.5 font-mono-tabular font-semibold text-[#F1F5F9] whitespace-nowrap sm:px-2" dir="ltr">
+                            {sr.sizeText}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-end font-mono-tabular text-[#F59E0B] whitespace-nowrap sm:px-2" dir="ltr">
+                            {sr.gaugeLabel}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-end font-mono-tabular text-[#94A3B8] whitespace-nowrap sm:px-2" dir="ltr">
+                            {sr.pieceCount}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-end font-mono-tabular font-semibold text-[#F1F5F9] whitespace-nowrap sm:px-2" dir="ltr">
+                            {sr.totalLengthMeters.toFixed(2)}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-end font-mono-tabular font-semibold text-[#38BDF8] whitespace-nowrap sm:px-2" dir="ltr">
+                            {sr.totalGiAreaSqM.toFixed(1)}
+                          </td>
+                          <td className="px-1.5 py-1.5 text-end font-mono-tabular text-[#34D399] whitespace-nowrap sm:px-2" dir="ltr">
+                            {sr.totalWeightKg.toFixed(1)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           ) : (
             <>
               {/* Mobile Card List (Click card/line to jump straight to drawing; Pencil toggles clean editor) */}
               <div className="divide-y divide-[#243040]/70 sm:hidden">
-                {groupedSections.map((group) => (
+                {groupedSections.map((group) => {
+                  const isGrpCollapsed = groupMode !== 'NONE' && Boolean(collapsedGroups[group.key]);
+                  return (
                   <React.Fragment key={`m-grp-${group.key}`}>
                     {groupMode !== 'NONE' && group.label && (
-                      <div
+                      <button
+                        type="button"
+                        aria-expanded={!isGrpCollapsed}
                         data-testid={`quantities-mobile-group-header-${group.key}`}
-                        className="flex items-center justify-between gap-2 bg-[#0B0F14]/90 px-4 py-2 text-[11px]"
+                        onClick={() => toggleGroupCollapsed(group.key)}
+                        className="flex w-full items-center justify-between gap-2 bg-[#0B0F14]/90 px-4 py-2 text-start text-[11px] transition-colors hover:bg-[#1B2430]/75"
                       >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="h-2 w-2 shrink-0 rounded-full"
-                            style={{ backgroundColor: group.accentColor }}
-                            aria-hidden="true"
-                          />
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          {isGrpCollapsed ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                          ) : (
+                            <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                          )}
                           <span className="truncate font-semibold text-[#F1F5F9]">
                             {group.label}
                           </span>
@@ -1605,9 +1985,9 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                             </span>
                           ) : null}
                         </div>
-                      </div>
+                      </button>
                     )}
-                    {group.rows.map((row) => {
+                    {!isGrpCollapsed && group.rows.map((row) => {
                       const { item, primary, secondary, ductDetails } = row;
                       const isSelected = item.id === selectedId;
                       const isExpanded = Boolean(expandedDuctIds[item.id]);
@@ -1924,7 +2304,8 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                       );
                     })}
                   </React.Fragment>
-                ))}
+                  );
+                })}
               </div>
 
               {/* Desktop / Tablet Structured Table */}
@@ -1973,21 +2354,24 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                   className="divide-y divide-[#243040]/70"
                   onMouseLeave={() => onHoverMeasurement?.(null)}
                 >
-                  {groupedSections.map((group) => (
+                  {groupedSections.map((group) => {
+                    const isGrpCollapsed = groupMode !== 'NONE' && Boolean(collapsedGroups[group.key]);
+                    return (
                     <React.Fragment key={`grp-${group.key}`}>
                       {groupMode !== 'NONE' && group.label && (
                         <tr
                           data-testid={`quantities-group-header-${group.key}`}
-                          className="border-y border-[#243040] bg-[#0B0F14]/90"
+                          onClick={() => toggleGroupCollapsed(group.key)}
+                          className="cursor-pointer border-y border-[#243040] bg-[#0B0F14]/90 transition-colors hover:bg-[#1B2430]/75"
                         >
                           <td colSpan={isWideView ? 6 : 5} className="px-3 py-1.5">
                             <div className="flex items-center justify-between gap-2 text-[11px]">
-                              <div className="flex min-w-0 items-center gap-2">
-                                <span
-                                  className="h-2 w-2 shrink-0 rounded-full"
-                                  style={{ backgroundColor: group.accentColor }}
-                                  aria-hidden="true"
-                                />
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                {isGrpCollapsed ? (
+                                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#94A3B8]" aria-hidden="true" />
+                                ) : (
+                                  <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[#00E5FF]" aria-hidden="true" />
+                                )}
                                 <span className="truncate font-semibold text-[#F1F5F9]">
                                   {group.label}
                                 </span>
@@ -2020,7 +2404,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                           </td>
                         </tr>
                       )}
-                      {group.rows.map((row) => {
+                      {!isGrpCollapsed && group.rows.map((row) => {
                         const { item, primary, secondary, ductDetails } = row;
                         const isSelected = item.id === selectedId;
                         const isHovered = item.id === hoveredMeasurementId;
@@ -2450,7 +2834,8 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                         );
                       })}
                     </React.Fragment>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
 
@@ -2536,7 +2921,7 @@ const QuantitiesDrawerComponent: React.FC<QuantitiesDrawerProps> = ({
                 </span>
                 {totalDuctSheets + calcTakeoffRollup.sheets > 0 && (
                   <span className="block font-mono-tabular text-[10px] text-[#94A3B8]" dir="ltr">
-                    {totalDuctSheets + calcTakeoffRollup.sheets} {t.ductSheetsShort}
+                    {Number((totalDuctSheets + calcTakeoffRollup.sheets).toFixed(1))} {t.ductSheetsShort}
                   </span>
                 )}
               </div>

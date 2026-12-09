@@ -931,7 +931,16 @@ export interface TranslationDict {
   quantitiesTotalGiWeight: string;
   quantitiesGroupFlat: string;
   quantitiesGroupSystem: string;
+  quantitiesGroupShape: string;
+  quantitiesGroupGauge: string;
+  quantitiesGroupPage: string;
   quantitiesGroupStatus: string;
+  quantitiesSortSize: string;
+  quantitiesSortPage: string;
+  quantitiesViewRunsBtn: string;
+  quantitiesViewMatrixBtn: string;
+  quantitiesResetFiltersBtn: string;
+  quantitiesSearchMatchCount: (shown: number, total: number) => string;
   ductGuidelinePresetShopWidth: string;
   ductJointingWeightLabel: string;
   ductNetWeightLabel: string;
@@ -1947,7 +1956,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesSystemLabel: 'System',
     quantitiesExpandSummary: (pts, segs, fittings) =>
       `${pts} pts · ${segs} segs${fittings > 0 ? ` · ${fittings} fittings` : ''}`,
-    quantitiesSearchPlaceholder: 'Search line, size, offset, elbow, note...',
+    quantitiesSearchPlaceholder: 'Search line, 800x400, Supply, 22ga, >5m...',
     quantitiesFilterAll: 'All',
     quantitiesFilterDucts: 'Ducts',
     quantitiesFilterOther: 'Other',
@@ -2220,7 +2229,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesTotalGiWeight: 'Est. GI Weight',
     quantitiesGroupFlat: 'Flat',
     quantitiesGroupSystem: 'System',
+    quantitiesGroupShape: 'Shape',
+    quantitiesGroupGauge: 'Gauge',
+    quantitiesGroupPage: 'Page',
     quantitiesGroupStatus: 'Status',
+    quantitiesSortSize: 'Size ↓',
+    quantitiesSortPage: 'Page',
+    quantitiesViewRunsBtn: 'Lines & Runs',
+    quantitiesViewMatrixBtn: 'Size & Gauge Matrix',
+    quantitiesResetFiltersBtn: 'Reset Filters',
+    quantitiesSearchMatchCount: (shown: number, total: number) => `${shown} of ${total}`,
     ductGuidelinePresetShopWidth: 'Width W Rule',
     ductJointingWeightLabel: 'Jointing (kg)',
     ductNetWeightLabel: 'Net Weight',
@@ -3268,7 +3286,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesSystemLabel: 'النظام',
     quantitiesExpandSummary: (pts, segs, fittings) =>
       `\u2066${pts}\u2069 نقطة · \u2066${segs}\u2069 مقطع${fittings > 0 ? ` · \u2066${fittings}\u2069 قطعة` : ''}`,
-    quantitiesSearchPlaceholder: 'ابحث باسم الخط، المقاس، أوفست، كوع...',
+    quantitiesSearchPlaceholder: 'ابحث بالاسم، المقاس، النظام، الجيج...',
     quantitiesFilterAll: 'الكل',
     quantitiesFilterDucts: 'الدكت',
     quantitiesFilterOther: 'أخرى',
@@ -3541,7 +3559,16 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     quantitiesTotalGiWeight: 'الوزن التقديري GI',
     quantitiesGroupFlat: 'قائمة',
     quantitiesGroupSystem: 'النظام',
+    quantitiesGroupShape: 'الشكل',
+    quantitiesGroupGauge: 'الجيج',
+    quantitiesGroupPage: 'الصفحة',
     quantitiesGroupStatus: 'الحالة',
+    quantitiesSortSize: 'المقاس ↓',
+    quantitiesSortPage: 'الصفحة',
+    quantitiesViewRunsBtn: 'الخطوط والبنود',
+    quantitiesViewMatrixBtn: 'تجميع المقاسات والجيج',
+    quantitiesResetFiltersBtn: 'إعادة ضبط الفلاتر',
+    quantitiesSearchMatchCount: (shown: number, total: number) => `${shown} من ${total}`,
     ductGuidelinePresetShopWidth: 'حسب العرض W',
     ductJointingWeightLabel: 'الوصلات (كجم)',
     ductNetWeightLabel: 'الوزن الصافي',

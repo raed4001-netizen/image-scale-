@@ -42,6 +42,7 @@ import {
   isWebGLAvailableFast,
   renderDwgThumbnailFast2D,
 } from './androidCadEngine';
+import { computePdfTextNormalizedBounds } from './calloutBoxCropEngine';
 import { getProjectDwgSceneCache } from './storage';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -956,13 +957,42 @@ export async function extractPageCadIntelligence(
       const str = item.str.trim();
       if (!str) continue;
       joinedTokens.push(str);
-      if (str.length >= 2 && str.length <= 48 && cadTextAnnotations.length < 4000) {
+      if (
+        (str.length >= 2 || /^[A-Za-z0-9\u0600-\u06FF]$/.test(str)) &&
+        str.length <= 64 &&
+        cadTextAnnotations.length < 6000
+      ) {
         const tx = item.transform;
         const [vx, vy] = viewport.convertToViewportPoint(tx[4], tx[5]);
+        const itemWidthPdf =
+          'width' in item && typeof item.width === 'number' ? item.width : 0;
+        const itemHeightPdf =
+          'height' in item && typeof item.height === 'number' ? item.height : 0;
+        const exactBounds = computePdfTextNormalizedBounds({
+          transform: tx,
+          itemWidthPdf,
+          itemHeightPdf,
+          convertToViewportPoint: (px, py) => viewport.convertToViewportPoint(px, py),
+          pageWidthPx: rendered.width,
+          pageHeightPx: rendered.height,
+        });
         cadTextAnnotations.push({
           text: str,
           x: Math.max(0, Math.min(1, vx / Math.max(1, rendered.width))),
           y: Math.max(0, Math.min(1, vy / Math.max(1, rendered.height))),
+          ...(exactBounds
+            ? {
+                bounds: {
+                  minX: exactBounds.minX,
+                  minY: exactBounds.minY,
+                  maxX: exactBounds.maxX,
+                  maxY: exactBounds.maxY,
+                },
+                align: exactBounds.align,
+                heightNorm: exactBounds.heightNorm,
+                rotationRad: exactBounds.rotationRad,
+              }
+            : {}),
         });
       }
 

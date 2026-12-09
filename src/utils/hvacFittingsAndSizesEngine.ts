@@ -60,6 +60,7 @@ import {
   hasTangentDuctWallNearArc,
   resolveCanonicalOrExactElbowDeg,
 } from './smartDuctPathEngine';
+import { computeDwgTextNormalizedBounds } from './calloutBoxCropEngine';
 
 export interface ParsedDuctSize {
   sizeKey: string;
@@ -163,13 +164,103 @@ export function extractNormalizedAnnotationsFromDwgTexts(
     if (!trimmed || trimmed.length > 220) continue;
     const nx = Math.max(0, Math.min(1, (rt.x - paddedBounds.minX) / w));
     const ny = Math.max(0, Math.min(1, (paddedBounds.maxY - rt.y) / h));
+    const exactBounds = computeDwgTextNormalizedBounds(rt, paddedBounds);
     out.push({
       text: trimmed,
       x: nx,
       y: ny,
       layerIndex: rt.layerIndex,
+      ...(exactBounds
+        ? {
+            bounds: {
+              minX: exactBounds.minX,
+              minY: exactBounds.minY,
+              maxX: exactBounds.maxX,
+              maxY: exactBounds.maxY,
+            },
+            align: exactBounds.align,
+            heightNorm: exactBounds.heightNorm,
+            rotationRad: exactBounds.rotationRad,
+          }
+        : {}),
     });
     if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
+/**
+ * Un-capped DWG text extractor restricted to a local marquee box (+ margin) so drawings with
+ * >8,000 TEXT/MTEXT entities never silently drop annotations inside the user's drawn box.
+ */
+export function extractNormalizedAnnotationsInRectFromDwgTexts(
+  texts: DwgTextPrimitive[] | undefined,
+  paddedBounds: CadWorldBounds | undefined,
+  rect: NormalizedRect,
+  padNorm = 0.04
+): CadTextAnnotation[] {
+  if (!texts || texts.length === 0 || !paddedBounds) return [];
+  const w = Math.max(1e-9, paddedBounds.width);
+  const h = Math.max(1e-9, paddedBounds.height);
+  const minX = Math.min(rect.x, rect.x + rect.w) - padNorm;
+  const maxX = Math.max(rect.x, rect.x + rect.w) + padNorm;
+  const minY = Math.min(rect.y, rect.y + rect.h) - padNorm;
+  const maxY = Math.max(rect.y, rect.y + rect.h) + padNorm;
+  const out: CadTextAnnotation[] = [];
+  for (let i = 0; i < texts.length; i++) {
+    const rt = texts[i];
+    const trimmed = rt.text?.trim();
+    if (!trimmed || trimmed.length > 220) continue;
+    const nx = Math.max(0, Math.min(1, (rt.x - paddedBounds.minX) / w));
+    const ny = Math.max(0, Math.min(1, (paddedBounds.maxY - rt.y) / h));
+    if (nx < minX || nx > maxX || ny < minY || ny > maxY) {
+      const exactBounds = computeDwgTextNormalizedBounds(rt, paddedBounds);
+      if (
+        !exactBounds ||
+        exactBounds.maxX < minX ||
+        exactBounds.minX > maxX ||
+        exactBounds.maxY < minY ||
+        exactBounds.minY > maxY
+      ) {
+        continue;
+      }
+      out.push({
+        text: trimmed,
+        x: nx,
+        y: ny,
+        layerIndex: rt.layerIndex,
+        bounds: {
+          minX: exactBounds.minX,
+          minY: exactBounds.minY,
+          maxX: exactBounds.maxX,
+          maxY: exactBounds.maxY,
+        },
+        align: exactBounds.align,
+        heightNorm: exactBounds.heightNorm,
+        rotationRad: exactBounds.rotationRad,
+      });
+      continue;
+    }
+    const exactBounds = computeDwgTextNormalizedBounds(rt, paddedBounds);
+    out.push({
+      text: trimmed,
+      x: nx,
+      y: ny,
+      layerIndex: rt.layerIndex,
+      ...(exactBounds
+        ? {
+            bounds: {
+              minX: exactBounds.minX,
+              minY: exactBounds.minY,
+              maxX: exactBounds.maxX,
+              maxY: exactBounds.maxY,
+            },
+            align: exactBounds.align,
+            heightNorm: exactBounds.heightNorm,
+            rotationRad: exactBounds.rotationRad,
+          }
+        : {}),
+    });
   }
   return out;
 }

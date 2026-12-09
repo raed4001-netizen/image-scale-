@@ -78,6 +78,11 @@ import {
   solveArcApexFromRadius,
   summarizeDuctVertexEvents,
 } from './smartDuctPathEngine';
+import {
+  buildEnhancedRowSearchHaystack,
+  matchesQuantitiesSearchToken,
+  normalizeQuantitiesSearchText,
+} from './quantitiesSearchAndMatrix';
 
 export const DUCT_VERTEX_FITTING_OPTIONS: readonly DuctVertexFittingType[] = [
   'NONE',
@@ -1067,110 +1072,23 @@ export function computeQuantitiesRowsAndTotals(
 
 export type QuantitiesTypeFilter = 'ALL' | 'DUCT' | 'CLEARANCE' | 'OTHER';
 export type QuantitiesClearanceStatusFilter = 'ALL' | 'CLASH' | 'WARN' | 'PASS';
-
-function buildRowSearchHaystack(row: QuantitiesComputedRow): string {
-  const { item, primary, secondary, ductDetails } = row;
-  const parts: string[] = [
-    item.label,
-    item.cadLayerName ?? '',
-    primary,
-    secondary,
-  ];
-  if (item.clearanceMeta) {
-    const cm = item.clearanceMeta;
-    parts.push(
-      cm.sourceKind,
-      cm.targetKind,
-      cm.sourceLabel ?? '',
-      cm.targetLabel ?? '',
-      TRANSLATIONS.en.typeNames.CLEARANCE,
-      TRANSLATIONS.ar.typeNames.CLEARANCE,
-      TRANSLATIONS.en.clearanceSurfaceNames[cm.sourceKind],
-      TRANSLATIONS.en.clearanceSurfaceNames[cm.targetKind],
-      TRANSLATIONS.ar.clearanceSurfaceNames[cm.sourceKind],
-      TRANSLATIONS.ar.clearanceSurfaceNames[cm.targetKind]
-    );
-  }
-  const dm = item.ductMeta;
-  if (dm) {
-    parts.push(
-      dm.mainLineName ?? '',
-      dm.system,
-      dm.shape,
-      dm.notes ?? '',
-      TRANSLATIONS.en.ductSystems[dm.system] ?? '',
-      TRANSLATIONS.ar.ductSystems[dm.system] ?? ''
-    );
-    if (dm.widthMm && dm.heightMm) parts.push(`${dm.widthMm}x${dm.heightMm}`, `${dm.widthMm}×${dm.heightMm}`);
-    if (dm.diameterMm) parts.push(`${dm.diameterMm}`, `Ø${dm.diameterMm}`);
-    for (const seg of dm.segments ?? []) {
-      parts.push(seg.name ?? '', seg.info ?? '', seg.source ?? '');
-      if (seg.widthMm && seg.heightMm) parts.push(`${seg.widthMm}x${seg.heightMm}`, `${seg.widthMm}×${seg.heightMm}`);
-      if (seg.diameterMm) parts.push(`${seg.diameterMm}`);
-    }
-    for (const ev of dm.events ?? []) {
-      if (ev.fittingType === 'NONE' && !ev.note && ev.downstreamElevationMm === undefined) continue;
-      const adjSecIdx = Math.max(0, Math.min(Math.max(0, (ductDetails?.sections.length ?? 1) - 1), ev.vertexIndex - 1));
-      const adjSec = ductDetails?.sections[adjSecIdx];
-      const evEn = resolveDuctVertexFittingDisplayNameAndInfo({
-        event: ev,
-        section: adjSec,
-        baseMeta: dm,
-        language: 'en',
-        dimUnit: 'mm',
-      });
-      const evAr = resolveDuctVertexFittingDisplayNameAndInfo({
-        event: ev,
-        section: adjSec,
-        baseMeta: dm,
-        language: 'ar',
-        dimUnit: 'mm',
-      });
-      parts.push(
-        ev.fittingType,
-        TRANSLATIONS.en.ductVertexTypes[ev.fittingType] ?? '',
-        TRANSLATIONS.ar.ductVertexTypes[ev.fittingType] ?? '',
-        evEn.displayName,
-        evEn.displayInfo,
-        evAr.displayName,
-        evAr.displayInfo,
-        ev.note ?? '',
-        ev.connectionSize ?? '',
-        ev.offsetDepthMm ? `${ev.offsetDepthMm}` : '',
-        ev.arcRadiusMm ? `${ev.arcRadiusMm}` : '',
-        ev.endWidthMm && ev.endHeightMm ? `${ev.endWidthMm}x${ev.endHeightMm}` : '',
-        ev.endDiameterMm ? `${ev.endDiameterMm}` : ''
-      );
-    }
-  }
-  if (ductDetails) {
-    parts.push(
-      ductDetails.mainLineDisplayName,
-      ductDetails.sizeText,
-      ductDetails.gaugeLabel,
-      ductDetails.ductSummaryLine ?? ''
-    );
-    for (const sec of ductDetails.sections) {
-      parts.push(sec.name ?? '', sec.info ?? '', sec.sizeText, sec.gaugeLabel);
-    }
-  }
-  return parts.join(' ').toLowerCase();
-}
+export type QuantitiesSystemFilter = 'ALL' | HvacSystemCategory;
 
 export function filterQuantitiesRows(
   rows: QuantitiesComputedRow[],
   query: string,
   typeFilter: QuantitiesTypeFilter,
-  clearanceStatusFilter: QuantitiesClearanceStatusFilter = 'ALL'
+  clearanceStatusFilter: QuantitiesClearanceStatusFilter = 'ALL',
+  systemFilter: QuantitiesSystemFilter = 'ALL',
+  displayUnit: MeasurementUnit = 'm'
 ): QuantitiesComputedRow[] {
-  const tokens = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/)
-    .filter(Boolean);
+  const normalized = normalizeQuantitiesSearchText(query);
+  const tokens = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
 
   return rows.filter((row) => {
-    if (typeFilter === 'DUCT' && !row.item.ductMeta) return false;
+    if (typeFilter === 'DUCT' && !row.item.ductMeta && !row.generalHvac?.hasDuctSpecs) {
+      return false;
+    }
     if (typeFilter === 'CLEARANCE') {
       if (!row.item.clearanceMeta) return false;
       if (
@@ -1182,13 +1100,21 @@ export function filterQuantitiesRows(
     }
     if (
       typeFilter === 'OTHER' &&
-      (Boolean(row.item.ductMeta) || Boolean(row.item.clearanceMeta))
+      (Boolean(row.item.ductMeta) ||
+        Boolean(row.generalHvac?.hasDuctSpecs) ||
+        Boolean(row.item.clearanceMeta))
     ) {
       return false;
     }
+    if (systemFilter !== 'ALL') {
+      const effSystem = row.item.ductMeta?.system ?? row.generalHvac?.system;
+      if (effSystem !== systemFilter) return false;
+    }
     if (tokens.length === 0) return true;
-    const hay = buildRowSearchHaystack(row);
-    return tokens.every((tok) => hay.includes(tok));
+    const hay = buildEnhancedRowSearchHaystack(row);
+    return tokens.every((tok) =>
+      matchesQuantitiesSearchToken(row, hay, tok, displayUnit)
+    );
   });
 }
 

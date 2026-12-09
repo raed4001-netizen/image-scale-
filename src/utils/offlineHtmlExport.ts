@@ -26,6 +26,7 @@ import {
   resolveEffectiveMinClearanceMm,
 } from './clearanceMeasureEngine';
 import { CustomOrderAccessoryItem } from './hvacProcurementOrder';
+import { buildOfflineHtmlOrganizerAndAiScript } from './offlineHtmlAiScript';
 
 export interface OfflineHtmlExportInput {
   project: Project;
@@ -668,9 +669,13 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
           : '—';
 
       const statusHtml = dm
-        ? dm.exportStatus === 'EXPORTED'
-          ? `<span class="status status-ok">✓ ${escapeHtml(t.ductExportStatusDoneBadge)}</span>`
-          : `<span class="status status-warn">◷ ${escapeHtml(t.ductExportStatusPendingBadge)}</span>`
+        ? `<button type="button" class="done-toggle-btn status ${
+            dm.exportStatus === 'EXPORTED' ? 'status-ok' : 'status-warn'
+          }" data-done-for="${escapeHtml(item.id)}" onclick="toggleRowDone(this)">${
+            dm.exportStatus === 'EXPORTED'
+              ? `✓ ${escapeHtml(t.ductExportStatusDoneBadge)}`
+              : `◷ ${escapeHtml(t.ductExportStatusPendingBadge)}`
+          }</button>`
         : row.clearanceStatus && row.clearanceStatus.status !== 'UNRATED'
           ? row.clearanceStatus.status === 'PASS'
             ? `<span class="status status-ok">✓ ${escapeHtml(t.clearancePassLabel)}</span>`
@@ -755,10 +760,12 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         `data-cat="${escapeHtml(rowCategory)}"`,
         `data-row-kind="${dm ? 'run' : item.clearanceMeta ? 'clearance' : 'measurement'}"`,
         strAttr('data-id', item.id),
+        numAttr('data-page', item.pageIndex + 1),
         strAttr('data-run', desc),
         strAttr('data-group', item.groupMeta?.groupName),
         strAttr('data-system', effSystem),
         strAttr('data-shape', effShape),
+        strAttr('data-export-status', dm?.exportStatus),
         numAttr('data-w-mm', wAttrVal),
         numAttr('data-h-mm', hAttrVal),
         numAttr('data-d-mm', dAttrVal),
@@ -796,6 +803,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         <td class="muted">${escapeHtml(buildRunSpecSummary(runBd, language))}</td>
         <td>${statusHtml}</td>
         <td class="num accent" dir="ltr">${escapeHtml(weightCell)}</td>
+        <td class="no-print"><input type="text" class="zone-input" data-zone-for="${escapeHtml(item.id)}" placeholder="${ar ? 'زون / دفعة' : 'Zone / Batch'}" oninput="onZoneInput(this)" /></td>
       </tr>`;
     })
     .join('\n');
@@ -1022,7 +1030,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
         </tr>`);
       }
 
-      return `<details class="run-card q-card" open>
+      return `<details class="run-card q-card"${strAttr('data-system', run.system)}${strAttr('data-shape', run.shape)}${strAttr('data-gauge', run.gaugeLabel)} open>
         <summary>
           <div class="run-head">
             <div>
@@ -1062,6 +1070,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
   const tabItems: Array<{ id: string; label: string; count?: number }> = [
     { id: 'all', label: ar ? 'التقرير الكامل' : 'All Sheet' },
     { id: 'summary', label: ar ? 'الملخص' : 'Summary', count: summary.rows.length },
+    { id: 'matrix', label: ar ? 'مصفوفة المقاسات والجيج' : 'Size & Gauge Matrix' },
     { id: 'straights', label: ar ? 'الدكت المستقيم' : 'Straight Ducts', count: breakdown.straights.length },
     {
       id: 'transitions',
@@ -1312,11 +1321,186 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
     .run-stats { display: flex; gap: 12px; font-family: var(--mono); font-variant-numeric: tabular-nums; font-weight: 700; font-size: 12.5px; }
     .tab-hidden { display: none !important; }
     .hidden-row { display: none !important; }
+    .group-collapsed { display: none !important; }
     .copy-feedback { font-size: 11.5px; color: #7dd3fc; font-weight: 600; min-width: 60px; }
+    .org-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding-top: 6px;
+      border-top: 1px solid var(--border-soft);
+    }
+    .org-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11.5px;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .org-field select, .mx-controls input {
+      min-height: 32px;
+      padding: 4px 8px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12px;
+      background: #ffffff;
+      color: var(--text);
+    }
+    .subtotals-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      align-items: center;
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: #f8fafc;
+      border: 1px solid var(--border-soft);
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .subtotals-bar b { color: var(--text); }
+    .zone-input {
+      width: 108px;
+      min-height: 28px;
+      padding: 3px 6px;
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      font-size: 11.5px;
+      background: #ffffff;
+      color: var(--text);
+    }
+    .done-toggle-btn {
+      background: transparent;
+      border: 1px solid var(--border-soft);
+      border-radius: 5px;
+      padding: 3px 7px;
+      cursor: pointer;
+    }
+    .done-toggle-btn:hover { background: #f1f5f9; }
+    .q-group-header td {
+      background: #e2e8f0;
+      padding: 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .group-toggle-btn {
+      width: 100%;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 7px 10px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      text-align: start;
+    }
+    .group-toggle-btn:hover { background: #cbd5e1; }
+    .grp-metrics {
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      font-size: 11.5px;
+      color: var(--accent);
+    }
+    .mx-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .mx-controls label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .mx-controls input { width: 76px; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+    .mx-gauge-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .mx-gauge-card {
+      border: 1px solid var(--border-soft);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #f8fafc;
+    }
+    .mx-gauge-total { background: #f0f9ff; border-color: #bae6fd; }
+    .mx-g-title { font-size: 12px; font-weight: 700; margin-bottom: 2px; }
+    .mx-g-nums { font-size: 11.5px; font-family: var(--mono); font-variant-numeric: tabular-nums; color: var(--muted); }
+    .mx-g-nums b { color: var(--text); }
+    .mx-row { cursor: pointer; }
+    .mx-row:hover td { background: #f0f9ff; }
+    .ai-panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 14px;
+    }
+    .ai-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .ai-title { font-size: 14px; font-weight: 700; color: var(--text); }
+    .ai-sub { font-size: 11.5px; color: var(--muted); }
+    .ai-prompts {
+      display: flex;
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      gap: 6px;
+      padding-bottom: 6px;
+      margin-bottom: 8px;
+    }
+    .ai-input-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .ai-input-row input {
+      flex: 1 1 240px;
+      min-height: 36px;
+      padding: 6px 12px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 12.5px;
+      color: var(--text);
+      background: #ffffff;
+    }
+    .ai-card {
+      border: 1px solid var(--border-soft);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #f8fafc;
+    }
+    .ai-card-title { font-size: 12.5px; font-weight: 700; color: var(--text); margin-bottom: 4px; }
+    .ai-card-body p { margin: 4px 0; font-size: 12px; }
+    .ai-list { margin: 6px 0; padding-inline-start: 18px; font-size: 12px; }
+    .ai-list li { margin-bottom: 3px; font-variant-numeric: tabular-nums; }
+    .ai-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .ai-mini-inputs { display: flex; flex-wrap: wrap; gap: 10px; margin: 6px 0; }
+    .ai-mini-inputs label { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; }
+    .ai-mini-inputs input { width: 80px; min-height: 30px; padding: 3px 6px; border: 1px solid var(--border); border-radius: 5px; font-family: var(--mono); }
     @media (max-width: 768px) {
       body { padding: 10px; }
       .report-header { padding: 14px; }
       .btn, .tab-btn { min-height: 40px; }
+      .org-field select { min-height: 38px; }
     }
     @media print {
       body { background: #ffffff; padding: 0; font-size: 11px; }
@@ -1415,7 +1599,110 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
           <button type="button" class="btn" onclick="toggleAllRuns(false)">${escapeHtml(t.quantitiesCollapseAllBtn)}</button>
         </div>
       </div>
+      <div class="org-row">
+        <label class="org-field">${ar ? 'النظام:' : 'System:'}
+          <select id="f-system" onchange="filterReport()">
+            <option value="ALL">${ar ? 'الكل' : 'All'}</option>
+          </select>
+        </label>
+        <label class="org-field">${ar ? 'الشكل:' : 'Shape:'}
+          <select id="f-shape" onchange="filterReport()">
+            <option value="ALL">${ar ? 'الكل' : 'All'}</option>
+            <option value="RECTANGULAR">${ar ? 'مستطيل' : 'Rectangular'}</option>
+            <option value="ROUND">${ar ? 'دائري' : 'Round'}</option>
+            <option value="FLEX">${ar ? 'فليكس' : 'Flex'}</option>
+          </select>
+        </label>
+        <label class="org-field">${ar ? 'الجيج:' : 'Gauge:'}
+          <select id="f-gauge" onchange="filterReport()">
+            <option value="ALL">${ar ? 'الكل' : 'All'}</option>
+          </select>
+        </label>
+        <label class="org-field">${ar ? 'تجميع:' : 'Group:'}
+          <select id="f-group" onchange="filterReport()">
+            <option value="NONE">${ar ? 'بدون تجميع' : 'Flat List'}</option>
+            <option value="SYSTEM">${ar ? 'النظام' : 'System'}</option>
+            <option value="GAUGE">${ar ? 'الجيج (Gauge)' : 'Gauge'}</option>
+            <option value="SHAPE">${ar ? 'الشكل' : 'Shape'}</option>
+            <option value="GROUP">${ar ? 'المجموعة' : 'Run Group'}</option>
+            <option value="ZONE">${ar ? 'المنطقة / الزون' : 'Zone / Batch'}</option>
+            <option value="STATUS">${ar ? 'الحالة' : 'Status'}</option>
+          </select>
+        </label>
+        <label class="org-field">${ar ? 'ترتيب:' : 'Sort:'}
+          <select id="f-sort" onchange="filterReport()">
+            <option value="DEFAULT">${ar ? 'الافتراضي' : 'Default Order'}</option>
+            <option value="WEIGHT_DESC">${ar ? 'الوزن (الأثقل)' : 'Weight (High→Low)'}</option>
+            <option value="AREA_DESC">${ar ? 'مساحة GI' : 'GI Area (High→Low)'}</option>
+            <option value="LENGTH_DESC">${ar ? 'الطول (الأطول)' : 'Length (High→Low)'}</option>
+            <option value="SIZE_DESC">${ar ? 'المقاس (الأكبر)' : 'Largest Duct Size'}</option>
+            <option value="NAME_ASC">${ar ? 'الاسم (أ-ي)' : 'Label (A→Z)'}</option>
+          </select>
+        </label>
+        <button type="button" id="btn-reset-filters" class="btn" onclick="resetAllFilters()">${ar ? 'إعادة ضبط' : 'Reset'}</button>
+        <button type="button" id="btn-ai-toggle" class="btn active" onclick="toggleAiPanel()">${ar ? 'المساعد الذكي (مجاني)' : 'Offline AI Organizer'}</button>
+      </div>
+      <div id="filtered-subtotals-bar" class="subtotals-bar"></div>
     </div>
+
+    <section id="offline-ai-panel" class="ai-panel no-print">
+      <div class="ai-header">
+        <div>
+          <div class="ai-title">${ar ? 'المساعد الذكي المجاني لتنظيم وتجميع الكميات' : 'Free Offline AI Organizer & Sheet Planner'}</div>
+          <div class="ai-sub">${ar ? 'مجاني 100% · يعمل محلياً بدون إنترنت أو مفاتيح API مباشرة على بيانات المشروع' : '100% Free · Zero Internet · Analyzes embedded project data directly in your browser'}</div>
+        </div>
+        <button type="button" class="btn" onclick="toggleAiPanel()">${ar ? 'طي / إظهار' : 'Hide / Show'}</button>
+      </div>
+      <div class="ai-prompts">
+        <button type="button" class="btn" onclick="askAiQuick('${ar ? 'اجمع حسب الجيج' : 'group by gauge'}')">${ar ? 'تجميع حسب الجيج' : 'Group by Gauge'}</button>
+        <button type="button" class="btn" onclick="askAiQuick('${ar ? 'تغذية فقط' : 'supply only'}')">${ar ? 'تغذية فقط' : 'Supply Only'}</button>
+        <button type="button" class="btn" onclick="askAiQuick('${ar ? 'رتب حسب الوزن' : 'heaviest first'}')">${ar ? 'الأثقل أولاً' : 'Heaviest First'}</button>
+        <button type="button" class="btn" onclick="askAiQuick('${ar ? 'خطة الألواح هالك 15%' : 'sheet cut plan waste 15%'}')">${ar ? 'ألواح الصاج (هالك 15%)' : 'Sheet Plan (15% Waste)'}</button>
+        <button type="button" class="btn" onclick="askAiQuick('${ar ? 'فحص التعارضات والملاحظات' : 'audit clashes and issues'}')">${ar ? 'فحص هندسي وتعارضات' : 'Engineering Audit'}</button>
+        <button type="button" class="btn" onclick="askAiQuick('${ar ? 'حاسبة التكلفة والوزن' : 'material cost estimator'}')">${ar ? 'حاسبة التكلفة' : 'Cost Estimator'}</button>
+        <button type="button" class="btn" onclick="askAiQuick('${ar ? 'تقسيم زونات تلقائي' : 'auto organize zones'}')">${ar ? 'تقسيم زونات تلقائي' : 'Auto Zones'}</button>
+      </div>
+      <div class="ai-input-row">
+        <input id="ai-prompt-input" type="search" placeholder="${ar ? 'اكتب طلباً مثل: اجمع حسب الجيج، هالك 12%، تغذية >800mm، سعر الكيلو 14، فحص...' : 'Ask anything: group by gauge, supply only, >800mm, waste 15%, price 12, audit clashes...'}" onkeydown="if(event.key==='Enter'){event.preventDefault();runOfflineAiPrompt();}" />
+        <button type="button" class="btn btn-primary" onclick="runOfflineAiPrompt()">${ar ? 'تنفيذ / تحليل' : 'Ask Offline AI'}</button>
+      </div>
+      <div id="ai-output"></div>
+    </section>
+
+    <section class="panel report-section" data-section="matrix">
+      <div class="panel-head">
+        <h2>${ar ? 'مصفوفة تجميع المقاسات والجيج (تلقائي)' : 'Consolidated Size & Gauge Matrix'}</h2>
+        <span class="panel-sub">${ar ? 'انقر على أي مقاس لفلترة جدول الملخص مباشرة · يتحدث فورياً مع نسبة الهالك' : 'Click any size row to filter Summary · Live waste & sheet recalculation'}</span>
+      </div>
+      <div class="mx-controls no-print">
+        <label>${ar ? 'نسبة الهالك %:' : 'Waste %:'}
+          <input id="mx-waste" type="number" min="0" max="50" step="1" value="10" oninput="renderMatrixTab()" />
+        </label>
+        <label>${ar ? 'مساحة اللوح (م²):' : 'Sheet Area (m²):'}
+          <input id="mx-sheet-area" type="number" min="0.5" max="20" step="0.05" value="${(sheetWidthM * sheetLengthM).toFixed(2)}" oninput="renderMatrixTab()" />
+        </label>
+        <button type="button" class="btn btn-primary" onclick="exportMatrixCsv()">${ar ? 'تصدير CSV المصفوفة' : 'Export Matrix CSV'}</button>
+      </div>
+      <div id="mx-gauge-summary" class="mx-gauge-grid"></div>
+      <div class="table-wrap">
+        <table data-schedule="matrix">
+          <thead>
+            <tr>
+              <th>${ar ? 'النظام' : 'System'}</th>
+              <th>${ar ? 'الشكل' : 'Shape'}</th>
+              <th>${ar ? 'المقاس' : 'Size'}</th>
+              <th class="num">${ar ? 'الجيج' : 'Gauge'}</th>
+              <th class="num">${ar ? 'القطع' : 'Pieces'}</th>
+              <th class="num">L (${escapeHtml(meterUnit)})</th>
+              <th class="num">${ar ? 'GI مع الهالك' : 'Gross GI'} (${escapeHtml(sqMUnit)})</th>
+              <th class="num">${ar ? 'الوزن (kg)' : 'Weight (kg)'}</th>
+              <th class="num">${ar ? 'الألواح' : 'Sheets'}</th>
+            </tr>
+          </thead>
+          <tbody id="mx-size-tbody"></tbody>
+        </table>
+      </div>
+    </section>
 
     <section class="panel report-section" data-section="summary">
       <div class="panel-head">
@@ -1438,9 +1725,10 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
               <th>${escapeHtml(t.quantitiesBreakdownTitle)}</th>
               <th>${ar ? 'الحالة' : 'Status'}</th>
               <th class="num">${ar ? 'صاج GI / وزن' : 'GI / Weight'}</th>
+              <th class="no-print">${ar ? 'الزون / الدفعة' : 'Zone / Batch'}</th>
             </tr>
           </thead>
-          <tbody>${mainRowsHtml || `<tr><td colspan="12" class="muted">${escapeHtml(t.quantitiesEmpty)}</td></tr>`}</tbody>
+          <tbody>${mainRowsHtml || `<tr><td colspan="13" class="muted">${escapeHtml(t.quantitiesEmpty)}</td></tr>`}</tbody>
         </table>
       </div>
     </section>
@@ -1761,130 +2049,14 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
   </div>
 
   <script>
-    var activeCat = 'ALL';
-    var activeTab = 'all';
-    function getEmbeddedData() {
-      var el = document.getElementById('scalemeter-duct-data');
-      if (!el) return null;
-      try { return JSON.parse(el.textContent || '{}'); } catch (e) { return null; }
-    }
-    function setReportTab(tab, btn) {
-      activeTab = tab || 'all';
-      var tBtns = document.querySelectorAll('[data-tab-btn]');
-      for (var i = 0; i < tBtns.length; i++) tBtns[i].classList.remove('active');
-      if (btn) btn.classList.add('active');
-      var sections = document.querySelectorAll('.report-section');
-      for (var j = 0; j < sections.length; j++) {
-        var sec = sections[j];
-        var secName = sec.getAttribute('data-section') || '';
-        sec.classList.toggle('tab-hidden', activeTab !== 'all' && secName !== activeTab);
-      }
-    }
-    function setCatFilter(cat, btn) {
-      activeCat = cat;
-      var buttons = document.querySelectorAll('[data-filter]');
-      for (var i = 0; i < buttons.length; i++) buttons[i].classList.remove('active');
-      if (btn) btn.classList.add('active');
-      filterReport();
-    }
-    function filterReport() {
-      var q = (document.getElementById('q-search').value || '').trim().toLowerCase();
-      var rows = document.querySelectorAll('.q-row');
-      for (var i = 0; i < rows.length; i++) {
-        var row = rows[i];
-        var cat = row.getAttribute('data-cat') || '';
-        var catMatch = activeCat === 'ALL' || cat === activeCat;
-        var textMatch = !q || row.textContent.toLowerCase().indexOf(q) !== -1;
-        row.classList.toggle('hidden-row', !(catMatch && textMatch));
-      }
-      var cards = document.querySelectorAll('.q-card');
-      for (var j = 0; j < cards.length; j++) {
-        var card = cards[j];
-        var cardCatOk = activeCat === 'ALL' || activeCat === 'DUCT';
-        var cardTextOk = !q || card.textContent.toLowerCase().indexOf(q) !== -1;
-        card.classList.toggle('hidden-row', !(cardCatOk && cardTextOk));
-      }
-    }
-    function toggleAllRuns(openState) {
-      var cards = document.querySelectorAll('details.run-card');
-      for (var i = 0; i < cards.length; i++) cards[i].open = !!openState;
-    }
-    function csvEsc(v) {
-      var s = v === null || v === undefined ? '' : String(v);
-      return '"' + s.replace(/"/g, '""') + '"';
-    }
-    function triggerDownload(content, mime, filename) {
-      var blob = new Blob([content], { type: mime });
-      var url = URL.createObjectURL(blob);
-      var a = document.createElement('a');
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
-    }
-    function exportOfflineCsv() {
-      var data = getEmbeddedData();
-      if (!data) return;
-      var lines = [];
-      lines.push(['RowKind','MainLine','Code','Name','System','Shape','W_mm','H_mm','D_mm','EndW_mm','EndH_mm','EndD_mm','L_m','L_mm','Gauge','GI_m2','Ins_m2','Weight_kg','Angle_deg','Depth_mm','EL_mm','CFM','Notes'].map(csvEsc).join(','));
-      var straights = data.straights || [];
-      for (var i = 0; i < straights.length; i++) {
-        var s = straights[i];
-        lines.push(['STRAIGHT', s.runName, s.code, s.segmentName, s.system, s.shape, s.widthMm, s.heightMm, s.diameterMm, '', '', '', s.lengthM, s.lengthMm, s.gauge, s.giAreaSqM, s.insulationSqM, s.weightKg, '', '', s.elevationMm, s.cfm, s.notes].map(csvEsc).join(','));
-      }
-      var reducers = data.reducers || [];
-      for (var j = 0; j < reducers.length; j++) {
-        var r = reducers[j];
-        lines.push(['REDUCER', r.runName, r.code, 'Reducer', r.system, r.fromShape, r.fromWidthMm, r.fromHeightMm, r.fromDiameterMm, r.toWidthMm, r.toHeightMm, r.toDiameterMm, r.lengthM, r.lengthMm, r.gauge, r.giAreaSqM, '', r.weightKg, '', '', '', '', r.alignment + ' ' + r.info].map(csvEsc).join(','));
-      }
-      var offsets = data.offsets || [];
-      for (var k = 0; k < offsets.length; k++) {
-        var o = offsets[k];
-        lines.push(['OFFSET', o.runName, o.code, o.direction, o.system, o.shape, o.widthMm, o.heightMm, o.diameterMm, '', '', '', o.travelM, o.travelMm, o.gauge, o.giAreaSqM, '', o.weightKg, o.angleDeg, o.depthMm, '', '', o.info].map(csvEsc).join(','));
-      }
-      var fittings = data.elbowsAndFittings || [];
-      for (var m = 0; m < fittings.length; m++) {
-        var f = fittings[m];
-        lines.push([f.category, f.runName, f.code, f.name, f.system, f.shape, f.widthMm, f.heightMm, f.diameterMm, '', '', '', '', f.arcLengthMm, '', '', '', '', f.angleDeg, '', f.elevationMm, f.cfm, f.note].map(csvEsc).join(','));
-      }
-      triggerDownload('\\uFEFF' + lines.join('\\r\\n'), 'text/csv;charset=utf-8;', ${JSON.stringify(`${safeTitle}_whdl.csv`).replace(/</g, '\\u003c')});
-    }
-    function downloadEmbeddedJson() {
-      var el = document.getElementById('scalemeter-duct-data');
-      if (!el) return;
-      triggerDownload(el.textContent || '{}', 'application/json;charset=utf-8;', ${JSON.stringify(`${safeTitle}_duct_data.json`).replace(/</g, '\\u003c')});
-    }
-    function copyEmbeddedJson(btn) {
-      var el = document.getElementById('scalemeter-duct-data');
-      if (!el) return;
-      var raw = el.textContent || '{}';
-      var doneLabel = ${ar ? "'تم النسخ ✓'" : "'Copied ✓'"};
-      var origLabel = btn.textContent;
-      var finish = function() {
-        btn.textContent = doneLabel;
-        setTimeout(function() { btn.textContent = origLabel; }, 1600);
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(raw).then(finish, function() {
-          fallbackCopy(raw, finish);
-        });
-      } else {
-        fallbackCopy(raw, finish);
-      }
-    }
-    function fallbackCopy(text, cb) {
-      var ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand('copy'); } catch (e) {}
-      document.body.removeChild(ta);
-      if (cb) cb();
-    }
+${buildOfflineHtmlOrganizerAndAiScript({
+  ar,
+  safeTitle,
+  projectId: project.id,
+  sheetAreaSqM: sheetWidthM * sheetLengthM,
+  sqMUnit,
+  meterUnit,
+})}
   </script>
 </body>
 </html>`;
