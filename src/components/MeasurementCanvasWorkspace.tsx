@@ -224,6 +224,14 @@ import {
   pickVisibleHdTiles,
 } from '../utils/spatialIndex';
 import {
+  appendTouchReleaseSample,
+  classifyAndroidCadTier,
+  computeAndroidDwgExecutionPlan,
+  computeAndroidTouchMetrics,
+  stabilizeTouchReleasePoint,
+  TouchReleaseSample,
+} from '../utils/androidCadEngine';
+import {
   collectAiSelectionCandidates,
   resolveAiSelectedCandidate,
 } from '../utils/aiLineSelection';
@@ -1154,22 +1162,106 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     typeof navigator !== 'undefined'
       ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
       : undefined;
+  const hardwareConcurrency =
+    typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : undefined;
+  const maxTouchPoints =
+    typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0;
+  const userAgent =
+    typeof navigator !== 'undefined' ? navigator.userAgent : '';
   const deviceDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 
-  const adaptiveProfile = useMemo(
+  const androidTier = useMemo(
     () =>
-      getAdaptiveCanvasProfile({
+      classifyAndroidCadTier({
         viewportWidth: viewportSize.width,
         viewportHeight: viewportSize.height,
         devicePixelRatio: deviceDpr,
         deviceMemoryGb,
+        hardwareConcurrency,
         isCoarsePointer,
+        maxTouchPoints,
+        userAgent,
       }),
-    [viewportSize.width, viewportSize.height, deviceDpr, deviceMemoryGb, isCoarsePointer]
+    [
+      viewportSize.width,
+      viewportSize.height,
+      deviceDpr,
+      deviceMemoryGb,
+      hardwareConcurrency,
+      isCoarsePointer,
+      maxTouchPoints,
+      userAgent,
+    ]
+  );
+
+  const androidDwgPlan = useMemo(
+    () =>
+      computeAndroidDwgExecutionPlan({
+        viewportWidth: viewportSize.width,
+        viewportHeight: viewportSize.height,
+        devicePixelRatio: deviceDpr,
+        deviceMemoryGb,
+        hardwareConcurrency,
+        isCoarsePointer,
+        maxTouchPoints,
+        userAgent,
+      }),
+    [
+      viewportSize.width,
+      viewportSize.height,
+      deviceDpr,
+      deviceMemoryGb,
+      hardwareConcurrency,
+      isCoarsePointer,
+      maxTouchPoints,
+      userAgent,
+    ]
+  );
+
+  const adaptiveProfile = useMemo(() => {
+    const base = getAdaptiveCanvasProfile({
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      devicePixelRatio: deviceDpr,
+      deviceMemoryGb,
+      isCoarsePointer,
+    });
+    return {
+      ...base,
+      isMobileProfile: base.isMobileProfile || androidDwgPlan.isMobileProfile,
+      pageCacheSize: Math.min(base.pageCacheSize, androidDwgPlan.pageCacheSize),
+      baseMaxDim: androidDwgPlan.baseMaxDim,
+      roiMaxDim: androidDwgPlan.roiMaxDim,
+      maxWebGlDpr: androidDwgPlan.maxWebGlDpr,
+      minLineWidthBoost: androidDwgPlan.minLineWidthBoost,
+    };
+  }, [
+    viewportSize.width,
+    viewportSize.height,
+    deviceDpr,
+    deviceMemoryGb,
+    isCoarsePointer,
+    androidDwgPlan,
+  ]);
+
+  const androidTouchMetrics = useMemo(
+    () =>
+      computeAndroidTouchMetrics({
+        tier: androidTier,
+        isTouchOrPen: isCoarsePointer || lastPointerType !== 'mouse',
+        zoom,
+        pointerType: lastPointerType,
+      }),
+    [androidTier, isCoarsePointer, lastPointerType, zoom]
   );
 
   const adaptiveProfileRef = useRef(adaptiveProfile);
   adaptiveProfileRef.current = adaptiveProfile;
+  const androidDwgPlanRef = useRef(androidDwgPlan);
+  androidDwgPlanRef.current = androidDwgPlan;
+  const androidTouchMetricsRef = useRef(androidTouchMetrics);
+  androidTouchMetricsRef.current = androidTouchMetrics;
+  const touchSamplesRef = useRef<TouchReleaseSample[]>([]);
   const cadDarkModeRef = useRef(cadDarkMode);
   cadDarkModeRef.current = cadDarkMode;
   const cadLineWeightRef = useRef(cadLineWeight);
@@ -1803,6 +1895,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         loadedDoc = await loadDocumentFromBlob(blob, project.sourceType, inferredName, {
           projectId: project.id,
           isMobileProfile: adaptiveProfileRef.current.isMobileProfile,
+          androidTier: androidDwgPlanRef.current.tier,
           onProgress: (p) => {
             if (!cancelled) setDocLoadProgress(p);
           },
@@ -1815,7 +1908,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           project.sourceType === 'DWG' &&
           hasRenderableDwgGeometry(loadedDoc.dwgScene)
         ) {
-          const maxCacheVerts = adaptiveProfileRef.current.isMobileProfile ? 1_250_000 : 4_000_000;
+          const maxCacheVerts = androidDwgPlanRef.current.maxSceneCacheVerts;
+          const cacheDelayMs = androidDwgPlanRef.current.sceneCacheSaveDelayMs;
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
             const totalVerts =
               (hydratedScene.gpuLineVertexCount ?? 0) +
@@ -1823,7 +1917,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             if (totalVerts <= maxCacheVerts) {
               setTimeout(() => {
                 void saveProjectDwgSceneCache(project.id, hydratedScene);
-              }, 1600);
+              }, cacheDelayMs);
             }
           });
         }
@@ -2398,7 +2492,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         target.height = renderedPage.height;
       }
       ctx.clearRect(0, 0, target.width, target.height);
-      if (hiddenLayerIndices.size > 0 || dwgLayers.some((l) => !l.defaultVisible) || shxRevision > 0) {
+      if (
+        renderedPage.isLightweightProxyCanvas ||
+        hiddenLayerIndices.size > 0 ||
+        dwgLayers.some((l) => !l.defaultVisible) ||
+        shxRevision > 0
+      ) {
         const cpuDwgCanvas = renderDwgSceneToCanvas(
           activeDwgScene,
           renderedPage.width,
@@ -2406,6 +2505,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           undefined,
           1,
           {
+            darkTheme: cadDarkMode,
             lineWeight: cadLineWeight,
             hiddenLayerIndices,
           }
@@ -2460,19 +2560,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
 
+    const roiDprCap = adaptiveProfile.isMobileProfile ? 2.5 : adaptiveProfile.maxWebGlDpr;
     const plan = computeViewportRoiPlan({
       viewportWidth: viewportSize.width,
       viewportHeight: viewportSize.height,
       panX: pan.x,
       panY: pan.y,
       zoom,
-      dpr: Math.min(adaptiveProfile.maxWebGlDpr, window.devicePixelRatio || 1),
+      dpr: Math.min(roiDprCap, window.devicePixelRatio || 1),
       baseWidth: renderedPage.width,
       baseHeight: renderedPage.height,
       basePdfScale: renderedPage.baseScale ?? 1.5,
       maxCanvasDim: adaptiveProfile.roiMaxDim,
-      marginRatio: 0.55,
-      minZoomTrigger: 1.12,
+      marginRatio: adaptiveProfile.isMobileProfile ? 0.28 : 0.55,
+      minZoomTrigger: adaptiveProfile.isMobileProfile ? 1.04 : 1.12,
     });
 
     if (!plan) {
@@ -2551,18 +2652,20 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     hiddenLayerKey,
     hiddenLayerIndices,
     shxRevision,
+    adaptiveProfile.isMobileProfile,
     adaptiveProfile.maxWebGlDpr,
     adaptiveProfile.roiMaxDim,
   ]);
 
   const targetVisiblePdfScale = useMemo(() => {
     if (!renderedPage) return undefined;
+    const roiDprCap = adaptiveProfile.isMobileProfile ? 2.5 : adaptiveProfile.maxWebGlDpr;
     const dpr = Math.min(
-      adaptiveProfile.maxWebGlDpr,
+      roiDprCap,
       typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
     );
     return (renderedPage.baseScale ?? 1.5) * zoom * dpr;
-  }, [renderedPage, zoom, adaptiveProfile.maxWebGlDpr]);
+  }, [renderedPage, zoom, adaptiveProfile.isMobileProfile, adaptiveProfile.maxWebGlDpr]);
 
   const visibleHdTiles = useMemo(() => {
     if (isWebGLCadActive && doc?.sourceType === 'DWG') return [];
@@ -3046,7 +3149,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           anchor,
           pageW,
           pageH,
-          isCoarsePointer ? 18 : 13,
+          isCoarsePointer ? androidTouchMetricsRef.current.measureSnapTolerancePx : 13,
           renderedPage.spatialIndex,
           hiddenLayerIndices,
           renderedPage.curvePrimitives,
@@ -11026,14 +11129,25 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       e.pointerType === 'touch' ? 'touch' : e.pointerType === 'pen' ? 'pen' : 'mouse';
     setLastPointerType(pKind);
     pointerDownAtRef.current = performance.now();
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    touchSamplesRef.current = [];
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic/cancelled pointers without active browser capture
+    }
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     const isTouchOrPen = e.pointerType === 'touch' || e.pointerType === 'pen';
-    const pendingTol = isTouchOrPen ? 34 : 24;
-    const calTol = isTouchOrPen ? 32 : 22;
-    const hitTol = isTouchOrPen ? 24 : 15;
-    const midpointHitTol = isTouchOrPen ? 18 : 11;
+    const downMetrics = computeAndroidTouchMetrics({
+      tier: androidDwgPlanRef.current.tier,
+      isTouchOrPen,
+      zoom: liveTransformRef.current.zoom,
+      pointerType: pKind,
+    });
+    const pendingTol = downMetrics.pendingScaleTolPx;
+    const calTol = downMetrics.calibrationHitTolPx;
+    const hitTol = downMetrics.vertexHitTolPx;
+    const midpointHitTol = downMetrics.midpointHitTolPx;
 
     // Multi-touch Pinch-to-Zoom
     if (activePointersRef.current.size === 2) {
@@ -11601,6 +11715,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         pendingGestureRef.current = null;
         const holdRaw = clientToNorm(startClientX, startClientY) ?? rawNorm;
         const probe = runHoverDetectionsAt(holdRaw, true, orthoEnabled || shiftHeld);
+        appendTouchReleaseSample(touchSamplesRef.current, {
+          clientX: startClientX,
+          clientY: startClientY,
+          rawNorm: holdRaw,
+          point: probe.snap?.point ?? probe.point,
+          snap: probe.snap,
+          timestampMs: performance.now(),
+        });
         setTouchAimState({
           norm: probe.point,
           snap: probe.snap,
@@ -11608,7 +11730,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           screenY: startClientY,
         });
         setHoverScreen({ x: startClientX, y: startClientY });
-      }, 220);
+      }, downMetrics.touchHoldAimDelayMs);
     }
   };
 
@@ -11658,6 +11780,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           true,
           orthoEnabled || shiftHeld || e.shiftKey
         );
+        appendTouchReleaseSample(touchSamplesRef.current, {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          rawNorm: aimRaw,
+          point: probe.snap?.point ?? probe.point,
+          snap: probe.snap,
+          timestampMs: performance.now(),
+        });
         setTouchAimState({
           norm: probe.point,
           snap: probe.snap,
@@ -11673,7 +11803,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     if (pendingGestureRef.current) {
       const dx = e.clientX - pendingGestureRef.current.startClientX;
       const dy = e.clientY - pendingGestureRef.current.startClientY;
-      const dragPanThresh = e.pointerType === 'touch' || e.pointerType === 'pen' ? 10 : 7;
+      const dragPanThresh =
+        e.pointerType === 'touch' || e.pointerType === 'pen'
+          ? androidTouchMetricsRef.current.touchPanThresholdPx
+          : 7;
       if (!pendingGestureRef.current.moved && Math.hypot(dx, dy) > dragPanThresh) {
         clearTouchHoldTimer();
         if (hoverRafRef.current !== null) {
@@ -11892,6 +12025,16 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         snapEnabled,
         useOrtho
       );
+      if (e.pointerType !== 'mouse') {
+        appendTouchReleaseSample(touchSamplesRef.current, {
+          clientX: e.clientX,
+          clientY: e.clientY,
+          rawNorm,
+          point: snappedPt,
+          snap,
+          timestampMs: performance.now(),
+        });
+      }
       setHoverNorm(snappedPt);
       setSnapInfo(snap);
 
@@ -12449,19 +12592,104 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         dragInfo.target.kind === 'DRAFT_MULTI_VERTICES' ||
         dragInfo.target.kind === 'DRAFT_ARC_APEX' ||
         (dragInfo.target.kind === 'PENDING_MIDPOINT_SPLIT' && dragInfo.target.scope === 'DRAFT');
+      if (dragInfo.moved && e.pointerType !== 'mouse' && touchSamplesRef.current.length > 0) {
+        const liftMetrics = androidTouchMetricsRef.current;
+        const releaseRaw = clientToNorm(e.clientX, e.clientY);
+        const target = dragInfo.target;
+        if (
+          releaseRaw &&
+          (target.kind === 'DRAFT_VERTEX' ||
+            target.kind === 'MEASUREMENT_HANDLE' ||
+            target.kind === 'CALIBRATION_HANDLE')
+        ) {
+          const stabilizedDrag = stabilizeTouchReleasePoint({
+            samples: touchSamplesRef.current,
+            releaseClientX: e.clientX,
+            releaseClientY: e.clientY,
+            releasePoint: hoverNorm ?? releaseRaw,
+            releaseRawNorm: releaseRaw,
+            releaseSnap: snapInfo,
+            nowMs: performance.now(),
+            windowMs: liftMetrics.fingerLiftStabilizeWindowMs,
+            maxDriftPx: liftMetrics.fingerLiftMaxDriftPx,
+          });
+          if (stabilizedDrag.stabilized) {
+            const stablePt = stabilizedDrag.point;
+            if (target.kind === 'DRAFT_VERTEX') {
+              setDraftPoints((prev) =>
+                prev.map((pt, idx) => (idx === target.pointIndex ? stablePt : pt))
+              );
+            } else if (
+              target.kind === 'MEASUREMENT_HANDLE' &&
+              target.pointIndex !== undefined &&
+              (!target.vertexIndices || target.vertexIndices.length <= 1)
+            ) {
+              setMeasurements((prev) =>
+                prev.map((m) =>
+                  m.id !== target.itemId
+                    ? m
+                    : {
+                        ...m,
+                        points: m.points.map((pt, idx) =>
+                          idx === target.pointIndex ? stablePt : pt
+                        ),
+                      }
+                )
+              );
+            } else if (target.kind === 'CALIBRATION_HANDLE' && target.pointIndex !== undefined) {
+              setCalibrations((prev) => {
+                const cal = prev[currentPageIndex];
+                if (!cal) return prev;
+                const updated: PageCalibration = {
+                  ...cal,
+                  p1: target.pointIndex === 0 ? stablePt : cal.p1,
+                  p2: target.pointIndex === 1 ? stablePt : cal.p2,
+                  updatedAt: Date.now(),
+                  cadAutoApplied: false,
+                };
+                if (applyScaleToAllPages && project.pageCount > 1) {
+                  const next = { ...prev };
+                  for (let i = 0; i < project.pageCount; i++) {
+                    next[i] = { ...updated, id: `${project.id}:${i}`, pageIndex: i };
+                  }
+                  return next;
+                }
+                return { ...prev, [currentPageIndex]: updated };
+              });
+            }
+          }
+        }
+        touchSamplesRef.current = [];
+      }
       if (dragInfo.moved && !isDraftTarget) {
         pushUndoSnapshot(dragInfo.beforeSnapshot);
       }
       return;
     }
 
-    // Touch Press-Drag Loupe commit on finger lift
+    // Touch Press-Drag Loupe commit on finger lift with Android micro-drift stabilization
     if (touchAimStateRef.current) {
       const aimed = touchAimStateRef.current;
+      const liftMetrics = androidTouchMetricsRef.current;
+      const stabilizedAim = stabilizeTouchReleasePoint({
+        samples: touchSamplesRef.current,
+        releaseClientX: aimed.screenX,
+        releaseClientY: aimed.screenY,
+        releasePoint: aimed.snap?.point ?? aimed.norm,
+        releaseRawNorm: aimed.norm,
+        releaseSnap: aimed.snap,
+        nowMs: performance.now(),
+        windowMs: liftMetrics.fingerLiftStabilizeWindowMs,
+        maxDriftPx: liftMetrics.fingerLiftMaxDriftPx,
+      });
+      touchSamplesRef.current = [];
       setTouchAimState(null);
       pendingGestureRef.current = null;
+      const aimCommitNorm = stabilizedAim.rawNorm;
+      const aimCommitSnap = stabilizedAim.snap;
+      const aimCommitPoint = stabilizedAim.point;
       if (activeTool === 'CLEARANCE') {
-        handleClearanceActionAt(aimed.norm);
+        handleClearanceActionAt(aimCommitPoint);
         return;
       }
       if (activeTool === 'DUCT' && ductDrawMode === 'AUTO' && draftPoints.length === 0) {
@@ -12488,13 +12716,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           return;
         }
       }
-      commitToolPointAt(aimed.snap?.point ?? aimed.norm, {
+      commitToolPointAt(aimCommitSnap?.point ?? aimCommitPoint, {
         arcHit: hoveredCadArc?.hit ?? null,
         centerlineWidthIso:
-          hoveredCenterline?.widthNormIso ?? aimed.snap?.centerlineResult?.widthNormIso,
+          hoveredCenterline?.widthNormIso ?? aimCommitSnap?.centerlineResult?.widthNormIso,
         stopBoundary:
-          hoveredDuctGuide?.upcomingStop ?? aimed.snap?.stopBoundary ?? null,
-        rawNorm: aimed.norm,
+          hoveredDuctGuide?.upcomingStop ?? aimCommitSnap?.stopBoundary ?? null,
+        rawNorm: aimCommitNorm,
       });
       return;
     }
@@ -12513,10 +12741,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
       // Suppress accidental tap placement immediately after wheel scroll, pinch zoom, or long hesitation hold
       const gestureNow = performance.now();
-      if (gestureNow - lastWheelOrPinchAtRef.current < 160) {
+      const tapPolicy = androidTouchMetricsRef.current;
+      if (gestureNow - lastWheelOrPinchAtRef.current < tapPolicy.postPinchTapLockoutMs) {
         return;
       }
-      if (pointerDownAtRef.current > 0 && gestureNow - pointerDownAtRef.current > 850) {
+      if (
+        pointerDownAtRef.current > 0 &&
+        gestureNow - pointerDownAtRef.current > tapPolicy.maxTapCommitDurationMs
+      ) {
         return;
       }
 
@@ -26061,6 +26293,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             docked={loupeDocked}
             interacting={isGesturingFast || isPanningGesture}
             isMobileProfile={adaptiveProfile.isMobileProfile}
+            zoom={zoom}
+            baseScale={renderedPage?.baseScale}
+            cadDarkMode={cadDarkMode}
+            cadLineWeight={cadLineWeight}
+            isWebGLCadActive={isWebGLCadActive}
+            doc={doc}
+            pageIndex={currentPageIndex}
+            spatialIndex={renderedPage?.spatialIndex}
+            vectorSegments={renderedPage?.vectorSegments}
+            curvePrimitives={renderedPage?.curvePrimitives}
+            cadTextAnnotations={renderedPage?.cadTextAnnotations}
+            hiddenLayerIndices={hiddenLayerIndices}
+            shxRevision={shxRevision}
           />
 
           {/* Toast Feedback + Rapid Layer Action */}

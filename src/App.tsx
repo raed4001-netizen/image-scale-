@@ -22,7 +22,15 @@ import {
 } from './utils/storage';
 import { registerShxFontBuffer } from './utils/shxFontRegistry';
 import { loadDocumentFromBlob, renderPageThumbnail } from './utils/pdfEngine';
-import { hasRenderableDwgGeometry, subscribeDwgHydration } from './utils/dwgEngine';
+import {
+  hasRenderableDwgGeometry,
+  prewarmDwgParser,
+  subscribeDwgHydration,
+} from './utils/dwgEngine';
+import {
+  computeAndroidDwgExecutionPlan,
+  detectBrowserAndroidCadCapabilities,
+} from './utils/androidCadEngine';
 import { evictCachedLoadedDocument, setCachedLoadedDocument } from './utils/docMemoryCache';
 import { detectBlueprintSourceType, isDxfBuffer } from './utils/fileDetection';
 import { createSampleBlueprintProject } from './utils/sampleBlueprint';
@@ -76,6 +84,14 @@ export default function App() {
         }
         setPreferences(prefs);
         setProjects(list);
+        const androidPlan = computeAndroidDwgExecutionPlan(
+          detectBrowserAndroidCadCapabilities()
+        );
+        if (androidPlan.eagerWasmPrewarm || list.some((p) => p.project.sourceType === 'DWG')) {
+          setTimeout(() => {
+            prewarmDwgParser();
+          }, 350);
+        }
       } finally {
         setIsLoading(false);
       }
@@ -155,13 +171,13 @@ export default function App() {
         }
 
         const sourceType: ProjectSourceType = detectedType;
-        const isMobileProfile =
-          typeof window !== 'undefined' &&
-          (window.innerWidth < 768 ||
-            Boolean(window.matchMedia?.('(pointer: coarse)')?.matches) ||
-            ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4);
+        const androidPlan = computeAndroidDwgExecutionPlan(
+          detectBrowserAndroidCadCapabilities()
+        );
+        const isMobileProfile = androidPlan.isMobileProfile;
         const loadedDoc = await loadDocumentFromBlob(file, sourceType, file.name, {
           isMobileProfile,
+          androidTier: androidPlan.tier,
           onProgress: (p) => {
             const scaledPct = Math.max(5, Math.min(88, 5 + Math.round((p.percent / 100) * 83)));
             setImportProgress({
@@ -187,7 +203,9 @@ export default function App() {
 
         let thumbnailDataUrl = '';
         try {
-          thumbnailDataUrl = await renderPageThumbnail(loadedDoc, 0, 480);
+          thumbnailDataUrl = await renderPageThumbnail(loadedDoc, 0, 480, {
+            maxDrawBudget: androidPlan.lightweightThumbnailMaxSegments,
+          });
         } catch {
           thumbnailDataUrl = '';
         }
@@ -232,7 +250,10 @@ export default function App() {
         if (sourceType === 'DWG' && hasRenderableDwgGeometry(loadedDoc.dwgScene)) {
           // Persist GPU buffers + spatial snap vectors once post-paint hydration completes,
           // deferred and size-capped so mega-DWGs never stall UI opening or mobile storage.
-          const maxCacheVerts = getDwgSceneCacheMaxVerts(isMobileProfile);
+          const maxCacheVerts = Math.min(
+            getDwgSceneCacheMaxVerts(isMobileProfile),
+            androidPlan.maxSceneCacheVerts
+          );
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
             const totalVerts =
               (hydratedScene.gpuLineVertexCount ?? 0) +
@@ -240,7 +261,7 @@ export default function App() {
             if (totalVerts <= maxCacheVerts) {
               setTimeout(() => {
                 void saveProjectDwgSceneCache(project.id, hydratedScene);
-              }, 1600);
+              }, androidPlan.sceneCacheSaveDelayMs);
             }
           });
         }

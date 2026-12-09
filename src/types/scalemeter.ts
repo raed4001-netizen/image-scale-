@@ -714,6 +714,7 @@ export interface RenderedPage {
   cadFocusBounds?: NormalizedRect | null;
   pageTitle?: string;
   canvas: HTMLCanvasElement;
+  isLightweightProxyCanvas?: boolean;
   dataUrl?: string;
   cadReady?: boolean;
   textHints: PdfDimensionTextHint[];

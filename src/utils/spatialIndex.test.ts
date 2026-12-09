@@ -140,7 +140,28 @@ test('getAdaptiveCanvasProfile scales memory budgets for Android phones and desk
   assert.equal(androidLowRam.pageCacheSize, 2);
   assert.equal(androidLowRam.maxWebGlDpr, 2.0, 'should cap 3x DPR on Android to 2.0');
   assert.ok(androidLowRam.baseMaxDim <= 1480);
+  assert.ok(androidLowRam.roiMaxDim >= 2048, 'Android ROI budget must support crisp Hi-DPI tiles');
   assert.ok(androidLowRam.minLineWidthBoost > 1.1);
+
+  const androidRoiAt3x = computeViewportRoiPlan({
+    viewportWidth: 390,
+    viewportHeight: 844,
+    panX: -400,
+    panY: -300,
+    zoom: 1.5,
+    dpr: 2.5,
+    baseWidth: 1440,
+    baseHeight: 1018,
+    basePdfScale: 1.5,
+    maxCanvasDim: androidLowRam.roiMaxDim,
+    marginRatio: 0.28,
+    minZoomTrigger: 1.04,
+  });
+  assert.ok(androidRoiAt3x !== null, 'Android Hi-DPI ROI plan should activate cleanly');
+  assert.ok(
+    androidRoiAt3x.canvasWidth > androidRoiAt3x.baseW * 2,
+    'Android Hi-DPI ROI should render >2x base pixels per CSS px'
+  );
 });
 
 test('transformCadHexForTheme preserves chromatic CAD layers and converts dark ink to crisp light ink', () => {

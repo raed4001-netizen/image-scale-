@@ -15,6 +15,11 @@ import {
   UserPreferences,
 } from '../types/scalemeter';
 import type { DwgScene } from './dwgEngine';
+import {
+  computeAndroidDwgExecutionPlan,
+  detectBrowserAndroidCadCapabilities,
+  yieldToMainFrame,
+} from './androidCadEngine';
 import { computeNormalizedFocusBounds } from './cadGeometry';
 import { SpatialGridIndex } from './spatialIndex';
 import {
@@ -23,7 +28,7 @@ import {
   clampCommonAngleThresholdDeg,
 } from './snapEngine';
 
-const SCENE_CACHE_SCHEMA_VERSION = 5;
+const SCENE_CACHE_SCHEMA_VERSION = 6;
 
 export interface CachedBlockInstancesPayload {
   templates: CadGpuBlockTemplate[];
@@ -54,6 +59,7 @@ export interface CachedSceneDataPayload {
   cadStyles?: CadStyleFontInfo[];
   vectorShapes?: CadDetectedShape[];
   vectorSegments: DwgScene['vectorSegments'];
+  curvePrimitives?: DwgScene['curvePrimitives'];
   intersections: DwgScene['intersections'];
   gpuLineVertexCount: number;
   gpuFillVertexCount: number;
@@ -384,6 +390,7 @@ function serializeScenePayload(scene: DwgScene): CachedSceneDataPayload {
     cadStyles: scene.cadStyles,
     vectorShapes: scene.vectorShapes ?? [],
     vectorSegments: scene.vectorSegments,
+    curvePrimitives: scene.curvePrimitives ?? [],
     intersections: scene.intersections,
     gpuLineVertexCount: scene.gpuLineVertexCount,
     gpuFillVertexCount: scene.gpuFillVertexCount,
@@ -424,8 +431,9 @@ function restoreScenePayload(rec: CachedSceneDataPayload): DwgScene {
     };
   }
 
+  const androidPlan = computeAndroidDwgExecutionPlan(detectBrowserAndroidCadCapabilities());
   const spatialIndex = new SpatialGridIndex(rec.vectorSegments, rec.intersections, {
-    gridSize: 64,
+    gridSize: androidPlan.spatialGridSize,
   });
 
   let focusNormBounds = rec.focusNormBounds;
@@ -462,6 +470,7 @@ function restoreScenePayload(rec: CachedSceneDataPayload): DwgScene {
     cadAutoScale: rec.cadAutoScale,
     textHints: rec.textHints,
     vectorSegments: rec.vectorSegments,
+    curvePrimitives: rec.curvePrimitives ?? [],
     intersections: rec.intersections,
     spatialIndex,
     gpuLineCoords,
@@ -536,10 +545,18 @@ export async function getProjectDwgSceneCache(
       },
     });
 
+    const androidPlan = computeAndroidDwgExecutionPlan(detectBrowserAndroidCadCapabilities());
+    if (androidPlan.isMobileProfile && rec.vectorSegments.length >= 10_000) {
+      await yieldToMainFrame();
+    }
+
     const rootScene = restoreScenePayload(rec);
     if (rec.secondaryLayouts) {
       const restoredSec: Record<number, DwgScene> = {};
       for (const [k, subRec] of Object.entries(rec.secondaryLayouts)) {
+        if (androidPlan.isMobileProfile) {
+          await yieldToMainFrame();
+        }
         restoredSec[Number(k)] = restoreScenePayload(subRec);
       }
       rootScene.secondaryLayouts = restoredSec;

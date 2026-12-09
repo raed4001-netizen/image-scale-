@@ -35,6 +35,13 @@ import {
   renderDwgRegionRoi,
   renderDwgSceneToCanvas,
 } from './dwgEngine';
+import {
+  AndroidCadDeviceTier,
+  computeAndroidDwgExecutionPlan,
+  detectBrowserAndroidCadCapabilities,
+  isWebGLAvailableFast,
+  renderDwgThumbnailFast2D,
+} from './androidCadEngine';
 import { getProjectDwgSceneCache } from './storage';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -615,6 +622,7 @@ export async function loadDocumentFromBlob(
     projectId?: string;
     onProgress?: (p: EngineLoadProgress) => void;
     isMobileProfile?: boolean;
+    androidTier?: AndroidCadDeviceTier;
   }
 ): Promise<LoadedDocument> {
   const onProgress = options?.onProgress;
@@ -645,6 +653,7 @@ export async function loadDocumentFromBlob(
     const buffer = await blob.arrayBuffer();
     const dwgScene = await parseDwgBufferFast(buffer, filename, '/wasm', onProgress, {
       isMobileProfile: options?.isMobileProfile,
+      androidTier: options?.androidTier,
     });
     const pageLabels =
       dwgScene.layouts && dwgScene.layouts.length > 0
@@ -795,6 +804,8 @@ export async function renderDocumentPageFast(
     maxDim?: number;
     signal?: AbortSignal;
     includeDataUrl?: boolean;
+    fastCpuProxy?: boolean;
+    maxProxyDrawBudget?: number;
   }
 ): Promise<RenderedPage> {
   const targetScale = options?.targetScale ?? 1.65;
@@ -802,7 +813,17 @@ export async function renderDocumentPageFast(
   const signal = options?.signal;
 
   if (doc.sourceType === 'DWG' && doc.dwgScene) {
-    const rendered = buildRenderedDwgPage(doc.dwgScene, Math.max(960, maxDim), pageIndex);
+    const androidPlan = computeAndroidDwgExecutionPlan(detectBrowserAndroidCadCapabilities());
+    const useFastProxy =
+      options?.fastCpuProxy ??
+      (androidPlan.isMobileProfile &&
+        androidPlan.skipBaseCanvasRasterWhenWebGlLikely &&
+        !options?.includeDataUrl &&
+        isWebGLAvailableFast());
+    const rendered = buildRenderedDwgPage(doc.dwgScene, Math.max(960, maxDim), pageIndex, {
+      fastCpuProxy: useFastProxy,
+      maxProxyDrawBudget: options?.maxProxyDrawBudget,
+    });
     if (options?.includeDataUrl) {
       rendered.dataUrl = rendered.canvas.toDataURL('image/png');
     }
@@ -1153,13 +1174,143 @@ export async function renderPdfRegionRoi(
   };
 }
 
+export interface RenderedLoupePatch {
+  pageIndex: number;
+  sourceType: ProjectSourceType;
+  normX: number;
+  normY: number;
+  normW: number;
+  normH: number;
+  canvas: HTMLCanvasElement;
+  canvasWidth: number;
+  canvasHeight: number;
+  pdfScale: number;
+}
+
+/**
+ * Renders a compact overscanned HD patch for the Precision Magnifier Loupe on PDF and DWG files
+ * so zoomed touch aiming delivers native-DPR crisp linework, fills, and text labels.
+ */
+export async function renderDocumentLoupePatch(
+  doc: LoadedDocument,
+  pageIndex: number,
+  plan: {
+    normX: number;
+    normY: number;
+    normW: number;
+    normH: number;
+    canvasWidth: number;
+    canvasHeight: number;
+    targetPdfScale: number;
+  },
+  signal?: AbortSignal,
+  dwgOptions?: {
+    darkTheme?: boolean;
+    lineWeight?: number;
+    hiddenLayerIndices?: ReadonlySet<number>;
+  }
+): Promise<RenderedLoupePatch | null> {
+  if (signal?.aborted) return null;
+
+  if (doc.sourceType === 'DWG' && doc.dwgScene) {
+    const layoutScene = getDwgLayoutScene(doc.dwgScene, pageIndex);
+    const canvas = renderDwgSceneToCanvas(
+      layoutScene,
+      plan.canvasWidth,
+      plan.canvasHeight,
+      {
+        normX: plan.normX,
+        normY: plan.normY,
+        normW: plan.normW,
+        normH: plan.normH,
+      },
+      1.05,
+      dwgOptions
+    );
+    return {
+      pageIndex,
+      sourceType: 'DWG',
+      normX: plan.normX,
+      normY: plan.normY,
+      normW: plan.normW,
+      normH: plan.normH,
+      canvas,
+      canvasWidth: canvas.width,
+      canvasHeight: canvas.height,
+      pdfScale: plan.targetPdfScale,
+    };
+  }
+
+  if (doc.sourceType !== 'PDF' || !doc.pdfDoc) return null;
+
+  const page = await doc.pdfDoc.getPage(pageIndex + 1);
+  if (signal?.aborted) return null;
+
+  const viewport = page.getViewport({ scale: plan.targetPdfScale });
+  const offsetX = plan.normX * viewport.width;
+  const offsetY = plan.normY * viewport.height;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, plan.canvasWidth);
+  canvas.height = Math.max(1, plan.canvasHeight);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const renderTask = page.render({
+    canvasContext: ctx,
+    viewport,
+    transform: [1, 0, 0, 1, -offsetX, -offsetY],
+    canvas,
+    intent: 'display',
+  });
+
+  const onAbort = () => {
+    try {
+      renderTask.cancel();
+    } catch {
+      // ignore
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    await renderTask.promise;
+  } catch (err) {
+    if (signal?.aborted) return null;
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.toLowerCase().includes('cancel')) return null;
+    throw err;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+  }
+
+  if (signal?.aborted) return null;
+
+  return {
+    pageIndex,
+    sourceType: 'PDF',
+    normX: plan.normX,
+    normY: plan.normY,
+    normW: plan.normW,
+    normH: plan.normH,
+    canvas,
+    canvasWidth: canvas.width,
+    canvasHeight: canvas.height,
+    pdfScale: plan.targetPdfScale,
+  };
+}
+
 /**
  * Lightweight page thumbnail renderer for the Multi-Floor Page Navigator drawer & Projects Hub.
  */
 export async function renderPageThumbnail(
   doc: LoadedDocument,
   pageIndex: number,
-  maxWidth = 180
+  maxWidth = 180,
+  options?: { maxDrawBudget?: number }
 ): Promise<string> {
   if (doc.sourceType === 'DWG' && doc.dwgScene) {
     const targetScene = getDwgLayoutScene(doc.dwgScene, pageIndex);
@@ -1168,8 +1319,10 @@ export async function renderPageThumbnail(
     for (const l of targetScene.layers ?? []) {
       if (!l.defaultVisible) defaultHidden.add(l.index);
     }
-    const canvas = renderDwgSceneToCanvas(targetScene, width, height, undefined, 1.3, {
+    const androidPlan = computeAndroidDwgExecutionPlan(detectBrowserAndroidCadCapabilities());
+    const canvas = renderDwgThumbnailFast2D(targetScene, width, height, {
       hiddenLayerIndices: defaultHidden.size > 0 ? defaultHidden : undefined,
+      maxDrawBudget: options?.maxDrawBudget ?? androidPlan.lightweightThumbnailMaxSegments,
     });
     return canvas.toDataURL('image/jpeg', 0.84);
   }

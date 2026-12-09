@@ -1,12 +1,32 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppLanguage,
+  CadCurvePrimitive,
+  CadTextAnnotation,
   HdViewportTile,
   NormalizedPoint,
+  PdfVectorSegment,
   SnapResult,
+  SpatialIndexLike,
 } from '../types/scalemeter';
 import { TRANSLATIONS } from '../i18n/translations';
 import { formatVisualPolarAngleDeg } from '../utils/snapEngine';
+import {
+  LoadedDocument,
+  RenderedLoupePatch,
+  renderDocumentLoupePatch,
+} from '../utils/pdfEngine';
+import {
+  DESKTOP_LOUPE_SIZE,
+  LOUPE_CSS_DARK_FILTER,
+  MOBILE_LOUPE_SIZE,
+  assessLoupeRasterSharpness,
+  computeClippedDrawImageRects,
+  computeLoupePatchPlan,
+  computeLoupeRenderMetrics,
+  doesLoupePatchCover,
+  renderCadVectorsToLoupeCtx,
+} from '../utils/magnifierLoupeRenderer';
 
 interface MagnifierLoupeProps {
   visible: boolean;
@@ -22,11 +42,20 @@ interface MagnifierLoupeProps {
   docked?: boolean;
   interacting?: boolean;
   isMobileProfile?: boolean;
+  zoom?: number;
+  baseScale?: number;
+  cadDarkMode?: boolean;
+  cadLineWeight?: number;
+  isWebGLCadActive?: boolean;
+  doc?: LoadedDocument | null;
+  pageIndex?: number;
+  spatialIndex?: SpatialIndexLike;
+  vectorSegments?: PdfVectorSegment[];
+  curvePrimitives?: CadCurvePrimitive[];
+  cadTextAnnotations?: CadTextAnnotation[];
+  hiddenLayerIndices?: ReadonlySet<number>;
+  shxRevision?: number;
 }
-
-const DESKTOP_LOUPE_SIZE = 148;
-const MOBILE_LOUPE_SIZE = 104;
-const MAGNIFICATION = 3.5;
 
 const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
   visible,
@@ -42,101 +71,415 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
   docked = false,
   interacting = false,
   isMobileProfile = false,
+  zoom = 1,
+  baseScale = 1.5,
+  cadDarkMode = false,
+  cadLineWeight = 1.0,
+  isWebGLCadActive = false,
+  doc = null,
+  pageIndex = 0,
+  spatialIndex,
+  vectorSegments,
+  curvePrimitives,
+  cadTextAnnotations,
+  hiddenLayerIndices,
+  shxRevision = 0,
 }) => {
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const hasDrawnRef = useRef(false);
+  const cachedPatchRef = useRef<(RenderedLoupePatch & { styleKey: string }) | null>(null);
+  const inFlightPatchRef = useRef<{
+    styleKey: string;
+    pageIndex: number;
+    normX: number;
+    normY: number;
+    normW: number;
+    normH: number;
+    abortCtrl: AbortController;
+  } | null>(null);
+  const [patchTick, setPatchTick] = useState(0);
+
   const t = TRANSLATIONS[language];
   const isMobile = viewportWidth < 640 || isMobileProfile;
   const loupeSize = isMobile ? MOBILE_LOUPE_SIZE : DESKTOP_LOUPE_SIZE;
 
+  const hiddenLayerKey = useMemo(() => {
+    if (!hiddenLayerIndices || hiddenLayerIndices.size === 0) return '';
+    return Array.from(hiddenLayerIndices)
+      .sort((a, b) => a - b)
+      .join(',');
+  }, [hiddenLayerIndices]);
+
+  const styleKey = `${cadDarkMode}:${cadLineWeight}:${hiddenLayerKey}:${shxRevision}`;
+
+  // Cleanup on unmount
   useEffect(() => {
-    if (!visible || !sourceCanvas || !normPoint || !canvasRef.current) {
-      hasDrawnRef.current = false;
+    return () => {
+      if (inFlightPatchRef.current) {
+        inFlightPatchRef.current.abortCtrl.abort();
+        inFlightPatchRef.current = null;
+      }
+    };
+  }, []);
+
+  // On-demand overscanned Hi-DPI patch renderer for zoomed PDF / DWG blueprints
+  useEffect(() => {
+    if (
+      !visible ||
+      !sourceCanvas ||
+      !normPoint ||
+      !doc ||
+      (doc.sourceType !== 'PDF' && doc.sourceType !== 'DWG')
+    ) {
+      if (inFlightPatchRef.current) {
+        inFlightPatchRef.current.abortCtrl.abort();
+        inFlightPatchRef.current = null;
+      }
       return;
     }
-    if (interacting && isMobileProfile && hasDrawnRef.current) {
+
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const metrics = computeLoupeRenderMetrics({
+      loupeSizeCss: loupeSize,
+      rawDpr,
+      zoom,
+      sourceWidth: sourceCanvas.width,
+      sourceHeight: sourceCanvas.height,
+      normPoint,
+    });
+
+    const cached = cachedPatchRef.current;
+    if (
+      doesLoupePatchCover(cached, {
+        pageIndex,
+        sourceType: doc.sourceType,
+        styleKey,
+        normX: metrics.normX,
+        normY: metrics.normY,
+        normW: metrics.normW,
+        normH: metrics.normH,
+        loupeBackingSize: metrics.backingSizePx,
+      })
+    ) {
+      return;
+    }
+
+    // Skip separate patch render if active viewport HD ROI tile already matches native loupe DPR
+    const isWebGLDwg = doc.sourceType === 'DWG' && isWebGLCadActive;
+    if (!isWebGLDwg) {
+      const sharpness = assessLoupeRasterSharpness({
+        sourceWidth: sourceCanvas.width,
+        sourceHeight: sourceCanvas.height,
+        hdTile,
+        normX: metrics.normX,
+        normY: metrics.normY,
+        normW: metrics.normW,
+        normH: metrics.normH,
+        loupeBackingSize: metrics.backingSizePx,
+      });
+      if (sharpness.sourceKind === 'HD_TILE' && sharpness.isSharp) {
+        return;
+      }
+    }
+
+    // Keep an existing in-flight render if it already covers the requested window at matching style
+    const inflight = inFlightPatchRef.current;
+    if (
+      inflight &&
+      inflight.pageIndex === pageIndex &&
+      inflight.styleKey === styleKey &&
+      Math.max(0, metrics.normX) >= inflight.normX - 1e-5 &&
+      Math.min(1, metrics.normX + metrics.normW) <= inflight.normX + inflight.normW + 1e-5 &&
+      Math.max(0, metrics.normY) >= inflight.normY - 1e-5 &&
+      Math.min(1, metrics.normY + metrics.normH) <= inflight.normY + inflight.normH + 1e-5
+    ) {
+      return;
+    }
+
+    if (inflight) {
+      inflight.abortCtrl.abort();
+      inFlightPatchRef.current = null;
+    }
+
+    const plan = computeLoupePatchPlan({
+      normPoint,
+      normRadX: metrics.normRadX,
+      normRadY: metrics.normRadY,
+      sourceWidth: sourceCanvas.width,
+      sourceHeight: sourceCanvas.height,
+      basePdfScale: baseScale,
+      loupeBackingSize: metrics.backingSizePx,
+      overscanFactor: 1.75,
+      maxPatchDim: Math.min(840, Math.max(540, Math.round(metrics.backingSizePx * 1.9))),
+    });
+    if (!plan) return;
+
+    const abortCtrl = new AbortController();
+    inFlightPatchRef.current = {
+      styleKey,
+      pageIndex,
+      normX: plan.normX,
+      normY: plan.normY,
+      normW: plan.normW,
+      normH: plan.normH,
+      abortCtrl,
+    };
+
+    const delayMs = interacting ? 28 : 0;
+    const timer = window.setTimeout(() => {
+      renderDocumentLoupePatch(doc, pageIndex, plan, abortCtrl.signal, {
+        darkTheme: cadDarkMode,
+        lineWeight: cadLineWeight,
+        hiddenLayerIndices,
+      })
+        .then((renderedPatch) => {
+          if (abortCtrl.signal.aborted || !renderedPatch) return;
+          if (inFlightPatchRef.current?.abortCtrl === abortCtrl) {
+            inFlightPatchRef.current = null;
+          }
+          cachedPatchRef.current = {
+            ...renderedPatch,
+            styleKey,
+          };
+          setPatchTick((prev) => (prev + 1) % 100000);
+        })
+        .catch(() => {
+          if (inFlightPatchRef.current?.abortCtrl === abortCtrl) {
+            inFlightPatchRef.current = null;
+          }
+        });
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    visible,
+    sourceCanvas,
+    normPoint,
+    doc,
+    pageIndex,
+    styleKey,
+    loupeSize,
+    zoom,
+    baseScale,
+    hdTile,
+    isWebGLCadActive,
+    interacting,
+    cadDarkMode,
+    cadLineWeight,
+    hiddenLayerIndices,
+  ]);
+
+  // Synchronous crisp Canvas2D draw on every pointer move, zoom, snap, or patch completion
+  useEffect(() => {
+    if (!visible || !sourceCanvas || !normPoint || !canvasRef.current) {
       return;
     }
     const ctx = canvasRef.current.getContext('2d');
     if (!ctx) return;
 
-    const rawDpr = window.devicePixelRatio || 1;
-    const dpr = isMobileProfile ? Math.min(1.5, rawDpr) : Math.min(2, rawDpr);
-    const size = Math.round(loupeSize * dpr);
+    const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    const metrics = computeLoupeRenderMetrics({
+      loupeSizeCss: loupeSize,
+      rawDpr,
+      zoom,
+      sourceWidth: sourceCanvas.width,
+      sourceHeight: sourceCanvas.height,
+      normPoint,
+    });
+    const { dpr, backingSizePx: size, normX, normY, normW, normH } = metrics;
+
     if (canvasRef.current.width !== size || canvasRef.current.height !== size) {
       canvasRef.current.width = size;
       canvasRef.current.height = size;
     }
-    hasDrawnRef.current = true;
 
     ctx.save();
     ctx.clearRect(0, 0, size, size);
     ctx.fillStyle = '#0B0F14';
     ctx.fillRect(0, 0, size, size);
 
-    // Base crop window in normalized coordinates
-    const baseCropRadiusPx = Math.max(
-      18,
-      (loupeSize / MAGNIFICATION) * (sourceCanvas.width / 1000 + 0.48)
-    );
-    const normRadX = baseCropRadiusPx / Math.max(1, sourceCanvas.width);
-    const normRadY = baseCropRadiusPx / Math.max(1, sourceCanvas.height);
-
-    const useHdTile =
-      hdTile &&
-      hdTile.canvas.width > 0 &&
-      normPoint.x - normRadX >= hdTile.normX &&
-      normPoint.x + normRadX <= hdTile.normX + hdTile.normW &&
-      normPoint.y - normRadY >= hdTile.normY &&
-      normPoint.y + normRadY <= hdTile.normY + hdTile.normH;
-
-    let sx: number;
-    let sy: number;
-    let sw: number;
-    let sh: number;
-    let drawSource: HTMLCanvasElement;
-
-    if (useHdTile && hdTile) {
-      drawSource = hdTile.canvas;
-      const relX = (normPoint.x - hdTile.normX) / Math.max(1e-6, hdTile.normW);
-      const relY = (normPoint.y - hdTile.normY) / Math.max(1e-6, hdTile.normH);
-      const relRadX = normRadX / Math.max(1e-6, hdTile.normW);
-      const relRadY = normRadY / Math.max(1e-6, hdTile.normH);
-      sx = (relX - relRadX) * hdTile.canvas.width;
-      sy = (relY - relRadY) * hdTile.canvas.height;
-      sw = relRadX * 2 * hdTile.canvas.width;
-      sh = relRadY * 2 * hdTile.canvas.height;
-    } else {
-      drawSource = sourceCanvas;
-      const srcX = normPoint.x * sourceCanvas.width;
-      const srcY = normPoint.y * sourceCanvas.height;
-      sx = srcX - baseCropRadiusPx;
-      sy = srcY - baseCropRadiusPx;
-      sw = baseCropRadiusPx * 2;
-      sh = baseCropRadiusPx * 2;
+    // Fill crisp blueprint paper inside normalized [0..1] page bounds
+    const pageRect = computeClippedDrawImageRects({
+      sourceWidth: 1,
+      sourceHeight: 1,
+      srcNormX: 0,
+      srcNormY: 0,
+      srcNormW: 1,
+      srcNormH: 1,
+      reqNormX: normX,
+      reqNormY: normY,
+      reqNormW: normW,
+      reqNormH: normH,
+      dstSizePx: size,
+    });
+    if (pageRect) {
+      ctx.fillStyle = cadDarkMode ? '#0E1520' : '#FFFFFF';
+      ctx.fillRect(pageRect.dx, pageRect.dy, pageRect.dw, pageRect.dh);
     }
 
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(drawSource, sx, sy, sw, sh, 0, 0, size, size);
+    const cached = cachedPatchRef.current;
+    const usingSharpPatch =
+      doc !== null &&
+      (doc.sourceType === 'PDF' || doc.sourceType === 'DWG') &&
+      doesLoupePatchCover(cached, {
+        pageIndex,
+        sourceType: doc.sourceType,
+        styleKey,
+        normX,
+        normY,
+        normW,
+        normH,
+        loupeBackingSize: size,
+      });
 
-    // Highlight snapped PDF vector line directly inside the loupe
+    let loupeSourceTag: 'PATCH' | 'HD_TILE' | 'VECTOR' | 'BASE_CANVAS' = 'BASE_CANVAS';
+
+    if (usingSharpPatch && cached) {
+      const drawRect = computeClippedDrawImageRects({
+        sourceWidth: cached.canvas.width,
+        sourceHeight: cached.canvas.height,
+        srcNormX: cached.normX,
+        srcNormY: cached.normY,
+        srcNormW: cached.normW,
+        srcNormH: cached.normH,
+        reqNormX: normX,
+        reqNormY: normY,
+        reqNormW: normW,
+        reqNormH: normH,
+        dstSizePx: size,
+      });
+      if (drawRect) {
+        const applyCssInvert = cached.sourceType !== 'DWG' && cadDarkMode;
+        ctx.save();
+        if (applyCssInvert && 'filter' in ctx) {
+          ctx.filter = LOUPE_CSS_DARK_FILTER;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(
+          cached.canvas,
+          drawRect.sx,
+          drawRect.sy,
+          drawRect.sw,
+          drawRect.sh,
+          drawRect.dx,
+          drawRect.dy,
+          drawRect.dw,
+          drawRect.dh
+        );
+        ctx.restore();
+      }
+      loupeSourceTag = 'PATCH';
+    } else {
+      const isWebGLDwg = doc?.sourceType === 'DWG' && isWebGLCadActive;
+      const sharpness = assessLoupeRasterSharpness({
+        sourceWidth: sourceCanvas.width,
+        sourceHeight: sourceCanvas.height,
+        hdTile: isWebGLDwg ? null : hdTile,
+        normX,
+        normY,
+        normW,
+        normH,
+        loupeBackingSize: size,
+      });
+
+      const useHd = sharpness.sourceKind === 'HD_TILE' && Boolean(hdTile);
+      const drawSource = useHd && hdTile ? hdTile.canvas : sourceCanvas;
+      const drawRect = computeClippedDrawImageRects({
+        sourceWidth: drawSource.width,
+        sourceHeight: drawSource.height,
+        srcNormX: useHd && hdTile ? hdTile.normX : 0,
+        srcNormY: useHd && hdTile ? hdTile.normY : 0,
+        srcNormW: useHd && hdTile ? hdTile.normW : 1,
+        srcNormH: useHd && hdTile ? hdTile.normH : 1,
+        reqNormX: normX,
+        reqNormY: normY,
+        reqNormW: normW,
+        reqNormH: normH,
+        dstSizePx: size,
+      });
+
+      const hasVectorGeometry = Boolean(
+        spatialIndex ||
+          (vectorSegments && vectorSegments.length > 0) ||
+          (curvePrimitives && curvePrimitives.length > 0)
+      );
+      const willRenderVectors =
+        hasVectorGeometry && (!sharpness.isSharp || isWebGLDwg);
+
+      if (drawRect) {
+        const applyCssInvert =
+          cadDarkMode && (!useHd || doc?.sourceType !== 'DWG');
+        ctx.save();
+        if (willRenderVectors && !sharpness.isSharp) {
+          // Softly dim upscaled backdrop when crisp CAD vectors render directly on top
+          ctx.globalAlpha = sharpness.rasterDensityRatio < 0.3 ? 0.25 : 0.45;
+        }
+        if (applyCssInvert && 'filter' in ctx) {
+          ctx.filter = LOUPE_CSS_DARK_FILTER;
+        }
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(
+          drawSource,
+          drawRect.sx,
+          drawRect.sy,
+          drawRect.sw,
+          drawRect.sh,
+          drawRect.dx,
+          drawRect.dy,
+          drawRect.dw,
+          drawRect.dh
+        );
+        ctx.restore();
+      }
+      loupeSourceTag = useHd ? 'HD_TILE' : 'BASE_CANVAS';
+
+      if (willRenderVectors) {
+        const drawnVectors = renderCadVectorsToLoupeCtx({
+          ctx,
+          sizePx: size,
+          normX,
+          normY,
+          normW,
+          normH,
+          dpr,
+          cadDarkMode,
+          cadLineWeight,
+          alpha: 0.94,
+          spatialIndex,
+          vectorSegments,
+          curvePrimitives,
+          cadTextAnnotations,
+          hiddenLayerIndices,
+        });
+        if (drawnVectors > 0) {
+          loupeSourceTag = 'VECTOR';
+        }
+      }
+    }
+
+    if (wrapperRef.current) {
+      wrapperRef.current.setAttribute('data-loupe-source', loupeSourceTag);
+      wrapperRef.current.setAttribute('data-loupe-dpr', dpr.toFixed(2));
+    }
+
+    const mapToLoupe = (p: NormalizedPoint): [number, number] => [
+      ((p.x - normX) / Math.max(1e-8, normW)) * size,
+      ((p.y - normY) / Math.max(1e-8, normH)) * size,
+    ];
+
+    // Highlight snapped CAD vector line directly inside the loupe
     if (snapInfo?.snappedSegment) {
       const seg = snapInfo.snappedSegment;
-      const toLoupe = (p: NormalizedPoint) => {
-        if (useHdTile && hdTile) {
-          const px = ((p.x - hdTile.normX) / Math.max(1e-6, hdTile.normW)) * hdTile.canvas.width;
-          const py = ((p.y - hdTile.normY) / Math.max(1e-6, hdTile.normH)) * hdTile.canvas.height;
-          return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
-        }
-        const px = p.x * sourceCanvas.width;
-        const py = p.y * sourceCanvas.height;
-        return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
-      };
-      const [lx1, ly1] = toLoupe(seg.p1);
-      const [lx2, ly2] = toLoupe(seg.p2);
+      const [lx1, ly1] = mapToLoupe(seg.p1);
+      const [lx2, ly2] = mapToLoupe(seg.p2);
       ctx.save();
-      ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
-      ctx.lineWidth = 2.6 * dpr;
+      ctx.strokeStyle = 'rgba(52, 211, 153, 0.88)';
+      ctx.lineWidth = 2.4 * dpr;
+      ctx.lineCap = 'round';
       ctx.beginPath();
       ctx.moveTo(lx1, ly1);
       ctx.lineTo(lx2, ly2);
@@ -144,24 +487,14 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
       ctx.restore();
     }
 
-    // Highlight detected HVAC duct centerline & corridor inside the loupe
+    // Highlight detected HVAC duct centerline inside the loupe
     if (snapInfo?.centerlineResult) {
       const cl = snapInfo.centerlineResult;
-      const toLoupe = (p: NormalizedPoint) => {
-        if (useHdTile && hdTile) {
-          const px = ((p.x - hdTile.normX) / Math.max(1e-6, hdTile.normW)) * hdTile.canvas.width;
-          const py = ((p.y - hdTile.normY) / Math.max(1e-6, hdTile.normH)) * hdTile.canvas.height;
-          return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
-        }
-        const px = p.x * sourceCanvas.width;
-        const py = p.y * sourceCanvas.height;
-        return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
-      };
-      const [cx1, cy1] = toLoupe(cl.centerline[0]);
-      const [cx2, cy2] = toLoupe(cl.centerline[1]);
+      const [cx1, cy1] = mapToLoupe(cl.centerline[0]);
+      const [cx2, cy2] = mapToLoupe(cl.centerline[1]);
       ctx.save();
       ctx.strokeStyle = '#F59E0B';
-      ctx.lineWidth = 2.4 * dpr;
+      ctx.lineWidth = 2.2 * dpr;
       ctx.setLineDash([5 * dpr, 3 * dpr]);
       ctx.beginPath();
       ctx.moveTo(cx1, cy1);
@@ -172,24 +505,14 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
 
     // Highlight snapped CAD ARC curve directly inside the loupe
     if (snapInfo?.snappedArcSamples && snapInfo.snappedArcSamples.length >= 2) {
-      const toLoupe = (p: NormalizedPoint) => {
-        if (useHdTile && hdTile) {
-          const px = ((p.x - hdTile.normX) / Math.max(1e-6, hdTile.normW)) * hdTile.canvas.width;
-          const py = ((p.y - hdTile.normY) / Math.max(1e-6, hdTile.normH)) * hdTile.canvas.height;
-          return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
-        }
-        const px = p.x * sourceCanvas.width;
-        const py = p.y * sourceCanvas.height;
-        return [((px - sx) / sw) * size, ((py - sy) / sh) * size];
-      };
       ctx.save();
       ctx.strokeStyle = '#34D399';
-      ctx.lineWidth = 3 * dpr;
+      ctx.lineWidth = 2.8 * dpr;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
       snapInfo.snappedArcSamples.forEach((pt, idx) => {
-        const [lx, ly] = toLoupe(pt);
+        const [lx, ly] = mapToLoupe(pt);
         if (idx === 0) ctx.moveTo(lx, ly);
         else ctx.lineTo(lx, ly);
       });
@@ -199,8 +522,8 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
 
     // Precision crosshair
     const mid = size / 2;
-    ctx.strokeStyle = 'rgba(11, 15, 20, 0.8)';
-    ctx.lineWidth = 3 * dpr;
+    ctx.strokeStyle = cadDarkMode ? 'rgba(11, 15, 20, 0.85)' : 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 2.8 * dpr;
     ctx.beginPath();
     ctx.moveTo(mid, 0);
     ctx.lineTo(mid, size);
@@ -217,7 +540,7 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
           ? '#34D399'
           : accentColor;
     ctx.strokeStyle = reticleColor;
-    ctx.lineWidth = 1.4 * dpr;
+    ctx.lineWidth = 1.35 * dpr;
     ctx.beginPath();
     ctx.moveTo(mid, 0);
     ctx.lineTo(mid, size);
@@ -227,7 +550,7 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
 
     // CAD Geometric Snap Reticle matching snap type
     ctx.strokeStyle = reticleColor;
-    ctx.lineWidth = 2 * dpr;
+    ctx.lineWidth = 1.9 * dpr;
     if (snapInfo) {
       const r = (isMobile ? 6.5 : 8) * dpr;
       if (snapInfo.kind === 'CENTER') {
@@ -246,7 +569,6 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
         ctx.lineTo(mid - r, mid);
         ctx.closePath();
         ctx.stroke();
-        // Cardinal quadrant ticks outside diamond vertices
         const tLen = r * 0.35;
         ctx.beginPath();
         ctx.moveTo(mid, mid - r);
@@ -328,7 +650,29 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
       ctx.stroke();
     }
     ctx.restore();
-  }, [visible, sourceCanvas, normPoint, snapInfo, accentColor, loupeSize, isMobile, interacting, isMobileProfile]);
+  }, [
+    visible,
+    sourceCanvas,
+    hdTile,
+    normPoint,
+    snapInfo,
+    accentColor,
+    loupeSize,
+    isMobile,
+    zoom,
+    cadDarkMode,
+    cadLineWeight,
+    isWebGLCadActive,
+    doc,
+    pageIndex,
+    styleKey,
+    spatialIndex,
+    vectorSegments,
+    curvePrimitives,
+    cadTextAnnotations,
+    hiddenLayerIndices,
+    patchTick,
+  ]);
 
   if (!visible || !normPoint || !sourceCanvas) return null;
 
@@ -396,13 +740,19 @@ const MagnifierLoupeComponent: React.FC<MagnifierLoupeProps> = ({
 
   return (
     <div
+      ref={wrapperRef}
+      data-testid="magnifier-loupe"
       className={`pointer-events-none z-20 overflow-hidden rounded-full shadow-2xl ${
         docked ? 'absolute top-[56px] end-2.5 sm:top-16 sm:end-3' : 'fixed z-40'
       }`}
       style={positionStyle}
       aria-hidden="true"
     >
-      <canvas ref={canvasRef} className="h-full w-full" />
+      <canvas
+        ref={canvasRef}
+        data-testid="magnifier-loupe-canvas"
+        className="h-full w-full"
+      />
       <div
         className="font-mono-tabular absolute bottom-1 left-1/2 -translate-x-1/2 rounded bg-[#0B0F14]/92 px-1.5 py-0.5 text-[9px] font-semibold text-[#F1F5F9] whitespace-nowrap sm:bottom-1.5 sm:px-2 sm:text-[10px]"
         dir="ltr"

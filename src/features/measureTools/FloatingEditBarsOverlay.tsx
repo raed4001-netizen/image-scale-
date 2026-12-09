@@ -743,6 +743,7 @@ const FloatingEditBarsOverlayComponent: React.FC<FloatingEditBarsOverlayProps> =
         docked={loupeDocked}
         interacting={loupeInteracting}
         isMobileProfile={isMobileProfile}
+        zoom={liveTransform.zoom}
       />
 
       {/* Toast Feedback + Rapid Layer Action */}
@@ -786,6 +787,7 @@ interface MagnifierLoupeHoverBridgeProps {
   docked?: boolean;
   interacting: boolean;
   isMobileProfile: boolean;
+  zoom?: number;
 }
 
 const MagnifierLoupeHoverBridge: React.FC<MagnifierLoupeHoverBridgeProps> = React.memo(
@@ -804,6 +806,7 @@ const MagnifierLoupeHoverBridge: React.FC<MagnifierLoupeHoverBridgeProps> = Reac
     docked,
     interacting,
     isMobileProfile,
+    zoom,
   }) => {
     const storeLoupe = useCursorHoverSelector(cursorHoverStore, (s) =>
       visible
@@ -843,6 +846,7 @@ const MagnifierLoupeHoverBridge: React.FC<MagnifierLoupeHoverBridgeProps> = Reac
         docked={docked}
         interacting={interacting}
         isMobileProfile={isMobileProfile}
+        zoom={zoom}
       />
     );
   }

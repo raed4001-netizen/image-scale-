@@ -1,5 +1,9 @@
 import type { CadGpuBlockInstances, EngineLoadProgress } from '../types/scalemeter';
 import {
+  AndroidCadDeviceTier,
+  computeAndroidDwgExecutionPlan,
+} from './androidCadEngine';
+import {
   buildDwgSecondaryLayouts,
   executeDwgPipelineProgressive,
   extractDwgSnapAndShapesPhase,
@@ -15,6 +19,7 @@ type WorkerRequest =
       filename?: string;
       wasmBasePath: string;
       isMobileProfile?: boolean;
+      androidTier?: AndroidCadDeviceTier;
     };
 
 function cloneBlockInstances(src: CadGpuBlockInstances | undefined): CadGpuBlockInstances | undefined {
@@ -64,6 +69,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   if (msg.type === 'parse') {
     const { id, buffer, filename, wasmBasePath } = msg;
+    const workerPlan = computeAndroidDwgExecutionPlan(
+      msg.androidTier ?? Boolean(msg.isMobileProfile)
+    );
     try {
       const postProgress = (progress: EngineLoadProgress) => {
         self.postMessage({ id, type: 'progress', progress });
@@ -76,7 +84,8 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         {
           skipSpatialIndex: true,
           deferSnapAndShapes: true,
-          isMobileProfile: Boolean(msg.isMobileProfile),
+          isMobileProfile: workerPlan.isMobileProfile,
+          androidTier: workerPlan.tier,
           onProgress: postProgress,
         }
       );
@@ -162,7 +171,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
             });
             return;
           }
-          const isMobile = Boolean(msg.isMobileProfile);
           const snapResult = extractDwgSnapAndShapesPhase(
             deferredSnapInputs.primitives,
             deferredSnapInputs.rawNativeShapes,
@@ -182,7 +190,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               });
             },
             clonedDeferredBlocks,
-            { isMobileProfile: isMobile }
+            { isMobileProfile: workerPlan.isMobileProfile, androidTier: workerPlan.tier }
           );
           // Release heavy intermediate arrays for GC
           deferredSnapInputs.primitives.length = 0;
@@ -199,7 +207,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
               deferredSnapInputs.db,
               deferredSnapInputs.layouts,
               deferredSnapInputs.activeLayoutIndex ?? 0,
-              { isMobileProfile: isMobile }
+              { isMobileProfile: workerPlan.isMobileProfile, androidTier: workerPlan.tier }
             );
             serializedSecondary = {};
             for (const [k, sec] of Object.entries(rawSecondary)) {
@@ -276,7 +284,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
                 : 'Failed to build CAD snap index.',
           });
         }
-      }, 16);
+      }, workerPlan.hydrateDelayMs);
     } catch (err) {
       self.postMessage({
         id,

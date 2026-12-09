@@ -47,6 +47,10 @@ import {
   mergeHdTileCache,
   pickVisibleHdTiles,
 } from '../../utils/spatialIndex';
+import {
+  computeAndroidDwgExecutionPlan,
+  detectBrowserAndroidCadCapabilities,
+} from '../../utils/androidCadEngine';
 import { getProjectData, getProjectFileBlob, saveProjectDwgSceneCache } from '../../utils/storage';
 import {
   createWebGLCadViewport,
@@ -626,9 +630,13 @@ export function useCanvasViewportController({
               ? `${project.title}.dxf`
               : `${project.title}.dwg`
             : project.title;
+        const androidPlan = computeAndroidDwgExecutionPlan(
+          detectBrowserAndroidCadCapabilities()
+        );
         loadedDoc = await loadDocumentFromBlob(blob, project.sourceType, inferredName, {
           projectId: project.id,
           isMobileProfile: adaptiveProfileRef.current.isMobileProfile,
+          androidTier: androidPlan.tier,
           onProgress: (p) => {
             if (!cancelled) setDocLoadProgress(p);
           },
@@ -638,8 +646,9 @@ export function useCanvasViewportController({
           return;
         }
         if (project.sourceType === 'DWG' && hasRenderableDwgGeometry(loadedDoc.dwgScene)) {
-          const maxCacheVerts = getDwgSceneCacheMaxVerts(
-            adaptiveProfileRef.current.isMobileProfile
+          const maxCacheVerts = Math.min(
+            getDwgSceneCacheMaxVerts(adaptiveProfileRef.current.isMobileProfile),
+            androidPlan.maxSceneCacheVerts
           );
           subscribeDwgHydration(loadedDoc.dwgScene, undefined, (hydratedScene) => {
             const totalVerts =
@@ -647,7 +656,7 @@ export function useCanvasViewportController({
             if (totalVerts <= maxCacheVerts) {
               setTimeout(() => {
                 void saveProjectDwgSceneCache(project.id, hydratedScene);
-              }, 1600);
+              }, androidPlan.sceneCacheSaveDelayMs);
             }
           });
         }
@@ -1181,6 +1190,7 @@ export function useCanvasViewportController({
       }
       ctx.clearRect(0, 0, target.width, target.height);
       if (
+        renderedPage.isLightweightProxyCanvas ||
         shouldReRenderCpuDwgBase({
           cadDarkMode,
           cadLineWeight,
@@ -1250,19 +1260,20 @@ export function useCanvasViewportController({
       return;
     }
 
+    const roiDprCap = adaptiveProfile.isMobileProfile ? 2.5 : adaptiveProfile.maxWebGlDpr;
     const plan = computeViewportRoiPlan({
       viewportWidth: viewportSize.width,
       viewportHeight: viewportSize.height,
       panX: pan.x,
       panY: pan.y,
       zoom,
-      dpr: Math.min(adaptiveProfile.maxWebGlDpr, window.devicePixelRatio || 1),
+      dpr: Math.min(roiDprCap, window.devicePixelRatio || 1),
       baseWidth: renderedPage.width,
       baseHeight: renderedPage.height,
       basePdfScale: renderedPage.baseScale ?? DEFAULT_PDF_BASE_SCALE,
       maxCanvasDim: adaptiveProfile.roiMaxDim,
-      marginRatio: 0.55,
-      minZoomTrigger: 1.12,
+      marginRatio: adaptiveProfile.isMobileProfile ? 0.28 : 0.55,
+      minZoomTrigger: adaptiveProfile.isMobileProfile ? 1.04 : 1.12,
     });
 
     if (!plan) {
@@ -1331,6 +1342,7 @@ export function useCanvasViewportController({
     hiddenLayerKey,
     hiddenLayerIndices,
     shxRevision,
+    adaptiveProfile.isMobileProfile,
     adaptiveProfile.maxWebGlDpr,
     adaptiveProfile.roiMaxDim,
     updateHdTiles,
@@ -1338,12 +1350,13 @@ export function useCanvasViewportController({
 
   const targetVisiblePdfScale = useMemo(() => {
     if (!renderedPage) return undefined;
+    const roiDprCap = adaptiveProfile.isMobileProfile ? 2.5 : adaptiveProfile.maxWebGlDpr;
     const dpr = Math.min(
-      adaptiveProfile.maxWebGlDpr,
+      roiDprCap,
       typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1
     );
     return (renderedPage.baseScale ?? DEFAULT_PDF_BASE_SCALE) * zoom * dpr;
-  }, [renderedPage, zoom, adaptiveProfile.maxWebGlDpr]);
+  }, [renderedPage, zoom, adaptiveProfile.isMobileProfile, adaptiveProfile.maxWebGlDpr]);
 
   const visibleHdTiles = useMemo(() => {
     if (isWebGLCadActive && doc?.sourceType === 'DWG') return [];

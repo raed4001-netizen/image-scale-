@@ -106,7 +106,11 @@ export const BlueprintMinimap: React.FC<BlueprintMinimapProps> = ({
       onPointerDown={(e) => {
         e.stopPropagation();
         draggingRef.current = true;
-        (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        try {
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore synthetic/cancelled pointer ids
+        }
         handlePointer(e.clientX, e.clientY, e.currentTarget);
       }}
       onPointerMove={(e) => {

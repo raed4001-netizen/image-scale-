@@ -230,7 +230,7 @@ export function computeViewportRoiPlan(params: {
     return null;
   }
 
-  const effectivePixelRatio = zoom * Math.max(1, Math.min(2, dpr));
+  const effectivePixelRatio = zoom * Math.max(1, Math.min(3, dpr));
   if (effectivePixelRatio <= minZoomTrigger) {
     return null;
   }
@@ -364,7 +364,7 @@ export function getAdaptiveCanvasProfile(params: {
       isMobileProfile: true,
       pageCacheSize: lowMemory ? 2 : 3,
       baseMaxDim: lowMemory ? 1440 : 1680,
-      roiMaxDim: lowMemory ? 1680 : 2048,
+      roiMaxDim: lowMemory ? 2048 : 2560,
       maxWebGlDpr: devicePixelRatio >= 2.5 ? 2.0 : Math.max(1, Math.min(2.0, devicePixelRatio)),
       minLineWidthBoost: devicePixelRatio >= 2 ? 1.18 : 1.08,
     };

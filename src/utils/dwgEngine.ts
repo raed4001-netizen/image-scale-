@@ -89,6 +89,12 @@ import {
 } from './cadGeometry';
 import { SpatialGridIndex, ViewportRoiPlan } from './spatialIndex';
 import {
+  AndroidCadDeviceTier,
+  computeAndroidDwgExecutionPlan,
+  detectBrowserAndroidCadCapabilities,
+  renderDwgThumbnailFast2D,
+} from './androidCadEngine';
+import {
   colorHexToRgbaBytes,
   renderDwgLinesWithWebGLOffscreen,
   transformCadHexForTheme,
@@ -1114,9 +1120,13 @@ export function buildDwgSceneFromDatabaseProgressive(
     layoutIndex?: number;
     buildSecondaryLayouts?: boolean;
     isMobileProfile?: boolean;
+    androidTier?: AndroidCadDeviceTier;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): { scene: DwgScene; deferredSnapInputs?: DwgDeferredSnapInputs } {
+  const dwgPlan = computeAndroidDwgExecutionPlan(
+    options?.androidTier ?? Boolean(options?.isMobileProfile)
+  );
   const normalizeHandle = normalizeHandleFast;
   const onProgress = options?.onProgress;
   const fileSizeBytes = options?.fileSizeBytes;
@@ -1730,8 +1740,8 @@ export function buildDwgSceneFromDatabaseProgressive(
     return entity.isVisible === false;
   };
 
-  const MAX_PRIMITIVES = 1_200_000;
-  const MAX_BLOCK_PRIMITIVES = 1_020_000;
+  const MAX_PRIMITIVES = dwgPlan.maxPrimitives;
+  const MAX_BLOCK_PRIMITIVES = dwgPlan.maxBlockPrimitives;
 
   const formatDimMeasurement = (dim: DwgDimensionEntity, isAngular: boolean): string => {
     if (!Number.isFinite(dim.measurement)) return '';
@@ -4307,7 +4317,7 @@ export function buildDwgSceneFromDatabaseProgressive(
       paddedBounds,
       undefined,
       blockInstances,
-      { isMobileProfile: options?.isMobileProfile }
+      { isMobileProfile: options?.isMobileProfile, androidTier: options?.androidTier }
     );
     vectorSegments = snapResult.vectorSegments;
     vectorShapes = snapResult.vectorShapes;
@@ -4328,8 +4338,8 @@ export function buildDwgSceneFromDatabaseProgressive(
 
   const spatialIndex =
     deferSnapAndShapes || options?.skipSpatialIndex
-      ? new SpatialGridIndex([], [], { gridSize: 96 })
-      : new SpatialGridIndex(vectorSegments, intersections, { gridSize: 96 });
+      ? new SpatialGridIndex([], [], { gridSize: dwgPlan.spatialGridSize })
+      : new SpatialGridIndex(vectorSegments, intersections, { gridSize: dwgPlan.spatialGridSize });
 
   const {
     gpuLineCoords,
@@ -4479,6 +4489,8 @@ export function buildDwgSceneFromDatabaseProgressive(
         deferSnapAndShapes: false,
         layoutIndex: lay.index,
         buildSecondaryLayouts: false,
+        isMobileProfile: options?.isMobileProfile,
+        androidTier: options?.androidTier,
       }).scene;
     }
   }
@@ -4536,7 +4548,7 @@ export function buildDwgSecondaryLayouts(
   db: DwgDatabase,
   layouts: CadLayoutMeta[],
   primaryLayoutIndex: number,
-  options?: { isMobileProfile?: boolean }
+  options?: { isMobileProfile?: boolean; androidTier?: AndroidCadDeviceTier }
 ): Record<number, DwgScene> {
   const out: Record<number, DwgScene> = {};
   for (const lay of layouts) {
@@ -4547,6 +4559,7 @@ export function buildDwgSecondaryLayouts(
       layoutIndex: lay.index,
       buildSecondaryLayouts: false,
       isMobileProfile: options?.isMobileProfile,
+      androidTier: options?.androidTier,
     }).scene;
   }
   return out;
@@ -4563,14 +4576,16 @@ export function extractDwgSnapAndShapesPhase(
   paddedBounds: CadWorldBounds,
   onProgress?: (percent: number, snapSegmentCount: number, intersectionCount: number) => void,
   blockInstances?: CadGpuBlockInstances,
-  options?: { isMobileProfile?: boolean }
+  options?: { isMobileProfile?: boolean; androidTier?: AndroidCadDeviceTier }
 ): {
   vectorSegments: PdfVectorSegment[];
   vectorShapes: CadDetectedShape[];
   intersections: { x: number; y: number }[];
   curvePrimitives: CadCurvePrimitive[];
 } {
-  const isMobile = Boolean(options?.isMobileProfile);
+  const snapPlan = computeAndroidDwgExecutionPlan(
+    options?.androidTier ?? Boolean(options?.isMobileProfile)
+  );
   const invPbW = 1 / Math.max(1e-9, paddedBounds.width);
   const invPbH = 1 / Math.max(1e-9, paddedBounds.height);
   const pbMinX = paddedBounds.minX;
@@ -4582,8 +4597,8 @@ export function extractDwgSnapAndShapesPhase(
 
   const vectorSegments: PdfVectorSegment[] = [];
   const curvePrimitives: CadCurvePrimitive[] = [];
-  const MAX_SNAP_SEGMENTS = isMobile ? 45000 : 100000;
-  const MAX_CURVE_PRIMITIVES = isMobile ? 10000 : 24000;
+  const MAX_SNAP_SEGMENTS = snapPlan.maxSnapSegments;
+  const MAX_CURVE_PRIMITIVES = snapPlan.maxCurvePrimitives;
   const MIN_SNAP_NORM = 0.00025;
   const CIRCLE_SNAP_STEPS = 8;
   const ARC_SNAP_STEPS = 8;
@@ -4822,16 +4837,16 @@ export function extractDwgSnapAndShapesPhase(
 
   const vectorShapes = extractConnectedVectorShapes(vectorSegments, {
     existingShapes: nativeShapes,
-    maxShapes: isMobile ? 6500 : 16000,
-    maxScanSegments: isMobile ? 65000 : 160000,
+    maxShapes: snapPlan.maxShapes,
+    maxScanSegments: snapPlan.maxScanSegments,
   });
 
   onProgress?.(76, vectorSegments.length, 0);
 
   const intersections = computeSegmentIntersectionsFast(
     vectorSegments,
-    isMobile ? 3000 : 8000,
-    isMobile ? 1800 : 4000
+    snapPlan.isMobileProfile ? 3200 : 8000,
+    snapPlan.maxIntersections
   );
   onProgress?.(94, vectorSegments.length, intersections.length);
 
@@ -5368,6 +5383,7 @@ export async function executeDwgPipelineWithProgress(
     skipSpatialIndex?: boolean;
     deferSnapAndShapes?: boolean;
     isMobileProfile?: boolean;
+    androidTier?: AndroidCadDeviceTier;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): Promise<DwgScene> {
@@ -5383,6 +5399,7 @@ export async function executeDwgPipelineProgressive(
     skipSpatialIndex?: boolean;
     deferSnapAndShapes?: boolean;
     isMobileProfile?: boolean;
+    androidTier?: AndroidCadDeviceTier;
     onProgress?: (p: EngineLoadProgress) => void;
   }
 ): Promise<{ scene: DwgScene; deferredSnapInputs?: DwgDeferredSnapInputs }> {
@@ -5530,6 +5547,7 @@ export async function executeDwgPipelineProgressive(
       deferSnapAndShapes: options?.deferSnapAndShapes,
       fileSizeBytes,
       isMobileProfile: options?.isMobileProfile,
+      androidTier: options?.androidTier,
       onProgress,
     });
 
@@ -5556,12 +5574,13 @@ export async function parseDwgBufferToScene(
   filename?: string,
   wasmBasePath = '/wasm',
   onProgress?: (p: EngineLoadProgress) => void,
-  options?: { isMobileProfile?: boolean }
+  options?: { isMobileProfile?: boolean; androidTier?: AndroidCadDeviceTier }
 ): Promise<DwgScene> {
   const scene = await executeDwgPipelineWithProgress(buffer, filename, wasmBasePath, {
     skipSpatialIndex: false,
     deferSnapAndShapes: false,
     isMobileProfile: options?.isMobileProfile,
+    androidTier: options?.androidTier,
     onProgress,
   });
   onProgress?.({
@@ -5663,13 +5682,15 @@ function getOrCreateDwgWorker(): Worker | null {
       if (msg.type === 'hydrate' && entry.paintedScene) {
         dwgWorkerPending.delete(msg.id);
         const scene = entry.paintedScene;
+        const runtimePlan = computeAndroidDwgExecutionPlan(detectBrowserAndroidCadCapabilities());
+        const workerGridSize = runtimePlan.spatialGridSize;
         if (msg.ok) {
           const vectorSegments = msg.vectorSegments ?? [];
           const vectorShapes = msg.vectorShapes ?? [];
           const intersections = msg.intersections ?? [];
           const curvePrimitives = msg.curvePrimitives ?? [];
           const spatialIndex = new SpatialGridIndex(vectorSegments, intersections, {
-            gridSize: 96,
+            gridSize: workerGridSize,
           });
           scene.vectorSegments = vectorSegments;
           scene.vectorShapes = vectorShapes;
@@ -5683,7 +5704,7 @@ function getOrCreateDwgWorker(): Worker | null {
               hydratedSecondary[idx] = {
                 ...rawSec,
                 spatialIndex: new SpatialGridIndex(rawSec.vectorSegments, rawSec.intersections, {
-                  gridSize: 96,
+                  gridSize: workerGridSize,
                 }),
                 cadReady: true,
               };
@@ -5709,11 +5730,13 @@ function getOrCreateDwgWorker(): Worker | null {
           return;
         }
 
+        const runtimePlan = computeAndroidDwgExecutionPlan(detectBrowserAndroidCadCapabilities());
+        const workerGridSize = runtimePlan.spatialGridSize;
         const p = msg.payload;
         const isLazyPaint = msg.type === 'paint' && p.cadReady === false;
         const spatialIndex = isLazyPaint
-          ? new SpatialGridIndex([], [], { gridSize: 96 })
-          : new SpatialGridIndex(p.vectorSegments, p.intersections, { gridSize: 96 });
+          ? new SpatialGridIndex([], [], { gridSize: workerGridSize })
+          : new SpatialGridIndex(p.vectorSegments, p.intersections, { gridSize: workerGridSize });
 
         let hydratedSecondary: Record<number, DwgScene> | undefined;
         if (p.secondaryLayouts) {
@@ -5723,7 +5746,7 @@ function getOrCreateDwgWorker(): Worker | null {
             hydratedSecondary[idx] = {
               ...rawSec,
               spatialIndex: new SpatialGridIndex(rawSec.vectorSegments, rawSec.intersections, {
-                gridSize: 96,
+                gridSize: workerGridSize,
               }),
               cadReady: true,
             };
@@ -5802,11 +5825,19 @@ export async function parseDwgBufferFast(
   filename?: string,
   wasmBasePath = '/wasm',
   onProgress?: (p: EngineLoadProgress) => void,
-  options?: { isMobileProfile?: boolean }
+  options?: { isMobileProfile?: boolean; androidTier?: AndroidCadDeviceTier }
 ): Promise<DwgScene> {
+  const caps = detectBrowserAndroidCadCapabilities();
+  const effectiveTier =
+    options?.androidTier ?? computeAndroidDwgExecutionPlan(caps).tier;
+  const effectiveMobile =
+    options?.isMobileProfile ?? effectiveTier !== 'DESKTOP';
   const worker = getOrCreateDwgWorker();
   if (!worker) {
-    return parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress, options);
+    return parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress, {
+      isMobileProfile: effectiveMobile,
+      androidTier: effectiveTier,
+    });
   }
 
   const id = dwgWorkerSeq++;
@@ -5820,13 +5851,17 @@ export async function parseDwgBufferFast(
           buffer,
           filename,
           wasmBasePath,
-          isMobileProfile: Boolean(options?.isMobileProfile),
+          isMobileProfile: effectiveMobile,
+          androidTier: effectiveTier,
         },
         [buffer]
       );
     } catch {
       dwgWorkerPending.delete(id);
-      parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress, options).then(resolve, reject);
+      parseDwgBufferToScene(buffer, filename, wasmBasePath, onProgress, {
+        isMobileProfile: effectiveMobile,
+        androidTier: effectiveTier,
+      }).then(resolve, reject);
     }
   });
 }
@@ -6245,7 +6280,8 @@ export function renderDwgSceneToCanvas(
 export function buildRenderedDwgPage(
   rootScene: DwgScene,
   maxDim = 2200,
-  pageIndex = 0
+  pageIndex = 0,
+  options?: { fastCpuProxy?: boolean; maxProxyDrawBudget?: number }
 ): RenderedPage {
   const scene = getDwgLayoutScene(rootScene, pageIndex);
   const { width, height } = computeDwgCanvasSize(scene.aspectRatio, maxDim);
@@ -6253,9 +6289,21 @@ export function buildRenderedDwgPage(
   for (const l of scene.layers ?? []) {
     if (!l.defaultVisible) defaultHidden.add(l.index);
   }
-  const canvas = renderDwgSceneToCanvas(scene, width, height, undefined, 1, {
-    hiddenLayerIndices: defaultHidden.size > 0 ? defaultHidden : undefined,
-  });
+  const hiddenSet = defaultHidden.size > 0 ? defaultHidden : undefined;
+  const useFastProxy = Boolean(options?.fastCpuProxy);
+  const canvas = useFastProxy
+    ? renderDwgThumbnailFast2D(
+        scene,
+        Math.min(width, 960),
+        Math.max(120, Math.round((Math.min(width, 960) / Math.max(1, width)) * height)),
+        {
+          hiddenLayerIndices: hiddenSet,
+          maxDrawBudget: options?.maxProxyDrawBudget ?? 24_000,
+        }
+      )
+    : renderDwgSceneToCanvas(scene, width, height, undefined, 1, {
+        hiddenLayerIndices: hiddenSet,
+      });
   return {
     pageIndex,
     pageTitle: rootScene.layouts?.[pageIndex]?.name,
@@ -6266,6 +6314,7 @@ export function buildRenderedDwgPage(
     cadAutoScale: scene.cadAutoScale,
     cadFocusBounds: scene.focusNormBounds ?? null,
     canvas,
+    isLightweightProxyCanvas: useFastProxy,
     cadReady: scene.cadReady !== false,
     textHints: scene.textHints,
     vectorSegments: scene.vectorSegments,
