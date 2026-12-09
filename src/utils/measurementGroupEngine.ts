@@ -297,12 +297,12 @@ export function formatReducerAlignmentLabel(
 ): string {
   const ar = language === 'ar';
   if (alignment === 'FLAT_TOP') {
-    return ar ? 'نقّاص مستوي علوي (Top Straight)' : 'Top Straight (Flat Top)';
+    return ar ? 'نقّاص سطح علوي (FOT)' : 'Top Straight (Flat Top)';
   }
   if (alignment === 'FLAT_BOTTOM') {
-    return ar ? 'نقّاص مستوي سفلي (Bottom Straight)' : 'Bottom Straight (Flat Bottom)';
+    return ar ? 'نقّاص سطح سفلي (FOB)' : 'Bottom Straight (Flat Bottom)';
   }
-  return ar ? 'نقّاص وسطي (Middle)' : 'Middle';
+  return ar ? 'نقّاص وسط (Middle)' : 'Middle';
 }
 
 export function formatReducerAlignmentShortTag(
@@ -311,12 +311,12 @@ export function formatReducerAlignmentShortTag(
 ): string {
   const ar = language === 'ar';
   if (alignment === 'FLAT_TOP') {
-    return ar ? 'مستوي علوي' : 'Top Straight';
+    return ar ? 'سطح علوي' : 'Top Straight';
   }
   if (alignment === 'FLAT_BOTTOM') {
-    return ar ? 'مستوي سفلي' : 'Bottom Straight';
+    return ar ? 'سطح سفلي' : 'Bottom Straight';
   }
-  return ar ? 'وسطي' : 'Middle';
+  return ar ? 'وسط' : 'Middle';
 }
 
 export function formatCarriedSpecSummary(

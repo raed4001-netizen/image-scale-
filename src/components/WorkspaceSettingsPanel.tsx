@@ -22,6 +22,7 @@ import {
   ClearanceLaserMode,
   DuctGaugeGuidelineConfig,
   DuctSnapMode,
+  MeasurementLabelSize,
   MeasurementUnit,
   UserPreferences,
 } from '../types/scalemeter';
@@ -204,6 +205,8 @@ const WorkspaceSettingsPanelComponent: React.FC<WorkspaceSettingsPanelProps> = (
   const chainMode = preferences.chainMode ?? false;
   const hoverMeasureEnabled = preferences.hoverMeasureEnabled ?? true;
   const showMeasurementLabels = preferences.showMeasurementLabels ?? true;
+  const measurementLabelSize: MeasurementLabelSize =
+    preferences.measurementLabelSize ?? 'NORMAL';
   const showSegmentLengths = preferences.showSegmentLengths ?? true;
   const highlightLayerShapes = preferences.highlightLayerShapes ?? true;
   const applyScaleToAllPages = preferences.applyScaleToAllPages ?? true;
@@ -576,6 +579,42 @@ const WorkspaceSettingsPanelComponent: React.FC<WorkspaceSettingsPanelProps> = (
             checked={showMeasurementLabels}
             onToggle={() => onUpdatePreferences({ showMeasurementLabels: !showMeasurementLabels })}
           />
+        )}
+        {(!isSearching || matchedIds.has('measurementLabelSize')) && (
+          <div
+            data-testid="settings-row-label-size"
+            className="flex flex-wrap items-center justify-between gap-3 px-5 py-3"
+          >
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-medium text-[#F1F5F9]">
+                {t.measurementLabelSizeLabel}
+              </div>
+              <div className="mt-0.5 text-[11px] leading-snug text-[#94A3B8]">
+                {t.settingsDescLabelSize}
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
+              {(['COMPACT', 'NORMAL', 'LARGE'] as const).map((sz) => {
+                const active = measurementLabelSize === sz;
+                return (
+                  <button
+                    key={sz}
+                    type="button"
+                    data-testid={`settings-label-size-${sz.toLowerCase()}`}
+                    aria-pressed={active}
+                    onClick={() => onUpdatePreferences({ measurementLabelSize: sz })}
+                    className={`min-h-[34px] rounded-md px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap sm:min-h-[28px] ${
+                      active
+                        ? 'bg-[#00E5FF] text-[#0B0F14]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {t.labelSizeNames[sz]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         )}
         {(!isSearching || matchedIds.has('showSegmentLengths')) && (
           <SwitchRow
@@ -1801,6 +1840,7 @@ const WorkspaceSettingsPanelComponent: React.FC<WorkspaceSettingsPanelProps> = (
                     renderSheetAppearanceBlock()}
                   {showBlock('DISPLAY', [
                     'showMeasurementLabels',
+                    'measurementLabelSize',
                     'showSegmentLengths',
                     'highlightLayerShapes',
                   ]) && renderOverlaysBlock()}

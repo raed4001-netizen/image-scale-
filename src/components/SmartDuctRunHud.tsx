@@ -2600,8 +2600,32 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                 const isRed = Boolean(sec?.isReducer || curve?.kind === 'REDUCER');
                 const isOff = Boolean(sec?.isOffset || curve?.kind === 'OFFSET');
                 const isSelected = selectedSegmentIdx === segIdx;
+                const redFromTuple = isRed
+                  ? formatDuctSizeTupleForUnit(
+                      sec?.startShape ?? prevSec?.shape ?? 'RECTANGULAR',
+                      sec?.startWidthMm ?? prevSec?.widthMm,
+                      sec?.startHeightMm ?? prevSec?.heightMm,
+                      sec?.startDiameterMm ?? prevSec?.diameterMm,
+                      dimUnit
+                    )
+                  : '';
+                const redToTuple = isRed
+                  ? formatDuctSizeTupleForUnit(
+                      spec?.shape ?? sec?.shape ?? 'RECTANGULAR',
+                      spec?.widthMm ?? curve?.endWidthMm ?? sec?.widthMm,
+                      spec?.heightMm ?? curve?.endHeightMm ?? sec?.heightMm,
+                      spec?.diameterMm ?? curve?.endDiameterMm ?? sec?.diameterMm,
+                      dimUnit
+                    )
+                  : '';
+                const redSizeTag =
+                  redFromTuple && redToTuple
+                    ? ` ${redFromTuple}→${redToTuple}`
+                    : redToTuple
+                      ? ` →${redToTuple}`
+                      : '';
                 const tag = isRed
-                  ? segDisp.displayName
+                  ? `${segDisp.displayName}${redSizeTag}`
                   : isOff
                     ? sec?.offsetDepthMm
                       ? `${segDisp.displayName} ${sec.offsetDirection === 'DROP' ? '↓' : sec.offsetDirection === 'RISE' ? '↑' : ''}${formatMmForUnit(sec.offsetDepthMm, dimUnit)}${dimUnit}`
@@ -3244,20 +3268,20 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                                 ))}
                               </div>
                               <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
-                                {([45, 90] as const).map((deg) => (
+                                {([30, 45, 60, 90] as const).map((deg) => (
                                   <button
                                     key={deg}
                                     type="button"
                                     data-testid={`duct-seg-offset-angle-${deg}-${segIdx}`}
-                                    aria-pressed={offAngle === deg}
+                                    aria-pressed={Math.round(offAngle) === deg}
                                     onClick={() =>
                                       onUpdateSegmentSpec(segIdx, {
                                         offsetElbowAngleDeg: deg,
                                         source: 'MANUAL',
                                       })
                                     }
-                                    className={`font-mono-tabular min-h-[36px] rounded px-2 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1.5 ${
-                                      offAngle === deg
+                                    className={`font-mono-tabular min-h-[36px] rounded px-1.5 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1 ${
+                                      Math.round(offAngle) === deg
                                         ? 'bg-[#A78BFA] text-[#0B0F14]'
                                         : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                                     }`}
@@ -4176,7 +4200,7 @@ export const SmartDuctRunHud: React.FC<SmartDuctRunHudProps> = React.memo(({
                     },
                     {
                       id: 'REDUCER',
-                      label: language === 'ar' ? 'كون' : 'Red',
+                      label: t.ductPlaceReducerShort,
                       activeCls: 'bg-[#38BDF8] text-[#0B0F14]',
                     },
                     {

@@ -49,6 +49,7 @@ import {
   DEFAULT_MIN_CLEARANCE_MM,
   evaluateClearanceStatus,
   resolveEffectiveMinClearanceMm,
+  resolveLiveClearanceGapMm,
 } from './clearanceMeasureEngine';
 import {
   sanitizeDuctSegmentsList,
@@ -249,6 +250,12 @@ export function computeDuctOffsetGeometry(
     return null;
   }
   const rawAngle = angleDeg && Number.isFinite(angleDeg) ? angleDeg : 45;
+  if (rawAngle >= 89.5) {
+    return {
+      travelMm: Math.round(offsetDepthMm),
+      runMm: 0,
+    };
+  }
   const clampedDeg = Math.min(89, Math.max(5, rawAngle));
   const rad = (clampedDeg * Math.PI) / 180;
   const sinA = Math.sin(rad);
@@ -634,6 +641,7 @@ function buildGeneralQuantitiesDuctDetails(
           startWidthMm: s.startWidthMm,
           startHeightMm: s.startHeightMm,
           startDiameterMm: s.startDiameterMm,
+          ...(s.reducerAlignment ? { reducerAlignment: s.reducerAlignment } : {}),
         }
       : {}),
     ...(s.isOffset
@@ -641,6 +649,12 @@ function buildGeneralQuantitiesDuctDetails(
           isOffset: true,
           offsetDirection: s.offsetDirection,
           offsetDepthMm: s.offsetDepthMm,
+          ...(s.offsetElbowAngleDeg !== undefined
+            ? { offsetElbowAngleDeg: s.offsetElbowAngleDeg }
+            : {}),
+          ...(s.offsetSlantLengthMeters !== undefined
+            ? { offsetSlantLengthMeters: s.offsetSlantLengthMeters }
+            : {}),
         }
       : {}),
     hasOverride: true,
@@ -648,7 +662,7 @@ function buildGeneralQuantitiesDuctDetails(
     riserLengthMeters: s.isOffset && s.offsetDepthMm ? s.offsetDepthMm / 1000 : 0,
     riserElbowsAdded: 0,
     horizontalLengthMeters: s.lengthMeters,
-    totalLengthMeters: s.lengthMeters,
+    totalLengthMeters: s.offsetSlantLengthMeters ?? s.lengthMeters,
     surfaceAreaSqM: s.surfaceAreaSqM,
     gaugeLabel: s.gaugeLabel,
     velocityStatus: 'UNRATED',
@@ -786,12 +800,7 @@ export function computeQuantitiesRowsAndTotals(
             ? ` · Z ${cm.verticalGapMm >= 0 ? `+${cm.verticalGapMm}` : cm.verticalGapMm}mm`
             : '';
         secondary = `${srcText} ↔ ${tgtText}${zPart}`;
-        const trueGapMm =
-          cm.trueGapMm !== undefined
-            ? cm.trueGapMm
-            : poly.calibrated
-              ? Math.round(poly.totalValue * (1000 / METERS_TO_UNIT[displayUnit]))
-              : undefined;
+        const trueGapMm = resolveLiveClearanceGapMm(item, cal, w, h);
         const effMinMm = resolveEffectiveMinClearanceMm(cm, minClearanceMm);
         clearanceStatus = evaluateClearanceStatus(
           trueGapMm,
@@ -962,6 +971,8 @@ export function computeQuantitiesRowsAndTotals(
         }
         const curveSeg0 = resolvedGen.segments[0];
         if (curveSeg0?.isOffset && curveSeg0.offsetDirection && curveSeg0.offsetDepthMm) {
+          const unitTag = language === 'ar' ? (ductDimUnit === 'cm' ? 'سم' : 'مم') : ductDimUnit;
+          const offAng = Math.round(curveSeg0.offsetElbowAngleDeg ?? 45);
           const dirLbl =
             curveSeg0.offsetDirection === 'DROP'
               ? language === 'ar'
@@ -974,7 +985,7 @@ export function computeQuantitiesRowsAndTotals(
                 : language === 'ar'
                   ? 'أوفست جانبي ↔'
                   : 'Lateral Offset ↔';
-          const offLabel = `${dirLbl} ${curveSeg0.offsetDepthMm}mm`;
+          const offLabel = `${dirLbl} ${formatMmForUnit(curveSeg0.offsetDepthMm, ductDimUnit)}${unitTag} (2×${offAng}°)`;
           secondary = secondary !== '—' ? `${secondary} · ${offLabel}` : offLabel;
         }
         ductDetails = buildGeneralQuantitiesDuctDetails(item, resolvedGen, language);

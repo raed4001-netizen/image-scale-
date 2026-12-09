@@ -104,6 +104,7 @@ import {
   InspectedVectorTarget,
   MeasurementGroupSession,
   MeasurementItem,
+  MeasurementLabelSize,
   MeasurementUnit,
   NormalizedPoint,
   NormalizedRect,
@@ -327,6 +328,11 @@ import {
 } from '../utils/ductLineInfoEngine';
 import { classifyGeneralMeasurementFittings } from '../utils/generalMeasureFittingEngine';
 import {
+  CalloutDisplayOptions,
+  computeCalloutLayout,
+  getNextMeasurementLabelSize,
+} from '../utils/calloutLayoutEngine';
+import {
   ActiveDuctZoneState,
   applyCalloutToActiveDuctZone,
   AutoPromotedTransitionInfo,
@@ -463,6 +469,7 @@ import {
   normalizeMinClearanceMm,
   resolveClearanceProbe,
   resolveEffectiveMinClearanceMm,
+  resolveLiveClearanceGapMm,
   runClearanceAutoAudit,
 } from '../utils/clearanceMeasureEngine';
 import type { CustomOrderAccessoryItem } from '../utils/hvacProcurementOrder';
@@ -657,6 +664,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
   const chainMode = preferences.chainMode ?? false;
   const showSegmentLengths = preferences.showSegmentLengths ?? true;
   const showMeasurementLabels = preferences.showMeasurementLabels ?? true;
+  const measurementLabelSize: MeasurementLabelSize =
+    preferences.measurementLabelSize ?? 'NORMAL';
   const highlightLayerShapes = preferences.highlightLayerShapes ?? true;
   const applyScaleToAllPages = preferences.applyScaleToAllPages ?? true;
   const hoverMeasureEnabled = preferences.hoverMeasureEnabled ?? true;
@@ -3587,12 +3596,14 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       })
     );
     setMeasurements((prev) => [...prev, ...created]);
-    const firstClash = created.find(
-      (c) =>
+    const firstClash = created.find((c) => {
+      const gapMm = resolveLiveClearanceGapMm(c, currentCalibration, renderedPage.width, renderedPage.height);
+      return (
         c.clearanceMeta?.isVerticalClash ||
-        (c.clearanceMeta?.trueGapMm !== undefined &&
-          c.clearanceMeta.trueGapMm < (c.clearanceMeta.minClearanceMm ?? effectiveClearanceMinMm))
-    );
+        (gapMm !== undefined &&
+          gapMm < (c.clearanceMeta?.minClearanceMm ?? effectiveClearanceMinMm))
+      );
+    });
     setSelectedId((firstClash ?? created[0]).id);
     showToast(t.clearanceAuditDoneNotice(created.length, audit.clashCount));
   }, [
@@ -3733,7 +3744,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           calibration: currentCalibration,
           pageWidthPx: renderedPage.width,
           pageHeightPx: renderedPage.height,
-          tolerancePx: Math.max(6, (isCoarsePointer ? 18 : 10) / Math.max(0.25, zoom)),
+          tolerancePx: Math.max(
+            6,
+            (isCoarsePointer ? 18 : 10) / Math.max(0.25, liveTransformRef.current.zoom)
+          ),
           snapToEdges: clearanceEdgeSnap && !altHeld,
           preferredAnchorMode: clearancePickAnchorMode,
         });
@@ -10104,6 +10118,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
         setHoveredGiantDuct(null);
         setHoveredCenterline(null);
         setHoveredDuctGuide(null);
+        lastClearanceProbeRef.current = null;
         setLockedClearanceSource(null);
         setLiveClearanceProbe(null);
         setLockedAngleFirstLine(null);
@@ -12096,24 +12111,41 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             origItem.type === 'AREA'
           );
           setMeasurements((prev) =>
-            prev.map((m) =>
-              m.id !== target.itemId
-                ? m
-                : {
-                    ...m,
-                    points: translated.points,
-                    ...(m.ductMeta && translated.segmentCurves
-                      ? {
-                          ductMeta: {
-                            ...m.ductMeta,
-                            segmentCurves: translated.segmentCurves,
-                          },
-                        }
-                      : m.segmentCurves && translated.segmentCurves
-                        ? { segmentCurves: translated.segmentCurves }
-                        : {}),
+            prev.map((m) => {
+              if (m.id !== target.itemId) return m;
+              const nextClrMeta = m.clearanceMeta
+                ? {
+                    ...m.clearanceMeta,
+                    trueGapMm: resolveLiveClearanceGapMm(
+                      {
+                        points: translated.points,
+                        clearanceMeta:
+                          m.clearanceMeta.isVerticalClash && m.clearanceMeta.trueGapMm === 0
+                            ? m.clearanceMeta
+                            : { ...m.clearanceMeta, trueGapMm: undefined },
+                      },
+                      currentCalibration,
+                      renderedPage.width,
+                      renderedPage.height
+                    ),
                   }
-            )
+                : undefined;
+              return {
+                ...m,
+                points: translated.points,
+                ...(nextClrMeta ? { clearanceMeta: nextClrMeta } : {}),
+                ...(m.ductMeta && translated.segmentCurves
+                  ? {
+                      ductMeta: {
+                        ...m.ductMeta,
+                        segmentCurves: translated.segmentCurves,
+                      },
+                    }
+                  : m.segmentCurves && translated.segmentCurves
+                    ? { segmentCurves: translated.segmentCurves }
+                    : {}),
+              };
+            })
           );
         }
         return;
@@ -12241,7 +12273,28 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
           prev.map((m) => {
             if (m.id !== target.itemId) return m;
             const nextPts = m.points.map((pt, idx) => (idx === pIdx ? snappedPt : pt));
-            return { ...m, points: nextPts };
+            const nextClrMeta = m.clearanceMeta
+              ? {
+                  ...m.clearanceMeta,
+                  trueGapMm: resolveLiveClearanceGapMm(
+                    {
+                      points: nextPts,
+                      clearanceMeta:
+                        m.clearanceMeta.isVerticalClash && m.clearanceMeta.trueGapMm === 0
+                          ? m.clearanceMeta
+                          : { ...m.clearanceMeta, trueGapMm: undefined },
+                    },
+                    currentCalibration,
+                    renderedPage.width,
+                    renderedPage.height
+                  ),
+                }
+              : undefined;
+            return {
+              ...m,
+              points: nextPts,
+              ...(nextClrMeta ? { clearanceMeta: nextClrMeta } : {}),
+            };
           })
         );
       } else if (target.kind === 'CALIBRATION_HANDLE' && target.pointIndex !== undefined) {
@@ -16887,37 +16940,36 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     lines: string[],
     accent: string,
     selected: boolean,
-    scaleMul = 1
+    scaleMul = 1,
+    options?: Omit<CalloutDisplayOptions, 'selected' | 'scaleMul' | 'labelSize'>
   ) => {
-    const k = inv * scaleMul;
-    const fontSize = 12 * k;
-    const padX = 9 * k;
-    const padY = 4.5 * k;
-    const lineH = 15 * k;
-    const maxChars = Math.max(...lines.map((l) => l.length), 3);
-    const boxW = maxChars * 7.85 * k + padX * 2;
-    const boxH = lines.length * lineH + padY * 2;
+    const layout = computeCalloutLayout(inv, lines, {
+      ...options,
+      labelSize: measurementLabelSize,
+      selected,
+      scaleMul,
+    });
 
     return (
       <g className="pointer-events-none">
         <rect
-          x={cx - boxW / 2}
-          y={cy - boxH / 2}
-          width={boxW}
-          height={boxH}
-          rx={5 * k}
+          x={cx - layout.boxW / 2}
+          y={cy - layout.boxH / 2}
+          width={layout.boxW}
+          height={layout.boxH}
+          rx={layout.rx}
           fill="#0B0F14"
-          fillOpacity={0.92}
+          fillOpacity={layout.fillOpacity}
           stroke={accent}
-          strokeWidth={(selected ? 2 : 1.2) * inv}
+          strokeWidth={(selected ? 1.8 : 1.1) * inv}
         />
-        {lines.map((line, i) => (
+        {layout.lines.map((line, i) => (
           <text
             key={i}
             x={cx}
-            y={cy - boxH / 2 + padY + lineH * (i + 0.52)}
+            y={cy - layout.boxH / 2 + layout.padY + layout.lineH * (i + 0.52)}
             fill="#F1F5F9"
-            fontSize={fontSize}
+            fontSize={layout.fontSize}
             fontWeight={600}
             fontFamily='"JetBrains Mono", "Cairo", monospace'
             textAnchor="middle"
@@ -18462,26 +18514,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     const offDx = (labelOffset?.dx ?? 0) * inv;
                     const offDy = (labelOffset?.dy ?? 0) * inv;
                     const isOverviewZoom = bulkLabelPlan.zoomTier === 'OVERVIEW';
-                    const savedClearancePm =
-                      item.clearanceMeta &&
-                      item.clearanceMeta.trueGapMm === undefined &&
-                      currentCalibration &&
-                      item.points.length >= 2
-                        ? computePolylineMetrics(
-                            [item.points[0], item.points[1]],
-                            W,
-                            H,
-                            currentCalibration,
-                            displayUnit,
-                            language
-                          )
-                        : null;
-                    const savedClearanceGapMm =
-                      item.clearanceMeta?.trueGapMm !== undefined
-                        ? item.clearanceMeta.trueGapMm
-                        : savedClearancePm?.calibrated
-                          ? convertLength(savedClearancePm.totalValue, displayUnit, 'mm')
-                          : undefined;
+                    const savedClearanceGapMm = item.clearanceMeta
+                      ? resolveLiveClearanceGapMm(item, currentCalibration, W, H)
+                      : undefined;
                     const savedClearanceEffMinMm = item.clearanceMeta
                       ? resolveEffectiveMinClearanceMm(item.clearanceMeta, minClearanceMm)
                       : minClearanceMm;
@@ -19487,7 +19522,9 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               strokeWidth={1.4 * inv}
                             />
                           )}
-                          {renderCalloutSvg(lx, ly, lines, strokeColor, isHighlighted)}
+                          {renderCalloutSvg(lx, ly, lines, strokeColor, isHighlighted, 1, {
+                            spanScreenPx: segLen * zoom,
+                          })}
                         </g>
                       );
                     }
@@ -19644,7 +19681,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       const px = item.points[0].x * W;
                       const py = item.points[0].y * H;
                       const rawText = item.label.trim() || t.typeNames.NOTE;
-                      const maxNoteChars = viewportSize.width < 640 ? 24 : 38;
+                      const maxNoteChars = isHighlighted
+                        ? viewportSize.width < 640
+                          ? 28
+                          : 42
+                        : measurementLabelSize === 'COMPACT'
+                          ? 18
+                          : viewportSize.width < 640
+                            ? 20
+                            : 26;
                       const text =
                         rawText.length > maxNoteChars
                           ? `${rawText.slice(0, maxNoteChars - 1)}…`
@@ -19662,10 +19707,12 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           {(showDetail || showCompactLabel) &&
                             renderCalloutSvg(
                               px + offDx,
-                              py - 24 * inv + offDy,
+                              py - 22 * inv + offDy,
                               [text],
                               strokeColor,
-                              isHighlighted
+                              isHighlighted,
+                              isHighlighted ? 1 : 0.9,
+                              { maxChars: maxNoteChars }
                             )}
                         </g>
                       );
@@ -21703,11 +21750,11 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               {i < draftPoints.length &&
                                 renderCalloutSvg(
                                   p.x * W,
-                                  p.y * H + 16 * inv,
+                                  p.y * H + 15 * inv,
                                   badgeLines,
                                   isFitting ? '#34D399' : '#F59E0B',
                                   false,
-                                  0.78
+                                  0.72
                                 )}
                             </g>
                           );
@@ -22716,13 +22763,19 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           {renderCalloutSvg(
                             m.centroid.x * W,
                             m.centroid.y * H,
-                            [
-                              shapeLayerName ? `${t.polygonTag} · ${shapeLayerName}` : t.polygonTag,
-                              `${m.areaText} · ${t.perimeterShort} ${m.perimeterText}`,
-                              t.hoverTapToMeasurePolygon,
-                            ],
+                            measurementLabelSize === 'COMPACT'
+                              ? [
+                                  shapeLayerName ? `${t.polygonTag} · ${shapeLayerName}` : t.polygonTag,
+                                  `${m.areaText} · ${t.perimeterShort} ${m.perimeterText}`,
+                                ]
+                              : [
+                                  shapeLayerName ? `${t.polygonTag} · ${shapeLayerName}` : t.polygonTag,
+                                  `${m.areaText} · ${t.perimeterShort} ${m.perimeterText}`,
+                                  t.hoverTapToMeasurePolygon,
+                                ],
                             accent,
-                            true
+                            true,
+                            0.9
                           )}
                         </g>
                       );
@@ -22770,16 +22823,24 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         ))}
                         {renderCalloutSvg(
                           pm.labelAnchor.x * W,
-                          pm.labelAnchor.y * H - 24 * inv,
-                          [
-                            shapeLayerName
-                              ? `${t.polylineTag} (${pts.length - 1}) · ${shapeLayerName}`
-                              : `${t.polylineTag} (${pts.length - 1})`,
-                            pm.text,
-                            t.hoverTapToMeasurePolyline,
-                          ],
+                          pm.labelAnchor.y * H - 22 * inv,
+                          measurementLabelSize === 'COMPACT'
+                            ? [
+                                shapeLayerName
+                                  ? `${t.polylineTag} (${pts.length - 1}) · ${shapeLayerName}`
+                                  : `${t.polylineTag} (${pts.length - 1})`,
+                                pm.text,
+                              ]
+                            : [
+                                shapeLayerName
+                                  ? `${t.polylineTag} (${pts.length - 1}) · ${shapeLayerName}`
+                                  : `${t.polylineTag} (${pts.length - 1})`,
+                                pm.text,
+                                t.hoverTapToMeasurePolyline,
+                              ],
                           accent,
-                          true
+                          true,
+                          0.9
                         )}
                       </g>
                     );
@@ -22906,11 +22967,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         strokeWidth={1.3 * inv}
                       />
                       {renderCalloutSvg(
-                        (x1 + x2) / 2 + nx * 26 * inv,
-                        (y1 + y2) / 2 + ny * 26 * inv,
-                        calloutLines,
+                        (x1 + x2) / 2 + nx * 24 * inv,
+                        (y1 + y2) / 2 + ny * 24 * inv,
+                        measurementLabelSize === 'COMPACT'
+                          ? calloutLines.slice(0, Math.max(1, calloutLines.length - 1))
+                          : calloutLines,
                         hoverColor,
-                        true
+                        true,
+                        0.9,
+                        { spanScreenPx: segLen * zoom }
                       )}
                     </g>
                   );
@@ -22925,8 +22990,22 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   !pendingQuickScale && (() => {
                     const W = renderedPage.width;
                     const H = renderedPage.height;
+                    const aspect = Math.max(0.05, W / Math.max(1, H));
                     const probe = activeClearanceProbe;
-                    const primary = probe?.primarySpan ?? null;
+                    const rawPrimary = probe?.primarySpan ?? null;
+                    const duplicatesSavedClearance = Boolean(
+                      rawPrimary &&
+                        currentPageMeasurements.some(
+                          (m) =>
+                            m.clearanceMeta &&
+                            m.points.length >= 2 &&
+                            ((isotropicDistance(m.points[0], rawPrimary.p1, aspect) < 0.002 &&
+                              isotropicDistance(m.points[1], rawPrimary.p2, aspect) < 0.002) ||
+                              (isotropicDistance(m.points[0], rawPrimary.p2, aspect) < 0.002 &&
+                                isotropicDistance(m.points[1], rawPrimary.p1, aspect) < 0.002))
+                        )
+                    );
+                    const primary = duplicatesSavedClearance ? null : rawPrimary;
                     const highlightedEdges =
                       probe?.highlightedDuctOuterEdges && probe.highlightedDuctOuterEdges.length > 0
                         ? probe.highlightedDuctOuterEdges
@@ -23122,7 +23201,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                                 ],
                                 liveBeamColor,
                                 true,
-                                0.94
+                                0.88,
+                                { spanScreenPx: len * zoom }
                               )}
                             </g>
                           );
@@ -24576,6 +24656,28 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     <Tag className="h-3 w-3 shrink-0" aria-hidden="true" />
                     <span>{t.allLabelsBtn}</span>
                   </button>
+                  {showMeasurementLabels && (
+                    <button
+                      type="button"
+                      data-testid="hud-label-size-btn"
+                      title={`${t.measurementLabelSizeLabel}: ${t.labelSizeNames[measurementLabelSize]}`}
+                      aria-label={`${t.measurementLabelSizeLabel}: ${t.labelSizeNames[measurementLabelSize]}`}
+                      onClick={() =>
+                        onUpdatePreferences({
+                          measurementLabelSize: getNextMeasurementLabelSize(measurementLabelSize),
+                        })
+                      }
+                      className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors whitespace-nowrap ${
+                        measurementLabelSize === 'COMPACT'
+                          ? 'bg-[#34D399]/18 text-[#34D399]'
+                          : measurementLabelSize === 'LARGE'
+                            ? 'bg-[#F59E0B]/18 text-[#F59E0B]'
+                            : 'bg-[#1B2430] text-[#CBD5E1] hover:text-[#00E5FF]'
+                      }`}
+                    >
+                      {t.labelSizeShortTags[measurementLabelSize]}
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -26759,6 +26861,29 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
             <span>{t.allLabelsBtn}</span>
           </button>
 
+          {showMeasurementLabels && (
+            <button
+              type="button"
+              data-testid="toolbar-label-size-btn"
+              title={`${t.measurementLabelSizeLabel}: ${t.labelSizeNames[measurementLabelSize]}`}
+              aria-label={`${t.measurementLabelSizeLabel}: ${t.labelSizeNames[measurementLabelSize]}`}
+              onClick={() =>
+                onUpdatePreferences({
+                  measurementLabelSize: getNextMeasurementLabelSize(measurementLabelSize),
+                })
+              }
+              className={`flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                measurementLabelSize === 'COMPACT'
+                  ? 'border-[#34D399]/60 bg-[#34D399]/12 text-[#34D399]'
+                  : measurementLabelSize === 'LARGE'
+                    ? 'border-[#F59E0B]/60 bg-[#F59E0B]/12 text-[#F59E0B]'
+                    : 'border-[#243040] bg-[#0B0F14] text-[#CBD5E1] hover:text-[#00E5FF]'
+              }`}
+            >
+              <span>{t.labelSizeNames[measurementLabelSize]}</span>
+            </button>
+          )}
+
           <button
             type="button"
             aria-pressed={showSegmentLengths}
@@ -26911,6 +27036,35 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 {t.segmentEdgesLabel}
               </button>
             </div>
+
+            {showMeasurementLabels && (
+              <div
+                data-testid="mobile-label-size-group"
+                className="flex items-center justify-between gap-2 rounded-lg border border-[#243040] bg-[#0B0F14] px-2.5 py-1.5"
+              >
+                <span className="text-xs font-medium text-[#CBD5E1]">
+                  {t.measurementLabelSizeLabel}
+                </span>
+                <div className="flex items-center gap-1">
+                  {(['COMPACT', 'NORMAL', 'LARGE'] as const).map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      data-testid={`mobile-label-size-${sz.toLowerCase()}`}
+                      aria-pressed={measurementLabelSize === sz}
+                      onClick={() => onUpdatePreferences({ measurementLabelSize: sz })}
+                      className={`min-h-[34px] rounded px-2.5 text-[11px] font-semibold transition-colors ${
+                        measurementLabelSize === sz
+                          ? 'bg-[#00E5FF] text-[#0B0F14]'
+                          : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                      }`}
+                    >
+                      {t.labelSizeNames[sz]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <button
               type="button"

@@ -280,6 +280,9 @@ export interface TranslationDict {
   layerTakeoffEmptyNotice: string;
   layerShapesBadge: (count: number) => string;
   allLabelsBtn: string;
+  measurementLabelSizeLabel: string;
+  labelSizeNames: Record<'COMPACT' | 'NORMAL' | 'LARGE', string>;
+  labelSizeShortTags: Record<'COMPACT' | 'NORMAL' | 'LARGE', string>;
   highlightLayerBtn: string;
   isolatedHudExit: string;
   measurementsHudCount: (count: number) => string;
@@ -987,6 +990,7 @@ export interface TranslationDict {
   settingsDescSheetTheme: string;
   settingsDescCadWeight: string;
   settingsDescLabels: string;
+  settingsDescLabelSize: string;
   settingsDescSegmentEdges: string;
   settingsDescHighlightShapes: string;
   settingsDescSnapEnabled: string;
@@ -1467,6 +1471,17 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     layerTakeoffEmptyNotice: 'No measurable polylines or segments found on this layer.',
     layerShapesBadge: (count) => `${count} shapes`,
     allLabelsBtn: 'Labels',
+    measurementLabelSizeLabel: 'Text Size',
+    labelSizeNames: {
+      COMPACT: 'Small',
+      NORMAL: 'Medium',
+      LARGE: 'Large',
+    },
+    labelSizeShortTags: {
+      COMPACT: 'Aa-',
+      NORMAL: 'Aa',
+      LARGE: 'Aa+',
+    },
     highlightLayerBtn: 'Highlight',
     isolatedHudExit: 'Show All Layers',
     measurementsHudCount: (count) => (count === 1 ? '1 item' : `${count} items`),
@@ -1743,7 +1758,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductNoOrderItemsNotice: 'Select duct layers or draw Smart Duct runs to generate your purchase order.',
     ductPlaceStraight: 'Straight',
     ductPlaceElbowArc: 'Elbow Arc',
-    ductPlaceReducer: 'Conical',
+    ductPlaceReducer: 'Reducer',
     ductPlaceOffset: 'Offset',
     ductArcApexHint: 'Tap curve mid-apex or hover a CAD arc to snap 1-tap',
     ductArcSnappedNotice: 'Snapped to CAD Arc Elbow',
@@ -1763,7 +1778,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       `Scanned ${runs} duct runs (${paired} double-wall paired, ${gaps} gaps bridged)`,
     ductSpecsShort: 'Specs',
     ductPlaceArcShort: 'Arc',
-    ductPlaceReducerShort: 'Cone',
+    ductPlaceReducerShort: 'Red',
     editBarAddMidBtn: '+ Mid',
     editBarDelPtBtn: '- Pt',
     editBarSegBtn: 'Seg',
@@ -2284,6 +2299,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     settingsDescSheetTheme: 'Switch between Crisp Paper and Dark CAD blueprint mode.',
     settingsDescCadWeight: 'Enhance thin CAD/DWG vector lines for easier reading.',
     settingsDescLabels: 'Display dimension pills and labels over drawn lines.',
+    settingsDescLabelSize: 'Make measurement callouts smaller and clearer over tight details.',
     settingsDescSegmentEdges: 'Show length on each individual segment of polylines and ducts.',
     settingsDescHighlightShapes: 'Highlight CAD polylines and duct geometry under hover cursor.',
     settingsDescSnapEnabled: 'Magnetic snapping to CAD endpoints, corners, and midpoints.',
@@ -2793,6 +2809,17 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     layerTakeoffEmptyNotice: 'لم يتم العثور على خطوط متعددة أو أضلاع قابلة للحصر في هذه الطبقة.',
     layerShapesBadge: (count) => `\u2066${count}\u2069 شكل`,
     allLabelsBtn: 'الأرقام',
+    measurementLabelSizeLabel: 'حجم الكتابة',
+    labelSizeNames: {
+      COMPACT: 'صغير',
+      NORMAL: 'وسط',
+      LARGE: 'كبير',
+    },
+    labelSizeShortTags: {
+      COMPACT: 'صغير',
+      NORMAL: 'وسط',
+      LARGE: 'كبير',
+    },
     highlightLayerBtn: 'إبراز',
     isolatedHudExit: 'إظهار كل الطبقات',
     measurementsHudCount: (count) => (count === 1 ? 'قياس واحد' : `\u2066${count}\u2069 قياس`),
@@ -3072,7 +3099,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductNoOrderItemsNotice: 'فعّل طبقات دكت أو ارسم مساراً بأداة الدكت لتجهيز طلبية الشراء.',
     ductPlaceStraight: 'مستقيم',
     ductPlaceElbowArc: 'كوع آرك',
-    ductPlaceReducer: 'كونيك / نقّاص',
+    ductPlaceReducer: 'نقّاص',
     ductPlaceOffset: 'أوفست',
     ductArcApexHint: 'انقر منتصف القوس (3 نقاط) أو قرّب من كوع أوتوكاد لالتقاطه تلقائياً',
     ductArcSnappedNotice: 'تم التقاط كوع أوتوكاد تلقائياً',
@@ -3092,7 +3119,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
       `تم استخراج \u2066${runs}\u2069 مسار دكت (\u2066${paired}\u2069 جدارين مزدوج، \u2066${gaps}\u2069 فراغ موصول)`,
     ductSpecsShort: 'المقاس',
     ductPlaceArcShort: 'كوع',
-    ductPlaceReducerShort: 'كونيك',
+    ductPlaceReducerShort: 'نقّاص',
     editBarAddMidBtn: '+ نقطة',
     editBarDelPtBtn: '- حذف',
     editBarSegBtn: 'ضلع',
@@ -3328,12 +3355,12 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductReducerEndDiaUnitLabel: (u) => `Ø2 قطر النهاية (${u})`,
     ductOffsetDepthUnitLabel: (u) => `الأوفست (${u})`,
     ductReducerAlignLabel: 'اللفل (رأسي)',
-    ductAlignMiddle: 'موسط',
-    ductAlignFlatTop: 'عدل فوق',
-    ductAlignFlatBottom: 'عدل تحت',
-    ductAlignMiddleShort: 'موسط',
-    ductAlignFlatTopShort: 'عدل فوق',
-    ductAlignFlatBottomShort: 'عدل تحت',
+    ductAlignMiddle: 'وسط',
+    ductAlignFlatTop: 'سطح علوي',
+    ductAlignFlatBottom: 'سطح سفلي',
+    ductAlignMiddleShort: 'وسط',
+    ductAlignFlatTopShort: 'علوي',
+    ductAlignFlatBottomShort: 'سفلي',
     ductEccentricSideLabel: 'الجانب (أفقي)',
     ductSideCenter: 'وسط',
     ductSideLeft: 'يسار',
@@ -3344,7 +3371,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     ductElRefTop: 'TOP',
     ductOffsetDropLabel: 'أوفست نزول ↓',
     ductOffsetRiseLabel: 'أوفست صعود ↑',
-    ductOffsetLateralLabel: 'إزاحة ↔',
+    ductOffsetLateralLabel: 'أوفست جانبي ↔',
     ductOffsetUpName: 'أوفست صعود',
     ductOffsetDownName: 'أوفست نزول',
     ductElbowName: 'كوع',
@@ -3614,6 +3641,7 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     settingsDescSheetTheme: 'التبديل بين خلفية الورق الفاتحة ووضع المخطط الداكن Dark CAD.',
     settingsDescCadWeight: 'تقوية سماكة خطوط DWG/CAD لتسهيل قراءتها على الشاشة.',
     settingsDescLabels: 'إظهار أو إخفاء تسميات القياسات والأبعاد على المخطط.',
+    settingsDescLabelSize: 'تصغير حجم مربعات الأبعاد حتى لا تغطي تفاصيل المخطط.',
     settingsDescSegmentEdges: 'عرض طول كل مقطع منفصل على المسارات المتعددة والدكت.',
     settingsDescHighlightShapes: 'تمييز أشكال وخطوط الطبقات الهندسية تلقائياً عند التمرير.',
     settingsDescSnapEnabled: 'الالتقاط المغناطيسي بنقاط النهاية والزوايا والمنتصف.',
@@ -3751,9 +3779,9 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     groupBarAppliedReducerNotice: (fromTo, alignmentLabel) =>
       `تم اعتماد النقّاص (${fromTo}) · ${alignmentLabel}`,
     reducerAlignLabel: 'مستوى النقّاص',
-    reducerAlignFlatTop: 'مستوي علوي',
-    reducerAlignMiddle: 'وسطي',
-    reducerAlignFlatBottom: 'مستوي سفلي',
+    reducerAlignFlatTop: 'سطح علوي',
+    reducerAlignMiddle: 'وسط',
+    reducerAlignFlatBottom: 'سطح سفلي',
     quantitiesGroupSession: 'المجموعة',
     quantitiesGroupRollupsHeading: 'ملخص مجموعات القياس',
     quantitiesUngroupedLabel: 'قياسات غير مجمّعة',

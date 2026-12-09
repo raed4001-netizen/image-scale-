@@ -14,8 +14,9 @@ import type {
   ToolMode,
 } from '../../types/scalemeter';
 import { TRANSLATIONS } from '../../i18n/translations';
-import type {
+import {
   LockedClearanceSource,
+  normalizeMinClearanceMm,
 } from '../../utils/clearanceMeasureEngine';
 import type {
   ActiveDuctZoneState,
@@ -1516,16 +1517,16 @@ export function renderInteractiveOverlayCanvas({
       }
     }
 
-    // 5. Clearance Laser Preview (desktop mouse hover)
+    // 5. Clearance Laser Preview (desktop mouse hover or locked source waiting for target)
     if (
       activeTool === 'CLEARANCE' &&
       !staticState.isDraggingAnyHandle &&
-      hover.clearanceProbe
+      (hover.clearanceProbe || staticState.lockedClearanceSource)
     ) {
-      const probe = hover.clearanceProbe;
-      const primary = probe.primarySpan;
+      const probe = hover.clearanceProbe ?? null;
+      const primary = probe?.primarySpan ?? null;
       const highlightedEdges =
-        probe.highlightedDuctOuterEdges && probe.highlightedDuctOuterEdges.length > 0
+        probe?.highlightedDuctOuterEdges && probe.highlightedDuctOuterEdges.length > 0
           ? probe.highlightedDuctOuterEdges
           : staticState.lockedClearanceSource?.edges;
 
@@ -1545,7 +1546,18 @@ export function renderInteractiveOverlayCanvas({
         ctx.restore();
       }
 
-      if (probe.mode === 'FOUR_WAY_CROSS') {
+      if (staticState.lockedClearanceSource?.anchorHint) {
+        const anchorS = normToViewportScreen(
+          staticState.lockedClearanceSource.anchorHint,
+          transform,
+          pageW,
+          pageH
+        );
+        drawRing(ctx, anchorS.x, anchorS.y, 7.5, '#34D399', 1.6, 'rgba(52, 211, 153, 0.2)');
+        drawCircleDot(ctx, anchorS.x, anchorS.y, 3.2, '#34D399', '#0B0F14', 1.1);
+      }
+
+      if (probe?.mode === 'FOUR_WAY_CROSS') {
         for (let i = 0; i < probe.crossSpans.length; i++) {
           const span = probe.crossSpans[i];
           if (span.id === primary?.id) continue;
@@ -1594,12 +1606,23 @@ export function renderInteractiveOverlayCanvas({
         }
         const p1TickColor = resolveClearanceTickColor(primary.sourceKind);
         const p2TickColor = resolveClearanceTickColor(primary.targetKind);
+        const effLimitMm = primary.minClearanceMm
+          ? normalizeMinClearanceMm(primary.minClearanceMm)
+          : staticState.minClearanceMm;
+        const isVertClash = Boolean(
+          primary.isVerticalClash || probe?.crossingCheck?.isVerticalClash
+        );
+        const vertGapMm = primary.verticalGapMm ?? probe?.crossingCheck?.verticalGapMm;
         const { beamColor, verdictText } = resolveClearanceBeamVisual(
           primary.trueGapMm,
-          staticState.minClearanceMm,
-          staticState.language
+          effLimitMm,
+          staticState.language,
+          isVertClash,
+          vertGapMm
         );
-        const surfaceSubtitle = `${t.clearanceSurfaceNames[primary.sourceKind]} · ${t.clearanceSurfaceNames[primary.targetKind]}`;
+        const srcDisp = primary.sourceLabel || t.clearanceSurfaceNames[primary.sourceKind];
+        const tgtDisp = primary.targetLabel || t.clearanceSurfaceNames[primary.targetKind];
+        const surfaceSubtitle = `${srcDisp} · ${tgtDisp}${primary.orientation === 'PERP' ? ' · ⊥' : ''}`;
 
         ctx.save();
         ctx.lineCap = 'round';
@@ -1620,6 +1643,22 @@ export function renderInteractiveOverlayCanvas({
         ctx.restore();
 
         drawEndTicksCanvas(ctx, s1.x, s1.y, s2.x, s2.y, beamColor);
+        if (primary.orientation === 'PERP' && len > 6) {
+          const ux = dx / len;
+          const uy = dy / len;
+          const px = -uy;
+          const py = ux;
+          const sz = 7;
+          ctx.save();
+          ctx.strokeStyle = beamColor;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(s2.x - ux * sz, s2.y - uy * sz);
+          ctx.lineTo(s2.x - ux * sz + px * sz, s2.y - uy * sz + py * sz);
+          ctx.lineTo(s2.x + px * sz, s2.y + py * sz);
+          ctx.stroke();
+          ctx.restore();
+        }
         drawCircleDot(ctx, s1.x, s1.y, 3.8, p1TickColor, '#0B0F14', 1.2);
         drawCircleDot(ctx, s2.x, s2.y, 3.8, p2TickColor, '#0B0F14', 1.2);
         drawCalloutCanvas(
@@ -1636,8 +1675,31 @@ export function renderInteractiveOverlayCanvas({
         );
       }
 
-      const emitterS = normToViewportScreen(probe.probePoint, transform, pageW, pageH);
-      drawCircleDot(ctx, emitterS.x, emitterS.y, 3.2, '#00E5FF', '#0B0F14', 1.1);
+      if (probe?.crossingCheck && probe.crossingCheck.isVerticalClash) {
+        const crossS = normToViewportScreen(probe.crossingCheck.p1, transform, pageW, pageH);
+        drawRing(ctx, crossS.x, crossS.y, 11, '#FB7185', 1.8, 'rgba(251, 113, 133, 0.22)');
+        drawCalloutCanvas(
+          ctx,
+          crossS.x,
+          crossS.y - 22,
+          [
+            `✕ ${t.clearanceZClashLabel}${
+              probe.crossingCheck.verticalGapMm !== undefined
+                ? ` (${probe.crossingCheck.verticalGapMm}mm)`
+                : ''
+            }`,
+            `${probe.crossingCheck.fromLabel} ↔ ${probe.crossingCheck.toLabel}`,
+          ],
+          '#FB7185',
+          true,
+          0.95
+        );
+      }
+
+      if (probe) {
+        const emitterS = normToViewportScreen(probe.probePoint, transform, pageW, pageH);
+        drawCircleDot(ctx, emitterS.x, emitterS.y, 3.2, '#00E5FF', '#0B0F14', 1.1);
+      }
     }
   }
 

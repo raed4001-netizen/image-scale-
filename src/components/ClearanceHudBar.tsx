@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -143,7 +143,8 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
 
     return (
       <div
-        className={`min-w-0 items-center gap-2 whitespace-nowrap sm:flex sm:border-s sm:border-[#243040] sm:ps-2.5 ${
+        data-testid="clearance-live-readout"
+        className={`max-w-full shrink-0 flex-wrap items-center gap-x-2 gap-y-1 sm:flex sm:border-s sm:border-[#243040] sm:ps-2.5 ${
           formattedSplit ? 'flex border-s border-[#243040] ps-2' : 'hidden'
         }`}
       >
@@ -187,9 +188,14 @@ const ClearanceLiveReadout: React.FC<ClearanceLiveReadoutProps> = React.memo(
                 )}
                 <span>{statusLabelText}</span>
                 {deltaLabel && (
-                  <span dir="ltr" className="font-mono-tabular opacity-90">
-                    · {deltaLabel}
-                  </span>
+                  <>
+                    <span aria-hidden="true" className="opacity-70">
+                      ·
+                    </span>
+                    <span dir="auto" className="font-mono-tabular opacity-90">
+                      {deltaLabel}
+                    </span>
+                  </>
                 )}
               </span>
             )}
@@ -266,6 +272,25 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
 }) => {
   const t = TRANSLATIONS[language];
   const [limitMenuOpen, setLimitMenuOpen] = useState(false);
+  const limitMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!limitMenuOpen) return;
+    const onPointerDownDoc = (e: PointerEvent) => {
+      if (limitMenuRef.current && !limitMenuRef.current.contains(e.target as Node)) {
+        setLimitMenuOpen(false);
+      }
+    };
+    const onKeyDownDoc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLimitMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDownDoc);
+    window.addEventListener('keydown', onKeyDownDoc);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDownDoc);
+      window.removeEventListener('keydown', onKeyDownDoc);
+    };
+  }, [limitMenuOpen]);
 
   const safeLimitMm =
     activeRulePreset !== 'CUSTOM'
@@ -284,7 +309,7 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
     <div
       data-testid="clearance-hud-bar"
       onPointerDown={(e) => e.stopPropagation()}
-      className="pointer-events-auto absolute top-2 inset-x-2 z-30 flex flex-wrap items-center justify-start gap-1 overflow-hidden rounded-xl border border-[#243040] bg-[#131A22]/[0.98] px-1.5 py-1.5 text-xs shadow-2xl sm:top-3 sm:inset-x-auto sm:start-3 sm:max-w-[calc(100%-240px)] sm:flex-wrap sm:justify-start sm:gap-1.5 sm:bg-[#131A22]/96 sm:px-2.5 sm:backdrop-blur-sm 2xl:flex-nowrap"
+      className="pointer-events-auto absolute top-2 inset-x-2 z-30 flex flex-wrap items-center justify-start gap-1 rounded-xl border border-[#243040] bg-[#131A22]/[0.98] px-1.5 py-1.5 text-xs shadow-2xl sm:top-3 sm:inset-x-auto sm:start-3 sm:max-w-[calc(100%-240px)] sm:flex-wrap sm:justify-start sm:gap-1.5 sm:bg-[#131A22]/96 sm:px-2.5 sm:backdrop-blur-sm 2xl:flex-nowrap"
     >
       {/* Mode Segmented Control */}
       <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-[#243040] bg-[#0B0F14] p-0.5">
@@ -381,7 +406,7 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
 
       {/* Rule Preset, Custom Min Limit & Optional Slab EL Popover */}
       {(onChangeMinClearanceMm || onChangeRulePreset) && (
-        <div className="relative shrink-0">
+        <div ref={limitMenuRef} className="relative shrink-0">
           <button
             type="button"
             data-testid="clearance-limit-toggle-btn"
@@ -400,7 +425,7 @@ const ClearanceHudBarInner: React.FC<ClearanceHudBarProps> = ({
           {limitMenuOpen && (
             <div
               data-testid="clearance-limit-popover"
-              className="absolute start-0 top-full z-40 mt-1.5 w-72 rounded-xl border border-[#243040] bg-[#131A22] p-2.5 shadow-2xl"
+              className="fixed inset-x-3 z-40 mt-1.5 rounded-xl border border-[#243040] bg-[#131A22] p-2.5 shadow-2xl sm:absolute sm:inset-x-auto sm:start-0 sm:top-full sm:w-72"
             >
               {/* Rule Presets */}
               <div className="mb-2">

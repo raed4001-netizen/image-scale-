@@ -315,7 +315,7 @@ export const DuctSegmentFittingFields: React.FC<DuctSegmentFittingFieldsProps> =
                 {t.quantitiesOffsetAngleLabel}
               </span>
               <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5 text-[10px]">
-                {[30, 45, 60].map((deg) => (
+                {[30, 45, 60, 90].map((deg) => (
                   <button
                     key={deg}
                     type="button"

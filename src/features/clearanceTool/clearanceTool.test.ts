@@ -489,3 +489,102 @@ test('rule presets, Z-CLASH verdicts, and CSV export propagate fixNote & per-gap
   assert.ok(csvContent.includes('Z -120mm'));
   assert.ok(csvContent.includes('Drop return trunk by 250mm'));
 });
+
+test('runClearanceAutoAudit catches columns at 25% station along long ducts and probes ELBOW_ARC centerpoints', () => {
+  // Horizontal duct spanning x=0.1..0.8 at y=0.5 (width 500mm => +/-0.025 around y=0.5)
+  const longDuct: MeasurementItem = {
+    id: 'duct-long-1',
+    projectId: 'p-1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.1, y: 0.5 },
+      { x: 0.8, y: 0.5 },
+    ],
+    label: 'Long Trunk',
+    color: '#F59E0B',
+    strokeWidth: 2,
+    createdAt: 1,
+    ductMeta: {
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 500,
+      heightMm: 400,
+      mainLineName: 'SA-MAIN',
+      events: [],
+    },
+  };
+
+  // Structural column jutting close near x = 0.275 (25% station along 0.1..0.8), only 50mm away from duct edge y=0.475 -> y=0.470!
+  const wallAndColSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.05, y: 0.35 }, p2: { x: 0.85, y: 0.35 }, lengthNorm: 0.8, layerIndex: 0 }, // far north wall (1250mm away)
+    { p1: { x: 0.24, y: 0.47 }, p2: { x: 0.31, y: 0.47 }, lengthNorm: 0.07, layerIndex: 0 }, // column bottom face (50mm clash!)
+  ];
+
+  const audit = runClearanceAutoAudit({
+    vectorSegments: wallAndColSegs,
+    layers: LAYERS,
+    savedMeasurements: [longDuct],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+
+  // Should find the 50mm clash at the column near 25% station AND the far north wall gap
+  assert.ok(audit.spans.some((s) => (s.trueGapMm ?? 999) <= 60));
+  assert.ok(audit.clashCount >= 1);
+
+  // Curved elbow arc duct adjacent to wall
+  const elbowDuct: MeasurementItem = {
+    id: 'duct-elbow-1',
+    projectId: 'p-1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.2, y: 0.2 },
+      { x: 0.5, y: 0.5 },
+    ],
+    label: 'Elbow Run',
+    color: '#F59E0B',
+    strokeWidth: 2,
+    createdAt: 2,
+    ductMeta: {
+      system: 'SUPPLY',
+      shape: 'RECTANGULAR',
+      widthMm: 400,
+      heightMm: 300,
+      mainLineName: 'SA-ELBOW',
+      segmentCurves: [
+        {
+          segmentIndex: 0,
+          kind: 'ELBOW_ARC',
+          apex: { x: 0.412, y: 0.288 },
+        },
+      ],
+      events: [],
+    },
+  };
+  const elbowAudit = runClearanceAutoAudit({
+    vectorSegments: [
+      { p1: { x: 0.1, y: 0.1 }, p2: { x: 0.8, y: 0.1 }, lengthNorm: 0.7, layerIndex: 0 },
+      { p1: { x: 0.65, y: 0.1 }, p2: { x: 0.65, y: 0.8 }, lengthNorm: 0.7, layerIndex: 0 },
+    ],
+    layers: LAYERS,
+    savedMeasurements: [elbowDuct],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+  assert.ok(elbowAudit.spans.length >= 1);
+
+  // Beam visual passes vertical Z-clash & normalizes limits
+  const zVisual = resolveClearanceBeamVisual(450, 100, 'en', true, -60);
+  assert.equal(zVisual.evaluation.status, 'CLASH');
+  assert.ok(zVisual.verdictText?.includes('Z-CLASH'));
+  assert.ok(zVisual.verdictText?.includes('-60mm'));
+});
+

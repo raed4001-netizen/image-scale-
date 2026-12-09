@@ -35,6 +35,7 @@ import {
   DEFAULT_MIN_CLEARANCE_MM,
   evaluateClearanceStatus,
   resolveEffectiveMinClearanceMm,
+  resolveLiveClearanceGapMm,
 } from './clearanceMeasureEngine';
 import { computeDuctInsulationWrapAreaSqM } from './ductLineInfoEngine';
 import { buildQuantitiesBreakdown } from './quantitiesBreakdown';
@@ -152,8 +153,9 @@ export function buildMeasurementsCsv(
           cm,
           options?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM
         );
+        const liveGapMm = resolveLiveClearanceGapMm(item, cal, dims.width, dims.height);
         const evalRes = evaluateClearanceStatus(
-          cm.trueGapMm,
+          liveGapMm,
           effMin,
           undefined,
           Boolean(cm.isVerticalClash)
@@ -281,7 +283,9 @@ export function buildMeasurementsCsv(
               : language === 'ar'
                 ? 'أوفست جانبي ↔'
                 : 'Lateral Offset ↔';
-        parts.push(`${offDirText} ${curveOffSeg.offsetDepthMm}mm`);
+        parts.push(
+          `${offDirText} ${curveOffSeg.offsetDepthMm}mm (2×${Math.round(curveOffSeg.offsetElbowAngleDeg ?? 45)}°)`
+        );
       }
       if (!item.curveMeta?.closed) {
         parts.push(language === 'ar' ? 'كوع' : 'Elbow');
@@ -388,8 +392,9 @@ export function buildMeasurementsCsv(
         cm,
         options?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM
       );
+      const liveGapMm = resolveLiveClearanceGapMm(item, cal, dims.width, dims.height);
       const evalRes = evaluateClearanceStatus(
-        cm.trueGapMm,
+        liveGapMm,
         effMin,
         undefined,
         Boolean(cm.isVerticalClash)

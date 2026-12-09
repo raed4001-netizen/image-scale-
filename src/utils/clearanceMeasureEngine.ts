@@ -203,6 +203,38 @@ export function resolveEffectiveMinClearanceMm(
   return normalizeMinClearanceMm(globalMinMm);
 }
 
+/**
+ * Computes the live calibrated millimeter gap for a saved clearance item from its current
+ * geometry and active page calibration, preserving 0mm vertical crossing clash markers.
+ */
+export function resolveLiveClearanceGapMm(
+  item: Pick<MeasurementItem, 'points' | 'clearanceMeta'>,
+  calibration: PageCalibration | undefined,
+  pageWidthPx: number,
+  pageHeightPx: number
+): number | undefined {
+  const cm = item.clearanceMeta;
+  if (cm?.isVerticalClash && cm.trueGapMm === 0) {
+    return 0;
+  }
+  const W = Math.max(1, pageWidthPx || 1000);
+  const H = Math.max(1, pageHeightPx || 1000);
+  const aspect = Math.max(0.05, W / H);
+  if (cm?.isVerticalClash && item.points.length >= 2) {
+    if (isotropicDistance(item.points[0], item.points[1], aspect) <= 0.005) {
+      return 0;
+    }
+  }
+  if (calibration && item.points.length >= 2) {
+    const mmPerH = getScaleFactorPerHeight(calibration, 'mm');
+    if (mmPerH && Number.isFinite(mmPerH) && mmPerH > 0) {
+      const gapIso = isotropicDistance(item.points[0], item.points[1], aspect);
+      return Math.max(0, Math.round(gapIso * mmPerH));
+    }
+  }
+  return cm?.trueGapMm;
+}
+
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
@@ -932,7 +964,7 @@ function filterDenseHatchNoise(
   edges: ClearanceObstacleEdge[],
   aspect: number
 ): ClearanceObstacleEdge[] {
-  if (edges.length < 4 || edges.length > 900) return edges;
+  if (edges.length < 4 || edges.length > 25000) return edges;
   const meta: Array<{
     mx: number;
     my: number;
@@ -955,6 +987,23 @@ function filterDenseHatchNoise(
     };
   });
 
+  // Spatial hash grid (cell = 0.018 iso) so >900 edges filter cleanly in O(N)
+  const cellSize = 0.018;
+  const grid = new Map<string, number[]>();
+  for (let i = 0; i < edges.length; i++) {
+    const m = meta[i];
+    if (!m.eligible) continue;
+    const gx = Math.floor(m.mx / cellSize);
+    const gy = Math.floor(m.my / cellSize);
+    const key = `${gx},${gy}`;
+    let bucket = grid.get(key);
+    if (!bucket) {
+      bucket = [];
+      grid.set(key, bucket);
+    }
+    bucket.push(i);
+  }
+
   const keep: ClearanceObstacleEdge[] = [];
   const clusterRadiusSq = 0.018 * 0.018;
   for (let i = 0; i < edges.length; i++) {
@@ -963,19 +1012,27 @@ function filterDenseHatchNoise(
       keep.push(edges[i]);
       continue;
     }
+    const gx = Math.floor(a.mx / cellSize);
+    const gy = Math.floor(a.my / cellSize);
     let parallelNeighbors = 0;
-    for (let j = 0; j < edges.length; j++) {
-      if (i === j) continue;
-      const b = meta[j];
-      if (!b.eligible) continue;
-      const dSq = (a.mx - b.mx) * (a.mx - b.mx) + (a.my - b.my) * (a.my - b.my);
-      if (dSq > clusterRadiusSq) continue;
-      const dotAbs = Math.abs(a.ux * b.ux + a.uy * b.uy);
-      if (dotAbs < 0.965) continue;
-      const ratio = a.lenIso / Math.max(1e-6, b.lenIso);
-      if (ratio >= 0.55 && ratio <= 1.8) {
-        parallelNeighbors++;
-        if (parallelNeighbors >= 3) break;
+    outer: for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const bucket = grid.get(`${gx + ox},${gy + oy}`);
+        if (!bucket) continue;
+        for (let k = 0; k < bucket.length; k++) {
+          const j = bucket[k];
+          if (i === j) continue;
+          const b = meta[j];
+          const dSq = (a.mx - b.mx) * (a.mx - b.mx) + (a.my - b.my) * (a.my - b.my);
+          if (dSq > clusterRadiusSq) continue;
+          const dotAbs = Math.abs(a.ux * b.ux + a.uy * b.uy);
+          if (dotAbs < 0.965) continue;
+          const ratio = a.lenIso / Math.max(1e-6, b.lenIso);
+          if (ratio >= 0.55 && ratio <= 1.8) {
+            parallelNeighbors++;
+            if (parallelNeighbors >= 3) break outer;
+          }
+        }
       }
     }
     if (parallelNeighbors < 3) {
@@ -1946,9 +2003,30 @@ export function resolveClearanceProbe(input: ResolveClearanceProbeInput): Cleara
       layersByIndex,
       ductProfiles,
     });
-    const localEdges = rawLocalEdges.filter(
-      (e) => !lockedSource.ductItemId || e.ductItemId !== lockedSource.ductItemId
-    );
+    const isSameEdgeEndpoints = (a: ClearanceObstacleEdge, b: ClearanceObstacleEdge): boolean => {
+      const eps = 2e-5;
+      const fwd =
+        Math.abs(a.p1.x - b.p1.x) <= eps &&
+        Math.abs(a.p1.y - b.p1.y) <= eps &&
+        Math.abs(a.p2.x - b.p2.x) <= eps &&
+        Math.abs(a.p2.y - b.p2.y) <= eps;
+      if (fwd) return true;
+      return (
+        Math.abs(a.p1.x - b.p2.x) <= eps &&
+        Math.abs(a.p1.y - b.p2.y) <= eps &&
+        Math.abs(a.p2.x - b.p1.x) <= eps &&
+        Math.abs(a.p2.y - b.p1.y) <= eps
+      );
+    };
+    const excludeLockedCadEdges =
+      lockedSource.anchorMode !== 'POINT' && !lockedSource.ductItemId && lockedSource.edges.length > 0;
+    const localEdges = rawLocalEdges.filter((e) => {
+      if (lockedSource.ductItemId && e.ductItemId === lockedSource.ductItemId) return false;
+      if (excludeLockedCadEdges && !e.ductItemId && lockedSource.edges.some((le) => isSameEdgeEndpoints(e, le))) {
+        return false;
+      }
+      return true;
+    });
 
     const effZoom = Math.max(0.25, zoom ?? 1);
     const snapTolIso = !snapToEdges
@@ -3033,6 +3111,7 @@ export function runClearanceAutoAudit(
 
   for (const dp of ductCasings) {
     const pts = dp.item.points;
+    const segCurves = dp.item.ductMeta?.segmentCurves ?? dp.item.segmentCurves;
     for (let i = 0; i < pts.length - 1; i++) {
       const a = pts[i];
       const b = pts[i + 1];
@@ -3041,58 +3120,87 @@ export function runClearanceAutoAudit(
       const segLenIso = Math.hypot(segDx, segDy);
       if (segLenIso < 0.012) continue;
 
-      const mid: NormalizedPoint = { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5 };
-      const nx = -segDy / segLenIso;
-      const ny = segDx / segLenIso;
+      const curve = segCurves?.find((sc) => sc.segmentIndex === i && sc.kind === 'ELBOW_ARC' && sc.apex);
+      const sampleStations: Array<{ pt: NormalizedPoint; nx: number; ny: number; tag: string }> = [];
 
-      const { edges: localEdges } = queryLocalObstacleEdges({
-        origin: mid,
-        maxRayIso,
-        aspect,
-        vectorSegments,
-        curvePrimitives,
-        textExclusionBoxes: textBoxes,
-        spatialIndex,
-        hiddenLayerIndices,
-        layersByIndex,
-        ductProfiles: allProfiles,
-      });
-      const extEdges = localEdges.filter((ed) => !isEdgeOwnedByDuctCasing(ed, dp, aspect));
+      if (curve?.apex) {
+        const sol = solveCircularArcFromThreePoints(a, curve.apex, b, aspect);
+        if (sol && !sol.isCollinear && sol.radiusIso > 1e-6) {
+          const sampled = sol.samplePoints(4);
+          const arcMid = sampled[Math.floor(sampled.length / 2)] ?? curve.apex;
+          const rdx = (arcMid.x - sol.centerNorm.x) * aspect;
+          const rdy = arcMid.y - sol.centerNorm.y;
+          const rLen = Math.hypot(rdx, rdy);
+          if (rLen > 1e-6) {
+            sampleStations.push({ pt: arcMid, nx: rdx / rLen, ny: rdy / rLen, tag: 'arc' });
+          }
+        }
+      }
 
-      for (const sign of [1, -1] as const) {
-        const dx = nx * sign;
-        const dy = ny * sign;
-        const selfExit = castVectorRay(mid, dx, dy, dp.edges, aspect, 0.14, 1e-5);
-        if (!selfExit) continue;
-        const extOrigin: NormalizedPoint = {
-          x: clamp01(selfExit.point.x + (dx * 0.0002) / aspect),
-          y: clamp01(selfExit.point.y + dy * 0.0002),
-        };
-        const extHit = castVectorRay(
-          extOrigin,
-          dx,
-          dy,
-          extEdges,
-          aspect,
+      if (sampleStations.length === 0) {
+        const nx = -segDy / segLenIso;
+        const ny = segDx / segLenIso;
+        const tStations = segLenIso > 0.14 ? [0.25, 0.5, 0.75] : [0.5];
+        for (const tFrac of tStations) {
+          sampleStations.push({
+            pt: { x: a.x + (b.x - a.x) * tFrac, y: a.y + (b.y - a.y) * tFrac },
+            nx,
+            ny,
+            tag: String(Math.round(tFrac * 100)),
+          });
+        }
+      }
+
+      const sideBest = new Map<string, ClearanceSpanCandidate>();
+
+      for (const st of sampleStations) {
+        const { edges: localEdges } = queryLocalObstacleEdges({
+          origin: st.pt,
           maxRayIso,
-          minTIso,
-          dp.item.id
-        );
-        if (!extHit) continue;
-        const effRule: ClearanceRulePreset =
-          activeRulePreset === 'ACCESS_SIDE' || activeRulePreset === 'CUSTOM'
-            ? activeRulePreset
-            : extHit.edge.kind === 'DUCT_OUTER'
-              ? 'DUCT_DUCT'
-              : 'WALL_DUCT';
-        const effMin =
-          effRule === 'CUSTOM' && minClearanceMm
-            ? minClearanceMm
-            : getPresetMinClearanceMm(effRule, minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM);
+          aspect,
+          vectorSegments,
+          curvePrimitives,
+          textExclusionBoxes: textBoxes,
+          spatialIndex,
+          hiddenLayerIndices,
+          layersByIndex,
+          ductProfiles: allProfiles,
+        });
+        const extEdges = localEdges.filter((ed) => !isEdgeOwnedByDuctCasing(ed, dp, aspect));
 
-        candidates.push(
-          makeSpanCandidate({
-            id: `audit-${dp.item.id}-${i}-${sign > 0 ? 'L' : 'R'}`,
+        for (const sign of [1, -1] as const) {
+          const dx = st.nx * sign;
+          const dy = st.ny * sign;
+          const selfExit = castVectorRay(st.pt, dx, dy, dp.edges, aspect, 0.14, 1e-5);
+          if (!selfExit) continue;
+          const extOrigin: NormalizedPoint = {
+            x: clamp01(selfExit.point.x + (dx * 0.0002) / aspect),
+            y: clamp01(selfExit.point.y + dy * 0.0002),
+          };
+          const extHit = castVectorRay(
+            extOrigin,
+            dx,
+            dy,
+            extEdges,
+            aspect,
+            maxRayIso,
+            minTIso,
+            dp.item.id
+          );
+          if (!extHit) continue;
+          const effRule: ClearanceRulePreset =
+            activeRulePreset === 'ACCESS_SIDE' || activeRulePreset === 'CUSTOM'
+              ? activeRulePreset
+              : extHit.edge.kind === 'DUCT_OUTER'
+                ? 'DUCT_DUCT'
+                : 'WALL_DUCT';
+          const effMin =
+            effRule === 'CUSTOM' && minClearanceMm
+              ? minClearanceMm
+              : getPresetMinClearanceMm(effRule, minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM);
+
+          const cand = makeSpanCandidate({
+            id: `audit-${dp.item.id}-${i}-${st.tag}-${sign > 0 ? 'L' : 'R'}`,
             p1: selfExit.point,
             p2: extHit.point,
             sourceKind: 'DUCT_OUTER',
@@ -3113,8 +3221,18 @@ export function runClearanceAutoAudit(
             activeRulePreset: effRule,
             explicitMinClearanceMm: effMin,
             isCurveHit: Boolean(extHit.edge.isCurveBoundary),
-          })
-        );
+          });
+          // Keep tightest gap per (side + target identity) along multi-station long segments
+          const sideKey = `${sign > 0 ? 'L' : 'R'}::${cand.toDuctRunId ?? cand.targetLabel ?? cand.targetKind}`;
+          const prev = sideBest.get(sideKey);
+          if (!prev || cand.gapIso < prev.gapIso) {
+            sideBest.set(sideKey, cand);
+          }
+        }
+      }
+
+      for (const sp of sideBest.values()) {
+        candidates.push(sp);
       }
     }
   }

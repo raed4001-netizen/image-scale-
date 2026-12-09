@@ -238,5 +238,149 @@ describe('generalMeasureFittingEngine', () => {
     assert.equal(resolvedPlain.giAreaSqM, 0);
     assert.equal(resolvedPlain.weightKg, 0);
   });
+
+  it('does not falsely flag flush FLAT_TOP or cross-ref BOP->TOP reducers as vertical offsets, and honors 30°/90° offset angles + CURVE offset slant', () => {
+    // 600x400 @ EL 3200 TOP -> 400x300 @ EL 3200 TOP (FLAT_TOP flush, zero vertical offset)
+    const flushTopItem: MeasurementItem = {
+      id: 'dist-flush-top',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.3, y: 0.2 },
+        { x: 0.5, y: 0.2 },
+      ],
+      label: '',
+      color: '#00E5FF',
+      createdAt: 1,
+      segmentSpecs: [
+        {
+          segmentIndex: 0,
+          shape: 'RECTANGULAR',
+          widthMm: 600,
+          heightMm: 400,
+          elevationMm: 3200,
+          elevationRef: 'TOP',
+        },
+        {
+          segmentIndex: 1,
+          shape: 'RECTANGULAR',
+          widthMm: 400,
+          heightMm: 300,
+          elevationMm: 3200,
+          elevationRef: 'TOP',
+        },
+      ],
+    };
+    const resFlush = classifyGeneralMeasurementFittings(flushTopItem, 1000, 1000, CAL_10M, 'm', 'en', 'mm');
+    assert.equal(resFlush.reducerCount, 1);
+    assert.equal(resFlush.offsetUpCount, 0);
+    assert.equal(resFlush.offsetDownCount, 0);
+    assert.equal(resFlush.segments[1].fittingLabel, 'Reducer');
+    assert.equal(resFlush.segments[1].reducerAlignment, 'FLAT_TOP');
+
+    // Cross-ref flush reducer: S1 600x400 @ BOP 3000 (top=3400) -> S2 400x200 @ TOP 3400 (bottom=3200, top=3400 => flush top!)
+    const crossRefFlush: MeasurementItem = {
+      ...flushTopItem,
+      id: 'dist-cross-ref',
+      segmentSpecs: [
+        {
+          segmentIndex: 0,
+          shape: 'RECTANGULAR',
+          widthMm: 600,
+          heightMm: 400,
+          elevationMm: 3000,
+          elevationRef: 'BOP',
+        },
+        {
+          segmentIndex: 1,
+          shape: 'RECTANGULAR',
+          widthMm: 400,
+          heightMm: 200,
+          elevationMm: 3400,
+          elevationRef: 'TOP',
+        },
+      ],
+    };
+    const resCross = classifyGeneralMeasurementFittings(crossRefFlush, 1000, 1000, CAL_10M, 'm', 'en', 'mm');
+    assert.equal(resCross.reducerCount, 1);
+    assert.equal(resCross.offsetUpCount, 0);
+    assert.equal(resCross.offsetDownCount, 0);
+    assert.equal(resCross.segments[1].fittingLabel, 'Reducer');
+    assert.equal(resCross.segments[1].reducerAlignment, 'FLAT_TOP');
+
+    // Custom 90° offset angle on general DISTANCE item increases 3D length linearly (+ depth)
+    const offset90Dist: MeasurementItem = {
+      id: 'dist-off-90',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.5 }, // 1m + 1m = 2m horiz
+        { x: 0.2, y: 0.5 },
+        { x: 0.3, y: 0.5 },
+      ],
+      label: '',
+      color: '#00E5FF',
+      createdAt: 1,
+      segmentSpecs: [
+        { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 500, heightMm: 400, elevationMm: 3000 },
+        {
+          segmentIndex: 1,
+          shape: 'RECTANGULAR',
+          widthMm: 500,
+          heightMm: 400,
+          elevationMm: 3500,
+          offsetElbowAngleDeg: 90,
+        },
+      ],
+    };
+    const sum90 = resolveGeneralMeasurementHvacSummary(offset90Dist, 1000, 1000, CAL_10M, 'm', 'en', 'mm');
+    assert.ok(sum90);
+    assert.equal(sum90.fittings.segments[1].offsetElbowAngleDeg, 90);
+    assert.ok(sum90.fittings.segments[1].fittingInfo.includes('(2×90°)'));
+    // Expected length: 1m + (1m + 0.5m) = 2.5m, Perimeter = 1.8m => GI = 4.5 m²
+    assert.ok(Math.abs(sum90.giAreaSqM - 4.5) < 0.05);
+
+    // CURVE measurement carrying offset metadata computes 3D slant GI area & 2×angle°
+    const curveOffset: MeasurementItem = {
+      id: 'curve-off-30',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'CURVE',
+      points: [
+        { x: 0.2, y: 0.2 },
+        { x: 0.2 + 0.0938, y: 0.2 + 0.0938 },
+      ],
+      curveMeta: {
+        kind: 'ARC',
+        lengthIso: (Math.PI / 2) * 0.0938,
+        radiusIso: 0.0938,
+        sweepDeg: 90,
+        ductWidthMm: 500,
+      },
+      segmentSpecs: [
+        {
+          segmentIndex: 0,
+          shape: 'RECTANGULAR',
+          widthMm: 500,
+          heightMm: 400,
+          offsetDirection: 'RISE',
+          offsetDepthMm: 400,
+          offsetElbowAngleDeg: 30,
+        },
+      ],
+      label: 'SAD 500x400',
+      color: '#00E5FF',
+      createdAt: 1,
+    };
+    const sumCurveOff = resolveGeneralMeasurementHvacSummary(curveOffset, 1000, 1000, CAL_10M, 'm', 'en', 'mm');
+    assert.ok(sumCurveOff);
+    assert.equal(sumCurveOff.offsetElbowAngleDeg, 30);
+    assert.ok((sumCurveOff.offsetSlantLengthMeters ?? 0) > sumCurveOff.lengthMeters);
+    assert.ok(Math.abs(sumCurveOff.giAreaSqM - sumCurveOff.offsetSlantLengthMeters! * 1.8) < 0.05);
+  });
 });
+
 

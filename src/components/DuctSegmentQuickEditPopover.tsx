@@ -608,19 +608,20 @@ export const DuctSegmentQuickEditPopover: React.FC<DuctSegmentQuickEditPopoverPr
                   ))}
                 </div>
                 <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] p-0.5">
-                  {([45, 90] as const).map((deg) => (
+                  {([30, 45, 60, 90] as const).map((deg) => (
                     <button
                       key={deg}
                       type="button"
-                      aria-pressed={offAngle === deg}
+                      data-testid={`duct-quick-offset-angle-${deg}`}
+                      aria-pressed={Math.round(offAngle) === deg}
                       onClick={() =>
                         onUpdateSegmentSpec(segIdx, {
                           offsetElbowAngleDeg: deg,
                           source: 'MANUAL',
                         })
                       }
-                      className={`font-mono-tabular min-h-[36px] rounded px-2 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1.5 ${
-                        offAngle === deg
+                      className={`font-mono-tabular min-h-[36px] rounded px-1.5 py-0.5 font-bold transition-colors sm:min-h-0 sm:px-1 ${
+                        Math.round(offAngle) === deg
                           ? 'bg-[#A78BFA] text-[#0B0F14]'
                           : 'text-[#94A3B8] hover:text-[#F1F5F9]'
                       }`}

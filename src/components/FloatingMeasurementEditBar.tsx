@@ -27,8 +27,11 @@ import { TRANSLATIONS } from '../i18n/translations';
 import {
   CLEARANCE_RULE_PRESETS,
   DEFAULT_MIN_CLEARANCE_MM,
+  evaluateClearanceStatus,
+  getClearanceStatusStyle,
   normalizeMinClearanceMm,
   resolveEffectiveMinClearanceMm,
+  resolveLiveClearanceGapMm,
 } from '../utils/clearanceMeasureEngine';
 import {
   computeCurveMeasurementMetrics,
@@ -253,18 +256,44 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
     );
   }, [item, pageWidthPx, pageHeightPx, calibration, displayUnit, language]);
 
+  const dimUnit: 'mm' | 'cm' = displayUnit === 'cm' ? 'cm' : 'mm';
+  const dimFactor = dimUnit === 'cm' ? 10 : 1;
   const generalSegCount = Math.max(0, item.points.length - 1);
   const focusedGeneralSegIdx =
     generalSegCount > 0 ? Math.max(0, Math.min(generalSegCount - 1, activePtIdx)) : 0;
   const focusedGeneralSpec = item.segmentSpecs?.find(
     (s) => s.segmentIndex === focusedGeneralSegIdx
   );
+  const focusedGeneralClassification =
+    generalFittings?.segments[focusedGeneralSegIdx];
+  const focusedGeneralShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' =
+    focusedGeneralSpec?.shape ??
+    (focusedGeneralSpec?.diameterMm && !focusedGeneralSpec?.widthMm
+      ? 'ROUND'
+      : 'RECTANGULAR');
+  const focusedGeneralIsRound =
+    focusedGeneralShape === 'ROUND' || focusedGeneralShape === 'FLEX';
+  const focusedGeneralElRef = focusedGeneralSpec?.elevationRef ?? 'BOP';
+  const focusedGeneralHasOffset = Boolean(
+    focusedGeneralSpec?.offsetDepthMm ||
+      focusedGeneralClassification?.fittingKind === 'OFFSET_UP' ||
+      focusedGeneralClassification?.fittingKind === 'OFFSET_DOWN' ||
+      focusedGeneralClassification?.offsetDepthMm
+  );
+  const focusedGeneralOffsetAngle =
+    focusedGeneralSpec?.offsetElbowAngleDeg ??
+    focusedGeneralClassification?.offsetElbowAngleDeg ??
+    45;
 
   const updateFocusedGeneralSpec = (
     patch: Partial<{
+      shape: 'RECTANGULAR' | 'ROUND' | 'FLEX' | undefined;
       elevationMm: number | undefined;
+      elevationRef: 'CL' | 'BOP' | 'TOP' | undefined;
       widthMm: number | undefined;
       heightMm: number | undefined;
+      diameterMm: number | undefined;
+      offsetElbowAngleDeg: number | undefined;
     }>
   ) => {
     if (!onUpdateMeasurementFields) return;
@@ -273,13 +302,18 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
       segmentIndex: focusedGeneralSegIdx,
     };
     const merged = { ...current, ...patch, segmentIndex: focusedGeneralSegIdx };
+    const hasMeaningfulField =
+      merged.elevationMm !== undefined ||
+      merged.widthMm !== undefined ||
+      merged.heightMm !== undefined ||
+      merged.diameterMm !== undefined ||
+      merged.offsetDepthMm !== undefined ||
+      merged.offsetElbowAngleDeg !== undefined ||
+      (merged.shape !== undefined && merged.shape !== 'RECTANGULAR') ||
+      (merged.elevationRef !== undefined && merged.elevationRef !== 'BOP');
     const nextSpecs = [
       ...existing.filter((s) => s.segmentIndex !== focusedGeneralSegIdx),
-      ...(merged.elevationMm !== undefined ||
-      merged.widthMm !== undefined ||
-      merged.heightMm !== undefined
-        ? [merged]
-        : []),
+      ...(hasMeaningfulField ? [merged] : []),
     ].sort((a, b) => a.segmentIndex - b.segmentIndex);
     onUpdateMeasurementFields(item.id, {
       segmentSpecs: nextSpecs.length > 0 ? nextSpecs : undefined,
@@ -702,7 +736,7 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
         </div>
       </div>
 
-      {/* Row 3 (General DISTANCE only): Segment Level / Size quick inputs + Auto Offset / Elbow / Reducer detection */}
+      {/* Row 3 (General DISTANCE only): Segment Level / Size / Shape / EL Ref quick inputs + Auto Offset / Elbow / Reducer detection */}
       {item.type === 'DISTANCE' &&
         !item.ductMeta &&
         !item.clearanceMeta &&
@@ -712,69 +746,213 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
             data-testid="floating-edit-general-seg-specs"
             className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
           >
-            <span className="font-mono-tabular font-bold text-[#38BDF8]">
-              S{focusedGeneralSegIdx + 1}/{generalSegCount}
-            </span>
+            <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] px-1 py-0.5">
+              {generalSegCount > 1 && (
+                <button
+                  type="button"
+                  data-testid="floating-edit-general-prev-seg"
+                  aria-label="Previous segment"
+                  onClick={() =>
+                    handleSelectStepVertex(
+                      (focusedGeneralSegIdx - 1 + generalSegCount) % generalSegCount
+                    )
+                  }
+                  className="rounded px-0.5 text-[#CBD5E1] hover:bg-[#1B2430]"
+                >
+                  <ChevronLeft className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
+              <span className="font-mono-tabular px-0.5 font-bold text-[#38BDF8]">
+                S{focusedGeneralSegIdx + 1}/{generalSegCount}
+              </span>
+              {generalSegCount > 1 && (
+                <button
+                  type="button"
+                  data-testid="floating-edit-general-next-seg"
+                  aria-label="Next segment"
+                  onClick={() =>
+                    handleSelectStepVertex((focusedGeneralSegIdx + 1) % generalSegCount)
+                  }
+                  className="rounded px-0.5 text-[#CBD5E1] hover:bg-[#1B2430]"
+                >
+                  <ChevronRight className="h-3 w-3" aria-hidden="true" />
+                </button>
+              )}
+            </div>
 
-            <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
-              <span className="whitespace-nowrap">{t.measureSegLevelLabel}</span>
+            <button
+              type="button"
+              data-testid="floating-edit-general-shape-btn"
+              onClick={() => {
+                const nextShape: 'RECTANGULAR' | 'ROUND' | 'FLEX' =
+                  focusedGeneralShape === 'RECTANGULAR'
+                    ? 'ROUND'
+                    : focusedGeneralShape === 'ROUND'
+                      ? 'FLEX'
+                      : 'RECTANGULAR';
+                const nextRound = nextShape === 'ROUND' || nextShape === 'FLEX';
+                updateFocusedGeneralSpec({
+                  shape: nextShape,
+                  ...(nextRound
+                    ? {
+                        diameterMm:
+                          focusedGeneralSpec?.diameterMm ?? focusedGeneralSpec?.widthMm,
+                        widthMm: undefined,
+                        heightMm: undefined,
+                      }
+                    : {
+                        widthMm:
+                          focusedGeneralSpec?.widthMm ?? focusedGeneralSpec?.diameterMm,
+                        diameterMm: undefined,
+                      }),
+                });
+              }}
+              className="font-mono-tabular rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10px] font-bold text-[#00E5FF] hover:border-[#00E5FF]/50"
+            >
+              {focusedGeneralShape === 'ROUND'
+                ? 'RND'
+                : focusedGeneralShape === 'FLEX'
+                  ? 'FLX'
+                  : 'RECT'}
+            </button>
+
+            {focusedGeneralIsRound ? (
+              <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
+                <span className="whitespace-nowrap">Ø</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step={dimUnit === 'cm' ? 5 : 50}
+                  dir="ltr"
+                  data-testid="floating-edit-general-dia-input"
+                  value={
+                    focusedGeneralSpec?.diameterMm !== undefined
+                      ? Math.round(focusedGeneralSpec.diameterMm / dimFactor)
+                      : ''
+                  }
+                  placeholder={`Ø ${dimUnit}`}
+                  onChange={(e) => {
+                    const val = e.target.value ? Number(e.target.value) : undefined;
+                    updateFocusedGeneralSpec({
+                      diameterMm:
+                        val && val > 0 ? Math.round(val * dimFactor) : undefined,
+                    });
+                  }}
+                  className="font-mono-tabular w-14 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
+                />
+              </label>
+            ) : (
+              <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
+                <span className="whitespace-nowrap">W×H</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step={dimUnit === 'cm' ? 5 : 50}
+                  dir="ltr"
+                  data-testid="floating-edit-general-width-input"
+                  value={
+                    focusedGeneralSpec?.widthMm !== undefined
+                      ? Math.round(focusedGeneralSpec.widthMm / dimFactor)
+                      : ''
+                  }
+                  placeholder="W"
+                  onChange={(e) => {
+                    const val = e.target.value ? Number(e.target.value) : undefined;
+                    updateFocusedGeneralSpec({
+                      widthMm: val && val > 0 ? Math.round(val * dimFactor) : undefined,
+                    });
+                  }}
+                  className="font-mono-tabular w-12 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
+                />
+                <span className="text-[#475569]">×</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step={dimUnit === 'cm' ? 5 : 50}
+                  dir="ltr"
+                  data-testid="floating-edit-general-height-input"
+                  value={
+                    focusedGeneralSpec?.heightMm !== undefined
+                      ? Math.round(focusedGeneralSpec.heightMm / dimFactor)
+                      : ''
+                  }
+                  placeholder="H"
+                  onChange={(e) => {
+                    const val = e.target.value ? Number(e.target.value) : undefined;
+                    updateFocusedGeneralSpec({
+                      heightMm: val && val > 0 ? Math.round(val * dimFactor) : undefined,
+                    });
+                  }}
+                  className="font-mono-tabular w-12 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
+                />
+              </label>
+            )}
+
+            <div className="flex items-center gap-0.5 rounded border border-[#243040] bg-[#0B0F14] px-1 py-0.5 text-[#94A3B8]">
+              <button
+                type="button"
+                data-testid="floating-edit-general-el-ref"
+                onClick={() => {
+                  const nextRef =
+                    focusedGeneralElRef === 'BOP'
+                      ? 'CL'
+                      : focusedGeneralElRef === 'CL'
+                        ? 'TOP'
+                        : 'BOP';
+                  updateFocusedGeneralSpec({ elevationRef: nextRef });
+                }}
+                className="font-mono-tabular rounded px-1 text-[9.5px] font-bold text-[#F59E0B] hover:bg-[#1B2430]"
+              >
+                {focusedGeneralElRef}
+              </button>
               <input
                 type="number"
                 inputMode="decimal"
-                step={50}
+                step={dimUnit === 'cm' ? 5 : 50}
                 dir="ltr"
                 data-testid="floating-edit-general-el-input"
-                value={focusedGeneralSpec?.elevationMm ?? ''}
-                placeholder="EL mm"
+                value={
+                  focusedGeneralSpec?.elevationMm !== undefined
+                    ? Math.round(focusedGeneralSpec.elevationMm / dimFactor)
+                    : ''
+                }
+                placeholder={`EL ${dimUnit}`}
                 onChange={(e) => {
                   const val = e.target.value !== '' ? Number(e.target.value) : undefined;
                   updateFocusedGeneralSpec({
                     elevationMm:
-                      val !== undefined && Number.isFinite(val) ? Math.round(val) : undefined,
+                      val !== undefined && Number.isFinite(val)
+                        ? Math.round(val * dimFactor)
+                        : undefined,
                   });
                 }}
                 className="font-mono-tabular w-16 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
               />
-            </label>
+            </div>
 
-            <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
-              <span className="whitespace-nowrap">W×H</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                min={0}
-                step={50}
-                dir="ltr"
-                data-testid="floating-edit-general-width-input"
-                value={focusedGeneralSpec?.widthMm ?? ''}
-                placeholder="W"
-                onChange={(e) => {
-                  const val = e.target.value ? Number(e.target.value) : undefined;
-                  updateFocusedGeneralSpec({
-                    widthMm: val && val > 0 ? Math.round(val) : undefined,
-                  });
-                }}
-                className="font-mono-tabular w-12 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
-              />
-              <span className="text-[#475569]">×</span>
-              <input
-                type="number"
-                inputMode="decimal"
-                min={0}
-                step={50}
-                dir="ltr"
-                data-testid="floating-edit-general-height-input"
-                value={focusedGeneralSpec?.heightMm ?? ''}
-                placeholder="H"
-                onChange={(e) => {
-                  const val = e.target.value ? Number(e.target.value) : undefined;
-                  updateFocusedGeneralSpec({
-                    heightMm: val && val > 0 ? Math.round(val) : undefined,
-                  });
-                }}
-                className="font-mono-tabular w-12 bg-transparent text-end text-[11px] font-semibold text-[#F1F5F9] placeholder-[#475569] outline-none"
-              />
-            </label>
+            {focusedGeneralHasOffset && (
+              <div className="flex items-center gap-0.5 rounded border border-[#A78BFA]/45 bg-[#0B0F14] p-0.5">
+                {([30, 45, 60, 90] as const).map((deg) => (
+                  <button
+                    key={deg}
+                    type="button"
+                    data-testid={`floating-edit-general-offset-angle-${deg}`}
+                    aria-pressed={Math.round(focusedGeneralOffsetAngle) === deg}
+                    onClick={() => updateFocusedGeneralSpec({ offsetElbowAngleDeg: deg })}
+                    className={`font-mono-tabular rounded px-1.5 py-0.5 text-[10px] font-bold transition-colors ${
+                      Math.round(focusedGeneralOffsetAngle) === deg
+                        ? 'bg-[#A78BFA] text-[#0B0F14]'
+                        : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    {deg}°
+                  </button>
+                ))}
+              </div>
+            )}
 
             {generalFittings?.hasAnyFitting && (
               <span
@@ -888,97 +1066,144 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
           </div>
         )}
 
-      {/* Row 3 (Clearance Measurements): Per-Gap Rule Preset, Min Gap Override, 3D Z-Check & Fix Note */}
-      {item.clearanceMeta && onUpdateMeasurementFields && (
-        <div
-          data-testid="floating-edit-clearance-bar"
-          className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
-        >
-          <select
-            data-testid="floating-edit-clearance-rule"
-            aria-label={t.clearanceRulePresetLabel}
-            value={item.clearanceMeta.rulePreset ?? 'WALL_DUCT'}
-            onChange={(e) => {
-              const nextPreset = e.target.value as ClearanceRulePreset;
-              const nextMin =
-                nextPreset !== 'CUSTOM'
-                  ? CLEARANCE_RULE_PRESETS[nextPreset].defaultMinMm
-                  : item.clearanceMeta?.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM;
-              onUpdateMeasurementFields(item.id, {
-                clearanceMeta: {
-                  ...item.clearanceMeta!,
-                  rulePreset: nextPreset,
-                  minClearanceMm: nextMin,
-                },
-              });
-            }}
-            className="min-h-[34px] rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#00E5FF] outline-none sm:min-h-[26px]"
-          >
-            {(
-              ['WALL_DUCT', 'DUCT_DUCT', 'ACCESS_SIDE', 'VERTICAL_Z', 'CUSTOM'] as const
-            ).map((rp) => (
-              <option key={rp} value={rp}>
-                {t.clearanceRuleShortNames[rp]}
-              </option>
-            ))}
-          </select>
+      {/* Row 3 (Clearance Measurements): Live Verdict, Rule Preset, Min Gap Override, 3D Z-Check & Fix Note */}
+      {item.clearanceMeta && onUpdateMeasurementFields && (() => {
+        const cm = item.clearanceMeta!;
+        const liveGapMm = resolveLiveClearanceGapMm(item, calibration, pageWidthPx, pageHeightPx);
+        const effMinMm = resolveEffectiveMinClearanceMm(cm, DEFAULT_MIN_CLEARANCE_MM);
+        const evalRes =
+          liveGapMm !== undefined || cm.isVerticalClash
+            ? evaluateClearanceStatus(liveGapMm, effMinMm, undefined, Boolean(cm.isVerticalClash))
+            : null;
+        const statusStyle = evalRes ? getClearanceStatusStyle(evalRes.status) : null;
+        const statusWord =
+          evalRes?.status === 'PASS'
+            ? `✓ ${t.clearancePassLabel}`
+            : evalRes?.status === 'WARN'
+              ? `⚠ ${t.clearanceWarnLabel}`
+              : evalRes?.status === 'CLASH'
+                ? evalRes.isVerticalClash
+                  ? `✕ ${t.clearanceZClashLabel}`
+                  : `✕ ${t.clearanceClashLabel}`
+                : null;
+        const deltaWord =
+          evalRes?.status === 'CLASH' && evalRes.deficitMm !== undefined && !evalRes.isVerticalClash
+            ? `-${Math.round(evalRes.deficitMm)}mm`
+            : evalRes && (evalRes.status === 'PASS' || evalRes.status === 'WARN') && evalRes.marginMm !== undefined
+              ? `+${Math.round(evalRes.marginMm)}mm`
+              : null;
+        const srcSurface = cm.sourceLabel || t.clearanceSurfaceNames[cm.sourceKind];
+        const tgtSurface = cm.targetLabel || t.clearanceSurfaceNames[cm.targetKind];
 
-          <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
-            <span className="whitespace-nowrap">{t.minClearanceLabel}</span>
-            <input
-              type="number"
-              inputMode="numeric"
-              min={5}
-              max={5000}
-              step={5}
-              dir="ltr"
-              data-testid="floating-edit-clearance-min-input"
-              value={resolveEffectiveMinClearanceMm(item.clearanceMeta, DEFAULT_MIN_CLEARANCE_MM)}
+        return (
+          <div
+            data-testid="floating-edit-clearance-bar"
+            className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-[#243040]/70 pt-1.5 text-[10.5px]"
+          >
+            {statusWord && evalRes && statusStyle && evalRes.status !== 'UNRATED' && (
+              <span
+                data-testid="floating-edit-clearance-status"
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-bold whitespace-nowrap ${statusStyle.bg} ${statusStyle.border} ${statusStyle.text}`}
+              >
+                <span>{statusWord}</span>
+                {deltaWord && (
+                  <span dir="ltr" className="font-mono-tabular opacity-95">
+                    {deltaWord}
+                  </span>
+                )}
+              </span>
+            )}
+
+            <span className="max-w-[160px] truncate text-[#94A3B8]">
+              {srcSurface} ↔ {tgtSurface}
+            </span>
+
+            <select
+              data-testid="floating-edit-clearance-rule"
+              aria-label={t.clearanceRulePresetLabel}
+              value={cm.rulePreset ?? 'WALL_DUCT'}
               onChange={(e) => {
-                const val = Number(e.target.value);
-                if (!Number.isFinite(val) || val <= 0) return;
+                const nextPreset = e.target.value as ClearanceRulePreset;
+                const nextMin =
+                  nextPreset !== 'CUSTOM'
+                    ? CLEARANCE_RULE_PRESETS[nextPreset].defaultMinMm
+                    : cm.minClearanceMm ?? DEFAULT_MIN_CLEARANCE_MM;
                 onUpdateMeasurementFields(item.id, {
                   clearanceMeta: {
-                    ...item.clearanceMeta!,
-                    rulePreset: 'CUSTOM',
-                    minClearanceMm: normalizeMinClearanceMm(val),
+                    ...cm,
+                    rulePreset: nextPreset,
+                    minClearanceMm: nextMin,
                   },
                 });
               }}
-              className="font-mono-tabular min-h-[28px] w-14 bg-transparent text-end text-[11px] font-bold text-[#00E5FF] outline-none sm:min-h-0"
-            />
-            <span className="text-[10px]">mm</span>
-          </label>
-
-          {item.clearanceMeta.verticalGapMm !== undefined && (
-            <span
-              dir="ltr"
-              className={`font-mono-tabular font-semibold ${
-                item.clearanceMeta.isVerticalClash ? 'text-[#FB7185]' : 'text-[#38BDF8]'
-              }`}
+              className="min-h-[34px] rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#00E5FF] outline-none sm:min-h-[26px]"
             >
-              Z {item.clearanceMeta.verticalGapMm >= 0 ? `+${item.clearanceMeta.verticalGapMm}` : item.clearanceMeta.verticalGapMm}mm
-            </span>
-          )}
+              {(
+                ['WALL_DUCT', 'DUCT_DUCT', 'ACCESS_SIDE', 'VERTICAL_Z', 'CUSTOM'] as const
+              ).map((rp) => (
+                <option key={rp} value={rp}>
+                  {t.clearanceRuleShortNames[rp]}
+                </option>
+              ))}
+            </select>
 
-          <input
-            type="text"
-            dir="auto"
-            data-testid="floating-edit-clearance-fixnote"
-            value={item.clearanceMeta.fixNote ?? ''}
-            placeholder={t.clearanceFixNotePlaceholder}
-            onChange={(e) => {
-              onUpdateMeasurementFields(item.id, {
-                clearanceMeta: {
-                  ...item.clearanceMeta!,
-                  fixNote: e.target.value || undefined,
-                },
-              });
-            }}
-            className="min-h-[34px] min-w-[140px] flex-1 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[26px]"
-          />
-        </div>
-      )}
+            <label className="flex items-center gap-1 rounded border border-[#243040] bg-[#0B0F14] px-1.5 py-0.5 text-[#94A3B8]">
+              <span className="whitespace-nowrap">{t.minClearanceLabel}</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={5}
+                max={5000}
+                step={5}
+                dir="ltr"
+                data-testid="floating-edit-clearance-min-input"
+                value={effMinMm}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  if (!Number.isFinite(val) || val <= 0) return;
+                  onUpdateMeasurementFields(item.id, {
+                    clearanceMeta: {
+                      ...cm,
+                      rulePreset: 'CUSTOM',
+                      minClearanceMm: normalizeMinClearanceMm(val),
+                    },
+                  });
+                }}
+                className="font-mono-tabular min-h-[28px] w-14 bg-transparent text-end text-[11px] font-bold text-[#00E5FF] outline-none sm:min-h-0"
+              />
+              <span className="text-[10px]">mm</span>
+            </label>
+
+            {cm.verticalGapMm !== undefined && (
+              <span
+                dir="ltr"
+                className={`font-mono-tabular font-semibold ${
+                  cm.isVerticalClash ? 'text-[#FB7185]' : 'text-[#38BDF8]'
+                }`}
+              >
+                Z {cm.verticalGapMm >= 0 ? `+${cm.verticalGapMm}` : cm.verticalGapMm}mm
+              </span>
+            )}
+
+            <input
+              type="text"
+              dir="auto"
+              data-testid="floating-edit-clearance-fixnote"
+              value={cm.fixNote ?? ''}
+              placeholder={t.clearanceFixNotePlaceholder}
+              onChange={(e) => {
+                onUpdateMeasurementFields(item.id, {
+                  clearanceMeta: {
+                    ...cm,
+                    fixNote: e.target.value || undefined,
+                  },
+                });
+              }}
+              className="min-h-[34px] min-w-[140px] flex-1 rounded border border-[#243040] bg-[#0B0F14] px-2 py-0.5 text-[11px] text-[#F1F5F9] placeholder-[#64748B] outline-none focus:border-[#00E5FF] sm:min-h-[26px]"
+            />
+          </div>
+        );
+      })()}
 
       {/* Row 3 (Angle Measurements): Span Mode (Interior / Supplement / Reflex >180°), Precision, Slope % */}
       {item.type === 'ANGLE' && item.points.length >= 3 && onUpdateMeasurementFields && (

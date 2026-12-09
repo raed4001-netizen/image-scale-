@@ -250,5 +250,132 @@ describe('quantitiesBreakdown', () => {
     assert.equal(breakdown.straights[0].widthMm, 600);
     assert.equal(breakdown.straights[0].heightMm, 400);
   });
+
+  it('preserves custom 30°/90° offset angles in general DISTANCE breakdown, formats Lateral Offset in AR, and resolves vertex-only Reducer upstream dimensions', () => {
+    const genOffset90: MeasurementItem = {
+      id: 'gen-off-90',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.2 },
+        { x: 0.12, y: 0.2 }, // 2m
+        { x: 0.14, y: 0.2 }, // 2m
+      ],
+      label: 'SAD 500x400',
+      color: '#00E5FF',
+      createdAt: 300,
+      segmentSpecs: [
+        { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 500, heightMm: 400, elevationMm: 3000 },
+        {
+          segmentIndex: 1,
+          shape: 'RECTANGULAR',
+          widthMm: 500,
+          heightMm: 400,
+          elevationMm: 3400,
+          offsetElbowAngleDeg: 90,
+        },
+      ],
+    };
+
+    const vertexReducerRun: MeasurementItem = {
+      id: 'duct-vtx-red',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.4 },
+        { x: 0.15, y: 0.4 }, // 5m 800x400
+        { x: 0.2, y: 0.4 },  // 5m 500x300, vertex-only reducer at P2
+      ],
+      label: 'Vtx Red',
+      color: '#F59E0B',
+      createdAt: 301,
+      ductMeta: {
+        mainLineName: 'Vtx Red',
+        system: 'SUPPLY',
+        shape: 'RECTANGULAR',
+        widthMm: 800,
+        heightMm: 400,
+        segments: [
+          { segmentIndex: 0, widthMm: 800, heightMm: 400 },
+          { segmentIndex: 1, widthMm: 500, heightMm: 300 },
+        ],
+        events: [
+          {
+            vertexIndex: 1,
+            fittingType: 'REDUCER',
+            endWidthMm: 500,
+            endHeightMm: 300,
+            reducerAlignment: 'FLAT_TOP',
+          },
+        ],
+      },
+    };
+
+    const lateralOffsetRun: MeasurementItem = {
+      id: 'duct-lat',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'DISTANCE',
+      points: [
+        { x: 0.1, y: 0.6 },
+        { x: 0.15, y: 0.6 },
+      ],
+      label: 'Lat Off',
+      color: '#F59E0B',
+      createdAt: 302,
+      ductMeta: {
+        mainLineName: 'Lat Off',
+        system: 'SUPPLY',
+        shape: 'RECTANGULAR',
+        widthMm: 400,
+        heightMm: 300,
+        segmentCurves: [
+          {
+            segmentIndex: 0,
+            kind: 'OFFSET',
+            offsetDirection: 'LATERAL',
+            offsetDepthMm: 200,
+            offsetElbowAngleDeg: 30,
+          },
+        ],
+        events: [],
+      },
+    };
+
+    const summary = computeQuantitiesRowsAndTotals(
+      [genOffset90, vertexReducerRun, lateralOffsetRun],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'ar',
+      'ملاحظة',
+      'mm'
+    );
+    const breakdown = buildQuantitiesBreakdown(summary.rows, 'ar', 'mm');
+
+    const genOffBd = breakdown.byRunId['gen-off-90'];
+    assert.ok(genOffBd);
+    assert.equal(genOffBd.offsets.length, 1);
+    assert.equal(genOffBd.offsets[0].angleDeg, 90);
+    assert.ok(Math.abs(genOffBd.offsets[0].travelMeters - 2.4) < 0.02);
+
+    const vtxRedBd = breakdown.byRunId['duct-vtx-red'];
+    assert.ok(vtxRedBd);
+    assert.equal(vtxRedBd.reducers.length, 1);
+    assert.equal(vtxRedBd.reducers[0].fromWidthMm, 800);
+    assert.equal(vtxRedBd.reducers[0].fromHeightMm, 400);
+    assert.equal(vtxRedBd.reducers[0].toWidthMm, 500);
+    assert.equal(vtxRedBd.reducers[0].toHeightMm, 300);
+
+    const latBd = breakdown.byRunId['duct-lat'];
+    assert.ok(latBd);
+    assert.equal(latBd.offsets.length, 1);
+    assert.equal(latBd.offsets[0].directionText, 'أوفست جانبي ↔');
+    assert.equal(latBd.offsets[0].angleDeg, 30);
+  });
 });
+
 

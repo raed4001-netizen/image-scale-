@@ -13,6 +13,7 @@ import {
   DEFAULT_MIN_CLEARANCE_MM,
   evaluateClearanceStatus,
   getClearanceStatusStyle,
+  normalizeMinClearanceMm,
   resolveEffectiveMinClearanceMm,
 } from '../../utils/clearanceMeasureEngine';
 
@@ -37,7 +38,7 @@ export function formatClearanceVerdictText(
           : '';
       return `✕ ${t.clearanceZClashLabel}${!compact ? zTxt : ''}`;
     }
-    const deficit = !compact && evalRes.deficitMm ? ` (-${evalRes.deficitMm}mm)` : '';
+    const deficit = !compact && evalRes.deficitMm ? ` (-${Math.round(evalRes.deficitMm)}mm)` : '';
     return `✕ ${t.clearanceClashLabel}${deficit}`;
   }
   if (evalRes.status === 'WARN') {
@@ -133,7 +134,8 @@ export function resolveClearanceBeamVisual(
   beamColor: string;
   verdictText: string | null;
 } {
-  const evaluation = evaluateClearanceStatus(trueGapMm, minClearanceMm, undefined, isVerticalClash);
+  const safeMin = normalizeMinClearanceMm(minClearanceMm);
+  const evaluation = evaluateClearanceStatus(trueGapMm, safeMin, undefined, isVerticalClash);
   const beamColor = getClearanceStatusStyle(evaluation.status).stroke;
   const verdictText = formatClearanceVerdictText(evaluation, language, false, verticalGapMm);
   return { evaluation, beamColor, verdictText };

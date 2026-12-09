@@ -1,9 +1,10 @@
 import React from 'react';
 import type { AppLanguage } from '../../types/scalemeter';
 import { TRANSLATIONS } from '../../i18n/translations';
-import type {
+import {
   ClearanceProbeResult,
   LockedClearanceSource,
+  normalizeMinClearanceMm,
 } from '../../utils/clearanceMeasureEngine';
 import {
   renderCalloutSvg,
@@ -33,14 +34,14 @@ const ClearanceSvgOverlayComponent: React.FC<ClearanceSvgOverlayProps> = ({
   minClearanceMm,
   language,
 }) => {
-  if (!probe) return null;
+  if (!probe && !lockedSource) return null;
 
   const t = TRANSLATIONS[language];
   const W = pageWidthPx;
   const H = pageHeightPx;
-  const primary = probe.primarySpan;
+  const primary = probe?.primarySpan ?? null;
   const highlightedEdges =
-    probe.highlightedDuctOuterEdges && probe.highlightedDuctOuterEdges.length > 0
+    probe?.highlightedDuctOuterEdges && probe.highlightedDuctOuterEdges.length > 0
       ? probe.highlightedDuctOuterEdges
       : lockedSource?.edges;
 
@@ -61,8 +62,31 @@ const ClearanceSvgOverlayComponent: React.FC<ClearanceSvgOverlayProps> = ({
         />
       ))}
 
+      {/* Locked Start Anchor Marker in PICK_SOURCE */}
+      {lockedSource?.anchorHint && (
+        <g data-testid="clearance-locked-start-marker">
+          <circle
+            cx={lockedSource.anchorHint.x * W}
+            cy={lockedSource.anchorHint.y * H}
+            r={7.5 * inv}
+            fill="#34D399"
+            fillOpacity={0.2}
+            stroke="#34D399"
+            strokeWidth={1.6 * inv}
+          />
+          <circle
+            cx={lockedSource.anchorHint.x * W}
+            cy={lockedSource.anchorHint.y * H}
+            r={3.2 * inv}
+            fill="#34D399"
+            stroke="#0B0F14"
+            strokeWidth={1.1 * inv}
+          />
+        </g>
+      )}
+
       {/* Secondary 4-Way Cross Rays */}
-      {probe.mode === 'FOUR_WAY_CROSS' &&
+      {probe?.mode === 'FOUR_WAY_CROSS' &&
         probe.crossSpans
           .filter((s) => s.id !== primary?.id)
           .map((span) => {
@@ -119,12 +143,23 @@ const ClearanceSvgOverlayComponent: React.FC<ClearanceSvgOverlayProps> = ({
           }
           const p1TickColor = resolveClearanceTickColor(primary.sourceKind);
           const p2TickColor = resolveClearanceTickColor(primary.targetKind);
+          const effLimitMm = primary.minClearanceMm
+            ? normalizeMinClearanceMm(primary.minClearanceMm)
+            : minClearanceMm;
+          const isVertClash = Boolean(
+            primary.isVerticalClash || probe?.crossingCheck?.isVerticalClash
+          );
+          const vertGapMm = primary.verticalGapMm ?? probe?.crossingCheck?.verticalGapMm;
           const { beamColor, verdictText } = resolveClearanceBeamVisual(
             primary.trueGapMm,
-            minClearanceMm,
-            language
+            effLimitMm,
+            language,
+            isVertClash,
+            vertGapMm
           );
-          const surfaceSubtitle = `${t.clearanceSurfaceNames[primary.sourceKind]} · ${t.clearanceSurfaceNames[primary.targetKind]}`;
+          const srcDisp = primary.sourceLabel || t.clearanceSurfaceNames[primary.sourceKind];
+          const tgtDisp = primary.targetLabel || t.clearanceSurfaceNames[primary.targetKind];
+          const surfaceSubtitle = `${srcDisp} · ${tgtDisp}${primary.orientation === 'PERP' ? ' · ⊥' : ''}`;
 
           return (
             <g>
@@ -148,6 +183,21 @@ const ClearanceSvgOverlayComponent: React.FC<ClearanceSvgOverlayProps> = ({
                 strokeLinecap="round"
               />
               {renderEndTicksSvg(inv, x1, y1, x2, y2, beamColor)}
+              {primary.orientation === 'PERP' && len > 6 * inv && (() => {
+                const ux = dx / len;
+                const uy = dy / len;
+                const px = -uy;
+                const py = ux;
+                const sz = 7 * inv;
+                return (
+                  <polyline
+                    points={`${x2 - ux * sz},${y2 - uy * sz} ${x2 - ux * sz + px * sz},${y2 - uy * sz + py * sz} ${x2 + px * sz},${y2 + py * sz}`}
+                    fill="none"
+                    stroke={beamColor}
+                    strokeWidth={1.4 * inv}
+                  />
+                );
+              })()}
               <circle
                 cx={x1}
                 cy={y1}
@@ -180,15 +230,48 @@ const ClearanceSvgOverlayComponent: React.FC<ClearanceSvgOverlayProps> = ({
           );
         })()}
 
+      {/* Crossing 3D Elevation Clash Indicator */}
+      {probe?.crossingCheck && probe.crossingCheck.isVerticalClash && (
+        <g>
+          <circle
+            cx={probe.crossingCheck.p1.x * W}
+            cy={probe.crossingCheck.p1.y * H}
+            r={11 * inv}
+            fill="#FB7185"
+            fillOpacity={0.22}
+            stroke="#FB7185"
+            strokeWidth={1.8 * inv}
+          />
+          {renderCalloutSvg(
+            inv,
+            probe.crossingCheck.p1.x * W,
+            probe.crossingCheck.p1.y * H - 22 * inv,
+            [
+              `✕ ${t.clearanceZClashLabel}${
+                probe.crossingCheck.verticalGapMm !== undefined
+                  ? ` (${probe.crossingCheck.verticalGapMm}mm)`
+                  : ''
+              }`,
+              `${probe.crossingCheck.fromLabel} ↔ ${probe.crossingCheck.toLabel}`,
+            ],
+            '#FB7185',
+            true,
+            0.95
+          )}
+        </g>
+      )}
+
       {/* Active Laser Emitter Dot */}
-      <circle
-        cx={probe.probePoint.x * W}
-        cy={probe.probePoint.y * H}
-        r={3.2 * inv}
-        fill="#00E5FF"
-        stroke="#0B0F14"
-        strokeWidth={1.1 * inv}
-      />
+      {probe && (
+        <circle
+          cx={probe.probePoint.x * W}
+          cy={probe.probePoint.y * H}
+          r={3.2 * inv}
+          fill="#00E5FF"
+          stroke="#0B0F14"
+          strokeWidth={1.1 * inv}
+        />
+      )}
     </g>
   );
 };

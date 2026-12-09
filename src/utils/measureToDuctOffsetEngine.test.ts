@@ -577,3 +577,59 @@ test('mixed straight + 45°/90° ELBOW_ARC polyline shifts continuously in both 
   assert.equal(elbowEvents[0].vertexIndex, 2);
 });
 
+test('multi-segment general measurement with bridge size/level changes auto-promotes REDUCER & OFFSET fittings on conversion', () => {
+  const cal = makeCalibrationMm(1000, 1000, 10000);
+  // 5 points -> 4 segments:
+  // S0 (2m): 800x400 @ CL 3200
+  // S1 (0.8m): bridge span -> auto REDUCER 800x400 -> 600x300 (FOT because 3250 CL gives same TOP=3400!)
+  // S2 (2m): 600x300 @ CL 3250
+  // S3 (0.6m): bridge span? Better: 5 segments S0..S4 so S3 is bridge offset between S2 and S4!
+  const item: MeasurementItem = {
+    id: 'multi-seg-fit',
+    projectId: 'proj-1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.1, y: 0.3 }, // P1
+      { x: 0.3, y: 0.3 }, // P2 (S0: 2m)
+      { x: 0.38, y: 0.3 }, // P3 (S1: 0.8m reducer bridge)
+      { x: 0.58, y: 0.3 }, // P4 (S2: 2m)
+      { x: 0.64, y: 0.3 }, // P5 (S3: 0.6m offset bridge)
+      { x: 0.84, y: 0.3 }, // P6 (S4: 2m)
+    ],
+    segmentSpecs: [
+      { segmentIndex: 0, shape: 'RECTANGULAR', widthMm: 800, heightMm: 400, elevationMm: 3200, elevationRef: 'CL' },
+      { segmentIndex: 2, shape: 'RECTANGULAR', widthMm: 600, heightMm: 300, elevationMm: 3250, elevationRef: 'CL' },
+      { segmentIndex: 4, shape: 'RECTANGULAR', widthMm: 600, heightMm: 300, elevationMm: 3000, elevationRef: 'CL' },
+    ],
+    label: '',
+    color: '#00E5FF',
+    strokeWidth: 2,
+    createdAt: 1,
+  };
+
+  const conv = convertSingleMeasurementToDuct(item, {
+    calibration: cal,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    language: 'en',
+    displayUnit: 'mm',
+    lineMode: 'CENTERLINE',
+  });
+  assert.ok(conv);
+
+  const curves = conv.item.ductMeta?.segmentCurves ?? [];
+  const redCurve = curves.find((c) => c.segmentIndex === 1 && c.kind === 'REDUCER');
+  const offCurve = curves.find((c) => c.segmentIndex === 3 && c.kind === 'OFFSET');
+  assert.ok(redCurve, 'Expected S1 bridge span to auto-promote to REDUCER');
+  assert.equal(redCurve.endWidthMm, 600);
+  assert.equal(redCurve.endHeightMm, 300);
+  assert.equal(redCurve.reducerAlignment, 'FLAT_TOP');
+
+  assert.ok(offCurve, 'Expected S3 bridge span to auto-promote to OFFSET');
+  assert.equal(offCurve.offsetDirection, 'DROP');
+  assert.equal(offCurve.offsetDepthMm, 250);
+  assert.equal(offCurve.offsetElbowAngleDeg, 45);
+});
+
+

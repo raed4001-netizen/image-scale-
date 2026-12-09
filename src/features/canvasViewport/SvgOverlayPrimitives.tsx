@@ -1,4 +1,9 @@
 import React from 'react';
+import type { MeasurementLabelSize } from '../../types/scalemeter';
+import {
+  CalloutDisplayOptions,
+  computeCalloutLayout,
+} from '../../utils/calloutLayoutEngine';
 
 export function renderCalloutSvg(
   inv: number,
@@ -7,37 +12,37 @@ export function renderCalloutSvg(
   lines: string[],
   accent: string,
   selected: boolean,
-  scaleMul = 1
+  scaleMul = 1,
+  options?: Omit<CalloutDisplayOptions, 'selected' | 'scaleMul'> & {
+    labelSize?: MeasurementLabelSize;
+  }
 ): React.ReactElement {
-  const k = inv * scaleMul;
-  const fontSize = 12 * k;
-  const padX = 8 * k;
-  const padY = 4.5 * k;
-  const lineH = 15 * k;
-  const maxChars = Math.max(...lines.map((l) => l.length), 3);
-  const boxW = maxChars * 7.2 * k + padX * 2;
-  const boxH = lines.length * lineH + padY * 2;
+  const layout = computeCalloutLayout(inv, lines, {
+    ...options,
+    selected,
+    scaleMul,
+  });
 
   return (
     <g className="pointer-events-none">
       <rect
-        x={cx - boxW / 2}
-        y={cy - boxH / 2}
-        width={boxW}
-        height={boxH}
-        rx={5 * k}
+        x={cx - layout.boxW / 2}
+        y={cy - layout.boxH / 2}
+        width={layout.boxW}
+        height={layout.boxH}
+        rx={layout.rx}
         fill="#0B0F14"
-        fillOpacity={0.92}
+        fillOpacity={layout.fillOpacity}
         stroke={accent}
-        strokeWidth={(selected ? 2 : 1.2) * inv}
+        strokeWidth={(selected ? 1.8 : 1.1) * inv}
       />
-      {lines.map((line, i) => (
+      {layout.lines.map((line, i) => (
         <text
           key={i}
           x={cx}
-          y={cy - boxH / 2 + padY + lineH * (i + 0.52)}
+          y={cy - layout.boxH / 2 + layout.padY + layout.lineH * (i + 0.52)}
           fill="#F1F5F9"
-          fontSize={fontSize}
+          fontSize={layout.fontSize}
           fontWeight={600}
           fontFamily='"JetBrains Mono", "Cairo", monospace'
           textAnchor="middle"

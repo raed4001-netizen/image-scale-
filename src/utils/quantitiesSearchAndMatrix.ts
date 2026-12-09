@@ -124,7 +124,8 @@ export function buildEnhancedRowSearchHaystack(row: QuantitiesComputedRow): stri
       TRANSLATIONS.ar.clearanceSurfaceNames[cm.sourceKind],
       TRANSLATIONS.ar.clearanceSurfaceNames[cm.targetKind]
     );
-    if (cm.trueGapMm !== undefined) parts.push(`${cm.trueGapMm}mm`, `${cm.trueGapMm}`);
+    const liveClrMm = clearanceStatus?.trueGapMm ?? cm.trueGapMm;
+    if (liveClrMm !== undefined) parts.push(`${liveClrMm}mm`, `${liveClrMm}`);
     if (clearanceStatus) {
       if (clearanceStatus.status === 'CLASH') parts.push('clash تعارض اصطدام مرفوض');
       else if (clearanceStatus.status === 'WARN') parts.push('warn tight ضيق تحذير حرج');
@@ -344,9 +345,9 @@ export function matchesQuantitiesSearchToken(
     } else if (unit === 'm' || unit === 'م') {
       actual = getRowLengthMetersApprox(row, displayUnit);
     } else if (unit === 'mm') {
-      actual = row.item.clearanceMeta?.trueGapMm ?? getRowMaxDimMm(row);
+      actual = row.clearanceStatus?.trueGapMm ?? row.item.clearanceMeta?.trueGapMm ?? getRowMaxDimMm(row);
     } else if (threshold >= 50) {
-      actual = row.item.clearanceMeta?.trueGapMm ?? getRowMaxDimMm(row);
+      actual = row.clearanceStatus?.trueGapMm ?? row.item.clearanceMeta?.trueGapMm ?? getRowMaxDimMm(row);
     } else {
       actual = getRowLengthMetersApprox(row, displayUnit);
     }

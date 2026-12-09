@@ -596,7 +596,7 @@ describe('quantitiesDuctSummary', () => {
       type: 'DISTANCE',
       points: [
         { x: 0.1, y: 0.5 },
-        { x: 0.12, y: 0.5 },
+        { x: 0.1016, y: 0.5 },
       ],
       label: 'Pass Gap',
       color: '#10B981',
@@ -616,7 +616,7 @@ describe('quantitiesDuctSummary', () => {
       type: 'DISTANCE',
       points: [
         { x: 0.2, y: 0.5 },
-        { x: 0.21, y: 0.5 },
+        { x: 0.2011, y: 0.5 },
       ],
       label: 'Tight Gap',
       color: '#F59E0B',
@@ -636,7 +636,7 @@ describe('quantitiesDuctSummary', () => {
       type: 'DISTANCE',
       points: [
         { x: 0.3, y: 0.5 },
-        { x: 0.305, y: 0.5 },
+        { x: 0.3005, y: 0.5 },
       ],
       label: 'Clash Gap',
       color: '#EF4444',
@@ -697,7 +697,7 @@ describe('quantitiesDuctSummary', () => {
       type: 'DISTANCE',
       points: [
         { x: 0.1, y: 0.5 },
-        { x: 0.13, y: 0.5 },
+        { x: 0.103, y: 0.5 },
       ],
       label: 'Access Check',
       color: '#F59E0B',
@@ -732,5 +732,56 @@ describe('quantitiesDuctSummary', () => {
     assert.equal(res.rows[0].clearanceStatus?.isVerticalClash, true);
     assert.ok(res.rows[0].secondary?.includes('Z -90mm'));
   });
+
+  it('computes 90° drop/rise offset geometry as pure vertical leg and formats general CURVE offset in active cm/mm unit', () => {
+    const geo90 = computeDuctOffsetGeometry(250, 90);
+    assert.deepEqual(geo90, { travelMm: 250, runMm: 0 });
+
+    const curveWithOffset: MeasurementItem = {
+      id: 'gen-curve-off',
+      projectId: 'proj-1',
+      pageIndex: 0,
+      type: 'CURVE',
+      points: [
+        { x: 0.2, y: 0.2 },
+        { x: 0.2 + 0.01, y: 0.2 + 0.01 },
+      ],
+      curveMeta: {
+        kind: 'ARC',
+        lengthIso: (Math.PI / 2) * 0.01,
+        radiusIso: 0.01,
+        sweepDeg: 90,
+        ductWidthMm: 500,
+      },
+      segmentSpecs: [
+        {
+          segmentIndex: 0,
+          shape: 'RECTANGULAR',
+          widthMm: 500,
+          heightMm: 400,
+          offsetDirection: 'DROP',
+          offsetDepthMm: 300,
+          offsetElbowAngleDeg: 30,
+        },
+      ],
+      label: 'SAD 500x400',
+      color: '#00E5FF',
+      createdAt: 205,
+    };
+    const resCm = computeQuantitiesRowsAndTotals(
+      [curveWithOffset],
+      { 0: CALIBRATION },
+      1000,
+      1000,
+      'm',
+      'en',
+      'Note',
+      'cm'
+    );
+    assert.ok(resCm.rows[0].secondary.includes('30cm (2×30°)'));
+    assert.ok(resCm.rows[0].ductDetails);
+    assert.equal(resCm.rows[0].ductDetails.sections[0].offsetElbowAngleDeg, 30);
+  });
 });
+
 

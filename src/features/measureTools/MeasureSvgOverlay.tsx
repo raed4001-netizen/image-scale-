@@ -32,6 +32,7 @@ import {
   evaluateClearanceStatus,
   getClearanceStatusStyle,
   resolveEffectiveMinClearanceMm,
+  resolveLiveClearanceGapMm,
 } from '../../utils/clearanceMeasureEngine';
 import { resolveRunSectionsWithElevations } from '../../utils/hvacSectionSizingEngine';
 import {
@@ -434,26 +435,9 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
         const offDx = (labelOffset?.dx ?? 0) * inv;
         const offDy = (labelOffset?.dy ?? 0) * inv;
         const isOverviewZoom = bulkLabelPlan.zoomTier === 'OVERVIEW';
-        const savedClearancePm =
-          item.clearanceMeta &&
-          item.clearanceMeta.trueGapMm === undefined &&
-          currentCalibration &&
-          item.points.length >= 2
-            ? computePolylineMetrics(
-                [item.points[0], item.points[1]],
-                W,
-                H,
-                currentCalibration,
-                displayUnit,
-                language
-              )
-            : null;
-        const savedClearanceGapMm =
-          item.clearanceMeta?.trueGapMm !== undefined
-            ? item.clearanceMeta.trueGapMm
-            : savedClearancePm?.calibrated
-              ? convertLength(savedClearancePm.totalValue, displayUnit, 'mm')
-              : undefined;
+        const savedClearanceGapMm = item.clearanceMeta
+          ? resolveLiveClearanceGapMm(item, currentCalibration, W, H)
+          : undefined;
         const savedClearanceEffMinMm = item.clearanceMeta
           ? resolveEffectiveMinClearanceMm(item.clearanceMeta, minClearanceMm)
           : minClearanceMm;

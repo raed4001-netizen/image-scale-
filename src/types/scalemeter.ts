@@ -396,6 +396,7 @@ export interface UserPreferences {
   darkBlueprint?: boolean;
   cadLineWeight?: number;
   showMeasurementLabels?: boolean;
+  measurementLabelSize?: 'COMPACT' | 'NORMAL' | 'LARGE';
   highlightLayerShapes?: boolean;
   geometrySnapEnabled?: boolean;
   ductSnapMode?: DuctSnapMode;

@@ -61,6 +61,15 @@ export const WORKSPACE_SETTINGS_CATALOG: readonly WorkspaceSettingCatalogEntry[]
     keywords: ['labels', 'tags', 'text', 'dimensions', 'show', 'hide', 'تسميات', 'نصوص', 'أبعاد'],
   },
   {
+    id: 'measurementLabelSize',
+    tabId: 'DISPLAY',
+    titleEn: 'Label Text Size',
+    titleAr: 'حجم كتابة القياسات',
+    descEn: 'Shrink measurement callout badges so text does not cover tight details',
+    descAr: 'تصغير حجم مربعات الكتابة حتى لا تحجب تفاصيل المخطط',
+    keywords: ['label', 'size', 'font', 'compact', 'small', 'text', 'callout', 'حجم', 'خط', 'كتابة', 'تصغير'],
+  },
+  {
     id: 'showSegmentLengths',
     tabId: 'DISPLAY',
     titleEn: 'Segment Edge Lengths',
@@ -312,6 +321,7 @@ export function countModifiedSettingsByTab(
   if (prefs.darkBlueprint) display += 1;
   if ((prefs.cadLineWeight ?? 1.0) > 1.05) display += 1;
   if (prefs.showMeasurementLabels === false) display += 1;
+  if (prefs.measurementLabelSize && prefs.measurementLabelSize !== 'NORMAL') display += 1;
   if (prefs.showSegmentLengths === false) display += 1;
   if (prefs.highlightLayerShapes === false) display += 1;
   if (
@@ -381,6 +391,7 @@ export function buildWorkspaceSettingsResetPatch(
     darkBlueprint: false,
     cadLineWeight: 1.0,
     showMeasurementLabels: true,
+    measurementLabelSize: 'NORMAL',
     showSegmentLengths: true,
     highlightLayerShapes: true,
     preferredStrokeColor: '#00E5FF',
@@ -432,7 +443,7 @@ export const WORKSPACE_SETTINGS_SECTIONS_BY_TAB: Record<
       id: 'overlays',
       titleEn: 'Canvas Overlays',
       titleAr: 'التسميات والطبقات',
-      settingIds: ['showMeasurementLabels', 'showSegmentLengths', 'highlightLayerShapes'],
+      settingIds: ['showMeasurementLabels', 'measurementLabelSize', 'showSegmentLengths', 'highlightLayerShapes'],
     },
     {
       id: 'line-style',
@@ -532,6 +543,7 @@ export function buildTabSettingsResetPatch(
       darkBlueprint: false,
       cadLineWeight: 1.0,
       showMeasurementLabels: true,
+      measurementLabelSize: 'NORMAL',
       showSegmentLengths: true,
       highlightLayerShapes: true,
       preferredStrokeColor: '#00E5FF',

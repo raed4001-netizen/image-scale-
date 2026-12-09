@@ -62,6 +62,7 @@ export interface GeneralMeasureSegmentClassification {
   elbowHeelLengthMm?: number;
   offsetDirection?: DuctOffsetDirection;
   offsetDepthMm?: number;
+  offsetElbowAngleDeg?: number;
   fromSizeText?: string;
   toSizeText?: string;
   reducerAlignment?: DuctReducerAlignment;
@@ -226,52 +227,69 @@ export function classifyGeneralMeasurementFittings(
       ? formatDuctSizeTupleForUnit(reducerEndShape, reducerEndW, reducerEndH, reducerEndD, dimUnit)
       : curSizeText;
 
+    const inferredTransition =
+      hasInterSegSizeChange && (prevW !== undefined || prevD !== undefined)
+        ? inferReducerAndLevelTransition(
+            {
+              shape: prevShape,
+              widthMm: prevW,
+              heightMm: prevH,
+              diameterMm: prevD,
+              system: 'OTHER',
+              elevationMm: prevEl,
+              elevationRef: prevElRef,
+              rawLabel: '',
+            },
+            {
+              shape: sizeInfo.shape,
+              widthMm: sizeInfo.widthMm,
+              heightMm: sizeInfo.heightMm,
+              diameterMm: sizeInfo.diameterMm,
+              system: 'OTHER',
+              elevationMm: curEl,
+              elevationRef: curElRef,
+              rawLabel: '',
+            }
+          )
+        : undefined;
+
     let resolvedReducerAlignment: DuctReducerAlignment | undefined =
       curve?.reducerAlignment ?? spec?.reducerAlignment ?? item.groupMeta?.reducerAlignment;
     if (hasSizeChange && !resolvedReducerAlignment) {
-      if (hasInterSegSizeChange && prevW !== undefined) {
-        resolvedReducerAlignment = inferReducerAndLevelTransition(
-          {
-            shape: prevShape,
-            widthMm: prevW,
-            heightMm: prevH,
-            diameterMm: prevD,
-            system: 'OTHER',
-            elevationMm: prevEl,
-            elevationRef: prevElRef,
-            rawLabel: '',
-          },
-          {
-            shape: sizeInfo.shape,
-            widthMm: sizeInfo.widthMm,
-            heightMm: sizeInfo.heightMm,
-            diameterMm: sizeInfo.diameterMm,
-            system: 'OTHER',
-            elevationMm: curEl,
-            elevationRef: curElRef,
-            rawLabel: '',
-          }
-        ).reducerAlignment;
-      } else {
-        resolvedReducerAlignment = 'MIDDLE';
-      }
+      resolvedReducerAlignment = inferredTransition?.reducerAlignment ?? 'MIDDLE';
     }
 
-    const hasLevelChange =
-      i > 0 &&
-      prevEl !== undefined &&
-      curEl !== undefined &&
-      Math.abs(curEl - prevEl) >= 25;
     const signedElDelta =
       prevEl !== undefined && curEl !== undefined ? curEl - prevEl : 0;
     const absElDelta = Math.abs(signedElDelta);
+    // Avoid flagging pure flush (FLAT_TOP / FLAT_BOTTOM) reducers as false vertical Offsets!
+    const reducerSuppressedFlushOffset = Boolean(
+      hasInterSegSizeChange && inferredTransition && !inferredTransition.isOffset
+    );
+    const crossRefOffset = Boolean(
+      hasInterSegSizeChange &&
+        inferredTransition?.isOffset &&
+        (prevElRef !== undefined || curElRef !== undefined) &&
+        prevElRef !== curElRef
+    );
+    const hasLevelChange = Boolean(
+      i > 0 &&
+        prevEl !== undefined &&
+        curEl !== undefined &&
+        !reducerSuppressedFlushOffset &&
+        (crossRefOffset
+          ? (inferredTransition?.offsetDepthMm ?? 0) >= 25
+          : absElDelta >= 25)
+    );
     const offsetDirection: DuctOffsetDirection | undefined =
-      spec?.offsetDirection
-        ? spec.offsetDirection
+      spec?.offsetDirection ?? curve?.offsetDirection
+        ? spec?.offsetDirection ?? curve?.offsetDirection
         : hasLevelChange
-          ? signedElDelta >= 0
-            ? 'RISE'
-            : 'DROP'
+          ? crossRefOffset && inferredTransition?.offsetDirection
+            ? inferredTransition.offsetDirection
+            : signedElDelta >= 0
+              ? 'RISE'
+              : 'DROP'
           : i === 0 &&
               item.groupMeta?.offsetDirection &&
               item.groupMeta?.offsetDepthMm !== undefined &&
@@ -280,11 +298,16 @@ export function classifyGeneralMeasurementFittings(
             : undefined;
     const offsetDepthMm =
       spec?.offsetDepthMm ??
+      curve?.offsetDepthMm ??
       (hasLevelChange
-        ? absElDelta
+        ? crossRefOffset && inferredTransition?.offsetDepthMm
+          ? inferredTransition.offsetDepthMm
+          : absElDelta
         : i === 0 && item.groupMeta?.offsetDepthMm !== undefined && item.groupMeta.offsetDepthMm >= 25
           ? item.groupMeta.offsetDepthMm
           : undefined);
+    const offsetElbowAngleDeg =
+      spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? 45;
 
     const isArcElbow = curve?.kind === 'ELBOW_ARC' && Boolean(curve.apex);
 
@@ -356,7 +379,8 @@ export function classifyGeneralMeasurementFittings(
               : ar
                 ? 'جانبي ↔'
                 : 'Lateral ↔';
-        infos.push(`${dirWord} ${formatMmForUnit(offsetDepthMm, dimUnit)}${unitTag}`);
+        const angleTag = offsetElbowAngleDeg ? ` (2×${Math.round(offsetElbowAngleDeg)}°)` : '';
+        infos.push(`${dirWord} ${formatMmForUnit(offsetDepthMm, dimUnit)}${unitTag}${angleTag}`);
       }
     }
 
@@ -396,6 +420,7 @@ export function classifyGeneralMeasurementFittings(
       elbowHeelLengthMm,
       offsetDirection,
       offsetDepthMm,
+      ...(offsetDirection && offsetDepthMm ? { offsetElbowAngleDeg } : {}),
       ...(hasSizeChange
         ? {
             fromSizeText: reducerFromSizeText,
@@ -454,6 +479,7 @@ export interface GeneralResolvedSegmentHvac {
   isOffset: boolean;
   offsetDirection?: DuctOffsetDirection;
   offsetDepthMm?: number;
+  offsetElbowAngleDeg?: number;
   offsetSlantLengthMeters?: number;
   isElbowArc: boolean;
   elbowAngleDeg?: number;
@@ -505,6 +531,8 @@ export interface ResolvedGeneralMeasurementHvac {
   elbowRadiusClMm?: number;
   elbowRadiusHeelMm?: number;
   elbowHeelArcLengthMm?: number;
+  offsetElbowAngleDeg?: number;
+  offsetSlantLengthMeters?: number;
   fittings: GeneralMeasureItemFittingsSummary;
   segments: GeneralResolvedSegmentHvac[];
 }
@@ -865,6 +893,27 @@ export function resolveGeneralMeasurementHvacSummary(
           : 'MIDDLE')
       : undefined;
 
+    const curveOffsetAngle =
+      spec1?.offsetElbowAngleDeg ?? spec0?.offsetElbowAngleDeg ?? 45;
+    const curveSlantLengthMeters =
+      hasCurveOffset && curveOffsetDepth
+        ? (curveOffsetDir === 'RISE' || curveOffsetDir === 'DROP')
+          ? curveOffsetAngle >= 89.5
+            ? lengthMeters + curveOffsetDepth / 1000
+            : lengthMeters > 0
+              ? Math.hypot(lengthMeters, curveOffsetDepth / 1000)
+              : curveOffsetDepth / 1000 / Math.sin((Math.min(89, Math.max(5, curveOffsetAngle)) * Math.PI) / 180)
+          : lengthMeters
+        : undefined;
+    const curveEffAreaSqM =
+      !isFlex && (curveSlantLengthMeters ?? lengthMeters) > 0 && effPerimM > 0
+        ? (curveSlantLengthMeters ?? lengthMeters) * effPerimM
+        : giAreaSqM;
+    const curveEffWeightKg =
+      !isFlex && curveEffAreaSqM > 0 && gaugeLabel !== '—'
+        ? computeGiWeightKg(curveEffAreaSqM, gaugeLabel)
+        : weightKg;
+
     const seg: GeneralResolvedSegmentHvac = {
       segmentIndex: 0,
       shape: isReducer ? candEndShape ?? startShape : startShape,
@@ -887,6 +936,10 @@ export function resolveGeneralMeasurementHvacSummary(
         ? {
             offsetDirection: curveOffsetDir,
             offsetDepthMm: curveOffsetDepth,
+            offsetElbowAngleDeg: Math.round(curveOffsetAngle),
+            ...(curveSlantLengthMeters !== undefined
+              ? { offsetSlantLengthMeters: curveSlantLengthMeters }
+              : {}),
           }
         : {}),
       isElbowArc: isCurveElbow,
@@ -897,9 +950,9 @@ export function resolveGeneralMeasurementHvacSummary(
       elevationMm,
       cfm,
       lengthMeters,
-      surfaceAreaSqM: giAreaSqM,
+      surfaceAreaSqM: curveEffAreaSqM,
       gaugeLabel,
-      weightKg,
+      weightKg: curveEffWeightKg,
       insulationSqM,
       fittingLabel: '',
       fittingInfo: '',
@@ -935,15 +988,26 @@ export function resolveGeneralMeasurementHvacSummary(
       lengthMeters,
       riserLengthMeters: hasCurveOffset && curveOffsetDepth ? curveOffsetDepth / 1000 : 0,
       gaugeLabel,
-      giAreaSqM,
+      giAreaSqM: curveEffAreaSqM,
       insulationSqM,
-      weightKg,
-      estimatedSheets,
+      weightKg: curveEffWeightKg,
+      estimatedSheets:
+        !isFlex && curveEffAreaSqM > 0 && sheetAreaSqM > 0
+          ? Number(((curveEffAreaSqM * wasteMul) / sheetAreaSqM).toFixed(1))
+          : estimatedSheets,
       isCurveElbow,
       elbowAngleDeg,
       elbowRadiusClMm,
       elbowRadiusHeelMm,
       elbowHeelArcLengthMm,
+      ...(hasCurveOffset
+        ? {
+            offsetElbowAngleDeg: Math.round(curveOffsetAngle),
+            ...(curveSlantLengthMeters !== undefined
+              ? { offsetSlantLengthMeters: curveSlantLengthMeters }
+              : {}),
+          }
+        : {}),
       fittings: curveFittings,
       segments: [seg],
     };
@@ -1197,13 +1261,16 @@ export function resolveGeneralMeasurementHvacSummary(
       : calcMaxSideMm(segShape, segW, segH, segD);
 
     const isFlex = segShape === 'FLEX' || system === 'FLEX';
+    const segOffsetAngleDeg = cls?.offsetElbowAngleDeg ?? spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? 45;
     const segSlantM =
       isOffsetSeg &&
       (cls?.offsetDirection === 'RISE' || cls?.offsetDirection === 'DROP') &&
       cls?.offsetDepthMm &&
       cls.offsetDepthMm >= 25 &&
       segLenM > 0
-        ? Math.hypot(segLenM, cls.offsetDepthMm / 1000)
+        ? segOffsetAngleDeg >= 89.5
+          ? segLenM + cls.offsetDepthMm / 1000
+          : Math.hypot(segLenM, cls.offsetDepthMm / 1000)
         : segLenM;
     const segArea = !isFlex && segSlantM > 0 && effPerim > 0 ? segSlantM * effPerim : 0;
     const segMaxSide = Math.max(
@@ -1268,7 +1335,7 @@ export function resolveGeneralMeasurementHvacSummary(
       isOffset: isOffsetSeg,
       offsetDirection: cls?.offsetDirection,
       offsetDepthMm: cls?.offsetDepthMm,
-      ...(isOffsetSeg ? { offsetSlantLengthMeters: segSlantM } : {}),
+      ...(isOffsetSeg ? { offsetElbowAngleDeg: Math.round(segOffsetAngleDeg), offsetSlantLengthMeters: segSlantM } : {}),
       isElbowArc: curve?.kind === 'ELBOW_ARC' && Boolean(curve.apex),
       elbowAngleDeg: cls?.elbowAngleDeg,
       elbowHeelRadiusMm: cls?.elbowHeelRadiusMm,

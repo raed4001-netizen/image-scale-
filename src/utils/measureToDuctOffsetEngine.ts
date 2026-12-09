@@ -35,6 +35,7 @@ import { getNextDuctLineNumber } from './ductOrderGroups';
 import { parseHvacCalloutTexts } from './hvacLeaderTagEngine';
 import { sanitizeDuctSegmentsList } from './ductMainLineSegments';
 import { DuctDimUnit } from './hvacFittingAutoNameInfo';
+import { reconcileDuctRunTransitions } from './ductSnapAndReducer';
 
 export type MeasurementToDuctLineMode = 'OUTER_EDGE' | 'CENTERLINE';
 export type OuterEdgeSideChoice = 'AUTO' | 'LEFT' | 'RIGHT';
@@ -398,6 +399,9 @@ export function extractMeasurementHvacSpecsForDuctConversion(
           : {}),
         ...(existing?.offsetDepthMm ?? sumSeg?.offsetDepthMm
           ? { offsetDepthMm: existing?.offsetDepthMm ?? sumSeg?.offsetDepthMm }
+          : {}),
+        ...(existing?.offsetElbowAngleDeg ?? sumSeg?.offsetElbowAngleDeg
+          ? { offsetElbowAngleDeg: existing?.offsetElbowAngleDeg ?? sumSeg?.offsetElbowAngleDeg }
           : {}),
       });
     }
@@ -1268,9 +1272,10 @@ function buildConvertedRunVertexEvents(input: {
   const curveByIdx = new Map(segmentCurves.map((c) => [c.segmentIndex, c]));
   for (const seg of segments) {
     const c = curveByIdx.get(seg.segmentIndex);
+    const evVertex = seg.segmentIndex + 1 < points.length ? seg.segmentIndex + 1 : seg.segmentIndex;
     if (c?.kind === 'REDUCER') {
       manualEvents.push({
-        vertexIndex: seg.segmentIndex + 1,
+        vertexIndex: evVertex,
         segmentIndex: seg.segmentIndex,
         fittingType: 'REDUCER',
         ...(c.endWidthMm ? { endWidthMm: c.endWidthMm } : {}),
@@ -1279,9 +1284,13 @@ function buildConvertedRunVertexEvents(input: {
         ...(c.reducerAlignment ? { reducerAlignment: c.reducerAlignment } : {}),
         detectedFromCad: false,
       });
-    } else if (seg.offsetDepthMm && seg.offsetDirection) {
+    } else if (
+      seg.offsetDepthMm &&
+      seg.offsetDirection &&
+      !manualEvents.some((m) => m.vertexIndex === evVertex && m.fittingType === 'ELBOW_ARC')
+    ) {
       manualEvents.push({
-        vertexIndex: seg.segmentIndex,
+        vertexIndex: evVertex,
         segmentIndex: seg.segmentIndex,
         fittingType: 'OFFSET',
         offsetDepthMm: seg.offsetDepthMm,
@@ -1461,6 +1470,49 @@ export function convertSingleMeasurementToDuct(
     elbowDetails: offsetGeo.elbowDetails,
   });
 
+  let finalSegments = bundle.segments;
+  let finalCurves = offsetGeo.segmentCurves;
+  let finalEvents = events;
+
+  if (!bundle.isFromOpenCurve && offsetGeo.points.length >= 2) {
+    const segLenMeters =
+      mmPerH && mmPerH > 0
+        ? Array.from({ length: offsetGeo.points.length - 1 }, (_, i) => {
+            const c = offsetGeo.segmentCurves.find((sc) => sc.segmentIndex === i);
+            const iso =
+              c?.kind === 'ELBOW_ARC' && c.apex
+                ? solveCircularArcFromThreePoints(
+                    offsetGeo.points[i],
+                    c.apex,
+                    offsetGeo.points[i + 1],
+                    aspect
+                  ).arcLengthIso
+                : isotropicDistance(offsetGeo.points[i], offsetGeo.points[i + 1], aspect);
+            return (iso * mmPerH) / 1000;
+          })
+        : undefined;
+
+    const reconciled = reconcileDuctRunTransitions({
+      segmentCount: offsetGeo.points.length - 1,
+      baseMeta: {
+        shape: bundle.shape,
+        widthMm: finalWidthMm,
+        heightMm: bundle.heightMm,
+        diameterMm: finalDiameterMm,
+        elevationMm: bundle.elevationMm,
+        elevationRef: bundle.elevationRef,
+        cfm: bundle.cfm,
+      },
+      segments: finalSegments,
+      segmentCurves: finalCurves,
+      events: finalEvents,
+      segmentLengthsMeters: segLenMeters,
+    });
+    finalSegments = reconciled.segments;
+    finalCurves = reconciled.segmentCurves;
+    finalEvents = reconciled.events;
+  }
+
   const finalMeta: DuctRunMetadata = {
     ...(bundle.mainLineName ? { mainLineName: bundle.mainLineName } : {}),
     lineNumber,
@@ -1487,9 +1539,9 @@ export function convertSingleMeasurementToDuct(
           })),
         }
       : {}),
-    events,
-    ...(offsetGeo.segmentCurves.length > 0 ? { segmentCurves: offsetGeo.segmentCurves } : {}),
-    ...(bundle.segments.length > 0 ? { segments: bundle.segments } : {}),
+    events: finalEvents,
+    ...(finalCurves.length > 0 ? { segmentCurves: finalCurves } : {}),
+    ...(finalSegments.length > 0 ? { segments: finalSegments } : {}),
   };
 
   const analysisLen = analyzeDuctDraftPath({
@@ -1498,7 +1550,7 @@ export function convertSingleMeasurementToDuct(
     calibration,
     displayUnit,
     aspectRatio: aspect,
-    segmentCurves: offsetGeo.segmentCurves,
+    segmentCurves: finalCurves,
     manualMeta: finalMeta,
   }).netLengthMeters;
 

@@ -572,7 +572,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
       sourceLabel: row.item.clearanceMeta?.sourceLabel ?? '',
       targetLabel: row.item.clearanceMeta?.targetLabel ?? '',
       orientation: row.item.clearanceMeta?.orientation ?? '',
-      trueGapMm: row.item.clearanceMeta?.trueGapMm ?? null,
+      trueGapMm: row.clearanceStatus?.trueGapMm ?? row.item.clearanceMeta?.trueGapMm ?? null,
       minClearanceMm: row.item.clearanceMeta
         ? resolveEffectiveMinClearanceMm(row.item.clearanceMeta, safeMinClr)
         : safeMinClr,
@@ -653,7 +653,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
                   : ar
                     ? 'أوفست جانبي ↔'
                     : 'Lateral Offset ↔'
-            } ${ghOffSeg.offsetDepthMm}mm`
+            } ${ghOffSeg.offsetDepthMm}mm (2×${Math.round(ghOffSeg.offsetElbowAngleDeg ?? 45)}°)`
           : '',
         dm?.notes || (secondary !== '—' ? secondary : ''),
         item.clearanceMeta
@@ -1957,7 +1957,7 @@ export function buildQuantitiesOfflineHtml(input: OfflineHtmlExportInput): {
                   <td class="num">${idx + 1}</td>
                   <td class="num">${row.item.pageIndex + 1}</td>
                   <td>${escapeHtml(srcTxt)} ↔ ${escapeHtml(tgtTxt)}</td>
-                  <td class="num strong" dir="ltr">${cm.trueGapMm !== undefined ? cm.trueGapMm : '—'}</td>
+                  <td class="num strong" dir="ltr">${(row.clearanceStatus?.trueGapMm ?? cm.trueGapMm) !== undefined ? (row.clearanceStatus?.trueGapMm ?? cm.trueGapMm) : '—'}</td>
                   <td>${escapeHtml(t.clearanceRuleShortNames[cm.rulePreset ?? 'WALL_DUCT'])}</td>
                   <td class="num" dir="ltr">${effMin}</td>
                   <td class="num" dir="ltr">${cm.verticalGapMm !== undefined ? `${cm.verticalGapMm >= 0 ? `+${cm.verticalGapMm}` : cm.verticalGapMm} mm` : '—'}</td>

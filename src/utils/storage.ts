@@ -200,6 +200,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   lastReferenceUnit: 'm',
   applyScaleToAllPages: true,
   showMeasurementLabels: true,
+  measurementLabelSize: 'NORMAL',
   highlightLayerShapes: true,
 };
 

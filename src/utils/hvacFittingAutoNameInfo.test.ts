@@ -517,4 +517,134 @@ describe('hvacFittingAutoNameInfo', () => {
     assert.ok(csvContent.includes('Heel R 70cm'));
     assert.ok(csvContent.includes('Heel L'));
   });
+
+  it('handles combined REDUCER + OFFSET, Lateral Offset, 90° offset L=depth, and vertex-only Offset/Reducer without neighbor straight length leakage', () => {
+    const combined = resolveDuctSegmentDisplayNameAndInfo({
+      segmentIndex: 1,
+      spec: {
+        segmentIndex: 1,
+        shape: 'RECTANGULAR',
+        widthMm: 400,
+        heightMm: 300,
+        reducerAlignment: 'FLAT_TOP',
+        offsetDirection: 'DROP',
+        offsetDepthMm: 250,
+        offsetElbowAngleDeg: 45,
+      },
+      section: {
+        segmentIndex: 1,
+        shape: 'RECTANGULAR',
+        startShape: 'RECTANGULAR',
+        startWidthMm: 600,
+        startHeightMm: 400,
+        widthMm: 400,
+        heightMm: 300,
+        sizeText: '600×400 → 400×300',
+        gaugeLabel: '24 Ga',
+        horizontalLengthMeters: 1.0,
+        riserDeltaMm: 250,
+        riserLengthMeters: 0,
+        riserElbowsAdded: 2,
+        offsetSlantLengthMeters: 1.031,
+        totalLengthMeters: 1.031,
+        surfaceAreaSqM: 1.7,
+        velocityStatus: 'UNRATED',
+        hasOverride: true,
+        isReducer: true,
+        isOffset: true,
+        reducerAlignment: 'FLAT_TOP',
+        offsetDirection: 'DROP',
+        offsetDepthMm: 250,
+        offsetElbowAngleDeg: 45,
+      },
+      language: 'en',
+      dimUnit: 'mm',
+    });
+    assert.equal(combined.kind, 'REDUCER');
+    assert.equal(combined.displayName, 'Reducer + Offset Down');
+    assert.ok(combined.displayInfo.includes('600×400 → 400×300 mm'));
+    assert.ok(combined.displayInfo.includes('Flat Top (FOT)'));
+    assert.ok(combined.displayInfo.includes('Down ↓ 250mm (2×45°)'));
+
+    const lateralAr = resolveDuctSegmentDisplayNameAndInfo({
+      segmentIndex: 2,
+      section: {
+        segmentIndex: 2,
+        shape: 'RECTANGULAR',
+        widthMm: 500,
+        heightMm: 400,
+        sizeText: '500×400',
+        gaugeLabel: '24 Ga',
+        horizontalLengthMeters: 0.8,
+        riserDeltaMm: 0,
+        riserLengthMeters: 0,
+        riserElbowsAdded: 0,
+        totalLengthMeters: 0.8,
+        surfaceAreaSqM: 1.4,
+        velocityStatus: 'UNRATED',
+        hasOverride: true,
+        isOffset: true,
+        offsetDirection: 'LATERAL',
+        offsetDepthMm: 200,
+        offsetElbowAngleDeg: 30,
+      },
+      language: 'ar',
+      dimUnit: 'mm',
+    });
+    assert.equal(lateralAr.displayName, 'أوفست جانبي');
+    assert.ok(lateralAr.displayInfo.includes('جانبي ↔ 200مم (2×30°)'));
+
+    // Vertex-only 90° OFFSET must compute L = depth (250mm), NOT neighbor straight 5000mm
+    const vertexOffset90 = resolveDuctVertexFittingDisplayNameAndInfo({
+      event: {
+        vertexIndex: 1,
+        fittingType: 'OFFSET',
+        offsetDirection: 'RISE',
+        offsetDepthMm: 250,
+        angleDeg: 90,
+      },
+      section: {
+        shape: 'RECTANGULAR',
+        widthMm: 500,
+        heightMm: 400,
+        totalLengthMeters: 5.0,
+        isOffset: false,
+      },
+      language: 'en',
+      dimUnit: 'mm',
+    });
+    assert.equal(vertexOffset90.displayName, 'Offset Up');
+    assert.ok(vertexOffset90.displayInfo.includes('L 250mm'));
+    assert.ok(!vertexOffset90.displayInfo.includes('5000'));
+    assert.ok(vertexOffset90.displayInfo.includes('Up ↑ 250mm (2×90°)'));
+
+    // Vertex-only REDUCER must NOT leak neighbor straight 5000mm length
+    const vertexReducer = resolveDuctVertexFittingDisplayNameAndInfo({
+      event: {
+        vertexIndex: 1,
+        fittingType: 'REDUCER',
+        endWidthMm: 400,
+        endHeightMm: 300,
+        reducerAlignment: 'FLAT_BOTTOM',
+      },
+      section: {
+        shape: 'RECTANGULAR',
+        widthMm: 400,
+        heightMm: 300,
+        totalLengthMeters: 5.0,
+        isReducer: false,
+      },
+      baseMeta: {
+        shape: 'RECTANGULAR',
+        widthMm: 600,
+        heightMm: 400,
+      },
+      language: 'en',
+      dimUnit: 'mm',
+    });
+    assert.equal(vertexReducer.displayName, 'Reducer');
+    assert.ok(!vertexReducer.displayInfo.includes('5000'));
+    assert.ok(vertexReducer.displayInfo.includes('Flat Bottom (FOB)'));
+  });
 });
+

@@ -103,6 +103,7 @@ export function formatOffsetDisplayName(
   const ar = language === 'ar';
   if (dir === 'RISE') return ar ? 'أوفست صعود' : 'Offset Up';
   if (dir === 'DROP') return ar ? 'أوفست نزول' : 'Offset Down';
+  if (dir === 'LATERAL') return ar ? 'أوفست جانبي' : 'Lateral Offset';
   return ar ? 'أوفست' : 'Offset';
 }
 
@@ -165,7 +166,8 @@ export function resolveDuctSegmentDisplayNameAndInfo(
   const unit = getUnitShort(dimUnit, language);
 
   const isReducer = Boolean(section?.isReducer || curve?.kind === 'REDUCER');
-  const isOffset = !isReducer && Boolean(section?.isOffset || curve?.kind === 'OFFSET');
+  const hasSegmentOffset = Boolean(section?.isOffset || curve?.kind === 'OFFSET');
+  const isOffset = !isReducer && hasSegmentOffset;
   const kind: ResolvedFittingDisplayText['kind'] = isReducer
     ? 'REDUCER'
     : isOffset
@@ -179,16 +181,32 @@ export function resolveDuctSegmentDisplayNameAndInfo(
   let autoInfo = '';
 
   if (isReducer) {
-    autoName = ar ? 'نقّاص' : 'Reducer';
+    const offDir = spec?.offsetDirection ?? curve?.offsetDirection ?? section?.offsetDirection;
+    const offDepth = spec?.offsetDepthMm ?? curve?.offsetDepthMm ?? section?.offsetDepthMm;
+    const offAngle =
+      spec?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? section?.offsetElbowAngleDeg ?? 45;
+    const hasCombinedOffset = Boolean(
+      hasSegmentOffset && offDir && offDepth !== undefined && offDepth >= 25
+    );
+    autoName = hasCombinedOffset
+      ? `${ar ? 'نقّاص' : 'Reducer'} + ${formatOffsetDisplayName(offDir, language)}`
+      : ar
+        ? 'نقّاص'
+        : 'Reducer';
     const inShape = section?.startShape ?? prevSection?.shape ?? section?.shape ?? 'RECTANGULAR';
     const inW = section?.startWidthMm ?? prevSection?.widthMm;
     const inH = section?.startHeightMm ?? prevSection?.heightMm;
     const inD = section?.startDiameterMm ?? prevSection?.diameterMm;
 
     const outShape = spec?.shape ?? section?.shape ?? 'RECTANGULAR';
-    const outW = spec?.widthMm ?? curve?.endWidthMm ?? section?.widthMm;
-    const outH = spec?.heightMm ?? curve?.endHeightMm ?? section?.heightMm;
-    const outD = spec?.diameterMm ?? curve?.endDiameterMm ?? section?.diameterMm;
+    const outW =
+      curve?.endWidthMm ?? (section?.isReducer ? section.widthMm : undefined) ?? spec?.widthMm;
+    const outH =
+      curve?.endHeightMm ?? (section?.isReducer ? section.heightMm : undefined) ?? spec?.heightMm;
+    const outD =
+      curve?.endDiameterMm ??
+      (section?.isReducer ? section.diameterMm : undefined) ??
+      spec?.diameterMm;
 
     const fromTuple = formatDuctSizeTupleForUnit(inShape, inW, inH, inD, dimUnit);
     const toTuple = formatDuctSizeTupleForUnit(outShape, outW, outH, outD, dimUnit);
@@ -202,7 +220,10 @@ export function resolveDuctSegmentDisplayNameAndInfo(
       parts.push(`${fromTuple} ${unit}`);
     }
 
-    const lenMm = Math.round((section?.totalLengthMeters ?? 0) * 1000);
+    const effLenM = hasCombinedOffset
+      ? section?.offsetSlantLengthMeters ?? section?.totalLengthMeters ?? 0
+      : section?.totalLengthMeters ?? 0;
+    const lenMm = Math.round(effLenM * 1000);
     if (lenMm > 0) {
       parts.push(`L ${formatMmForUnit(lenMm, dimUnit)}${unit}`);
     }
@@ -211,6 +232,9 @@ export function resolveDuctSegmentDisplayNameAndInfo(
       spec?.reducerAlignment ?? curve?.reducerAlignment ?? section?.reducerAlignment ?? 'MIDDLE';
     const side = spec?.eccentricSide ?? curve?.eccentricSide ?? section?.eccentricSide ?? 'CENTER';
     parts.push(formatReducerAlignmentSpec(align, side, language));
+    if (hasCombinedOffset) {
+      parts.push(formatOffsetDirectionSpec(offDir, offDepth, offAngle, dimUnit, language));
+    }
 
     autoInfo = parts.filter(Boolean).join(' · ');
   } else if (isOffset) {
@@ -266,6 +290,8 @@ export interface ResolveDuctVertexFittingDisplayInput {
     | 'startDiameterMm'
     | 'totalLengthMeters'
     | 'offsetSlantLengthMeters'
+    | 'isReducer'
+    | 'isOffset'
     | 'reducerAlignment'
     | 'eccentricSide'
     | 'offsetDepthMm'
@@ -423,6 +449,7 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
 
   if (ev.fittingType === 'REDUCER') {
     const autoName = ar ? 'نقّاص' : 'Reducer';
+    const isSecBackedRed = Boolean(ev.segmentIndex !== undefined && section?.isReducer);
     const inTuple =
       section?.startWidthMm || section?.startDiameterMm
         ? formatDuctSizeTupleForUnit(
@@ -449,7 +476,7 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
     } else if (inTuple) {
       parts.push(`${inTuple} ${unit}`);
     }
-    const lenMm = Math.round((section?.totalLengthMeters ?? 0) * 1000);
+    const lenMm = isSecBackedRed ? Math.round((section?.totalLengthMeters ?? 0) * 1000) : 0;
     if (lenMm > 0) parts.push(`L ${formatMmForUnit(lenMm, dimUnit)}${unit}`);
     const align = ev.reducerAlignment ?? section?.reducerAlignment ?? 'MIDDLE';
     const side = ev.eccentricSide ?? section?.eccentricSide ?? 'CENTER';
@@ -471,14 +498,19 @@ export function resolveDuctVertexFittingDisplayNameAndInfo(
   if (ev.fittingType === 'OFFSET') {
     const dir = ev.offsetDirection ?? section?.offsetDirection;
     const autoName = formatOffsetDisplayName(dir, language);
+    const isSecBackedOffset = Boolean(ev.segmentIndex !== undefined && section?.isOffset);
+    const depth = ev.offsetDepthMm ?? (isSecBackedOffset ? section?.offsetDepthMm : undefined);
+    const ang = ev.angleDeg ?? (isSecBackedOffset ? section?.offsetElbowAngleDeg : undefined) ?? 45;
     const parts: string[] = [];
     if (sizeTuple) parts.push(`${sizeTuple} ${unit}`);
-    const lenMm = Math.round(
-      (section?.offsetSlantLengthMeters ?? section?.totalLengthMeters ?? 0) * 1000
-    );
+    const lenMm = isSecBackedOffset
+      ? Math.round((section?.offsetSlantLengthMeters ?? section?.totalLengthMeters ?? 0) * 1000)
+      : depth && depth > 0
+        ? ang >= 89.5
+          ? Math.round(depth)
+          : Math.round(depth / Math.sin((Math.min(89, Math.max(5, ang)) * Math.PI) / 180))
+        : 0;
     if (lenMm > 0) parts.push(`L ${formatMmForUnit(lenMm, dimUnit)}${unit}`);
-    const depth = ev.offsetDepthMm ?? section?.offsetDepthMm;
-    const ang = ev.angleDeg ?? section?.offsetElbowAngleDeg ?? 45;
     parts.push(formatOffsetDirectionSpec(dir, depth, ang, dimUnit, language));
     if (elTag) parts.push(elTag);
 

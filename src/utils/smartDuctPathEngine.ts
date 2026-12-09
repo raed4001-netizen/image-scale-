@@ -3589,9 +3589,13 @@ export function getDuctFittingEventShortLabel(
             ? ar
               ? 'أوفست صعود ↑'
               : 'Offset Up ↑'
-            : ar
-              ? 'أوفست'
-              : 'Offset';
+            : ev.offsetDirection === 'LATERAL'
+              ? ar
+                ? 'أوفست جانبي ↔'
+                : 'Lateral Offset ↔'
+              : ar
+                ? 'أوفست'
+                : 'Offset';
       return (
         `${dirName}${ev.offsetDepthMm ? ` ${formatMmForUnit(ev.offsetDepthMm, dimUnit)}${unitTag}` : ''}`
       ) + elTag;

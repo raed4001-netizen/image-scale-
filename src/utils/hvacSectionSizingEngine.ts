@@ -586,7 +586,11 @@ export function resolveRunSectionsWithElevations(
 
     if (hasVerticalOffset && segOffsetDepthMm) {
       hasElevationChanges = true;
-      segOffsetSlantM = Math.hypot(segHorizM, segOffsetDepthMm / 1000);
+      const effAng = segOffsetAngleDeg ?? 45;
+      segOffsetSlantM =
+        effAng >= 89.5
+          ? segHorizM + segOffsetDepthMm / 1000
+          : Math.hypot(segHorizM, segOffsetDepthMm / 1000);
       segTotalM = segOffsetSlantM;
       segRiserM = 0;
       segRiserElbows = 2;
@@ -635,7 +639,10 @@ export function resolveRunSectionsWithElevations(
         prevVertH > 0 &&
         nextVertH > 0
       ) {
-        const upTriad = computeElevationTriad(prevSectionEl, effElRef, prevVertH);
+        const upTriad =
+          prevSectionClMm !== undefined
+            ? computeElevationTriad(prevSectionClMm, 'CL', prevVertH)
+            : computeElevationTriad(prevSectionEl, effElRef, prevVertH);
         const alignedTriad = propagateElevationAcrossReducer(
           upTriad,
           nextVertH,
@@ -654,7 +661,10 @@ export function resolveRunSectionsWithElevations(
           segOffsetDir = residualClShift >= 0 ? 'RISE' : 'DROP';
           segOffsetDepthMm = offDepth;
           segOffsetAngleDeg = segOverride?.offsetElbowAngleDeg ?? curve?.offsetElbowAngleDeg ?? 45;
-          segOffsetSlantM = Math.hypot(segHorizM, offDepth / 1000);
+          segOffsetSlantM =
+            segOffsetAngleDeg >= 89.5
+              ? segHorizM + offDepth / 1000
+              : Math.hypot(segHorizM, offDepth / 1000);
           segRiserM = 0;
           segTotalM = segOffsetSlantM;
           segAreaSqM = effShape === 'FLEX' ? 0 : segTotalM * avgPerimM;

@@ -7,6 +7,7 @@ import {
   findClearanceSourceAtPoint,
   normalizeMinClearanceMm,
   resolveClearanceProbe,
+  resolveLiveClearanceGapMm,
 } from './clearanceMeasureEngine';
 import {
   CadLayerInfo,
@@ -667,4 +668,140 @@ test('Free Aim (snapToEdges: false) starts at exact cursor position in both PICK
   assert.equal(freeAuto.primarySpan.p2.x, 0.2);
   assert.equal(freeAuto.primarySpan.trueGapMm, 1500);
 });
+
+test('resolveLiveClearanceGapMm recomputes dynamically on handle drag & calibration change while keeping 0mm Z-clash markers', () => {
+  const savedItem: MeasurementItem = {
+    id: 'clr-dyn-1',
+    projectId: 'proj-1',
+    pageIndex: 0,
+    type: 'DISTANCE',
+    points: [
+      { x: 0.2, y: 0.5 },
+      { x: 0.25, y: 0.5 },
+    ],
+    label: 'Clearance',
+    color: '#22D3EE',
+    strokeWidth: 2,
+    createdAt: 1,
+    clearanceMeta: {
+      mode: 'AUTO_PAIR',
+      sourceKind: 'DUCT_OUTER',
+      targetKind: 'CAD_WALL',
+      orientation: 'H',
+      trueGapMm: 500, // Stale snapshot value
+      minClearanceMm: 200,
+    },
+  };
+
+  // Dragged shorter to 0.215 (150mm clash under 200mm limit!) despite stale trueGapMm=500
+  const draggedItem: MeasurementItem = {
+    ...savedItem,
+    points: [
+      { x: 0.2, y: 0.5 },
+      { x: 0.215, y: 0.5 },
+    ],
+  };
+  assert.equal(resolveLiveClearanceGapMm(draggedItem, CALIBRATION_10M, 1000, 1000), 150);
+
+  // Recalibrating page doubles scale -> 300mm pass!
+  const cal20m: PageCalibration = { ...CALIBRATION_10M, realLength: 20000 };
+  assert.equal(resolveLiveClearanceGapMm(draggedItem, cal20m, 1000, 1000), 300);
+
+  // Zero-length 3D crossing clash keeps 0mm
+  const zClashItem: MeasurementItem = {
+    ...savedItem,
+    points: [
+      { x: 0.4, y: 0.4 },
+      { x: 0.402, y: 0.402 },
+    ],
+    clearanceMeta: {
+      mode: 'AUTO_PAIR',
+      sourceKind: 'DUCT_OUTER',
+      targetKind: 'DUCT_OUTER',
+      orientation: 'PERP',
+      trueGapMm: 0,
+      isVerticalClash: true,
+      verticalGapMm: -50,
+    },
+  };
+  assert.equal(resolveLiveClearanceGapMm(zClashItem, CALIBRATION_10M, 1000, 1000), 0);
+});
+
+test('filterDenseHatchNoise removes >1,100 dense hatch segments instead of hitting a 900-edge bypass cliff', () => {
+  const segs: PdfVectorSegment[] = [
+    // Real target wall at x = 0.20 and x = 0.70
+    { p1: { x: 0.2, y: 0.1 }, p2: { x: 0.2, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.7, y: 0.1 }, p2: { x: 0.7, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+  ];
+  // Add 1,150 dense short parallel diagonal hatch strokes spanning x=[0.35..0.55], y=[0.35..0.65]
+  for (let r = 0; r < 23; r++) {
+    for (let c = 0; c < 50; c++) {
+      const hx = 0.36 + c * 0.0035;
+      const hy = 0.38 + r * 0.01;
+      segs.push({
+        p1: { x: hx, y: hy },
+        p2: { x: hx + 0.004, y: hy + 0.004 },
+        lengthNorm: 0.0056,
+        layerIndex: 0,
+      });
+    }
+  }
+  const res = resolveClearanceProbe({
+    cursorNorm: { x: 0.45, y: 0.5 },
+    mode: 'AUTO_PAIR',
+    vectorSegments: segs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+  });
+  assert.ok(res.primarySpan);
+  // Hatch fill was stripped cleanly, so span locks across true structural walls x=0.20 <-> x=0.70 (5000mm)
+  assert.equal(res.primarySpan.trueGapMm, 5000);
+});
+
+test('PICK_SOURCE EDGE mode never self-snaps onto locked CAD wall chain edges', () => {
+  const wallSegs: PdfVectorSegment[] = [
+    { p1: { x: 0.2, y: 0.1 }, p2: { x: 0.2, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+    { p1: { x: 0.6, y: 0.1 }, p2: { x: 0.6, y: 0.9 }, lengthNorm: 0.8, layerIndex: 0 },
+  ];
+  const lockedLeftWall = findClearanceSourceAtPoint({
+    cursorNorm: { x: 0.201, y: 0.5 },
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    preferredAnchorMode: 'EDGE',
+    tolerancePx: 18,
+  });
+  assert.ok(lockedLeftWall);
+  assert.equal(lockedLeftWall.edges.length, 1);
+
+  // Hover very close to the locked wall x=0.201 while snapping is ON: must not self-snap onto x=0.2 and zero out!
+  const probeNearLocked = resolveClearanceProbe({
+    cursorNorm: { x: 0.204, y: 0.5 },
+    mode: 'PICK_SOURCE',
+    lockedSource: lockedLeftWall,
+    vectorSegments: wallSegs,
+    layers: LAYERS,
+    savedDucts: [],
+    calibration: CALIBRATION_10M,
+    pageWidthPx: 1000,
+    pageHeightPx: 1000,
+    displayUnit: 'mm',
+    language: 'en',
+    snapToEdges: true,
+    zoom: 1,
+  });
+  assert.ok(probeNearLocked.primarySpan);
+  assert.equal(probeNearLocked.primarySpan.p1.x, 0.2);
+  assert.ok(probeNearLocked.primarySpan.p2.x > 0.202);
+  assert.equal(probeNearLocked.primarySpan.trueGapMm, 40);
+});
+
 
