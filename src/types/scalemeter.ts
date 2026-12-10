@@ -377,6 +377,8 @@ export interface DuctGaugeGuidelineConfig {
   upperGaugeLabel: SmacnaGaugeCode;
 }
 
+export type MeasurementLabelSize = 'COMPACT' | 'NORMAL' | 'LARGE';
+
 export interface UserPreferences {
   language: AppLanguage;
   defaultUnit: MeasurementUnit;
@@ -396,7 +398,7 @@ export interface UserPreferences {
   darkBlueprint?: boolean;
   cadLineWeight?: number;
   showMeasurementLabels?: boolean;
-  measurementLabelSize?: 'COMPACT' | 'NORMAL' | 'LARGE';
+  measurementLabelSize?: MeasurementLabelSize;
   highlightLayerShapes?: boolean;
   geometrySnapEnabled?: boolean;
   ductSnapMode?: DuctSnapMode;

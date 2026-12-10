@@ -372,6 +372,8 @@ import {
   formatCarriedSpecSummary,
   formatReducerAlignmentShortTag,
 } from '../utils/measurementGroupEngine';
+import { applyReadSpecToOrderedMeasurement } from '../utils/generalMeasureReadSequenceEngine';
+import { buildGeneralMeasureGraphicSvgData } from '../utils/generalMeasureGraphicsEngine';
 import {
   formatMeasurementInfoFromCallout,
   hasNumericDuctSpec,
@@ -2863,6 +2865,47 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
     () => currentPageMeasurements.find((m) => m.id === selectedId) ?? null,
     [currentPageMeasurements, selectedId]
   );
+
+  const isEligibleGeneralReadItem = useCallback(
+    (m: MeasurementItem | null | undefined): m is MeasurementItem =>
+      Boolean(
+        m &&
+          !m.ductMeta &&
+          !m.clearanceMeta &&
+          (m.type === 'DISTANCE' || (m.type === 'CURVE' && !m.curveMeta?.closed))
+      ),
+    []
+  );
+
+  const nextSequentialGeneralItem = useMemo(() => {
+    if (!isEligibleGeneralReadItem(selectedMeasurement)) return null;
+    const eligible = currentPageMeasurements.filter(isEligibleGeneralReadItem);
+    const curIdx = eligible.findIndex((m) => m.id === selectedMeasurement.id);
+    if (curIdx >= 0 && curIdx + 1 < eligible.length) {
+      return eligible[curIdx + 1];
+    }
+    return null;
+  }, [currentPageMeasurements, isEligibleGeneralReadItem, selectedMeasurement]);
+
+  const toggleGeneralReadMode = useCallback(() => {
+    tagReadMarqueeRef.current = null;
+    setTagReadMarqueeRect(null);
+    setDuctLeaderPickTarget((prev) => {
+      if (
+        prev?.mode === 'MEASUREMENT_DRAFT_LABEL' ||
+        prev?.mode === 'MEASUREMENT_LABEL'
+      ) {
+        return null;
+      }
+      if (isEligibleGeneralReadItem(selectedMeasurement)) {
+        return {
+          mode: 'MEASUREMENT_LABEL',
+          itemId: selectedMeasurement.id,
+        };
+      }
+      return { mode: 'MEASUREMENT_DRAFT_LABEL' };
+    });
+  }, [isEligibleGeneralReadItem, selectedMeasurement]);
 
   const pageMeasurementsTotals = useMemo(() => {
     if (!renderedPage || currentPageMeasurements.length === 0) return null;
@@ -15620,116 +15663,120 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
       return;
     }
 
-    if (
-      activeMeasurementGroup &&
-      (target.mode === 'MEASUREMENT_DRAFT_LABEL' ||
-        (target.mode === 'MEASUREMENT_LABEL' &&
-          targetItem &&
-          !targetItem.ductMeta &&
-          !targetItem.clearanceMeta))
-    ) {
-      let previousItemInGroup: MeasurementItem | undefined;
-      if (targetItem) {
-        const targetIdx = measurements.findIndex((m) => m.id === targetItem.id);
-        const searchEnd = targetIdx >= 0 ? targetIdx : measurements.length;
-        for (let i = searchEnd - 1; i >= 0; i--) {
-          const cand = measurements[i];
-          if (cand.groupMeta?.groupId === activeMeasurementGroup.groupId) {
-            previousItemInGroup = cand;
-            break;
-          }
-        }
-      }
-      const outcome = applyReadSpecToGroupSession({
+    const isEligibleGroupOrGeneral =
+      target.mode === 'MEASUREMENT_DRAFT_LABEL' ||
+      (target.mode === 'MEASUREMENT_LABEL' &&
+        targetItem &&
+        !targetItem.ductMeta &&
+        !targetItem.clearanceMeta);
+
+    if (isEligibleGroupOrGeneral) {
+      const outcome = applyReadSpecToOrderedMeasurement({
+        measurements,
         session: activeMeasurementGroup,
         parsed,
         pickedText,
-        targetItem,
-        previousItemInGroup,
+        targetItem: target.mode === 'MEASUREMENT_LABEL' ? targetItem : undefined,
+        segIdx: target.segIdx,
         language,
         dimUnit: ductDimUnit,
       });
-      setActiveMeasurementGroup(outcome.nextSession);
 
-      if (target.mode === 'MEASUREMENT_LABEL' && targetItem && outcome.itemPatch) {
-        pushUndoSnapshot();
-        setMeasurements((prev) =>
-          prev.map((m) => (m.id === targetItem.id ? { ...m, ...outcome.itemPatch } : m))
-        );
-        setSelectedId(targetItem.id);
-        if (outcome.transitionDetected?.isReducer) {
-          const fromSz = formatDuctSizeTupleForUnit(
-            outcome.transitionDetected.fromSpec.shape,
-            outcome.transitionDetected.fromSpec.widthMm,
-            outcome.transitionDetected.fromSpec.heightMm,
-            outcome.transitionDetected.fromSpec.diameterMm,
-            ductDimUnit
-          );
-          const toSz = formatDuctSizeTupleForUnit(
-            outcome.transitionDetected.toSpec.shape,
-            outcome.transitionDetected.toSpec.widthMm,
-            outcome.transitionDetected.toSpec.heightMm,
-            outcome.transitionDetected.toSpec.diameterMm,
-            ductDimUnit
-          );
-          const alignLbl = formatReducerAlignmentShortTag(
-            outcome.transitionDetected.reducerAlignment,
-            language
-          );
-          const offSuffix =
-            outcome.transitionDetected.isOffset && outcome.transitionDetected.offsetDepthMm
-              ? ` + Offset ${outcome.transitionDetected.offsetDirection === 'DROP' ? '↓' : '↑'} ${outcome.transitionDetected.offsetDepthMm}mm`
-              : '';
-          showToast(t.groupBarAppliedReducerNotice(`${fromSz} → ${toSz}`, `${alignLbl}${offSuffix}`));
-        } else {
-          showToast(
-            t.groupBarSpecCapturedNotice(
-              formatCarriedSpecSummary(outcome.nextSession.carriedSpec, language, ductDimUnit) ||
-                pickedText
-            )
-          );
-        }
-      } else if (target.mode === 'MEASUREMENT_DRAFT_LABEL') {
-        if (outcome.transitionDetected?.isReducer) {
-          const fromSz = formatDuctSizeTupleForUnit(
-            outcome.transitionDetected.fromSpec.shape,
-            outcome.transitionDetected.fromSpec.widthMm,
-            outcome.transitionDetected.fromSpec.heightMm,
-            outcome.transitionDetected.fromSpec.diameterMm,
-            ductDimUnit
-          );
-          const toSz = formatDuctSizeTupleForUnit(
-            outcome.transitionDetected.toSpec.shape,
-            outcome.transitionDetected.toSpec.widthMm,
-            outcome.transitionDetected.toSpec.heightMm,
-            outcome.transitionDetected.toSpec.diameterMm,
-            ductDimUnit
-          );
-          const alignLbl = formatReducerAlignmentShortTag(
-            outcome.transitionDetected.reducerAlignment,
-            language
-          );
-          const offSuffix =
-            outcome.transitionDetected.isOffset && outcome.transitionDetected.offsetDepthMm
-              ? ` + Offset ${outcome.transitionDetected.offsetDirection === 'DROP' ? '↓' : '↑'} ${outcome.transitionDetected.offsetDepthMm}mm`
-              : '';
-          showToast(t.groupBarQueuedReducerNotice(`${fromSz} → ${toSz}`, `${alignLbl}${offSuffix}`));
-        } else {
-          const summary = formatCarriedSpecSummary(
-            outcome.nextSession.carriedSpec,
-            language,
-            ductDimUnit
-          );
-          if (summary) {
-            showToast(t.groupBarSpecCapturedNotice(summary));
-          } else {
-            setDraftMeasurementLabel(pickedText);
-            showToast(t.measurePickTextAppliedToast(pickedText));
-          }
-        }
+      if (outcome.nextSession !== activeMeasurementGroup) {
+        setActiveMeasurementGroup(outcome.nextSession);
       }
 
-      if (!keepMode) {
+      const patchKeys = Object.keys(outcome.itemPatches);
+      if (target.mode === 'MEASUREMENT_LABEL' && targetItem && patchKeys.length > 0) {
+        pushUndoSnapshot();
+        setMeasurements((prev) =>
+          prev.map((m) =>
+            outcome.itemPatches[m.id] ? { ...m, ...outcome.itemPatches[m.id] } : m
+          )
+        );
+        setSelectedId(targetItem.id);
+      }
+
+      const trans = outcome.transitionDetected;
+      if (trans?.isReducer) {
+        const fromSz = formatDuctSizeTupleForUnit(
+          trans.fromSpec.shape,
+          trans.fromSpec.widthMm,
+          trans.fromSpec.heightMm,
+          trans.fromSpec.diameterMm,
+          ductDimUnit
+        );
+        const toSz = formatDuctSizeTupleForUnit(
+          trans.toSpec.shape,
+          trans.toSpec.widthMm,
+          trans.toSpec.heightMm,
+          trans.toSpec.diameterMm,
+          ductDimUnit
+        );
+        const alignLbl = formatReducerAlignmentShortTag(trans.reducerAlignment, language);
+        if (trans.isOffset && trans.offsetDepthMm) {
+          const dirArrow = trans.offsetDirection === 'DROP' ? '↓' : '↑';
+          const offSummary = `${dirArrow} ${trans.offsetDepthMm}mm`;
+          if (target.mode === 'MEASUREMENT_LABEL') {
+            showToast(t.measureReadSplitReducerOffsetToast(`${fromSz} → ${toSz}`, offSummary));
+          } else {
+            showToast(
+              t.groupBarQueuedReducerNotice(
+                `${fromSz} → ${toSz}`,
+                `${alignLbl} + Offset ${offSummary}`
+              )
+            );
+          }
+        } else if (target.mode === 'MEASUREMENT_LABEL') {
+          showToast(t.groupBarAppliedReducerNotice(`${fromSz} → ${toSz}`, alignLbl));
+        } else {
+          showToast(t.groupBarQueuedReducerNotice(`${fromSz} → ${toSz}`, alignLbl));
+        }
+      } else if (trans?.isOffset && trans.offsetDepthMm) {
+        const dirWord =
+          trans.offsetDirection === 'DROP'
+            ? language === 'ar'
+              ? 'أوفست نزول ↓'
+              : 'Offset Down ↓'
+            : language === 'ar'
+              ? 'أوفست صعود ↑'
+              : 'Offset Up ↑';
+        const offMsg = `${dirWord} ${trans.offsetDepthMm}mm`;
+        showToast(
+          target.mode === 'MEASUREMENT_LABEL'
+            ? t.measurePickTextAppliedToast(offMsg)
+            : t.groupBarSpecCapturedNotice(offMsg)
+        );
+      } else if (outcome.nextSession?.carriedSpec) {
+        const summary = formatCarriedSpecSummary(
+          outcome.nextSession.carriedSpec,
+          language,
+          ductDimUnit
+        );
+        if (summary) {
+          showToast(t.groupBarSpecCapturedNotice(summary));
+        } else {
+          if (target.mode === 'MEASUREMENT_DRAFT_LABEL') {
+            setDraftMeasurementLabel(pickedText);
+          }
+          showToast(t.measurePickTextAppliedToast(pickedText));
+        }
+      } else {
+        if (target.mode === 'MEASUREMENT_DRAFT_LABEL') {
+          setDraftMeasurementLabel(pickedText);
+        }
+        showToast(t.measurePickTextAppliedToast(pickedText));
+      }
+
+      if (keepMode && target.mode === 'MEASUREMENT_LABEL' && targetItem) {
+        const eligible = currentPageMeasurements.filter(isEligibleGeneralReadItem);
+        const curIdx = eligible.findIndex((m) => m.id === targetItem.id);
+        if (curIdx >= 0 && curIdx + 1 < eligible.length) {
+          const nextItem = eligible[curIdx + 1];
+          setDuctLeaderPickTarget({ mode: 'MEASUREMENT_LABEL', itemId: nextItem.id });
+          setSelectedId(nextItem.id);
+        }
+      } else if (!keepMode) {
         setDuctLeaderPickTarget(null);
       }
       return;
@@ -15737,89 +15784,8 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
 
     if (target.mode === 'MEASUREMENT_LABEL' && targetItem) {
       pushUndoSnapshot();
-      const hasNumericSpecs = Boolean(
-        parsed.widthMm ||
-          parsed.heightMm ||
-          parsed.diameterMm ||
-          parsed.elevationMm !== undefined ||
-          parsed.cfm !== undefined
-      );
       setMeasurements((prev) =>
-        prev.map((m) => {
-          if (m.id !== targetItem.id) return m;
-          const nextItem: MeasurementItem = { ...m, label: pickedText };
-          if (!m.ductMeta && !m.clearanceMeta && hasNumericSpecs) {
-            if (m.type === 'CURVE') {
-              const firstW = parsed.widthMm ?? parsed.diameterMm;
-              if (firstW && firstW > 0 && !m.curveMeta?.closed) {
-                nextItem.curveMeta = {
-                  ...(m.curveMeta ?? { kind: 'ARC', closed: false }),
-                  ductWidthMm: firstW,
-                };
-              }
-              const startSpec: DuctSegmentSpec = {
-                segmentIndex: 0,
-                ...(parsed.shape ? { shape: parsed.shape } : {}),
-                ...(parsed.widthMm ? { widthMm: parsed.widthMm } : {}),
-                ...(parsed.heightMm ? { heightMm: parsed.heightMm } : {}),
-                ...(parsed.diameterMm ? { diameterMm: parsed.diameterMm } : {}),
-                ...(parsed.elevationMm !== undefined ? { elevationMm: parsed.elevationMm } : {}),
-                ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
-                ...(parsed.cfm !== undefined ? { cfm: parsed.cfm } : {}),
-                source: 'CAD',
-              };
-              const specs: DuctSegmentSpec[] = [startSpec];
-              if (parsed.isReducer && (parsed.endWidthMm || parsed.endDiameterMm)) {
-                specs.push({
-                  segmentIndex: 1,
-                  ...(parsed.endShape ? { shape: parsed.endShape } : {}),
-                  ...(parsed.endWidthMm ? { widthMm: parsed.endWidthMm } : {}),
-                  ...(parsed.endHeightMm ? { heightMm: parsed.endHeightMm } : {}),
-                  ...(parsed.endDiameterMm ? { diameterMm: parsed.endDiameterMm } : {}),
-                  source: 'CAD',
-                });
-              }
-              nextItem.segmentSpecs = specs;
-            } else if (m.type === 'DISTANCE' && m.points.length >= 2) {
-              const segCount = m.points.length - 1;
-              const startSegIdx =
-                target.segIdx !== undefined
-                  ? Math.max(0, Math.min(segCount - 1, target.segIdx))
-                  : 0;
-              const existingSpecs = [...(m.segmentSpecs ?? [])];
-              const upsertSpec = (segIdx: number, patch: Partial<DuctSegmentSpec>) => {
-                const idx = existingSpecs.findIndex((s) => s.segmentIndex === segIdx);
-                if (idx >= 0) {
-                  existingSpecs[idx] = { ...existingSpecs[idx], ...patch, segmentIndex: segIdx };
-                } else {
-                  existingSpecs.push({ segmentIndex: segIdx, ...patch });
-                }
-              };
-              upsertSpec(startSegIdx, {
-                ...(parsed.shape ? { shape: parsed.shape } : {}),
-                ...(parsed.widthMm ? { widthMm: parsed.widthMm } : {}),
-                ...(parsed.heightMm ? { heightMm: parsed.heightMm } : {}),
-                ...(parsed.diameterMm ? { diameterMm: parsed.diameterMm } : {}),
-                ...(parsed.elevationMm !== undefined ? { elevationMm: parsed.elevationMm } : {}),
-                ...(parsed.elevationRef ? { elevationRef: parsed.elevationRef } : {}),
-                ...(parsed.cfm !== undefined ? { cfm: parsed.cfm } : {}),
-                source: 'CAD',
-              });
-              if (parsed.isReducer && (parsed.endWidthMm || parsed.endDiameterMm)) {
-                const endSegIdx = startSegIdx + 1 < segCount ? startSegIdx + 1 : 1;
-                upsertSpec(endSegIdx, {
-                  ...(parsed.endShape ? { shape: parsed.endShape } : {}),
-                  ...(parsed.endWidthMm ? { widthMm: parsed.endWidthMm } : {}),
-                  ...(parsed.endHeightMm ? { heightMm: parsed.endHeightMm } : {}),
-                  ...(parsed.endDiameterMm ? { diameterMm: parsed.endDiameterMm } : {}),
-                  source: 'CAD',
-                });
-              }
-              nextItem.segmentSpecs = existingSpecs.sort((a, b) => a.segmentIndex - b.segmentIndex);
-            }
-          }
-          return nextItem;
-        })
+        prev.map((m) => (m.id === targetItem.id ? { ...m, label: pickedText } : m))
       );
       setSelectedId(targetItem.id);
       showToast(t.measurePickTextAppliedToast(pickedText));
@@ -18826,6 +18792,18 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                               Math.max(0, renderPts.length - 1),
                               liveRenderDuctMeta
                             );
+                      const generalGraphics =
+                        !liveRenderDuctMeta && !item.clearanceMeta
+                          ? buildGeneralMeasureGraphicSvgData({
+                              item,
+                              pageWidthPx: W,
+                              pageHeightPx: H,
+                              calibration: currentCalibration,
+                              displayUnit,
+                              language,
+                              dimUnit: ductDimUnit,
+                            })
+                          : null;
                       const doubleWallData = liveRenderDuctMeta
                         ? buildDoubleWallDuctSvgData(
                             renderPts,
@@ -18838,7 +18816,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             H,
                             savedSegWidthsMm
                           )
-                        : null;
+                        : generalGraphics?.doubleWall ?? null;
                       const doubleWallNode = doubleWallData ? (
                         <g data-testid="saved-double-wall-casing" pointerEvents="none">
                           <path
@@ -18865,6 +18843,72 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             strokeLinejoin="round"
                             strokeLinecap="round"
                           />
+                        </g>
+                      ) : null;
+                      const generalFittingVisualNodes = generalGraphics ? (
+                        <g data-testid={`general-fitting-graphics-${item.id}`} pointerEvents="none">
+                          {generalGraphics.reducerZones.map((rz) => (
+                            <g key={`rz-${rz.segmentIndex}`}>
+                              <line
+                                x1={rz.collarStartA.x}
+                                y1={rz.collarStartA.y}
+                                x2={rz.collarStartB.x}
+                                y2={rz.collarStartB.y}
+                                stroke="#F59E0B"
+                                strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                                strokeLinecap="round"
+                              />
+                              <line
+                                x1={rz.collarEndA.x}
+                                y1={rz.collarEndA.y}
+                                x2={rz.collarEndB.x}
+                                y2={rz.collarEndB.y}
+                                stroke="#F59E0B"
+                                strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                                strokeLinecap="round"
+                              />
+                              {showDetail &&
+                                !isOverviewZoom &&
+                                renderCalloutSvg(
+                                  rz.badgeAnchorPx.x,
+                                  rz.badgeAnchorPx.y,
+                                  [rz.label],
+                                  '#F59E0B',
+                                  false,
+                                  0.78
+                                )}
+                            </g>
+                          ))}
+                          {generalGraphics.offsetZones.map((oz) => (
+                            <g key={`oz-${oz.segmentIndex}`}>
+                              <path
+                                d={oz.jogPathD}
+                                fill="none"
+                                stroke="#A78BFA"
+                                strokeWidth={Math.max(1.8 * inv, strokeW * 0.9)}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                              <path
+                                d={oz.arrowPathD}
+                                fill="none"
+                                stroke="#A78BFA"
+                                strokeWidth={Math.max(1.5 * inv, strokeW * 0.78)}
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                              />
+                              {showDetail &&
+                                !isOverviewZoom &&
+                                renderCalloutSvg(
+                                  oz.badgeAnchorPx.x,
+                                  oz.badgeAnchorPx.y,
+                                  [oz.label],
+                                  '#A78BFA',
+                                  false,
+                                  0.78
+                                )}
+                            </g>
+                          ))}
                         </g>
                       ) : null;
 
@@ -18919,6 +18963,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             <g key={item.id}>
                               {convertingOuterGhostNode}
                               {doubleWallNode}
+                              {generalFittingVisualNodes}
                               {focusedSavedSegmentNode}
                               <path
                                 d={curvedSvgPath}
@@ -18937,6 +18982,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             <g key={item.id}>
                               {convertingOuterGhostNode}
                               {doubleWallNode}
+                              {generalFittingVisualNodes}
                               {focusedSavedSegmentNode}
                               <polyline
                                 points={ptsStr}
@@ -18953,6 +18999,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           <g key={item.id}>
                             {convertingOuterGhostNode}
                             {doubleWallNode}
+                            {generalFittingVisualNodes}
                             {focusedSavedSegmentNode}
                             <line
                               x1={renderPts[0].x * W}
@@ -18980,6 +19027,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             <g key={item.id}>
                               {convertingOuterGhostNode}
                               {doubleWallNode}
+                              {generalFittingVisualNodes}
                               {focusedSavedSegmentNode}
                               <path
                                 d={curvedSvgPath}
@@ -19006,6 +19054,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                             <g key={item.id}>
                               {convertingOuterGhostNode}
                               {doubleWallNode}
+                              {generalFittingVisualNodes}
                               {focusedSavedSegmentNode}
                               <polyline
                                 points={ptsStr}
@@ -19041,6 +19090,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           <g key={item.id}>
                             {convertingOuterGhostNode}
                             {doubleWallNode}
+                            {generalFittingVisualNodes}
                             {focusedSavedSegmentNode}
                             <line
                               x1={x1}
@@ -19082,6 +19132,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                           <g key={item.id}>
                             {convertingOuterGhostNode}
                             {doubleWallNode}
+                            {generalFittingVisualNodes}
                             {focusedSavedSegmentNode}
                             {isHighlighted &&
                               (curvedSvgPath ? (
@@ -19434,6 +19485,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         <g key={item.id}>
                           {convertingOuterGhostNode}
                           {doubleWallNode}
+                          {generalFittingVisualNodes}
                           {focusedSavedSegmentNode}
                           {isHighlighted && (
                             <line
@@ -19871,8 +19923,117 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                         ? item.points
                         : [item.points[0], item.points[item.points.length - 1]];
 
+                      const curveGraphics =
+                        !isClosedCircle && !item.clearanceMeta
+                          ? buildGeneralMeasureGraphicSvgData({
+                              item,
+                              pageWidthPx: W,
+                              pageHeightPx: H,
+                              calibration: currentCalibration,
+                              displayUnit,
+                              language,
+                              dimUnit: ductDimUnit,
+                            })
+                          : null;
+
                       return (
                         <g key={item.id} data-testid={`saved-curve-${item.id}`}>
+                          {curveGraphics?.doubleWall && (
+                            <g data-testid="saved-curve-double-wall-casing" pointerEvents="none">
+                              <path
+                                d={curveGraphics.doubleWall.casingPolygonPath}
+                                fill={strokeColor}
+                                fillOpacity={isHighlighted ? 0.2 : 0.12}
+                                stroke="none"
+                              />
+                              <path
+                                d={curveGraphics.doubleWall.leftWallPath}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={isHighlighted ? 0.92 : 0.72}
+                                strokeWidth={Math.max(1.1 * inv, strokeW * 0.72)}
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                              />
+                              <path
+                                d={curveGraphics.doubleWall.rightWallPath}
+                                fill="none"
+                                stroke={strokeColor}
+                                strokeOpacity={isHighlighted ? 0.92 : 0.72}
+                                strokeWidth={Math.max(1.1 * inv, strokeW * 0.72)}
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                              />
+                            </g>
+                          )}
+                          {curveGraphics &&
+                            (curveGraphics.reducerZones.length > 0 ||
+                              curveGraphics.offsetZones.length > 0) && (
+                              <g data-testid={`general-curve-fitting-graphics-${item.id}`} pointerEvents="none">
+                                {curveGraphics.reducerZones.map((rz) => (
+                                  <g key={`crz-${rz.segmentIndex}`}>
+                                    <line
+                                      x1={rz.collarStartA.x}
+                                      y1={rz.collarStartA.y}
+                                      x2={rz.collarStartB.x}
+                                      y2={rz.collarStartB.y}
+                                      stroke="#F59E0B"
+                                      strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                                      strokeLinecap="round"
+                                    />
+                                    <line
+                                      x1={rz.collarEndA.x}
+                                      y1={rz.collarEndA.y}
+                                      x2={rz.collarEndB.x}
+                                      y2={rz.collarEndB.y}
+                                      stroke="#F59E0B"
+                                      strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                                      strokeLinecap="round"
+                                    />
+                                    {showDetail &&
+                                      !isOverviewZoom &&
+                                      renderCalloutSvg(
+                                        rz.badgeAnchorPx.x,
+                                        rz.badgeAnchorPx.y,
+                                        [rz.label],
+                                        '#F59E0B',
+                                        false,
+                                        0.78
+                                      )}
+                                  </g>
+                                ))}
+                                {curveGraphics.offsetZones.map((oz) => (
+                                  <g key={`coz-${oz.segmentIndex}`}>
+                                    <path
+                                      d={oz.jogPathD}
+                                      fill="none"
+                                      stroke="#A78BFA"
+                                      strokeWidth={Math.max(1.8 * inv, strokeW * 0.9)}
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    />
+                                    <path
+                                      d={oz.arrowPathD}
+                                      fill="none"
+                                      stroke="#A78BFA"
+                                      strokeWidth={Math.max(1.5 * inv, strokeW * 0.78)}
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                    />
+                                    {showDetail &&
+                                      !isOverviewZoom &&
+                                      renderCalloutSvg(
+                                        oz.badgeAnchorPx.x,
+                                        oz.badgeAnchorPx.y,
+                                        [oz.label],
+                                        '#A78BFA',
+                                        false,
+                                        0.78
+                                      )}
+                                  </g>
+                                ))}
+                              </g>
+                            )}
                           {isHighlighted &&
                             (curveSvgPath ? (
                               <path
@@ -23913,11 +24074,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   <button
                     type="button"
                     data-testid="quick-dock-pick-text-btn"
-                    onClick={() => {
-                      tagReadMarqueeRef.current = null;
-                      setTagReadMarqueeRect(null);
-                      setDuctLeaderPickTarget({ mode: 'MEASUREMENT_DRAFT_LABEL' });
-                    }}
+                    onClick={toggleGeneralReadMode}
                     title={t.measurePickTextBtn}
                     className={`flex min-h-[44px] items-center gap-1 rounded-xl border px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                       draftMeasurementLabel
@@ -24235,19 +24392,15 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                 <button
                   type="button"
                   data-testid="measure-pick-text-btn"
-                  aria-pressed={ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL'}
-                  onClick={() => {
-                    tagReadMarqueeRef.current = null;
-                    setTagReadMarqueeRect(null);
-                    setDuctLeaderPickTarget((prev) =>
-                      prev?.mode === 'MEASUREMENT_DRAFT_LABEL'
-                        ? null
-                        : { mode: 'MEASUREMENT_DRAFT_LABEL' }
-                    );
-                  }}
+                  aria-pressed={
+                    ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL' ||
+                    ductLeaderPickTarget?.mode === 'MEASUREMENT_LABEL'
+                  }
+                  onClick={toggleGeneralReadMode}
                   title={t.measurePickTextBtn}
                   className={`flex items-center gap-1 rounded-md border px-2.5 py-1 font-semibold transition-colors whitespace-nowrap ${
-                    ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL'
+                    ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL' ||
+                    ductLeaderPickTarget?.mode === 'MEASUREMENT_LABEL'
                       ? 'border-[#00E5FF] bg-[#00E5FF] text-[#0B0F14]'
                       : draftMeasurementLabel
                         ? 'border-[#00E5FF]/65 bg-[#00E5FF]/15 text-[#00E5FF]'
@@ -24337,7 +24490,10 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   dimUnit={ductDimUnit}
                   activeGroup={activeMeasurementGroup}
                   existingGroups={existingMeasurementGroups}
-                  isDraftReadActive={ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL'}
+                  isDraftReadActive={
+                    ductLeaderPickTarget?.mode === 'MEASUREMENT_DRAFT_LABEL' ||
+                    ductLeaderPickTarget?.mode === 'MEASUREMENT_LABEL'
+                  }
                   onStartNewGroup={handleStartNewMeasurementGroup}
                   onResumeGroup={handleResumeMeasurementGroup}
                   onEndGroup={handleEndMeasurementGroup}
@@ -24360,15 +24516,7 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                       sideChoice: 'AUTO',
                     });
                   }}
-                  onToggleDraftReadInfo={() => {
-                    tagReadMarqueeRef.current = null;
-                    setTagReadMarqueeRect(null);
-                    setDuctLeaderPickTarget((prev) =>
-                      prev?.mode === 'MEASUREMENT_DRAFT_LABEL'
-                        ? null
-                        : { mode: 'MEASUREMENT_DRAFT_LABEL' }
-                    );
-                  }}
+                  onToggleDraftReadInfo={toggleGeneralReadMode}
                 />
               </div>
             )}
@@ -25687,6 +25835,47 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                     ? t.ductPickLeaderReadingAi
                     : t.ductPickLeaderActiveHint}
               </span>
+              {(ductLeaderPickTarget.mode === 'MEASUREMENT_LABEL' ||
+                ductLeaderPickTarget.mode === 'MEASUREMENT_DRAFT_LABEL') &&
+                isEligibleGeneralReadItem(selectedMeasurement) && (
+                  <button
+                    type="button"
+                    data-testid="measure-read-target-toggle-btn"
+                    onClick={() =>
+                      setDuctLeaderPickTarget((prev) =>
+                        prev?.mode === 'MEASUREMENT_LABEL'
+                          ? { mode: 'MEASUREMENT_DRAFT_LABEL' }
+                          : { mode: 'MEASUREMENT_LABEL', itemId: selectedMeasurement.id }
+                      )
+                    }
+                    className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                      ductLeaderPickTarget.mode === 'MEASUREMENT_LABEL'
+                        ? 'border-[#38BDF8]/65 bg-[#38BDF8]/18 text-[#38BDF8]'
+                        : 'border-[#F59E0B]/65 bg-[#F59E0B]/15 text-[#F59E0B]'
+                    }`}
+                  >
+                    {ductLeaderPickTarget.mode === 'MEASUREMENT_LABEL'
+                      ? t.measureReadTargetSelectedBadge
+                      : t.measureReadTargetNextBadge}
+                  </button>
+                )}
+              {ductLeaderPickTarget.mode === 'MEASUREMENT_LABEL' &&
+                nextSequentialGeneralItem && (
+                  <button
+                    type="button"
+                    data-testid="measure-read-next-piece-btn"
+                    onClick={() => {
+                      setSelectedId(nextSequentialGeneralItem.id);
+                      setDuctLeaderPickTarget({
+                        mode: 'MEASUREMENT_LABEL',
+                        itemId: nextSequentialGeneralItem.id,
+                      });
+                    }}
+                    className="rounded-md border border-[#34D399]/60 bg-[#34D399]/15 px-2 py-0.5 text-[10px] font-semibold text-[#34D399] hover:bg-[#34D399]/25 whitespace-nowrap shrink-0"
+                  >
+                    {t.measureReadAdvanceNextBtn}
+                  </button>
+                )}
               <button
                 type="button"
                 data-testid="duct-pick-leader-cancel-btn"
@@ -26004,12 +26193,13 @@ export const MeasurementCanvasWorkspace: React.FC<MeasurementCanvasWorkspaceProp
                   handleNudgeVertices('MEASUREMENT', indices, dxPx, dyPx, selectedMeasurement.id)
                 }
                 onUpdateLabel={handleUpdateLabel}
-                onPickTextForLabel={(item) => {
+                onPickTextForLabel={(item, segIdx) => {
                   tagReadMarqueeRef.current = null;
                   setTagReadMarqueeRect(null);
                   setDuctLeaderPickTarget({
                     mode: 'MEASUREMENT_LABEL',
                     itemId: item.id,
+                    ...(segIdx !== undefined ? { segIdx } : {}),
                   });
                 }}
                 onUpdateStyle={handleUpdateStyle}

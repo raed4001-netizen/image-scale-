@@ -97,7 +97,7 @@ export interface FloatingEditBarsOverlayProps {
     dyPx: number
   ) => void;
   onUpdateLabel: (id: string, label: string) => void;
-  onPickTextForLabel?: (item: MeasurementItem) => void;
+  onPickTextForLabel?: (item: MeasurementItem, segIdx?: number) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onUpdateMeasurementFields?: (
     id: string,

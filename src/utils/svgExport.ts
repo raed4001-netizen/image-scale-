@@ -13,13 +13,22 @@ import {
   getDwgLayoutScene,
 } from './dwgEngine';
 import {
+  buildDoubleWallDuctSvgData,
   buildSvgPathWithCurves,
+  computeArcFromThreePoints,
+  computeCurveMeasurementMetrics,
   computePolygonMetrics,
   computePolylineMetrics,
   formatDistanceLabel,
   formatNumeric,
   getPixelsPerDisplayUnit,
 } from './geometry';
+import {
+  resolveDoubleWallSegmentStartWidths,
+  resolveDoubleWallSegmentStartWidthsFromMeta,
+} from './ductSnapAndReducer';
+import { resolveRunSectionsWithElevations } from './hvacSectionSizingEngine';
+import { buildGeneralMeasureGraphicSvgData } from './generalMeasureGraphicsEngine';
 import { resolveAngleSectorGeometry } from './angleMeasureEngine';
 import { buildShxTextVectorStrokes } from './shxFontRegistry';
 import { transformCadHexForTheme } from './webglCadRenderer';
@@ -443,7 +452,7 @@ function svgCalloutLabel(
   return `<g><rect x="${fmt(rx)}" y="${fmt(ry)}" width="${fmt(boxW)}" height="${fmt(boxH)}" rx="${fmt(4 * sf)}" fill="rgba(11,15,20,0.9)" stroke="${accentColor}" stroke-width="${fmt(1.3 * sf)}"/>${texts}</g>`;
 }
 
-function buildMeasurementsSvgOverlay(
+export function buildMeasurementsSvgOverlay(
   W: number,
   H: number,
   pageIndex: number,
@@ -516,11 +525,74 @@ function buildMeasurementsSvgOverlay(
         : [metrics.areaText, `P: ${metrics.perimeterText}`];
       parts.push(svgCalloutLabel(metrics.centroid.x * W, metrics.centroid.y * H, lines, color, sf));
     } else if (item.type === 'DISTANCE' && item.points.length >= 2) {
-      const hasCurve = Boolean(
-        item.ductMeta?.segmentCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex)
-      );
+      const itemCurves = item.ductMeta?.segmentCurves ?? item.segmentCurves;
+      const hasCurve = Boolean(itemCurves?.some((c) => c.kind === 'ELBOW_ARC' && c.apex));
+      const generalGraphics =
+        !item.ductMeta && !item.clearanceMeta
+          ? buildGeneralMeasureGraphicSvgData({
+              item,
+              pageWidthPx: W,
+              pageHeightPx: H,
+              calibration,
+              displayUnit: options.displayUnit,
+              language: options.language,
+              dimUnit: options.displayUnit === 'cm' ? 'cm' : 'mm',
+            })
+          : null;
+      const ductSectionsRes = item.ductMeta
+        ? resolveRunSectionsWithElevations(item.points, item.ductMeta, calibration, aspect)
+        : null;
+      const ductFallbackW =
+        item.ductMeta?.shape === 'ROUND' || item.ductMeta?.shape === 'FLEX'
+          ? item.ductMeta?.diameterMm ?? item.ductMeta?.widthMm
+          : item.ductMeta?.widthMm ?? item.ductMeta?.diameterMm;
+      const ductSegWidths = item.ductMeta
+        ? ductSectionsRes?.sections && ductSectionsRes.sections.length > 0
+          ? resolveDoubleWallSegmentStartWidths(ductSectionsRes.sections, itemCurves, ductFallbackW)
+          : resolveDoubleWallSegmentStartWidthsFromMeta(Math.max(0, item.points.length - 1), item.ductMeta)
+        : undefined;
+      const doubleWallData = item.ductMeta
+        ? buildDoubleWallDuctSvgData(
+            item.points,
+            itemCurves,
+            item.ductMeta.widthMm,
+            item.ductMeta.diameterMm,
+            item.ductMeta.shape,
+            calibration,
+            W,
+            H,
+            ductSegWidths
+          )
+        : generalGraphics?.doubleWall ?? null;
+
+      if (doubleWallData) {
+        parts.push(
+          `<g data-testid="svg-export-double-wall">`,
+          `<path d="${doubleWallData.casingPolygonPath}" fill="${color}" fill-opacity="0.14" stroke="none"/>`,
+          `<path d="${doubleWallData.leftWallPath}" fill="none" stroke="${color}" stroke-opacity="0.82" stroke-width="${fmt(Math.max(1.1 * sf, strokeW * 0.72))}" stroke-linejoin="round" stroke-linecap="round"/>`,
+          `<path d="${doubleWallData.rightWallPath}" fill="none" stroke="${color}" stroke-opacity="0.82" stroke-width="${fmt(Math.max(1.1 * sf, strokeW * 0.72))}" stroke-linejoin="round" stroke-linecap="round"/>`,
+          `</g>`
+        );
+      }
+      if (generalGraphics) {
+        for (const rz of generalGraphics.reducerZones) {
+          parts.push(
+            `<line x1="${fmt(rz.collarStartA.x)}" y1="${fmt(rz.collarStartA.y)}" x2="${fmt(rz.collarStartB.x)}" y2="${fmt(rz.collarStartB.y)}" stroke="#F59E0B" stroke-width="${fmt(Math.max(1.5 * sf, strokeW * 0.85))}" stroke-linecap="round"/>`,
+            `<line x1="${fmt(rz.collarEndA.x)}" y1="${fmt(rz.collarEndA.y)}" x2="${fmt(rz.collarEndB.x)}" y2="${fmt(rz.collarEndB.y)}" stroke="#F59E0B" stroke-width="${fmt(Math.max(1.5 * sf, strokeW * 0.85))}" stroke-linecap="round"/>`,
+            svgCalloutLabel(rz.badgeAnchorPx.x, rz.badgeAnchorPx.y, [rz.label], '#F59E0B', sf * 0.8)
+          );
+        }
+        for (const oz of generalGraphics.offsetZones) {
+          parts.push(
+            `<path d="${oz.jogPathD}" fill="none" stroke="#A78BFA" stroke-width="${fmt(Math.max(1.8 * sf, strokeW * 0.9))}" stroke-linecap="round" stroke-linejoin="round"/>`,
+            `<path d="${oz.arrowPathD}" fill="none" stroke="#A78BFA" stroke-width="${fmt(Math.max(1.5 * sf, strokeW * 0.78))}" stroke-linecap="round" stroke-linejoin="round"/>`,
+            svgCalloutLabel(oz.badgeAnchorPx.x, oz.badgeAnchorPx.y, [oz.label], '#A78BFA', sf * 0.8)
+          );
+        }
+      }
+
       if (hasCurve) {
-        const dPath = buildSvgPathWithCurves(item.points, item.ductMeta?.segmentCurves, W, H);
+        const dPath = buildSvgPathWithCurves(item.points, itemCurves, W, H);
         parts.push(
           `<path d="${dPath}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"/>`
         );
@@ -540,7 +612,7 @@ function buildMeasurementsSvgOverlay(
         calibration,
         options.displayUnit,
         options.language,
-        item.ductMeta?.segmentCurves
+        itemCurves
       );
       if (item.points.length === 2) {
         const segText = hasCurve
@@ -581,6 +653,84 @@ function buildMeasurementsSvgOverlay(
           )
         );
       }
+    } else if (item.type === 'CURVE' && item.points.length >= 2) {
+      const isClosedCircle = Boolean(item.curveMeta?.closed);
+      const curveGraphics =
+        !isClosedCircle && !item.clearanceMeta
+          ? buildGeneralMeasureGraphicSvgData({
+              item,
+              pageWidthPx: W,
+              pageHeightPx: H,
+              calibration,
+              displayUnit: options.displayUnit,
+              language: options.language,
+              dimUnit: options.displayUnit === 'cm' ? 'cm' : 'mm',
+            })
+          : null;
+      if (curveGraphics?.doubleWall) {
+        parts.push(
+          `<g data-testid="svg-export-curve-double-wall">`,
+          `<path d="${curveGraphics.doubleWall.casingPolygonPath}" fill="${color}" fill-opacity="0.14" stroke="none"/>`,
+          `<path d="${curveGraphics.doubleWall.leftWallPath}" fill="none" stroke="${color}" stroke-opacity="0.82" stroke-width="${fmt(Math.max(1.1 * sf, strokeW * 0.72))}" stroke-linejoin="round" stroke-linecap="round"/>`,
+          `<path d="${curveGraphics.doubleWall.rightWallPath}" fill="none" stroke="${color}" stroke-opacity="0.82" stroke-width="${fmt(Math.max(1.1 * sf, strokeW * 0.72))}" stroke-linejoin="round" stroke-linecap="round"/>`,
+          `</g>`
+        );
+      }
+      if (curveGraphics) {
+        for (const rz of curveGraphics.reducerZones) {
+          parts.push(
+            `<line x1="${fmt(rz.collarStartA.x)}" y1="${fmt(rz.collarStartA.y)}" x2="${fmt(rz.collarStartB.x)}" y2="${fmt(rz.collarStartB.y)}" stroke="#F59E0B" stroke-width="${fmt(Math.max(1.5 * sf, strokeW * 0.85))}" stroke-linecap="round"/>`,
+            `<line x1="${fmt(rz.collarEndA.x)}" y1="${fmt(rz.collarEndA.y)}" x2="${fmt(rz.collarEndB.x)}" y2="${fmt(rz.collarEndB.y)}" stroke="#F59E0B" stroke-width="${fmt(Math.max(1.5 * sf, strokeW * 0.85))}" stroke-linecap="round"/>`,
+            svgCalloutLabel(rz.badgeAnchorPx.x, rz.badgeAnchorPx.y, [rz.label], '#F59E0B', sf * 0.8)
+          );
+        }
+        for (const oz of curveGraphics.offsetZones) {
+          parts.push(
+            `<path d="${oz.jogPathD}" fill="none" stroke="#A78BFA" stroke-width="${fmt(Math.max(1.8 * sf, strokeW * 0.9))}" stroke-linecap="round" stroke-linejoin="round"/>`,
+            `<path d="${oz.arrowPathD}" fill="none" stroke="#A78BFA" stroke-width="${fmt(Math.max(1.5 * sf, strokeW * 0.78))}" stroke-linecap="round" stroke-linejoin="round"/>`,
+            svgCalloutLabel(oz.badgeAnchorPx.x, oz.badgeAnchorPx.y, [oz.label], '#A78BFA', sf * 0.8)
+          );
+        }
+      }
+      const isManualThreePt =
+        item.points.length === 3 &&
+        (!item.curveMeta ||
+          (item.curveMeta.kind === 'ARC' && item.curveMeta.lengthIso === undefined));
+      const manualArc = isManualThreePt
+        ? computeArcFromThreePoints(item.points[0], item.points[1], item.points[2], aspect)
+        : null;
+      const ptsAttr = item.points.map((p) => `${fmt(p.x * W)},${fmt(p.y * H)}`).join(' ');
+      if (manualArc && manualArc.valid) {
+        parts.push(
+          `<path d="M ${fmt(item.points[0].x * W)} ${fmt(item.points[0].y * H)} A ${fmt((manualArc.radiusIso / aspect) * W)} ${fmt(manualArc.radiusIso * H)} 0 ${manualArc.largeArcFlag} ${manualArc.sweepFlag} ${fmt(item.points[2].x * W)} ${fmt(item.points[2].y * H)}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round"/>`
+        );
+      } else if (isClosedCircle) {
+        parts.push(
+          `<polygon points="${ptsAttr}" fill="${color}" fill-opacity="0.14" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linejoin="round"/>`
+        );
+      } else {
+        parts.push(
+          `<polyline points="${ptsAttr}" fill="none" stroke="${color}" stroke-width="${fmt(strokeW)}" stroke-linecap="round" stroke-linejoin="round"/>`
+        );
+      }
+      const cm = computeCurveMeasurementMetrics(
+        item,
+        W,
+        H,
+        calibration,
+        options.displayUnit,
+        options.language
+      );
+      const curveLines = item.label.trim() ? [item.label.trim(), cm.lengthText] : [cm.lengthText];
+      parts.push(
+        svgCalloutLabel(
+          cm.labelAnchorNorm.x * W,
+          cm.labelAnchorNorm.y * H - 18 * sf,
+          curveLines,
+          color,
+          sf
+        )
+      );
     } else if (item.type === 'ANGLE' && item.points.length >= 3) {
       const [p1, v, p2] = item.points;
       const angGeo = resolveAngleSectorGeometry(p1, v, p2, aspect, item.angleMeta);

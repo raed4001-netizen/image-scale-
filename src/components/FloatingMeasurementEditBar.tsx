@@ -61,7 +61,7 @@ interface FloatingMeasurementEditBarProps {
   onNudgeVertex?: (vertexIndex: number, dxPx: number, dyPx: number) => void;
   onNudgeSelectedVertices?: (indices: number[], dxPx: number, dyPx: number) => void;
   onUpdateLabel: (id: string, label: string) => void;
-  onPickTextForLabel?: (item: MeasurementItem) => void;
+  onPickTextForLabel?: (item: MeasurementItem, segIdx?: number) => void;
   onUpdateStyle: (id: string, patch: { color?: string; strokeWidth?: number }) => void;
   onUpdateMeasurementFields?: (
     id: string,
@@ -419,7 +419,12 @@ export const FloatingMeasurementEditBar: React.FC<FloatingMeasurementEditBarProp
             data-testid="floating-edit-pick-text"
             aria-label={t.measurePickTextBtn}
             title={t.measurePickTextBtn}
-            onClick={() => onPickTextForLabel(item)}
+            onClick={() =>
+              onPickTextForLabel(
+                item,
+                generalSegCount > 1 ? focusedGeneralSegIdx : undefined
+              )
+            }
             className="flex min-h-[40px] shrink-0 items-center gap-1 rounded-lg border border-[#00E5FF]/50 bg-[#00E5FF]/12 px-2 text-[11px] font-semibold text-[#00E5FF] transition-colors hover:bg-[#00E5FF]/24 whitespace-nowrap sm:min-h-[30px] sm:px-2"
           >
             <ScanText className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

@@ -387,8 +387,16 @@ export function formatSmartGroupMeasurementLabel(params: {
   const sysShort = effSpec ? SYSTEM_SHORT_TAG[effSpec.system] : '';
   const tagId = effSpec?.tagId?.trim();
   let partTitle = partCode;
-  if (transition?.isReducer) {
+  if (transition?.isReducer && transition?.isOffset) {
+    const offCode = partCode.startsWith('R') ? `O${partCode.slice(1)}` : `O${partCode}`;
+    partTitle = ar
+      ? `نقّاص ${partCode} + أوفست ${offCode}`
+      : `Reducer ${partCode} + Offset ${offCode}`;
+  } else if (transition?.isReducer) {
     partTitle = `${ar ? 'نقّاص' : 'Reducer'} ${partCode}`;
+  } else if (transition?.isOffset) {
+    const offCode = partCode.startsWith('S') ? `O${partCode.slice(1)}` : partCode;
+    partTitle = `${ar ? 'أوفست' : 'Offset'} ${offCode}`;
   } else if (itemType === 'CURVE' && isOpenElbow) {
     partTitle = `${ar ? 'كوع' : 'Elbow'} ${partCode}`;
   } else if (tagId && tagId !== sysShort) {

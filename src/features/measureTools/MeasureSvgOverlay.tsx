@@ -47,6 +47,7 @@ import {
   renderCalloutSvg,
   renderEndTicksSvg,
 } from '../canvasViewport/SvgOverlayPrimitives';
+import { buildGeneralMeasureGraphicSvgData } from '../../utils/generalMeasureGraphicsEngine';
 import { FocusedVertexState, TOOL_COLORS } from './measureHelpers';
 
 export interface MeasureSvgOverlayProps {
@@ -648,6 +649,18 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
                   Math.max(0, item.points.length - 1),
                   liveRenderDuctMeta
                 );
+          const generalGraphics =
+            !liveRenderDuctMeta && !item.clearanceMeta
+              ? buildGeneralMeasureGraphicSvgData({
+                  item,
+                  pageWidthPx: W,
+                  pageHeightPx: H,
+                  calibration: currentCalibration,
+                  displayUnit,
+                  language,
+                  dimUnit: ductDimUnit,
+                })
+              : null;
           const doubleWallData = liveRenderDuctMeta
             ? buildDoubleWallDuctSvgData(
                 item.points,
@@ -660,7 +673,7 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
                 H,
                 savedSegWidthsMm
               )
-            : null;
+            : generalGraphics?.doubleWall ?? null;
           const doubleWallNode = doubleWallData ? (
             <g data-testid="saved-double-wall-casing" pointerEvents="none">
               <path
@@ -687,6 +700,52 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
                 strokeLinejoin="round"
                 strokeLinecap="round"
               />
+            </g>
+          ) : null;
+          const generalFittingVisualNodes = generalGraphics ? (
+            <g pointerEvents="none">
+              {generalGraphics.reducerZones.map((rz) => (
+                <g key={`rz-${rz.segmentIndex}`}>
+                  <line
+                    x1={rz.collarStartA.x}
+                    y1={rz.collarStartA.y}
+                    x2={rz.collarStartB.x}
+                    y2={rz.collarStartB.y}
+                    stroke="#F59E0B"
+                    strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1={rz.collarEndA.x}
+                    y1={rz.collarEndA.y}
+                    x2={rz.collarEndB.x}
+                    y2={rz.collarEndB.y}
+                    stroke="#F59E0B"
+                    strokeWidth={Math.max(1.5 * inv, strokeW * 0.85)}
+                    strokeLinecap="round"
+                  />
+                </g>
+              ))}
+              {generalGraphics.offsetZones.map((oz) => (
+                <g key={`oz-${oz.segmentIndex}`}>
+                  <path
+                    d={oz.jogPathD}
+                    fill="none"
+                    stroke="#A78BFA"
+                    strokeWidth={Math.max(1.8 * inv, strokeW * 0.9)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                  <path
+                    d={oz.arrowPathD}
+                    fill="none"
+                    stroke="#A78BFA"
+                    strokeWidth={Math.max(1.5 * inv, strokeW * 0.78)}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </g>
+              ))}
             </g>
           ) : null;
 
@@ -740,6 +799,7 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
               return (
                 <g key={item.id}>
                   {doubleWallNode}
+                  {generalFittingVisualNodes}
                   {focusedSavedSegmentNode}
                   <path
                     d={curvedSvgPath}
@@ -757,6 +817,7 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
               return (
                 <g key={item.id}>
                   {doubleWallNode}
+                  {generalFittingVisualNodes}
                   {focusedSavedSegmentNode}
                   <polyline
                     points={ptsStr}
@@ -799,6 +860,7 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
               return (
                 <g key={item.id}>
                   {doubleWallNode}
+                  {generalFittingVisualNodes}
                   {focusedSavedSegmentNode}
                   <path
                     d={curvedSvgPath}
@@ -825,6 +887,7 @@ const MeasureSavedAndHoverOverlayComponent: React.FC<MeasureSvgOverlayProps> = (
               return (
                 <g key={item.id}>
                   {doubleWallNode}
+                  {generalFittingVisualNodes}
                   {focusedSavedSegmentNode}
                   <polyline
                     points={ptsStr}

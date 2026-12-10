@@ -818,6 +818,10 @@ export interface TranslationDict {
   measurePickTextNoTextToast: string;
   measureDraftInfoBadge: (label: string) => string;
   measureClearDraftInfoAria: string;
+  measureReadSplitReducerOffsetToast: (redSummary: string, offSummary: string) => string;
+  measureReadTargetSelectedBadge: string;
+  measureReadTargetNextBadge: string;
+  measureReadAdvanceNextBtn: string;
   ductLineApplyBtn: string;
   ductFlowUnitLabel: string;
   ductFlowLpsShort: string;
@@ -2090,6 +2094,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     measurePickTextNoTextToast: 'No readable text found at that location.',
     measureDraftInfoBadge: (label: string) => `Info: ${label}`,
     measureClearDraftInfoAria: 'Clear captured info',
+    measureReadSplitReducerOffsetToast: (redSummary, offSummary) =>
+      `Split pieces: Reducer (${redSummary}) + Offset (${offSummary})`,
+    measureReadTargetSelectedBadge: 'Selected Piece',
+    measureReadTargetNextBadge: 'Next Line',
+    measureReadAdvanceNextBtn: 'Next Piece',
     ductLineApplyBtn: 'Fill Duct Tool',
     ductFlowUnitLabel: 'Flow',
     ductFlowLpsShort: 'L/s',
@@ -3432,6 +3441,11 @@ export const TRANSLATIONS: Record<AppLanguage, TranslationDict> = {
     measurePickTextNoTextToast: 'لم يُعثر على نص مقروء في هذا الموضع.',
     measureDraftInfoBadge: (label: string) => `المعلومة: ${label}`,
     measureClearDraftInfoAria: 'مسح المعلومة الملتقطة',
+    measureReadSplitReducerOffsetToast: (redSummary, offSummary) =>
+      `تم فصل القطع: نقّاص (${redSummary}) + أوفست (${offSummary})`,
+    measureReadTargetSelectedBadge: 'القطعة المحددة',
+    measureReadTargetNextBadge: 'الخط القادم',
+    measureReadAdvanceNextBtn: 'القطعة التالية',
     ductLineApplyBtn: 'تعبئة الأداة',
     ductFlowUnitLabel: 'التدفق',
     ductFlowLpsShort: 'L/s',
